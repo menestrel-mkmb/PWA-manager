@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PWA Manager - Phase 1 Test</title>
+    <!-- Bootstrap 5 CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body class="bg-light">
+
+    <div id="app" class="container mt-5">
+        <div class="row justify-content-center">
+            <div class="col-md-5">
+                <div class="card shadow-sm">
+                    <div class="card-header bg-primary text-white">
+                        <h4 class="mb-0">PWA Manager Login</h4>
+                    </div>
+                    <div class="card-body">
+                        <form @submit.prevent="login">
+                            <div class="mb-3">
+                                <label for="password" class="form-label">Admin Password</label>
+                                <input type="password" class="form-control" id="password" v-model="password" placeholder="Enter admin password" required>
+                            </div>
+                            <button type="submit" class="btn btn-primary w-100" :disabled="isLoading">
+                                <span v-if="!isLoading">Login</span>
+                                <span v-else>Logging in...</span>
+                            </button>
+                        </form>
+                        
+                        <!-- Status Message -->
+                        <div v-if="message" class="alert mt-3" :class="messageType" role="alert">
+                            {{ message }}
+                        </div>
+                    </div>
+                </div>
+                
+                <!-- API Health Check -->
+                <div class="text-center mt-3">
+                    <small class="text-muted">Backend Health: <strong :class="healthStatusClass">{{ healthStatus }}</strong></small>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Vue 3 CDN -->
+    <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+    <script>
+        const { createApp, ref, onMounted } = Vue;
+
+        createApp({
+            setup() {
+                const password = ref('');
+                const message = ref('');
+                const messageType = ref('alert-info');
+                const isLoading = ref(false);
+                
+                const healthStatus = ref('Checking...');
+                const healthStatusClass = ref('text-warning');
+
+                // Check backend health on load
+                onMounted(async () => {
+                    try {
+                        const res = await fetch('/api/health');
+                        const data = await res.json();
+                        if (data.status === 'ok') {
+                            healthStatus.value = 'Connected';
+                            healthStatusClass.value = 'text-success';
+                        }
+                    } catch (e) {
+                        healthStatus.value = 'Disconnected';
+                        healthStatusClass.value = 'text-danger';
+                    }
+                });
+
+                // Handle Login
+                const login = async () => {
+                    isLoading.value = true;
+                    message.value = '';
+                    try {
+                        const response = await fetch('/api/auth/login', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ password: password.value })
+                        });
+                        
+                        const data = await response.json();
+                        
+                        if (response.ok) {
+                            message.value = `Success! ${data.message}. Ready for Phase 2.`;
+                            messageType.value = 'alert-success';
+                        } else {
+                            message.value = data.detail || 'Login failed.';
+                            messageType.value = 'alert-danger';
+                        }
+                    } catch (error) {
+                        message.value = 'Network Error: ' + error.message;
+                        messageType.value = 'alert-danger';
+                    } finally {
+                        isLoading.value = false;
+                    }
+                };
+
+                return { password, message, messageType, isLoading, login, healthStatus, healthStatusClass };
+            }
+        }).mount('#app');
+    </script>
+</body>
+</html>

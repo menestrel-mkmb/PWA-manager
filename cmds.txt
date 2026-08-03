@@ -1,0 +1,11 @@
+# Create the venv for project
+python3 -m venv venv
+
+# Use the virtual env for project
+source venv/bin/activate
+
+# Set the admin password environment variable
+export ADMIN_PASSWORD="my_secret_password_123"
+
+# Run the FastAPI server with auto-reload enabled for development
+uvicorn main:app --reload --host 0.0.0.0 --port 8765
