@@ -2,3 +2,5 @@
 !.env.example
 
 venv
+
+__pycache__
