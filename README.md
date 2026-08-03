@@ -1,93 +1,112 @@
-# PWA Manager - Personas handler
+# PWA Manager - Persona Context & Isolation Engine
 
-**Project & Objective:**  
-The *Persona Isolate Manager* is a self-hosted, web-based administration tool designed to bring dynamic profile isolation to the Firefox PWA (Progressive Web App) ecosystem on Linux. Its primary objective is to replace static, monolithic runtime configurations with a flexible, persona-driven architecture. Instead of forcing users to maintain a single bulky `config.json` containing every installed web app, this application introduces a logical separation layer—allowing users to define distinct "Personas" (e.g., Work, Personal, Development, Banking). The core goal is to enable seamless, real-time switching of browser contexts, ensuring that only relevant web applications and their decrypted profile data are visible to the runtime environment at any given moment, thereby enhancing privacy, reducing system clutter, and streamlining daily digital workflows.
+## Project & Objective
+The **Persona Isolate Manager** is a self-hosted, web-based administration tool designed to bring dynamic profile isolation and context-switching to the Firefox PWA (Progressive Web App) ecosystem on Linux. 
 
-**Strategy & Use Cases:**  
-The strategy employs a secure client-server model (FastAPI backend with a reactive web frontend) that runs persistently on the Linux host. It ingests a master manifest (`config.complete.json`) and dynamically merges the web apps assigned to *enabled* personas into a deduplicated runtime `config.json`, while managing the heavy lifting of AES-GCM profile folder encryption. A critical feature includes a pre-encryption hook that executes a user-provided bash script to clean browser caches, ensuring that encrypted archives remain lightweight and free of stale bloat. The "Installation Mode" further decouples external CLI installs from the live configuration, allowing new apps to be safely appended and assigned without disrupting active sessions. **Primary use cases** include: remotely managing a headless home server from a laptop or tablet to switch between work and leisure profiles; allowing teams to securely segregate sensitive corporate PWAs from personal browsing on shared Linux machines; and providing sysadmins with a centralized, password-protected interface to audit active profiles, trigger immediate encryption lock-downs, and maintain pristine browser environments without ever touching the terminal.
+Its primary objective is to replace static, monolithic runtime configurations with a flexible, **single-user, multi-persona architecture**. Instead of forcing a user to maintain a single bulky `config.json` containing every installed web app, this application introduces a logical separation layer—allowing the user to define distinct "Personas" or Contexts (e.g., Work, Personal, Gaming, Banking). 
 
-## 1. Architectural Shift: Client-Server Model
+The core goal is to enable seamless, real-time switching of browser contexts. By ensuring that only relevant web applications and their decrypted profile data are visible to the runtime environment at any given moment, it enhances privacy, prevents cross-context cookie hijacking, reduces system clutter, and streamlines daily digital workflows.
 
-Instead of a Qt/GTK window, you will run a **lightweight Python web server** on your Linux machine. 
-The UI is served via your browser. 
+## Strategy & Use Cases
+The strategy employs a secure, zero-knowledge client-server model (FastAPI backend with a reactive web frontend) that runs persistently on the Linux host. It ingests a master manifest (`config.complete.json`) and dynamically merges the web apps assigned to **enabled** personas into a deduplicated runtime `config.json`, while managing the heavy lifting of AES-GCM profile folder encryption. 
 
-**Critical Security Rule:** Because profiles are decrypted in RAM and written to temporary disk, this web server **MUST** be protected by a strong admin password and ideally served over HTTPS (even if self-signed) to prevent credentials/profile paths from being sniffed over the local network.
+**Primary Use Cases:**
+*   **Context Isolation:** A single Linux user segregating sensitive corporate PWAs from personal or gaming PWAs. If the "Gaming" context is compromised via a malicious PWA, the attacker only accesses the decrypted "Gaming" temp folder; "Work" and "Banking" remain encrypted and physically isolated on the disk.
+*   **Remote Management:** Remotely managing a headless home server from a laptop, phone, or tablet to switch between work and leisure profiles without touching the terminal.
+*   **System Cleanliness:** Automatically hiding/showing `.desktop` shortcuts from the Linux application menu based on active contexts, preventing menu clutter and broken shortcuts.
 
 ---
 
-## 2. Revised Tech Stack
+### 1. Architectural Shift: Client-Server Model
+You will run a lightweight Python web server on your Linux machine. The UI is served via your browser.
+**Critical Security Rule:** Because profiles are decrypted in RAM and written to temporary disk, this web server MUST be protected by a strong admin password and served over HTTPS (even if self-signed) to prevent the derived decryption keys from being sniffed over the local network.
 
+### 2. Revised Tech Stack
 | Layer | Technology | Justification |
-| :--- | :--- | :--- |
-| **Backend API** | **Python 3.10+ with FastAPI** | FastAPI handles background tasks (encryption/decryption can take time) beautifully with `asyncio`. It also auto-generates an OpenAPI spec for free. |
-| **Frontend UI** | **Vue.js 3 (CDN) + Bootstrap 5** | Reactive UI without a massive build step. We can serve the `index.html` directly from the FastAPI static folder. (Alternative: React or plain vanilla JS; Vue offers the best two-way binding for checklist toggles). |
-| **Web Server** | **Uvicorn / Gunicorn** | Run the FastAPI app. Bind to `0.0.0.0:8765` (or any port). |
-| **Session Security** | **JWT (HTTP-only cookies)** or Server-side `sessions` | Store the decrypted Master Password *only in server memory* (per session). Never store the decryption key on disk. |
-| **Background Tasks** | FastAPI `BackgroundTasks` | For long-running operations like encrypting 10 large profile folders simultaneously. Show a progress bar via WebSocket (optional) or simple polling. |
+|---|---|---|
+| **Backend API** | Python 3.10+ with FastAPI | Handles background tasks (encryption/decryption) beautifully with `asyncio`. Auto-generates OpenAPI spec. |
+| **Frontend UI** | Vue.js 3 (CDN) + Bootstrap 5 | Reactive UI without a massive build step. Served directly from FastAPI static folder. Excellent for checklist toggles. |
+| **Web Crypto** | Browser `SubtleCrypto` API | **Zero-Knowledge.** Derives the PBKDF2 key *in the browser*. The plaintext Master Password never touches the network or server RAM. |
+| **Web Server** | Uvicorn / Gunicorn | Run the FastAPI app. Bind to `0.0.0.0:8765`. |
+| **Session Security** | JWT (HTTP-only cookies) | Store the *derived key* only in server memory (per session). Never store the master password on disk. |
+| **Background Tasks** | FastAPI `BackgroundTasks` | For long-running operations. Shows progress via polling. |
 
----
+### 3. Zero-Knowledge Security & Encryption Flow
+1. **The Login:** The first screen asks for the Admin Password (prevents unauthorized network access to the UI).
+2. **The Decryption Passphrase:** You enter the Profile Master Password.
+3. **Client-Side Derivation (Web Crypto):** The browser uses the native `SubtleCrypto` API to derive a 256-bit AES key using PBKDF2. 
+4. **Secure Transmission:** The browser sends **only the derived key** (not the master password) to the FastAPI backend over HTTPS.
+5. **Server-Side Memory:** The server stores the derived key in the user's session cache (in-memory). Under no circumstances does the server write the master password or derived key to disk or logs.
 
-## 3. Revised Security & Encryption Flow (Web Context)
-
-- **The Login:** The first screen you see in the browser is a login prompt asking for the **Admin Password** (to prevent strangers on your network from opening the app).
-- **The Decryption Passphrase:** After login, you enter the **Profile Master Password**. 
-- **Server-Side Memory:** The server derives the PBKDF2 key and stores it in the user's session cache (in-memory). 
-- **No Disk Storage:** Under *no circumstances* does the server write the master password or derived key to a log file or disk.
-- **Remote Access:** Because the server binds to `0.0.0.0`, you type `http://<your-linux-ip>:8765` into any browser on your LAN.
-
----
-
-## 4. Revised User Interface (Web Pages)
-
+### 4. Revised User Interface (Web Pages)
 | Page/View | Functionality |
-| :--- | :--- |
-| **Login Screen** | Standard username/password (hardcoded via environment variables or `settings.json`). |
+|---|---|
+| **Login Screen** | Standard admin password prompt. |
+| **Unlock Screen** | Master Password prompt. Handles Web Crypto derivation locally before sending to backend. |
 | **Persona Dashboard** | Sidebar lists all personas. Toggle switch to Enable/Disable. Buttons for Create/Edit/Delete. |
-| **Persona Detail View** | When clicking a persona, a dynamic checklist of **all** available webapps (from `config.complete.json`) appears. Check/uncheck to assign apps. |
-| **Mode Toggle (Top Bar)** | A prominent switch: **Normal Mode** vs. **Installation Mode**. |
-| **Installation View** | When enabled, the UI shows the full raw `complete.json` app list. A "Synchronize" button merges new external apps into the personas. |
-| **Settings Page** | Set path to Bash cache-cleaner script, change Admin Password, change Master Passphrase (re-encrypts all archives). |
-| **Activity Log** | A small terminal-like box showing real-time logs: *"Decrypting YouTube profile..."*, *"Running cache cleaner..."*, *"Merging config.json..."*. |
+| **Persona Detail View** | Dynamic checklist of all available webapps. Check/uncheck to assign apps to the persona. |
+| **Mode Toggle (Top Bar)** | Prominent switch: **Normal Mode** vs. **Installation (Sandbox) Mode**. |
+| **Installation View** | Shows the full raw `complete.json` app list. Allows assigning newly installed CLI apps to personas. |
+| **Settings Page** | Set path to Bash cache-cleaner script, change Admin Password, change Master Passphrase (triggers full re-encryption). |
+| **Activity Log** | Terminal-like box showing real-time logs: *"Checking profile locks..."*, *"Decrypting..."*, *"Updating Desktop Menu..."*. |
 
----
-
-## 5. Backend API Endpoints (RESTful)
-
-The Frontend communicates with these via `fetch()` calls.
-
+### 5. Backend API Endpoints (RESTful)
 | Method | Endpoint | Description |
-| :--- | :--- | :--- |
-| `POST` | `/api/auth/login` | Validates admin pass, starts session. |
-| `POST` | `/api/auth/unlock` | Accepts Profile Master Password, derives key, keeps it in session. Decrypts enabled profiles. |
-| `GET` | `/api/personas` | Gets list of personas + their assigned app IDs. |
-| `POST` | `/api/personas` | Create new persona. |
-| `PUT` | `/api/personas/{id}` | Update name or enabled status. |
-| `DELETE` | `/api/personas/{id}` | Delete persona (re-encrypts orphaned profiles if disabled). |
-| `GET` | `/api/apps/complete` | Reads `config.complete.json` to show the master app list. |
-| `POST` | `/api/merge` | **Core action:** Triggers the merge engine. Reads enabled personas, deduplicates app IDs, writes to runtime `config.json`. |
-| `POST` | `/api/install-mode/sync` | *Installation Mode only.* Updates `config.complete.json` with current UI state, then runs the merge. |
-| `POST` | `/api/encrypt/now` | Manually triggers cache-clean + encryption for a specific profile. |
-| `POST` | `/api/shutdown` | Gracefully locks all profiles (encrypts everything) and shuts down the server remotely. |
+|---|---|---|
+| POST | `/api/auth/login` | Validates admin pass, starts session. |
+| POST | `/api/auth/unlock` | Accepts the **derived AES key** (from Web Crypto), stores in session. Triggers decryption of enabled profiles. |
+| GET | `/api/personas` | Gets list of personas + their assigned app IDs. |
+| POST | `/api/personas` | Create new persona. |
+| PUT | `/api/personas/{id}` | Update name or enabled status. Triggers DE menu update & Daemon reload. |
+| DELETE | `/api/personas/{id}` | Delete persona (re-encrypts orphaned profiles if disabled). |
+| GET | `/api/apps/complete` | Reads `config.complete.json` to show the master app list. |
+| POST | `/api/merge` | **Core action:** Triggers the merge engine, updates `config.json`, reloads daemon, updates `.desktop` files. |
+| POST | `/api/install-mode/enter` | Enters Sandbox Mode. Decrypts *all* profiles and merges *all* apps into `config.json`. |
+| POST | `/api/install-mode/exit` | Exits Sandbox Mode. Reverts `config.json` to normal merged state. |
+| POST | `/api/encrypt/now` | Manually triggers cache-clean + lock check + encryption for a specific profile. |
+| POST | `/api/shutdown` | Gracefully locks all profiles and shuts down the server remotely. |
 
----
+### 6. Data Integrity, Daemon Sync & Desktop Integration
+To ensure seamless operation with the native Linux environment and Firefox, the backend implements three critical hooks:
 
-## 6. Handling "Remote" Background Tasks (The UX Challenge)
+#### A. Profile Locking (Data Corruption Prevention)
+Before encrypting a profile, the backend checks for the existence of `lock` and `parent.lock` files inside the profile directory. 
+*   **If locked:** The backend aborts encryption and alerts the UI: *"Profile is currently running. Please close the PWA."*
+*   **If unlocked:** Proceeds with the bash cache-cleaner and encryption.
 
-When you decrypt 20 profiles from a remote browser, you *cannot* keep the browser tab waiting for 2 minutes without a timeout.
+#### B. Firefoxpwa Daemon Synchronization
+Whenever the backend writes a new runtime `config.json` (during merge, persona toggle, or install mode exit), it immediately executes a daemon reload (e.g., `systemctl reload firefoxpwa` or sending `SIGHUP` to the daemon process). This ensures the browser runtime instantly reflects the added/removed PWAs without requiring a manual service restart.
 
-**Solution:**
-- The `/api/auth/unlock` endpoint returns immediately with a `task_id`.
-- The backend uses FastAPI's `BackgroundTasks` to decrypt profiles one by one.
-- The Frontend polls `/api/task/{task_id}/status` every 2 seconds to update a progress bar (e.g., *"Decrypting 3/10..."*).
-- Once decryption finishes, the UI automatically refreshes the app list.
+#### C. Desktop Environment (`.desktop`) Hiding
+When a persona is disabled, its associated `.desktop` shortcuts must disappear from the Linux app grid (GNOME/KDE/XFCE) to prevent menu clutter and broken shortcuts.
+*   **Hiding:** The backend moves `~/.local/share/applications/firefoxpwa-<uuid>.desktop` files into a hidden subfolder: `~/.local/share/applications/.persona-manager-hidden/`.
+*   **Restoring:** When enabled, files are moved back to the main `applications` directory.
+*   **Menu Refresh:** After moving files, the backend runs `update-desktop-database ~/.local/share/applications/` to force the Desktop Environment to rebuild its menu cache instantly.
 
----
+### 7. Resource Management & Crash Recovery
+#### A. Cache & Disk Space Optimization
+Firefox profiles can bloat rapidly. To prevent decrypted temp folders from consuming gigabytes of space:
+*   **`user.js` Injection:** Before launching a decrypted profile, the backend injects a `user.js` file forcing strict limits:
+    ```javascript
+    user_pref("browser.cache.disk.capacity", 51200); // 50MB disk cache
+    user_pref("browser.cache.memory.capacity", 10240); // 10MB memory cache
+    ```
+*   **Pre-Decryption Space Check:** Before bulk decryption, the backend runs `shutil.disk_usage(temp_dir)`. If required space exceeds available space, it aborts and warns the user.
 
-## 7. Deployment (Linux Systemd Service)
+#### B. State Tracking (`state.json`)
+To prevent plain-text profile leaks if the server crashes or restarts:
+*   The backend maintains a lightweight `state.json` tracking which profiles are currently decrypted in the temp folder.
+*   **Boot Hook:** On startup, if the server finds decrypted profiles from a previous crashed session, it automatically triggers the encryption routine to lock them down.
 
-To make it truly "remote-controlled", the web server must survive terminal logouts. You will create a `systemd` service.
+### 8. Handling "Remote" Background Tasks
+When you decrypt 20 profiles from a remote browser, you cannot keep the tab waiting.
+*   The `/api/auth/unlock` endpoint returns immediately with a `task_id`.
+*   The backend uses FastAPI's `BackgroundTasks` to decrypt profiles sequentially.
+*   The Frontend polls `/api/task/{task_id}/status` every 2 seconds to update a progress bar.
+*   Once finished, the UI automatically refreshes and triggers the Daemon Reload.
 
-**Service file (`/etc/systemd/system/persona-manager.service`):**
+### 9. Deployment (Linux Systemd Service)
+Service file (`/etc/systemd/system/persona-manager.service`):
 ```ini
 [Unit]
 Description=Persona Isolate Web Manager
@@ -103,51 +122,38 @@ Restart=always
 [Install]
 WantedBy=multi-user.target
 ```
-
 *Note: Generate a self-signed cert using `openssl req -x509 -newkey rsa:4096 -keyout key.pem -out cert.pem -days 365` to enable HTTPS.*
 
----
+### 10. Revised Summary of the Web Application Workflow
+1. **Start & Connect:** Linux machine boots the systemd service. You open `https://<linux-ip>:8765` on your tablet.
+2. **Login & Unlock:** Enter Admin password. Enter Master Password. Browser derives the key via Web Crypto and sends it to the server.
+3. **Manage Contexts:** 
+   * Toggle "Work" ON → Backend checks for file locks → decrypts folder → injects `user.js` → merges `config.json` → reloads daemon → moves `.desktop` files to visible folder → updates DE menu.
+   * Toggle "Gaming" OFF → Backend checks for file locks → runs bash cache cleaner → encrypts folder → removes apps from `config.json` → reloads daemon → moves `.desktop` files to hidden folder → updates DE menu.
+4. **Installation Mode (Adding new webapps):**
+   * Flip the "Installation Mode" toggle in the UI.
+   * Backend enters **Sandbox Mode**: Prompts for Master Password, decrypts *all* personas, and merges *every* PWA into `config.json`. Reloads daemon.
+   * SSH into the Linux box, run `firefoxpwa site install <url>`. The new app appears in the browser because the sandbox `config.json` sees everything.
+   * Open the web UI. The new app appears in the "Unassigned" list. Assign it to the "Work" persona.
+   * Click "Exit Install Mode" → Backend reverts `config.json` to the normal state (only "Work" apps visible), reloads daemon, and re-encrypts the other personas.
+5. **Lock/Shutdown:** Click "Lock Now" to re-encrypt all profiles, wipe the temp folder, hide all non-essential `.desktop` files, and shut down the server.
 
-## 8. Revised Summary of the Web Application Workflow (User POV)
-
-1. **Start Server:** Linux machine boots up, the systemd service starts the FastAPI server.
-2. **Connect Remotely:** From your Windows laptop or phone, open `https://<linux-ip>:8765`.
-3. **Login:** Enter Admin password (bypasses network intruders).
-4. **Unlock Profiles:** Enter the Master Passphrase. The backend decrypts the *enabled* profiles into the temp folder. (You see a progress bar).
-5. **Manage:**
-   - Toggle a persona OFF → Backend immediately runs the cache-cleaner bash script → re-encrypts that specific folder → updates `config.json` to remove its apps.
-   - Toggle a persona ON → Backend decrypts that folder → merges its apps into `config.json`.
-6. **Installation Mode (Adding new webapps):**
-   - SSH into the Linux box, run `firefoxpwa site install <url>` (this updates the native `config.complete.json` outside the web app).
-   - Open the web UI, flip the **"Installation Mode"** toggle.
-   - The UI refreshes, showing the newly added app in the "Unassigned" list.
-   - Drag-drop or check it into the desired Persona.
-   - Click **"Save & Exit Install Mode"** → Backend merges the new app ID into `complete.json` permanently and rebuilds `config.json`.
-7. **Lock/Shutdown:** Click "Lock Now" to re-encrypt all profiles and wipe the temp folder, or "Shutdown Server" to remotely turn off the management service.
-
----
-
-## 9. Core Logic Check (Unchanged from Native Plan)
-
+### 11. Core Logic Check
 | Feature | How it translates to Web |
-| :--- | :--- |
-| **Deduplication** | Python backend uses `set()` merging. Remains identical. |
-| **Bash Cache Hook** | Backend runs `subprocess.run([script, path])` before encryption. Output is streamed to the web log. |
-| **Encryption** | Uses `cryptography` library. Still compresses to `.tar.gz`, then AES-GCM encrypts. |
-| **Profile Path Rewriting** | Backend rewrites the `profile` paths in the output JSON to point to the decrypted temp folder. |
+|---|---|
+| **Deduplication** | Python backend uses `set()` merging. |
+| **Bash Cache Hook** | Backend runs `subprocess.run([script, path])` before encryption. |
+| **Profile Locking** | Checks for `lock` and `parent.lock` before encryption. |
+| **Encryption** | Uses `cryptography` library. Compresses to `.tar.gz`, then AES-GCM encrypts. |
+| **Path Rewriting** | Rewrites `profile` paths in JSON to point to the decrypted temp folder. |
+| **Cache Control** | Injects `user.js` to limit cache to 50MB. |
+| **Desktop Integration** | Moves `.desktop` files to `.persona-manager-hidden` and runs `update-desktop-database`. |
 
----
-
-## 10. Development Milestones (Revised for Web)
-
-1. **Phase 1:** FastAPI boilerplate + static file serving + Login JWT system.
-2. **Phase 2:** Build the Vue/Bootstrap dashboard UI (hardcoded mock data).
-3. **Phase 3:** Implement Persona CRUD and App checklist endpoints.
-4. **Phase 4:** Implement the Merge Engine API (`/api/merge`) and write to disk.
-5. **Phase 5:** Integrate Encryption/Decryption with Background Tasks and progress polling.
-6. **Phase 6:** Implement Installation Mode toggle logic.
-7. **Phase 7:** Add Bash script executor, Systemd service file, and HTTPS auto-setup script.
-
----
-
-This web-based approach gives you a **centralized management plane** for your Firefox PWA ecosystem. You can sit on your couch, open your iPad, disable your "Work" persona to hide Slack/Outlook apps, and watch the runtime `config.json` update in real-time, all without touching the Linux terminal.
+### 12. Development Milestones
+*   **Phase 1:** FastAPI boilerplate, static file serving, Login JWT system.
+*   **Phase 2:** Build Vue/Bootstrap dashboard UI (mock data).
+*   **Phase 3:** Implement Persona CRUD, App checklist, and Web Crypto API client-side derivation.
+*   **Phase 4:** Implement the Merge Engine API, Daemon Reload hook, and `.desktop` file hiding/restoring logic.
+*   **Phase 5:** Integrate Encryption/Decryption with Background Tasks, File Lock checking, and `user.js` injection.
+*   **Phase 6:** Implement Installation (Sandbox) Mode toggle logic.
+*   **Phase 7:** Add Bash script executor, `state.json` crash recovery, disk space checks, Systemd service, and HTTPS setup.
