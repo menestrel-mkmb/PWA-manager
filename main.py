@@ -1,4 +1,9 @@
 import os
+from dotenv import load_dotenv
+
+# Load .env file into environment variables
+load_dotenv()
+
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
