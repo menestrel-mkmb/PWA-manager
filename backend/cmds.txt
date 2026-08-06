@@ -10,3 +10,9 @@ cp .env.example .env # Change the password ADMIN_PASSWORD="my_secret_password_12
 # Run the FastAPI server with auto-reload enabled for development
 source venv/bin/activate
 uvicorn main:app --reload --host 0.0.0.0 --port 8765
+
+# Alternative inside ./backend
+./venv/bin/python -m uvicorn main:app --reload --host 0.0.0.0 --port 8765
+
+# Deactive venv
+deactivate
