@@ -1,5 +1,6 @@
 import { createApp } from 'vue'
-import './style.css' // Keep Vite's default base styles if you want, or remove if not needed
+import { createPinia } from 'pinia'
+import './style.css'
 import App from './App.vue'
 
 // Import Bootstrap 5 CSS and JS
@@ -8,4 +9,7 @@ import 'bootstrap/dist/js/bootstrap.bundle.min.js'
 import 'bootstrap-icons/font/bootstrap-icons.css'
 
 const app = createApp(App)
+const pinia = createPinia()
+
+app.use(pinia)
 app.mount('#app')

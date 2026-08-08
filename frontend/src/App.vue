@@ -20,7 +20,6 @@ const handleLogin = async () => {
 
     if (response.ok) {
       isLoggedIn.value = true
-      // In Phase 3, we will store the JWT token here
     } else {
       const data = await response.json()
       loginError.value = data.detail || 'Invalid password'

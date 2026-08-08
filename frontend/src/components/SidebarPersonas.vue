@@ -3,10 +3,10 @@ import { defineProps, defineEmits } from 'vue'
 import type { Persona } from '../types'
 
 const props = defineProps<{ personas: Persona[], selectedId: number | null }>()
-const emit = defineEmits(['select', 'log'])
+const emit = defineEmits(['select', 'toggle'])
 
 const selectPersona = (id: number) => emit('select', id)
-const toggleStatus = (p: Persona) => emit('log', `Toggled ${p.name} to ${p.enabled ? 'ON' : 'OFF'}`)
+const handleToggle = (p: Persona) => emit('toggle', p)
 </script>
 
 <template>
@@ -17,7 +17,7 @@ const toggleStatus = (p: Persona) => emit('log', `Toggled ${p.name} to ${p.enabl
          :class="{ 'active': selectedId === p.id }"
          @click="selectPersona(p.id)">
       <div>
-        <input class="form-check-input me-2" type="checkbox" v-model="p.enabled" @click.stop @change="toggleStatus(p)">
+        <input class="form-check-input me-2" type="checkbox" v-model="p.enabled" @click.stop @change="handleToggle(p)">
         {{ p.name }}
       </div>
       <i class="bi bi-chevron-right"></i>

@@ -38,3 +38,27 @@ async def login(request: LoginRequest):
     
     # In Phase 1, we just return a mock token. JWT implementation comes later.
     return {"message": "Login successful", "token": "mock_jwt_token_phase_1"}
+
+# Mock data for Phase 3 testing
+MOCK_PERSONAS = [
+    {"id": 1, "name": "Work", "enabled": True, "app_ids": ["app1"]},
+    {"id": 2, "name": "Personal", "enabled": False, "app_ids": ["app2"]}
+]
+
+MOCK_APPS = [
+    {"id": "app1", "name": "Slack", "url": "https://slack.com"},
+    {"id": "app2", "name": "YouTube", "url": "https://youtube.com"}
+]
+
+@app.get("/api/personas")
+async def get_personas():
+    return MOCK_PERSONAS
+
+@app.put("/api/personas/{persona_id}")
+async def update_persona(persona_id: int, payload: dict):
+    # In Phase 4, we will actually update the database/file
+    return {"status": "ok", "message": f"Persona {persona_id} updated"}
+
+@app.get("/api/apps/complete")
+async def get_complete_apps():
+    return MOCK_APPS
