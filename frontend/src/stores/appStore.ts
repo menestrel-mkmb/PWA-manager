@@ -184,6 +184,31 @@ export const useAppStore = defineStore('app', () => {
     await triggerMerge()
   }
 
+  const savePersonaApps = async (personaId: number, appIds: string[]) => {
+    try {
+      const res = await fetch(`/api/personas/${personaId}/apps`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ app_ids: appIds })
+      })
+      
+      if (res.ok) {
+        await res.json()
+        addLog(`Saved ${appIds.length} apps to persona.`)
+        // Refresh personas from backend to get updated state
+        await fetchPersonas()
+        return true
+      } else {
+        const err = await res.json()
+        addLog(`Failed to save apps: ${err.detail}`)
+        return false
+      }
+    } catch (e) {
+      addLog('Network error saving persona apps')
+      return false
+    }
+  }
+
   const toggleInstallMode = async () => {
     if (currentMode.value === 'edit') {
       addLog('Exit edit mode before entering installation mode.')
@@ -296,6 +321,6 @@ export const useAppStore = defineStore('app', () => {
     addLog, fetchPersonas, fetchApps, triggerMerge,
     login, logout, checkAuth,
     enterEditMode, exitEditMode, toggleInstallMode, togglePersona,
-    createPersona, renamePersona, deletePersona
+    createPersona, renamePersona, deletePersona, savePersonaApps
   }
 })

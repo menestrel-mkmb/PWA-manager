@@ -12,6 +12,14 @@ const isSidebarOpen = ref(true)
 const HEADER_HEIGHT = 56 
 const LOG_HEIGHT = 200   
 
+const handleSaveEdit = async () => {
+  await store.exitEditMode()
+}
+
+const handleSaveApps = async (personaId: number, appIds: string[]) => {
+  await store.savePersonaApps(personaId, appIds)
+}
+
 onMounted(async () => {
   await store.fetchPersonas()
   await store.fetchApps()
@@ -109,7 +117,8 @@ onMounted(async () => {
             :all-apps="store.allApps"
             :current-mode="store.currentMode"
             :sorted-apps-for-edit="store.sortedAppsForEdit"
-            @save="store.exitEditMode"
+            @save="handleSaveEdit"
+            @save-apps="handleSaveApps"
             @log="store.addLog"
           />
           <AppChecklist

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue' // Ensure this is imported!
+import { computed, ref } from 'vue'
 import type { Persona, AppItem } from '../types'
 
 const props = defineProps<{
@@ -9,7 +9,10 @@ const props = defineProps<{
   sortedAppsForEdit?: AppItem[]
 }>()
 
-const emit = defineEmits(['log', 'save'])
+const emit = defineEmits(['log', 'save', 'save-apps'])
+
+// Local copy of app_ids for editing (prevents mutating prop directly)
+const localAppIds = ref<string[]>([...props.persona.app_ids])
 
 const cleanUrl = (url: string) => {
   try {
@@ -24,6 +27,12 @@ const runtimeApps = computed(() => {
   const ids = new Set(props.persona.app_ids)
   return props.allApps.filter(a => ids.has(a.id))
 })
+
+const handleSave = async () => {
+  // Emit save event with the local app_ids to parent component
+  emit('save-apps', props.persona.id, localAppIds.value)
+  emit('save')
+}
 </script>
 
 <template>
@@ -39,7 +48,7 @@ const runtimeApps = computed(() => {
       <button
         v-if="currentMode === 'edit'"
         class="btn btn-sm btn-success"
-        @click="emit('save')"
+        @click="handleSave"
       >
         <i class="bi bi-check-lg me-1"></i> Save & Exit
       </button>
@@ -56,7 +65,7 @@ const runtimeApps = computed(() => {
             type="checkbox"
             :id="'edit-' + app.id"
             :value="app.id"
-            v-model="persona.app_ids"
+            v-model="localAppIds"
           />
           <label class="form-check-label d-flex justify-content-between w-100" :for="'edit-' + app.id">
             <span>{{ displayName(app) }}</span>

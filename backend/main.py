@@ -15,6 +15,17 @@ from pydantic import BaseModel
 # Import our custom crypto utilities
 from crypto_utils import encrypt_profile, decrypt_profile
 
+# Import SQLite database module
+from database import (
+    get_all_personas,
+    create_persona as db_create_persona,
+    update_persona as db_update_persona,
+    delete_persona as db_delete_persona,
+    set_persona_apps,
+    save_config_state,
+    get_config_state
+)
+
 load_dotenv()
 
 # --- Configuration Paths ---
@@ -70,11 +81,8 @@ TEMP_DIR = pathlib.Path("/tmp/pwa-personas")
 MASTER_PASSWORD = "" 
 TASK_STATUS = {}
 
-# Mock Database for Personas (In Phase 6/7, this will move to a JSON file or SQLite)
-PERSONAS_DB = [
-    {"id": 1, "name": "Work", "enabled": True, "app_ids": ["app1"]},
-    {"id": 2, "name": "Personal", "enabled": False, "app_ids": ["app2"]}
-]
+# SQLite-backed persistence replaces in-memory mock database
+# PERSONAS_DB is now fetched from database on each request
 
 # --- Pydantic Models ---
 class LoginRequest(BaseModel):
@@ -176,7 +184,8 @@ async def get_task_status(task_id: str):
 
 @app.get("/api/personas")
 async def get_personas():
-    return PERSONAS_DB
+    """Fetch all personas from SQLite database."""
+    return get_all_personas()
 
 @app.get("/api/apps/complete")
 async def get_complete_apps():
@@ -291,9 +300,15 @@ async def trigger_merge(payload: dict = None):
     """Triggers the merge engine with optional install mode flag."""
     is_install = payload.get("is_install_mode", False) if payload else False
     try:
-        new_config = merge_configs(PERSONAS_DB, is_install)
+        # Fetch current personas from SQLite
+        personas = get_all_personas()
+        new_config = merge_configs(personas, is_install)
         with open(CONFIG_RUNTIME_PATH, 'w') as f:
             json.dump(new_config, f, indent=2)
+        
+        # Save current enabled persona state to SQLite
+        enabled_persona_ids = [p["id"] for p in personas if p["enabled"]]
+        save_config_state("enabled_personas", enabled_persona_ids)
         
         mode_label = "INSTALLATION" if is_install else "RUNTIME"
         return {
@@ -335,7 +350,8 @@ class PersonaUpdate(BaseModel):
     enabled: Optional[bool] = None
     name: Optional[str] = None
 
-# ... (Keep your existing PERSONAS_DB list) ...
+class PersonaAppUpdate(BaseModel):
+    app_ids: List[str]
 
 @app.post("/api/personas")
 async def create_persona(payload: PersonaCreate):
@@ -343,56 +359,55 @@ async def create_persona(payload: PersonaCreate):
     if not payload.name.strip():
         raise HTTPException(status_code=400, detail="Persona name cannot be empty")
     
-    # Generate a simple unique ID (in production, use UUID)
-    new_id = max([p["id"] for p in PERSONAS_DB], default=0) + 1
-    
-    new_persona = {
-        "id": new_id,
-        "name": payload.name.strip(),
-        "enabled": False,
-        "app_ids": []
-    }
-    PERSONAS_DB.append(new_persona)
+    # Create persona in SQLite database
+    new_persona = db_create_persona(payload.name)
     return new_persona
 
 @app.put("/api/personas/{persona_id}")
 async def update_persona(persona_id: int, payload: PersonaUpdate):
     """Updates persona name or enabled status."""
-    persona = next((p for p in PERSONAS_DB if p["id"] == persona_id), None)
-    if not persona:
+    # Update in SQLite database
+    updated_persona = db_update_persona(persona_id, name=payload.name, enabled=payload.enabled)
+    
+    if not updated_persona:
         raise HTTPException(status_code=404, detail="Persona not found")
     
-    # Update fields if provided
-    if payload.name is not None:
-        if not payload.name.strip():
-            raise HTTPException(status_code=400, detail="Persona name cannot be empty")
-        persona["name"] = payload.name.strip()
-        
+    # Trigger merge to update config.json immediately after enabling/disabling
     if payload.enabled is not None:
-        persona["enabled"] = payload.enabled
-    
-    # Trigger merge to update config.json immediately
-    try:
-        # We need to know if we are in install mode to merge correctly
-        # For simplicity in this endpoint, we assume runtime mode unless specified elsewhere
-        # A better approach is to have the frontend call /api/merge after updating
-        pass 
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        try:
+            await trigger_merge(None)
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Failed to merge config: {str(e)}")
         
-    return {"status": "ok", "message": f"Persona '{persona['name']}' updated."}
+    return {"status": "ok", "message": f"Persona '{updated_persona['name']}' updated.", "persona": updated_persona}
 
 @app.delete("/api/personas/{persona_id}")
 async def delete_persona(persona_id: int):
     """Deletes a persona. If enabled, it will be removed from runtime config on next merge."""
-    global PERSONAS_DB
-    initial_len = len(PERSONAS_DB)
-    PERSONAS_DB = [p for p in PERSONAS_DB if p["id"] != persona_id]
+    success = db_delete_persona(persona_id)
     
-    if len(PERSONAS_DB) == initial_len:
+    if not success:
         raise HTTPException(status_code=404, detail="Persona not found")
-        
+    
+    # Trigger merge to update config.json
+    await trigger_merge(None)
+    
     return {"status": "ok", "message": "Persona deleted."}
+
+@app.put("/api/personas/{persona_id}/apps")
+async def update_persona_apps(persona_id: int, payload: PersonaAppUpdate):
+    """Updates the list of app_ids for a persona (used during edit mode)."""
+    success = set_persona_apps(persona_id, payload.app_ids)
+    
+    if not success:
+        raise HTTPException(status_code=404, detail="Persona not found")
+    
+    # Trigger merge to update config.json
+    await trigger_merge(None)
+    
+    # Return updated persona
+    updated_persona = db_update_persona(persona_id)  # Just fetch, no changes
+    return {"status": "ok", "message": "Persona apps updated.", "persona": updated_persona}
 
 # At the bottom of main.py
 ensure_complete_config()

@@ -1,0 +1,314 @@
+"""
+SQLite Database Module for Persona Manager
+Handles persistence for personas, persona_apps, config_state, and desktop_files
+"""
+import sqlite3
+import json
+import pathlib
+from typing import List, Dict, Any, Optional
+from contextlib import contextmanager
+
+DB_PATH = pathlib.Path(__file__).parent / "persona_manager.db"
+
+@contextmanager
+def get_db_connection():
+    """Context manager for database connections."""
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row  # Enable dict-like access to rows
+    try:
+        yield conn
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        raise e
+    finally:
+        conn.close()
+
+def init_db():
+    """Initialize the database schema."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        
+        # Create personas table
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS personas (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                enabled BOOLEAN DEFAULT FALSE,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        
+        # Create persona_apps junction table (many-to-many relationship)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS persona_apps (
+                persona_id INTEGER NOT NULL,
+                app_id TEXT NOT NULL,
+                PRIMARY KEY (persona_id, app_id),
+                FOREIGN KEY (persona_id) REFERENCES personas(id) ON DELETE CASCADE
+            )
+        """)
+        
+        # Create config_state table for application state
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS config_state (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        
+        # Create desktop_files tracking table
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS desktop_files (
+                app_id TEXT PRIMARY KEY,
+                hidden BOOLEAN DEFAULT FALSE,
+                original_path TEXT,
+                hidden_path TEXT,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        
+        # Create indexes for better query performance
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_persona_apps_persona ON persona_apps(persona_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_persona_apps_app ON persona_apps(app_id)")
+        
+        print(f"✓ Database initialized at {DB_PATH}")
+
+# --- Personas CRUD Operations ---
+
+def get_all_personas() -> List[Dict[str, Any]]:
+    """Fetch all personas with their associated app_ids."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        
+        # Get all personas
+        cursor.execute("SELECT id, name, enabled FROM personas ORDER BY id")
+        personas_rows = cursor.fetchall()
+        
+        personas = []
+        for row in personas_rows:
+            persona = {
+                "id": row["id"],
+                "name": row["name"],
+                "enabled": bool(row["enabled"]),
+                "app_ids": []
+            }
+            
+            # Get associated app_ids
+            cursor.execute(
+                "SELECT app_id FROM persona_apps WHERE persona_id = ?", 
+                (row["id"],)
+            )
+            app_rows = cursor.fetchall()
+            persona["app_ids"] = [app_row["app_id"] for app_row in app_rows]
+            
+            personas.append(persona)
+        
+        return personas
+
+def create_persona(name: str) -> Dict[str, Any]:
+    """Create a new persona with empty app_ids."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        
+        cursor.execute(
+            "INSERT INTO personas (name, enabled) VALUES (?, ?)",
+            (name.strip(), False)
+        )
+        persona_id = cursor.lastrowid
+        
+        return {
+            "id": persona_id,
+            "name": name.strip(),
+            "enabled": False,
+            "app_ids": []
+        }
+
+def update_persona(persona_id: int, name: Optional[str] = None, enabled: Optional[bool] = None) -> Optional[Dict[str, Any]]:
+    """Update persona name and/or enabled status."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        
+        # Check if persona exists
+        cursor.execute("SELECT id, name, enabled FROM personas WHERE id = ?", (persona_id,))
+        row = cursor.fetchone()
+        if not row:
+            return None
+        
+        updates = []
+        values = []
+        
+        if name is not None:
+            updates.append("name = ?")
+            values.append(name.strip())
+        
+        if enabled is not None:
+            updates.append("enabled = ?")
+            values.append(enabled)
+        
+        if updates:
+            values.append(persona_id)
+            cursor.execute(
+                f"UPDATE personas SET {', '.join(updates)}, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                values
+            )
+        
+        # Fetch updated persona
+        return _get_persona_by_id(conn, persona_id)
+
+def delete_persona(persona_id: int) -> bool:
+    """Delete a persona and its associated apps."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        
+        cursor.execute("DELETE FROM personas WHERE id = ?", (persona_id,))
+        return cursor.rowcount > 0
+
+def _get_persona_by_id(conn, persona_id: int) -> Optional[Dict[str, Any]]:
+    """Helper to fetch a single persona with app_ids."""
+    cursor = conn.cursor()
+    
+    cursor.execute("SELECT id, name, enabled FROM personas WHERE id = ?", (persona_id,))
+    row = cursor.fetchone()
+    
+    if not row:
+        return None
+    
+    persona = {
+        "id": row["id"],
+        "name": row["name"],
+        "enabled": bool(row["enabled"]),
+        "app_ids": []
+    }
+    
+    cursor.execute("SELECT app_id FROM persona_apps WHERE persona_id = ?", (persona_id,))
+    app_rows = cursor.fetchall()
+    persona["app_ids"] = [app_row["app_id"] for app_row in app_rows]
+    
+    return persona
+
+# --- Persona Apps Management ---
+
+def set_persona_apps(persona_id: int, app_ids: List[str]) -> bool:
+    """Replace all app_ids for a persona."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        
+        # Check if persona exists
+        cursor.execute("SELECT id FROM personas WHERE id = ?", (persona_id,))
+        if not cursor.fetchone():
+            return False
+        
+        # Remove existing associations
+        cursor.execute("DELETE FROM persona_apps WHERE persona_id = ?", (persona_id,))
+        
+        # Add new associations
+        for app_id in app_ids:
+            cursor.execute(
+                "INSERT OR IGNORE INTO persona_apps (persona_id, app_id) VALUES (?, ?)",
+                (persona_id, app_id)
+            )
+        
+        return True
+
+def add_app_to_persona(persona_id: int, app_id: str) -> bool:
+    """Add a single app to a persona."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        
+        try:
+            cursor.execute(
+                "INSERT OR IGNORE INTO persona_apps (persona_id, app_id) VALUES (?, ?)",
+                (persona_id, app_id)
+            )
+            return True
+        except sqlite3.IntegrityError:
+            return False
+
+def remove_app_from_persona(persona_id: int, app_id: str) -> bool:
+    """Remove a single app from a persona."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        
+        cursor.execute(
+            "DELETE FROM persona_apps WHERE persona_id = ? AND app_id = ?",
+            (persona_id, app_id)
+        )
+        return cursor.rowcount > 0
+
+# --- Config State Management ---
+
+def save_config_state(key: str, value: Any) -> None:
+    """Save a configuration state value."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        
+        cursor.execute(
+            """INSERT OR REPLACE INTO config_state (key, value, updated_at) 
+               VALUES (?, ?, CURRENT_TIMESTAMP)""",
+            (key, json.dumps(value))
+        )
+
+def get_config_state(key: str, default: Any = None) -> Any:
+    """Retrieve a configuration state value."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        
+        cursor.execute("SELECT value FROM config_state WHERE key = ?", (key,))
+        row = cursor.fetchone()
+        
+        if row:
+            return json.loads(row["value"])
+        return default
+
+def delete_config_state(key: str) -> None:
+    """Delete a configuration state entry."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM config_state WHERE key = ?", (key,))
+
+# --- Desktop Files Tracking ---
+
+def track_desktop_file(app_id: str, hidden: bool, original_path: Optional[str] = None, hidden_path: Optional[str] = None) -> None:
+    """Track the hide/restore status of a desktop file."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        
+        cursor.execute(
+            """INSERT OR REPLACE INTO desktop_files (app_id, hidden, original_path, hidden_path, updated_at)
+               VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)""",
+            (app_id, hidden, original_path, hidden_path)
+        )
+
+def get_hidden_desktop_files() -> List[Dict[str, Any]]:
+    """Get all tracked hidden desktop files."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        
+        cursor.execute("SELECT app_id, hidden, original_path, hidden_path FROM desktop_files WHERE hidden = TRUE")
+        rows = cursor.fetchall()
+        
+        return [
+            {
+                "app_id": row["app_id"],
+                "hidden": bool(row["hidden"]),
+                "original_path": row["original_path"],
+                "hidden_path": row["hidden_path"]
+            }
+            for row in rows
+        ]
+
+def is_desktop_file_hidden(app_id: str) -> bool:
+    """Check if a specific desktop file is marked as hidden."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        
+        cursor.execute("SELECT hidden FROM desktop_files WHERE app_id = ?", (app_id,))
+        row = cursor.fetchone()
+        
+        return bool(row["hidden"]) if row else False
+
+# Initialize database on module import
+init_db()
