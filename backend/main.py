@@ -4,7 +4,6 @@ import pathlib
 import shutil
 import uuid
 import time
-from typing import List, Dict, Any
 from dotenv import load_dotenv
 from urllib.parse import urlparse
 
@@ -19,10 +18,7 @@ from crypto_utils import encrypt_profile, decrypt_profile
 load_dotenv()
 
 # --- Configuration Paths ---
-import os
-import json
-import pathlib
-import shutil
+import subprocess
 from typing import List, Dict, Any, Optional
 
 # --- Configuration Paths Discovery ---
@@ -198,9 +194,6 @@ async def update_persona(persona_id: int, payload: PersonaUpdate):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-import subprocess
-import json
-
 @app.get("/api/apps/complete")
 async def get_complete_apps():
     if not CONFIG_COMPLETE_PATH.exists():
@@ -255,13 +248,74 @@ async def get_complete_apps():
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+def merge_configs(personas: List[Dict[str, Any]], is_install_mode: bool = False) -> Dict[str, Any]:
+    """
+    Merges enabled personas into a deduplicated runtime config.
+    - If is_install_mode=True: includes ALL sites from complete config.
+    - If no personas enabled (and not install mode): returns complete config as fallback.
+    - Uses set() for O(1) deduplication across overlapping personas.
+    """
+    if not CONFIG_COMPLETE_PATH.exists():
+        raise FileNotFoundError("config.complete.json not found.")
+
+    with open(CONFIG_COMPLETE_PATH, 'r') as f:
+        complete_config = json.load(f)
+
+    # Normalize sites source (handle both Object and Array formats)
+    sites_source = complete_config.get("sites", {})
+    all_sites = {}
+    if isinstance(sites_source, dict):
+        all_sites = sites_source
+    elif isinstance(sites_source, list):
+        for s in sites_source:
+            if isinstance(s, dict) and "id" in s:
+                all_sites[s["id"]] = s
+
+    # Determine which app IDs to include
+    enabled_app_ids = set()
+    
+    if is_install_mode:
+        # Installation Mode: Include EVERYTHING
+        enabled_app_ids = set(all_sites.keys())
+    else:
+        # Runtime Mode: Union of all enabled personas
+        for persona in personas:
+            if persona.get('enabled'):
+                enabled_app_ids.update(persona.get('app_ids', []))
+        
+        # Fallback: If no personas enabled, use complete config
+        if not enabled_app_ids:
+            enabled_app_ids = set(all_sites.keys())
+
+    # Build filtered sites list (preserving original site objects)
+    filtered_sites = []
+    for site_id in enabled_app_ids:
+        if site_id in all_sites:
+            filtered_sites.append(all_sites[site_id])
+
+    return {
+        "sites": filtered_sites,
+        "version": complete_config.get("version", 1),
+        "profiles": complete_config.get("profiles", {}),
+        "arguments": complete_config.get("arguments", {}),
+        "variables": complete_config.get("variables", {})
+    }
+
+
 @app.post("/api/merge")
-async def trigger_merge():
+async def trigger_merge(payload: dict = None):
+    """Triggers the merge engine with optional install mode flag."""
+    is_install = payload.get("is_install_mode", False) if payload else False
     try:
-        new_config = merge_configs(PERSONAS_DB)
+        new_config = merge_configs(PERSONAS_DB, is_install)
         with open(CONFIG_RUNTIME_PATH, 'w') as f:
             json.dump(new_config, f, indent=2)
-        return {"status": "ok", "message": "Configuration merged successfully."}
+        
+        mode_label = "INSTALLATION" if is_install else "RUNTIME"
+        return {
+            "status": "ok", 
+            "message": f"{mode_label} config merged successfully. {len(new_config['sites'])} sites active."
+        }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
