@@ -1,64 +1,279 @@
 import os
+import json
+import pathlib
+import shutil
+import uuid
+import time
+from typing import List, Dict, Any
 from dotenv import load_dotenv
 
-# Load .env file into environment variables
-load_dotenv()
-
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, BackgroundTasks
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-app = FastAPI(title="PWA Manager - Phase 1")
+# Import our custom crypto utilities
+from crypto_utils import encrypt_profile, decrypt_profile
 
-# Mount the static folder to serve Vue/Bootstrap frontend
-app.mount("/static", StaticFiles(directory="static"), name="static")
+load_dotenv()
 
-class LoginRequest(BaseModel):
-    password: str
+# --- Configuration Paths ---
+import os
+import json
+import pathlib
+import shutil
+from typing import List, Dict, Any, Optional
 
-# Serve the main frontend page
-@app.get("/")
-async def read_root():
-    return FileResponse("static/index.html")
-
-# Simple health check to verify backend is alive
-@app.get("/api/health")
-async def health_check():
-    return {"status": "ok", "message": "FastAPI backend is running!"}
-
-# Phase 1 Login Endpoint (Reads from Environment Variable)
-@app.post("/api/auth/login")
-async def login(request: LoginRequest):
-    # Fetch password from environment, fallback to default for testing
-    admin_pass = os.getenv("ADMIN_PASSWORD", "default_admin_pass") 
+# --- Configuration Paths Discovery ---
+def find_fpwa_config() -> Optional[pathlib.Path]:
+    """Finds the Firefox PWA config directory based on common install types."""
+    home = pathlib.Path.home()
     
-    if request.password != admin_pass:
-        raise HTTPException(status_code=401, detail="Invalid admin password")
-    
-    # In Phase 1, we just return a mock token. JWT implementation comes later.
-    return {"message": "Login successful", "token": "mock_jwt_token_phase_1"}
+    # 1. Native / Deb / APT install
+    native_path = home / ".local" / "share" / "firefoxpwa"
+    if (native_path / "config.json").exists():
+        return native_path
 
-# Mock data for Phase 3 testing
-MOCK_PERSONAS = [
+    # 2. Flatpak install
+    flatpak_path = home / ".var" / "app" / "io.github.filippoocchiusi.firefoxpwa" / "config" / "firefoxpwa"
+    if (flatpak_path / "config.json").exists():
+        return flatpak_path
+
+    # 3. Snap install (less common for this specific app, but good to have)
+    snap_path = home / "snap" / "firefoxpwa" / "common" / ".config" / "firefoxpwa"
+    if (snap_path / "config.json").exists():
+        return snap_path
+
+    return None
+
+FPWA_DIR = find_fpwa_config()
+
+if FPWA_DIR:
+    CONFIG_COMPLETE_PATH = FPWA_DIR / "config.complete.json"
+    CONFIG_RUNTIME_PATH = FPWA_DIR / "config.json"
+else:
+    # Fallback to native if nothing found, so we can create it later
+    FPWA_DIR = pathlib.Path.home() / ".local" / "share" / "firefoxpwa"
+    CONFIG_COMPLETE_PATH = FPWA_DIR / "config.complete.json"
+    CONFIG_RUNTIME_PATH = FPWA_DIR / "config.json"
+
+# Ensure the directory exists
+FPWA_DIR.mkdir(parents=True, exist_ok=True)
+
+# --- App Initialization ---
+app = FastAPI(title="PWA Manager - Phase 5")
+
+# Mount static files for the Vue frontend (built by Vite into static/dist)
+STATIC_DIR = pathlib.Path(__file__).parent / "static" / "dist"
+if STATIC_DIR.exists():
+    app.mount("/assets", StaticFiles(directory=str(STATIC_DIR / "assets")), name="assets")
+
+# --- Global State & Constants ---
+TEMP_DIR = pathlib.Path("/tmp/pwa-personas")
+MASTER_PASSWORD = "" 
+TASK_STATUS = {}
+
+# Mock Database for Personas (In Phase 6/7, this will move to a JSON file or SQLite)
+PERSONAS_DB = [
     {"id": 1, "name": "Work", "enabled": True, "app_ids": ["app1"]},
     {"id": 2, "name": "Personal", "enabled": False, "app_ids": ["app2"]}
 ]
 
-MOCK_APPS = [
-    {"id": "app1", "name": "Slack", "url": "https://slack.com"},
-    {"id": "app2", "name": "YouTube", "url": "https://youtube.com"}
-]
+# --- Pydantic Models ---
+class LoginRequest(BaseModel):
+    password: str
+
+class PersonaUpdate(BaseModel):
+    enabled: bool
+
+class UnlockRequest(BaseModel):
+    password: str
+
+# --- Core Logic: Merge Engine ---
+def merge_configs(personas: List[Dict[str, Any]]) -> Dict[str, Any]:
+    if not CONFIG_COMPLETE_PATH.exists():
+        raise FileNotFoundError("config.complete.json not found.")
+
+    with open(CONFIG_COMPLETE_PATH, 'r') as f:
+        complete_config = json.load(f)
+
+    enabled_app_ids = set()
+    for persona in personas:
+        if persona.get('enabled'):
+            enabled_app_ids.update(persona.get('app_ids', []))
+
+    filtered_sites = []
+    for site in complete_config.get('sites', []):
+        if site['id'] in enabled_app_ids:
+            filtered_sites.append(site)
+
+    return {
+        "sites": filtered_sites,
+        "version": complete_config.get("version", 1)
+    }
+
+# --- Core Logic: Background Tasks ---
+def ensure_complete_config():
+    """If config.complete.json is missing, create it from the current config.json."""
+    if not CONFIG_COMPLETE_PATH.exists():
+        if CONFIG_RUNTIME_PATH.exists():
+            print("⚠️ config.complete.json not found. Creating from current config.json...")
+            shutil.copy2(CONFIG_RUNTIME_PATH, CONFIG_COMPLETE_PATH)
+            return True
+    return False
+
+def process_decryption(task_id: str):
+    """Simulates decrypting all enabled profiles"""
+    try:
+        TEMP_DIR.mkdir(exist_ok=True)
+        # In a real scenario, we would iterate through personas and call decrypt_profile
+        for i in range(1, 11):
+            TASK_STATUS[task_id]["progress"] = i * 10
+            time.sleep(0.2) # Simulate work
+        TASK_STATUS[task_id]["status"] = "completed"
+    except Exception as e:
+        TASK_STATUS[task_id]["status"] = "failed"
+        TASK_STATUS[task_id]["error"] = str(e)
+
+def process_encryption(task_id: str):
+    """Simulates encrypting all active profiles"""
+    try:
+        # Logic to iterate profiles, run cache cleaner, and call encrypt_profile
+        time.sleep(1)
+        TASK_STATUS[task_id]["status"] = "completed"
+    except Exception as e:
+        TASK_STATUS[task_id]["status"] = "failed"
+
+# --- API Endpoints ---
+
+@app.get("/")
+async def read_root():
+    index_path = STATIC_DIR / "index.html"
+    if index_path.exists():
+        return FileResponse(str(index_path))
+    return {"message": "Backend is running. Frontend not built yet."}
+
+@app.get("/api/health")
+async def health_check():
+    return {"status": "ok"}
+
+@app.post("/api/auth/login")
+async def login(request: LoginRequest):
+    admin_pass = os.getenv("ADMIN_PASSWORD", "default_admin_pass") 
+    if request.password != admin_pass:
+        raise HTTPException(status_code=401, detail="Invalid admin password")
+    return {"message": "Login successful"}
+
+@app.post("/api/auth/unlock")
+async def unlock_profiles(request: UnlockRequest, background_tasks: BackgroundTasks):
+    global MASTER_PASSWORD
+    MASTER_PASSWORD = request.password
+    task_id = str(uuid.uuid4())
+    TASK_STATUS[task_id] = {"status": "started", "progress": 0}
+    background_tasks.add_task(process_decryption, task_id)
+    return {"task_id": task_id}
+
+@app.get("/api/task/{task_id}/status")
+async def get_task_status(task_id: str):
+    return TASK_STATUS.get(task_id, {"status": "not_found"})
 
 @app.get("/api/personas")
 async def get_personas():
-    return MOCK_PERSONAS
+    return PERSONAS_DB
 
 @app.put("/api/personas/{persona_id}")
-async def update_persona(persona_id: int, payload: dict):
-    # In Phase 4, we will actually update the database/file
-    return {"status": "ok", "message": f"Persona {persona_id} updated"}
+async def update_persona(persona_id: int, payload: PersonaUpdate):
+    persona = next((p for p in PERSONAS_DB if p["id"] == persona_id), None)
+    if not persona:
+        raise HTTPException(status_code=404, detail="Persona not found")
+    
+    persona["enabled"] = payload.enabled
+    
+    try:
+        new_config = merge_configs(PERSONAS_DB)
+        with open(CONFIG_RUNTIME_PATH, 'w') as f:
+            json.dump(new_config, f, indent=2)
+        return {"status": "ok", "message": f"Persona {persona['name']} updated and config merged."}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+import subprocess
+import json
 
 @app.get("/api/apps/complete")
 async def get_complete_apps():
-    return MOCK_APPS
+    if not CONFIG_COMPLETE_PATH.exists():
+        raise HTTPException(status_code=404, detail="config.complete.json not found")
+    
+    try:
+        # 1. Use jq to convert the 'sites' object into a list of values
+        # '.sites | to_entries[] | .value' extracts each site object from the dictionary
+        cmd = ['jq', '-c', '[.sites | to_entries[] | .value]']
+        
+        result = subprocess.run(
+            cmd + [str(CONFIG_COMPLETE_PATH)],
+            capture_output=True, text=True, check=True
+        )
+        
+        output = result.stdout.strip()
+        if not output or output == "[]":
+            return []
+
+        # 2. Parse the list returned by jq
+        sites_list = json.loads(output)
+        
+        apps = []
+        for site in sites_list:
+            if isinstance(site, dict):
+                # In firefoxpwa, the 'name' and 'url' are often inside a 'config' sub-object
+                config = site.get("config", {})
+                ulid = site.get("ulid", site.get("id"))
+                
+                apps.append({
+                    "id": ulid,
+                    "name": config.get("name", "Unknown App"),
+                    "url": config.get("document_url", config.get("start_url", ""))
+                })
+                
+        return apps
+
+    except subprocess.CalledProcessError as e:
+        raise HTTPException(status_code=500, detail=f"jq error: {e.stderr}")
+    except FileNotFoundError:
+        raise HTTPException(status_code=500, detail="jq is not installed.")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/merge")
+async def trigger_merge():
+    try:
+        new_config = merge_configs(PERSONAS_DB)
+        with open(CONFIG_RUNTIME_PATH, 'w') as f:
+            json.dump(new_config, f, indent=2)
+        return {"status": "ok", "message": "Configuration merged successfully."}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/encrypt/now")
+async def encrypt_now(background_tasks: BackgroundTasks):
+    task_id = str(uuid.uuid4())
+    TASK_STATUS[task_id] = {"status": "started"}
+    background_tasks.add_task(process_encryption, task_id)
+    return {"task_id": task_id}
+
+@app.post("/api/init/complete-config")
+async def create_complete_config():
+    if CONFIG_COMPLETE_PATH.exists():
+        raise HTTPException(status_code=400, detail="config.complete.json already exists.")
+    
+    if not CONFIG_RUNTIME_PATH.exists():
+        raise HTTPException(status_code=404, detail="No config.json found to copy from.")
+        
+    try:
+        shutil.copy2(CONFIG_RUNTIME_PATH, CONFIG_COMPLETE_PATH)
+        return {"status": "ok", "message": "config.complete.json created successfully."}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+# At the bottom of main.py
+ensure_complete_config()

@@ -49,6 +49,14 @@ const toggleMode = () => {
 
         <!-- Center: App Checklist -->
         <div class="col-md-6 p-4 overflow-auto">
+          <!-- Inside the template, perhaps near the Install Mode toggle -->
+          <div v-if="store.allApps.length === 0" class="alert alert-warning m-2">
+            <i class="bi bi-exclamation-triangle me-2"></i>
+            No configuration found. 
+            <button class="btn btn-sm btn-outline-dark ms-2" @click="store.initCompleteConfig">
+              Create config.complete.json from current state
+            </button>
+          </div>
           <AppChecklist 
             v-if="selectedPersona" 
             :persona="selectedPersona" 
