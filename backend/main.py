@@ -6,6 +6,7 @@ import uuid
 import time
 from typing import List, Dict, Any
 from dotenv import load_dotenv
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, BackgroundTasks
 from fastapi.staticfiles import StaticFiles
@@ -225,14 +226,24 @@ async def get_complete_apps():
         apps = []
         for site in sites_list:
             if isinstance(site, dict):
-                # In firefoxpwa, the 'name' and 'url' are often inside a 'config' sub-object
                 config = site.get("config", {})
                 ulid = site.get("ulid", site.get("id"))
+                raw_name = config.get("name")
+                url = config.get("document_url", config.get("start_url", ""))
                 
+                # Fallback for null names: use the domain from the URL
+                display_name = raw_name
+                if not display_name and url:
+                    try:
+                        parsed = urlparse(url)
+                        display_name = parsed.netloc.replace("www.", "").capitalize()
+                    except:
+                        display_name = "Unknown App"
+
                 apps.append({
                     "id": ulid,
-                    "name": config.get("name", "Unknown App"),
-                    "url": config.get("document_url", config.get("start_url", ""))
+                    "name": display_name,
+                    "url": url
                 })
                 
         return apps
