@@ -56,6 +56,9 @@ onMounted(async () => {
             {{ store.currentMode === 'install' ? 'INSTALL MODE' : 'Normal' }}
           </label>
         </div>
+        <button class="btn btn-sm btn-outline-light ms-3" @click="store.logout">
+          <i class="bi bi-box-arrow-right me-1"></i> Logout
+        </button>
       </div>
     </nav>
 
