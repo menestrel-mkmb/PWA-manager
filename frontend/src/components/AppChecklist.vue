@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { defineProps, defineEmits, computed } from 'vue'
+import { computed } from 'vue' // Ensure this is imported!
 import type { Persona, AppItem } from '../types'
 
 const props = defineProps<{
@@ -20,7 +20,6 @@ const cleanUrl = (url: string) => {
 
 const displayName = (app: AppItem) => app.name || cleanUrl(app.url)
 
-// In runtime mode, determine which apps belong to this persona
 const runtimeApps = computed(() => {
   const ids = new Set(props.persona.app_ids)
   return props.allApps.filter(a => ids.has(a.id))
@@ -28,8 +27,10 @@ const runtimeApps = computed(() => {
 </script>
 
 <template>
-  <div class="card h-100 border-0 shadow-sm">
-    <div class="card-header bg-white d-flex justify-content-between align-items-center">
+  <!-- The root div fills the explicit height set by DashboardView -->
+  <div class="h-100 d-flex flex-column" style="min-height: 0;">
+    
+    <div class="card-header bg-white d-flex justify-content-between align-items-center" style="flex-shrink: 0;">
       <h5 class="mb-0">
         {{ persona.name }}
         <span v-if="currentMode === 'edit'" class="badge bg-warning text-dark ms-2">EDITING</span>
@@ -44,8 +45,10 @@ const runtimeApps = computed(() => {
       </button>
     </div>
 
-    <div class="card-body overflow-auto">
-      <!-- EDIT MODE: Sorted checkboxes -->
+    <!-- This div takes all remaining space and scrolls -->
+    <div class="flex-grow-1 overflow-auto p-3" style="min-height: 0;">
+      
+      <!-- EDIT MODE -->
       <template v-if="currentMode === 'edit' && sortedAppsForEdit">
         <div v-for="app in sortedAppsForEdit" :key="app.id" class="form-check mb-2">
           <input
@@ -62,7 +65,7 @@ const runtimeApps = computed(() => {
         </div>
       </template>
 
-      <!-- RUNTIME / INSTALL MODE: Read-only list -->
+      <!-- RUNTIME MODE -->
       <template v-else>
         <div
           v-for="app in runtimeApps"
@@ -80,6 +83,7 @@ const runtimeApps = computed(() => {
           No apps assigned to this persona.
         </div>
       </template>
+
     </div>
   </div>
 </template>
