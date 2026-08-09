@@ -80,6 +80,9 @@ onMounted(async () => {
           @select="(id) => store.selectedPersonaId = id"
           @toggle="store.togglePersona"
           @edit="store.enterEditMode"
+          @create="store.createPersona"
+          @rename="store.renamePersona"
+          @delete="store.deletePersona"
         />
       </div>
 

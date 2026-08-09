@@ -178,22 +178,6 @@ async def get_task_status(task_id: str):
 async def get_personas():
     return PERSONAS_DB
 
-@app.put("/api/personas/{persona_id}")
-async def update_persona(persona_id: int, payload: PersonaUpdate):
-    persona = next((p for p in PERSONAS_DB if p["id"] == persona_id), None)
-    if not persona:
-        raise HTTPException(status_code=404, detail="Persona not found")
-    
-    persona["enabled"] = payload.enabled
-    
-    try:
-        new_config = merge_configs(PERSONAS_DB)
-        with open(CONFIG_RUNTIME_PATH, 'w') as f:
-            json.dump(new_config, f, indent=2)
-        return {"status": "ok", "message": f"Persona {persona['name']} updated and config merged."}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
 @app.get("/api/apps/complete")
 async def get_complete_apps():
     if not CONFIG_COMPLETE_PATH.exists():
@@ -339,6 +323,76 @@ async def create_complete_config():
         return {"status": "ok", "message": "config.complete.json created successfully."}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+# --- Pydantic Models ---
+class LoginRequest(BaseModel):
+    password: str
+
+class PersonaCreate(BaseModel):
+    name: str
+
+class PersonaUpdate(BaseModel):
+    enabled: Optional[bool] = None
+    name: Optional[str] = None
+
+# ... (Keep your existing PERSONAS_DB list) ...
+
+@app.post("/api/personas")
+async def create_persona(payload: PersonaCreate):
+    """Creates a new empty persona."""
+    if not payload.name.strip():
+        raise HTTPException(status_code=400, detail="Persona name cannot be empty")
+    
+    # Generate a simple unique ID (in production, use UUID)
+    new_id = max([p["id"] for p in PERSONAS_DB], default=0) + 1
+    
+    new_persona = {
+        "id": new_id,
+        "name": payload.name.strip(),
+        "enabled": False,
+        "app_ids": []
+    }
+    PERSONAS_DB.append(new_persona)
+    return new_persona
+
+@app.put("/api/personas/{persona_id}")
+async def update_persona(persona_id: int, payload: PersonaUpdate):
+    """Updates persona name or enabled status."""
+    persona = next((p for p in PERSONAS_DB if p["id"] == persona_id), None)
+    if not persona:
+        raise HTTPException(status_code=404, detail="Persona not found")
+    
+    # Update fields if provided
+    if payload.name is not None:
+        if not payload.name.strip():
+            raise HTTPException(status_code=400, detail="Persona name cannot be empty")
+        persona["name"] = payload.name.strip()
+        
+    if payload.enabled is not None:
+        persona["enabled"] = payload.enabled
+    
+    # Trigger merge to update config.json immediately
+    try:
+        # We need to know if we are in install mode to merge correctly
+        # For simplicity in this endpoint, we assume runtime mode unless specified elsewhere
+        # A better approach is to have the frontend call /api/merge after updating
+        pass 
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+        
+    return {"status": "ok", "message": f"Persona '{persona['name']}' updated."}
+
+@app.delete("/api/personas/{persona_id}")
+async def delete_persona(persona_id: int):
+    """Deletes a persona. If enabled, it will be removed from runtime config on next merge."""
+    global PERSONAS_DB
+    initial_len = len(PERSONAS_DB)
+    PERSONAS_DB = [p for p in PERSONAS_DB if p["id"] != persona_id]
+    
+    if len(PERSONAS_DB) == initial_len:
+        raise HTTPException(status_code=404, detail="Persona not found")
+        
+    return {"status": "ok", "message": "Persona deleted."}
 
 # At the bottom of main.py
 ensure_complete_config()

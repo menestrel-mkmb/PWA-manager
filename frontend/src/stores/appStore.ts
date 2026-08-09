@@ -21,6 +21,55 @@ export const useAppStore = defineStore('app', () => {
     personas.value.find(p => p.id === selectedPersonaId.value)
   )
 
+  const createPersona = async (name: string) => {
+    try {
+      const res = await fetch('/api/personas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name })
+      })
+      if (res.ok) {
+        const newPersona = await res.json()
+        personas.value.push(newPersona)
+        addLog(`Created persona '${name}'.`)
+        selectedPersonaId.value = newPersona.id // Auto-select new persona
+      } else {
+        const err = await res.json()
+        addLog(`Failed to create persona: ${err.detail}`)
+      }
+    } catch { addLog('Network error creating persona') }
+  }
+
+  const renamePersona = async (id: number, newName: string) => {
+    try {
+      const res = await fetch(`/api/personas/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: newName })
+      })
+      if (res.ok) {
+        const p = personas.value.find(x => x.id === id)
+        if (p) p.name = newName
+        addLog(`Renamed persona to '${newName}'.`)
+      }
+    } catch { addLog('Network error renaming persona') }
+  }
+
+  const deletePersona = async (id: number) => {
+    const p = personas.value.find(x => x.id === id)
+    if (!confirm(`Delete persona '${p?.name}'? This cannot be undone.`)) return
+
+    try {
+      const res = await fetch(`/api/personas/${id}`, { method: 'DELETE' })
+      if (res.ok) {
+        personas.value = personas.value.filter(x => x.id !== id)
+        if (selectedPersonaId.value === id) selectedPersonaId.value = null
+        addLog(`Deleted persona '${p?.name}'.`)
+        await triggerMerge() // Update config.json to remove its apps
+      }
+    } catch { addLog('Network error deleting persona') }
+  }
+
   const editingPersona = computed(() =>
     personas.value.find(p => p.id === editingPersonaId.value)
   )
@@ -126,17 +175,43 @@ export const useAppStore = defineStore('app', () => {
       addLog('Exit edit mode before toggling personas.')
       return
     }
+
+    const newState = !persona.enabled
     
-    persona.enabled = !persona.enabled
-    addLog(`Persona '${persona.name}' ${persona.enabled ? 'ENABLED' : 'DISABLED'}.`)
-    await triggerMerge()
+    try {
+      // 1. Tell the backend to update the enabled status
+      const res = await fetch(`/api/personas/${persona.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: newState })
+      })
+      
+      if (res.ok) {
+        // 2. Update local UI
+        persona.enabled = newState
+        addLog(`Persona '${persona.name}' ${newState ? 'ENABLED' : 'DISABLED'}.`)
+        
+        // 3. Trigger merge to rebuild config.json
+        await triggerMerge()
+      } else {
+        addLog('Failed to toggle persona on backend.')
+      }
+    } catch {
+      addLog('Network error toggling persona.')
+    }
   }
 
   return {
+    // State
     personas, allApps, logs,
     currentMode, editingPersonaId, selectedPersonaId,
+    
+    // Computed
     selectedPersona, editingPersona, sortedAppsForEdit,
+    
+    // Actions
     addLog, fetchPersonas, fetchApps, triggerMerge,
-    enterEditMode, exitEditMode, toggleInstallMode, togglePersona
+    enterEditMode, exitEditMode, toggleInstallMode, togglePersona,
+    createPersona, renamePersona, deletePersona
   }
 })
