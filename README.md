@@ -38,6 +38,30 @@ You will run a lightweight Python web server on your Linux machine. The UI is se
 4. **Secure Transmission:** The browser sends **only the derived key** (not the master password) to the FastAPI backend over HTTPS.
 5. **Server-Side Memory:** The server stores the derived key in the user's session cache (in-memory). Under no circumstances does the server write the master password or derived key to disk or logs.
 
+### 3.1 Data Persistence Layer (SQLite)
+All application state and configuration data is persisted in a local SQLite database (`persona_manager.db`) to ensure data survives server restarts and remains synchronized across sessions.
+
+**Database Schema:**
+| Table | Columns | Description |
+|---|---|---|
+| `personas` | `id`, `name`, `enabled`, `created_at`, `updated_at` | Stores persona definitions and their enabled state |
+| `persona_apps` | `persona_id`, `app_id` | Junction table mapping personas to their assigned web app IDs |
+| `config_state` | `key`, `value`, `updated_at` | Key-value store for runtime state (e.g., `current_mode`, `last_merge_timestamp`) |
+| `desktop_files` | `app_id`, `original_path`, `hidden_path`, `is_hidden` | Tracks `.desktop` file locations and visibility state |
+
+**Persistence Strategy:**
+- **Personas & App Assignments:** Stored in `personas` and `persona_apps` tables. Replaces in-memory lists.
+- **Enabled State:** The `enabled` flag in `personas` table replaces frontend localStorage for authoritative state.
+- **Runtime Config:** `config_state` table tracks installation mode status, last merge time, and other transient states previously stored in `state.json`.
+- **Desktop File Tracking:** `desktop_files` table maintains the mapping of hidden/visible `.desktop` shortcuts for reliable restore operations.
+- **Migration:** On first run with SQLite, existing `config.complete.json` is parsed and imported; any legacy JSON state files are migrated and archived.
+
+**Backend Integration:**
+- All CRUD endpoints for personas now read/write directly to SQLite.
+- Merge operations update `config_state` with timestamps and mode flags.
+- Boot hook queries `personas` table to rebuild runtime `config.json` on startup.
+- Desktop file hide/restore operations log entries in `desktop_files` for idempotent operations.
+
 ### 4. Revised User Interface (Web Pages)
 | Page/View | Functionality |
 |---|---|
@@ -55,14 +79,14 @@ You will run a lightweight Python web server on your Linux machine. The UI is se
 |---|---|---|
 | POST | `/api/auth/login` | Validates admin pass, starts session. |
 | POST | `/api/auth/unlock` | Accepts the **derived AES key** (from Web Crypto), stores in session. Triggers decryption of enabled profiles. |
-| GET | `/api/personas` | Gets list of personas + their assigned app IDs. |
-| POST | `/api/personas` | Create new persona. |
-| PUT | `/api/personas/{id}` | Update name or enabled status. Triggers DE menu update & Daemon reload. |
-| DELETE | `/api/personas/{id}` | Delete persona (re-encrypts orphaned profiles if disabled). |
+| GET | `/api/personas` | Gets list of personas + their assigned app IDs from SQLite. |
+| POST | `/api/personas` | Create new persona, persists to SQLite. |
+| PUT | `/api/personas/{id}` | Update name or enabled status in SQLite. Triggers DE menu update & Daemon reload. |
+| DELETE | `/api/personas/{id}` | Delete persona from SQLite (re-encrypts orphaned profiles if disabled). |
 | GET | `/api/apps/complete` | Reads `config.complete.json` to show the master app list. |
-| POST | `/api/merge` | **Core action:** Triggers the merge engine, updates `config.json`, reloads daemon, updates `.desktop` files. |
-| POST | `/api/install-mode/enter` | Enters Sandbox Mode. Decrypts *all* profiles and merges *all* apps into `config.json`. |
-| POST | `/api/install-mode/exit` | Exits Sandbox Mode. Reverts `config.json` to normal merged state. |
+| POST | `/api/merge` | **Core action:** Triggers the merge engine, updates `config.json`, reloads daemon, updates `.desktop` files, logs to `config_state`. |
+| POST | `/api/install-mode/enter` | Enters Sandbox Mode. Decrypts *all* profiles and merges *all* apps into `config.json`. Updates `config_state`. |
+| POST | `/api/install-mode/exit` | Exits Sandbox Mode. Reverts `config.json` to normal merged state. Updates `config_state`. |
 | POST | `/api/encrypt/now` | Manually triggers cache-clean + lock check + encryption for a specific profile. |
 | POST | `/api/shutdown` | Gracefully locks all profiles and shuts down the server remotely. |
 
@@ -93,10 +117,11 @@ Firefox profiles can bloat rapidly. To prevent decrypted temp folders from consu
     ```
 *   **Pre-Decryption Space Check:** Before bulk decryption, the backend runs `shutil.disk_usage(temp_dir)`. If required space exceeds available space, it aborts and warns the user.
 
-#### B. State Tracking (`state.json`)
+#### B. State Tracking (SQLite `config_state` table)
 To prevent plain-text profile leaks if the server crashes or restarts:
-*   The backend maintains a lightweight `state.json` tracking which profiles are currently decrypted in the temp folder.
-*   **Boot Hook:** On startup, if the server finds decrypted profiles from a previous crashed session, it automatically triggers the encryption routine to lock them down.
+*   The backend maintains a `config_state` table in SQLite tracking which profiles are currently decrypted in the temp folder, installation mode status, and last merge timestamp.
+*   **Boot Hook:** On startup, the server queries `config_state` to check for incomplete operations from a previous crashed session. If decrypted profiles are flagged, it automatically triggers the encryption routine to lock them down.
+*   **Replaces `state.json`:** This SQLite-based approach eliminates the need for a separate `state.json` file, providing atomic transactions and better crash resilience.
 
 ### 8. Handling "Remote" Background Tasks
 When you decrypt 20 profiles from a remote browser, you cannot keep the tab waiting.
@@ -147,13 +172,14 @@ WantedBy=multi-user.target
 | **Encryption** | Uses `cryptography` library. Compresses to `.tar.gz`, then AES-GCM encrypts. |
 | **Path Rewriting** | Rewrites `profile` paths in JSON to point to the decrypted temp folder. |
 | **Cache Control** | Injects `user.js` to limit cache to 50MB. |
-| **Desktop Integration** | Moves `.desktop` files to `.persona-manager-hidden` and runs `update-desktop-database`. |
+| **Desktop Integration** | Moves `.desktop` files to `.persona-manager-hidden` and runs `update-desktop-database`. Logs to `desktop_files` table. |
+| **Persistence** | All state (personas, app assignments, runtime config, desktop file tracking) stored in SQLite (`persona_manager.db`). |
 
 ### 12. Development Milestones
-*   **Phase 1:** FastAPI boilerplate, static file serving, Login JWT system.
+*   **Phase 1:** FastAPI boilerplate, static file serving, Login JWT system, SQLite database initialization with schema.
 *   **Phase 2:** Build Vue/Bootstrap dashboard UI (mock data).
-*   **Phase 3:** Implement Persona CRUD, App checklist, and Web Crypto API client-side derivation.
+*   **Phase 3:** Implement Persona CRUD with SQLite persistence, App checklist, and Web Crypto API client-side derivation.
 *   **Phase 4:** Implement the Merge Engine API, Daemon Reload hook, and `.desktop` file hiding/restoring logic.
 *   **Phase 5:** Integrate Encryption/Decryption with Background Tasks, File Lock checking, and `user.js` injection.
 *   **Phase 6:** Implement Installation (Sandbox) Mode toggle logic.
-*   **Phase 7:** Add Bash script executor, `state.json` crash recovery, disk space checks, Systemd service, and HTTPS setup.
+*   **Phase 7:** Add Bash script executor, SQLite-based crash recovery (replaces `state.json`), disk space checks, Systemd service, and HTTPS setup.
