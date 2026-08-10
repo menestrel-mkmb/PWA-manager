@@ -1,65 +1,29 @@
 ```
-# Dependencies
-node_modules/
-
 # Build artifacts
 static/dist/
+*.css
+*.js
+*.woff
+*.woff2
+*.svg
 
-# Python
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
-.Python
-env/
-venv/
-.venv/
-.ENV
-.ENV.*
-.env
-.env.*
-.pytest_cache/
-.mypy_cache/
-.coverage
-coverage/
-htmlcov/
+# Database
+persona_manager.db
 
-# Logs
+# Logs and temp files
 *.log
+*.tmp
+
+# Environment
+.env
+.env.local
+*.env.*
+
+# Editors
+.vscode/
+.idea/
 
 # OS generated files
 .DS_Store
 Thumbs.db
-
-# Editor files
-.vscode/
-.idea/
-*.swp
-*.swo
-*.tmp
-
-# Distribution / packaging
-.Python
-env/
-venv/
-.venv/
-pip-log.txt
-pip-delete-this-directory.txt
-.tox/
-.coverage
-.coverage.*
-.cache
-nosetests.xml
-coverage.xml
-*.cover
-*.log
-.gitattributes
-.next
-.next/**
-*next-server.js
-.next/cache/
-node_modules/
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
 ```
