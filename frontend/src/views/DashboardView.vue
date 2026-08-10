@@ -4,9 +4,11 @@ import { useAppStore } from '../stores/appStore'
 import SidebarPersonas from '../components/SidebarPersonas.vue'
 import AppChecklist from '../components/AppChecklist.vue'
 import ActivityLog from '../components/ActivityLog.vue'
+import CacheManager from '../components/CacheManager.vue'
 
 const store = useAppStore()
 const isSidebarOpen = ref(true)
+const activeTab = ref('personas')
 
 // Layout Constants
 const HEADER_HEIGHT = 56 
@@ -90,27 +92,55 @@ onMounted(async () => {
           transition: 'width 0.3s ease, min-width 0.3s ease'
         }"
       >
-        <SidebarPersonas
-          v-if="isSidebarOpen"
-          :personas="store.sortedPersonas"
-          :selected-id="store.selectedPersonaId"
-          :current-mode="store.currentMode"
-          @select="(id) => store.selectedPersonaId = id"
-          @toggle="store.togglePersona"
-          @edit="store.enterEditMode"
-          @create="store.createPersona"
-          @rename="store.renamePersona"
-          @delete="store.deletePersona"
-        />
+        <!-- Tab Navigation -->
+        <div v-if="isSidebarOpen" class="d-flex border-bottom bg-white">
+          <button 
+            class="flex-fill btn btn-sm py-2"
+            :class="activeTab === 'personas' ? 'btn-primary' : 'btn-outline-secondary'"
+            @click="activeTab = 'personas'"
+          >
+            <i class="bi bi-people-fill me-1"></i> Personas
+          </button>
+          <button 
+            class="flex-fill btn btn-sm py-2"
+            :class="activeTab === 'scripts' ? 'btn-primary' : 'btn-outline-secondary'"
+            @click="activeTab = 'scripts'"
+          >
+            <i class="bi bi-wrench-adjustable me-1"></i> Scripts
+          </button>
+        </div>
+
+        <!-- Sidebar Content Based on Active Tab -->
+        <div v-if="isSidebarOpen && activeTab === 'personas'" class="flex-grow-1 overflow-auto">
+          <SidebarPersonas
+            :personas="store.sortedPersonas"
+            :selected-id="store.selectedPersonaId"
+            :current-mode="store.currentMode"
+            @select="(id) => store.selectedPersonaId = id"
+            @toggle="store.togglePersona"
+            @edit="store.enterEditMode"
+            @create="store.createPersona"
+            @rename="store.renamePersona"
+            @delete="store.deletePersona"
+          />
+        </div>
+        <div v-if="isSidebarOpen && activeTab === 'scripts'" class="flex-grow-1 overflow-auto p-2">
+          <div class="text-center text-muted py-3">
+            <small>Use the Scripts panel in the main content area</small>
+          </div>
+        </div>
       </div>
 
       <!-- Main Content Area (Remaining Width) -->
       <div class="flex-grow-1 d-flex flex-column p-3" style="background-color: #f8f9fa; overflow: hidden;">
         
-        <!-- App Checklist Container (Explicit Height) -->
-        <!-- Height = 100vh - Header - Log - Padding -->
-        <div 
-          class="card border-0 shadow-sm" 
+        <!-- Cache Manager Tab -->
+        <div v-if="activeTab === 'scripts'" class="h-100" style="overflow: auto;">
+          <CacheManager />
+        </div>
+
+        <!-- Personas/App Checklist Tab -->
+        <div v-else class="card border-0 shadow-sm" 
           :style="{ 
             height: `calc(100vh - ${HEADER_HEIGHT}px - ${LOG_HEIGHT}px - 24px)`,
             display: 'flex',
