@@ -1,39 +1,33 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, onMounted } from 'vue'
+import { useAppStore } from './stores/appStore'
 import DashboardView from './views/DashboardView.vue'
 
-const isLoggedIn = ref(false)
+const store = useAppStore()
 const adminPass = ref('')
 const loginError = ref('')
 const isLoading = ref(false)
+
+onMounted(() => {
+  store.checkAuth() // Check LocalStorage on load
+})
 
 const handleLogin = async () => {
   isLoading.value = true
   loginError.value = ''
   
-  try {
-    const response = await fetch('/api/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password: adminPass.value })
-    })
-
-    if (response.ok) {
-      isLoggedIn.value = true
-    } else {
-      const data = await response.json()
-      loginError.value = data.detail || 'Invalid password'
-    }
-  } catch (e) {
-    loginError.value = 'Could not connect to server'
-  } finally {
-    isLoading.value = false
+  const success = await store.login(adminPass.value)
+  if (success) {
+    adminPass.value = ''
+  } else {
+    loginError.value = 'Invalid password'
   }
+  isLoading.value = false
 }
 </script>
 
 <template>
-  <div v-if="!isLoggedIn" class="container mt-5">
+  <div v-if="!store.isLoggedIn" class="container mt-5">
     <div class="row justify-content-center">
       <div class="col-md-4">
         <div class="card shadow">

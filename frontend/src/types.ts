@@ -11,6 +11,11 @@ export interface AppItem {
   url: string;
 }
 
+export interface AppItemExtended extends AppItem {
+  isUnique?: boolean;
+  appearsInCount?: number;
+}
+
 export interface LogEntry {
   time: string;
   message: string;

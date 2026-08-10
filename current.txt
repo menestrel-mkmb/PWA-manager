@@ -1,0 +1,505 @@
+========================= Default ==========================
+Description: Default profile for all web apps
+ID: 00000000000000000000000000
+
+========================= DeepSeek =========================
+Description: * Nothing *
+ID: 01KVATX7SSE5Z7Z0T58RSPB0E3
+
+Apps:
+- DeepSeek: https://www.deepseek.com/ (01KVATX7TP4X23CHXYGEJESSQV)
+
+========================= ChatGPT ==========================
+Description: * Nothing *
+ID: 01KVATY485W9N7JYXT7VTTFJAN
+
+Apps:
+- ChatGPT: https://chatgpt.com/ (01KVATY492RCGHCZ92RC3HH5PZ)
+
+========================== G Meet ==========================
+Description: * Nothing *
+ID: 01KVAV1BKEZP2Y38T3TV3J63X3
+
+Apps:
+- Google Pessoal: https://workspace.google.com/products/meet/ (01KVAV1BMBB1ER54PS59HEXBYT)
+
+========================= WhatsApp =========================
+Description: * Nothing *
+ID: 01KVAVMZJJNH7PRTZZ3PX85H8A
+
+Apps:
+- WhatsApp: https://web.whatsapp.com/data/manifest.json (01KVAVMZW891S5CYVKDHR068SA)
+
+======================= Contabilizei =======================
+Description: * Nothing *
+ID: 01KVAZVBF3CKS5VXDVPGAERKPM
+
+Apps:
+- Contabilizei: https://www.contabilizei.com.br/ (01KVAZVBFZHAM1WNJW3WHSDBR0)
+
+==================== Proton Mail m-mkmb ====================
+Description: * Nothing *
+ID: 01KVAZWZF9F2C264M1VTZ909Q7
+
+Apps:
+- Proton Mail m-mkmb: https://account.proton.me/assets/manifest.webmanifest (01KVAZX091RBHTB4CHDS0JPH6W)
+
+========================= YouTube ==========================
+Description: * Nothing *
+ID: 01KVB0JA9AWT1DZR8Z3HJG9F42
+
+Apps:
+- YouTube: https://www.youtube.com/manifest.webmanifest (01KVB0JAJAHD9D41HFW8R44GJC)
+
+========================== Twitch ==========================
+Description: * Nothing *
+ID: 01KVB0KP7QRQQC5XAZ0PVS946F
+
+Apps:
+- Twitch: https://www.twitch.tv/ (01KVB0KP8VE2T53M0X8V8MF84E)
+
+=========================== Kick ===========================
+Description: * Nothing *
+ID: 01KVB0KYVHXB9AW5EX4S63290K
+
+Apps:
+- Kick: https://kick.com/ (01KVB0KYWMXDBGGXG9QX4J5JH8)
+
+========================= Outlook ==========================
+Description: * Nothing *
+ID: 01KVKR6X08GXCBCY9VZ81WTKRD
+
+Apps:
+- Outlook: https://www.microsoft.com/en-us/microsoft-365/outlook/email-and-calendar-software-microsoft-outlook?deeplink=%2Fmail%2F&sdf=0 (01KVKR6X16XYGSJ426G56SCST9)
+
+====================== Notion Pessoal ======================
+Description: * Nothing *
+ID: 01KVKX8FFQXYES98FE3XGKV0F6
+
+Apps:
+- Notion Pessoal: https://www.notion.com/ (01KVKX8FGMKK7J876CJSTF84J0)
+
+======================= Notion CPDD ========================
+Description: * Nothing *
+ID: 01KVKXDYGXZDPT1TVERC8JYBG4
+
+Apps:
+- Notion CPDD: https://www.notion.com/ (01KVKXDYHZ7XZEH6RWYXT4RD8B)
+
+========================== GitHub ==========================
+Description: * Nothing *
+ID: 01KVKXEBVTFK9ZWFW1X2ZNFC77
+
+Apps:
+- GitHub: https://github.com/manifest.json (01KVKXEC5GB05FQT387DYPKQJV)
+
+======================= GitHub CPDD ========================
+Description: * Nothing *
+ID: 01KVKXEXYKFTCEMS16CW23X4P5
+
+Apps:
+- GitHub CPDD: https://github.com/manifest.json (01KVKXEY2RT808QTP68810Z8FB)
+
+====================== DeepSeek MKMB =======================
+Description: * Nothing *
+ID: 01KVKXGAHPBSWHBVDPR58PHE8H
+
+Apps:
+- DeepSeek MKMB: https://deepseek.com/en/ (01KVKXGAJP1W926S0FRPMRTA8J)
+
+========================= ClickUp ==========================
+Description: * Nothing *
+ID: 01KVNDCX7WX1Q1EHAK2BP2GBVN
+
+Apps:
+- ClickUp: https://clickup.com/assets/manifest.json (01KVNDCXMQHBZZM2613JBXHTS3)
+
+================= Vercel Sameca - Camarada =================
+Description: * Nothing *
+ID: 01KVNDFM6JDBAR0MCG4AXJF7F9
+
+Apps:
+- Vercel Sameca - Camarada: https://vercel.com/manifest.webmanifest (01KVNDFMBB6JQ0HC1C7V04GEXT)
+
+=============== Vercel Sameca - Profissional ===============
+Description: * Nothing *
+ID: 01KVNDG384HXA8SCXB0V6XW5YD
+
+Apps:
+- Vercel Sameca - Profissional: https://vercel.com/manifest.webmanifest (01KVNDG3D6DCFPNJVW6V3C97SW)
+
+======================= Neon Sameca ========================
+Description: * Nothing *
+ID: 01KVNDHTEXB9Y4ZQEVF0FBGF2C
+
+Apps:
+- Neon Sameca: https://neon.com/manifest.json (01KVNDHTM3Q5N62X537XSBFFVJ)
+
+======================= Discord RPG ========================
+Description: * Nothing *
+ID: 01KVNDNPFDHRHB1KAK4QGARGS9
+
+Apps:
+- Discord RPG: https://discord.com/ (01KVNDNPGKY4N1WA4KV5HA0SGS)
+
+================== Discord VaiDormirPudim ==================
+Description: * Nothing *
+ID: 01KVNE3EEC4X5T1Q35P72153C9
+
+Apps:
+- Discord VaiDormirPudim: https://discord.com/ (01KVNE3EFJAN35RYKE22RPWXRS)
+
+==================== Discord Graytoucan ====================
+Description: * Nothing *
+ID: 01KVNE438FHSXJE9RMQYWG8EJ1
+
+Apps:
+- Discord Graytoucan: https://discord.com/ (01KVNE439PMD9844YWYQDE5W2Y)
+
+====================== Digital Ocean =======================
+Description: * Nothing *
+ID: 01KVNF394TP3T3JTXBGEEW9HK3
+
+Apps:
+- Digital Ocean: https://www.digitalocean.com/ (01KVNF395Y9CH22WFJ89X2RBEX)
+
+=========================== AWS ============================
+Description: * Nothing *
+ID: 01KVNF3QGNW918NN2AFT115GYC
+
+Apps:
+- AWS: https://us-east-2.signin.aws.amazon.com/oauth?client_id=arn%3Aaws%3Asignin%3A%3A%3Aconsole%2Fcanvas&code_challenge=Fo2TFt2HNphuIvkuSFhud5I_xnjEqCr-qyXP-JxCuR0&code_challenge_method=SHA-256&response_type=code&redirect_uri=https%3A%2F%2Fconsole.aws.amazon.com%2Fconsole%2Fhome%3Fca-oauth-flow-id%3D471a%26hashArgs%3D%2523%26isauthcode%3Dtrue%26nc2%3Dh_si%26oauthStart%3D1782058171790%26src%3Dheader-signin%26state%3DhashArgsFromTB_us-east-2_8ea3b707d62dc936 (01KVNF3QHNP779P3EM7GRE92Q4)
+
+========================= G Cloud ==========================
+Description: * Nothing *
+ID: 01KVNF457EXFZAQT56XJM8YH3B
+
+Apps:
+- G Cloud: https://cloud.google.com/ (01KVNF458J16FGR02CZB12FGGG)
+
+======================= Oracle Cloud =======================
+Description: * Nothing *
+ID: 01KVNF58FNVZ09HPJQH1QQKYWX
+
+Apps:
+- Oracle Cloud: https://www.oracle.com/cloud/ (01KVNF58GTDV6CVVSAHXQHVBXR)
+
+======================== CloudFlare ========================
+Description: * Nothing *
+ID: 01KVNF62QST4B4FQ1V82TWMVBR
+
+Apps:
+- CloudFlare: https://dash.cloudflare.com/manifest.json (01KVNF62X45M833MAVR0NFQFXV)
+
+========================= Hetzner ==========================
+Description: * Nothing *
+ID: 01KVNF70RVWQT1HQCDAMF9GH3Q
+
+Apps:
+- Hetzner: https://www.hetzner.com/ (01KVNF70T3NJKYRYN9MDNK240X)
+
+======================== Hostinger =========================
+Description: * Nothing *
+ID: 01KVNF7HTMSMY9D7CQQ43Y4EWS
+
+Apps:
+- Hostinger: https://www.hostinger.com/ (01KVNF7HVTA0FHMQW96C50QBWK)
+
+========================== Figma ===========================
+Description: * Nothing *
+ID: 01KVNFAZHHKCA3180T63HFZWJV
+
+Apps:
+- Figma: https://www.figma.com/manifest.json?v=1 (01KVNFB0C1Q253SBN3BQ8YE6XJ)
+
+========================= LinkedIn =========================
+Description: * Nothing *
+ID: 01KVNFC71YV0VZYBQJQE8H0GPP
+
+Apps:
+- LinkedIn: https://www.linkedin.com/ (01KVNFC737H8AQ6K530JHWBHQN)
+
+========================= Gmail ET =========================
+Description: * Nothing *
+ID: 01KVNFD8E6NMMB8DXKKWN03XRV
+
+Apps:
+- Gmail ET: https://workspace.google.com/intl/en-US/gmail/ (01KVNFD8FJYC3487BH890H1DC2)
+
+========================== GOV.BR ==========================
+Description: * Nothing *
+ID: 01KVP26DXG281PRR6PEJSJYF2W
+
+Apps:
+- GOV.BR: https://www.gov.br/pt-br (01KVP26DZ4HD27CKNPHBBVNH1S)
+
+========================== Shopee ==========================
+Description: * Nothing *
+ID: 01KVQRJHE9KVM7F6S0XXWAM6XT
+
+Apps:
+- Shopee: https://shopee.com.br/buyer/login?next=https%3A%2F%2Fshopee.com.br (01KVQRJHFTNJ0FSYTHWPHVPT31)
+
+======================== AliExpress ========================
+Description: * Nothing *
+ID: 01KVQRJVTWEXFP8F250YN2WEDT
+
+Apps:
+- AliExpress: https://pt.aliexpress.com/ (01KVQRJVW28A6D7GBHDKMAMPEP)
+
+========================== Amazon ==========================
+Description: * Nothing *
+ID: 01KVQRK714ZGHFG5H786K2BBZQ
+
+Apps:
+- Amazon: https://www.amazon.com/ (01KVQRK72ABDB28ZNBE8469E5D)
+
+======================= TerabyteShop =======================
+Description: * Nothing *
+ID: 01KVQRKKNDNPN96NA0GVCTG4A0
+
+Apps:
+- TerabyteShop: https://www.terabyteshop.com.br/manifest.json (01KVQRKKY2GM5MAYC092FQZNWT)
+
+========================== KaBuM! ==========================
+Description: * Nothing *
+ID: 01KVQRM14WF2CE6T6BDPRFH69Y
+
+Apps:
+- KaBuM!: https://www.kabum.com.br/ (01KVQRM16145X4N461M0RFM9Q9)
+
+========================== Pichau ==========================
+Description: * Nothing *
+ID: 01KVQRMXPXZB2GSFAFMNEX3QW9
+
+Apps:
+- Pichau: https://www.pichau.com.br/manifest.json (01KVQRMY0WK6MT2N5Q9YRD2GSW)
+
+===================== TerabyteShop PJ ======================
+Description: * Nothing *
+ID: 01KVQRP9VDQZGCY3CQHE5YX5EX
+
+Apps:
+- TerabyteShop PJ: https://www.terabyteshop.com.br/manifest.json (01KVQRPA1STG7SH1P6YJCM0YA1)
+
+======================== KaBuM! PJ =========================
+Description: * Nothing *
+ID: 01KVQRPR7HW3E6SNRBDMBAXPKR
+
+Apps:
+- KaBuM! PJ: https://www.kabum.com.br/ (01KVQRPR8RVNR80D13MM2HENFN)
+
+======================== Pichau PJ =========================
+Description: * Nothing *
+ID: 01KVQRQY9CCH867RGXH03PD3G1
+
+Apps:
+- Pichau PJ: https://empresas.pichau.com.br/ (01KVQRQYAH40KA5KSV2AVV9DA9)
+
+=================== Sameca Local - Admin ===================
+Description: * Nothing *
+ID: 01KVQRY5NCQ7FET0VB38PJCH4W
+
+Apps:
+- Sameca Local - Admin: http://localhost:3000/ (01KVQRY5PDAVG2Q139GCDHF834)
+
+================= Sameca Local - Camarada ==================
+Description: * Nothing *
+ID: 01KVQRYXSB6C5YK1M3KGMX803E
+
+Apps:
+- Sameca Local - Camarada: http://localhost:3000/login (01KVQRYXT96A5ZKY37PMRT6H9P)
+
+=============== Sameca Local - Profissional ================
+Description: * Nothing *
+ID: 01KVQRZAGVR9QX8N0Y8G956CYD
+
+Apps:
+- Sameca Local - Profissional: http://localhost:3000/login (01KVQRZAHVTJG53YH9AB6GBQV2)
+
+================= Sameca Local - Paciente ==================
+Description: * Nothing *
+ID: 01KVQRZJR7S42Q2XZ4VBTCPSDM
+
+Apps:
+- Sameca Local - Paciente: http://localhost:3000/login (01KVQRZJS7SHPSETZ6PP561QPK)
+
+========================= Drogasil =========================
+Description: * Nothing *
+ID: 01KVT8SET0BF85M56E3ZEKFP45
+
+Apps:
+- Drogasil: https://www.drogasil.com.br/ (01KVT8SEV8SEMS2B8V43NMTABB)
+
+======================== Instagram =========================
+Description: * Nothing *
+ID: 01KVWY0KNX5RC89KM4V947CZXR
+
+Apps:
+- Instagram: https://www.instagram.com/data/manifest.json (01KVWY0KZKYPV8RVETM6W186ZY)
+
+========================= XVideos ==========================
+Description: * Nothing *
+ID: 01KVWY1H9YCHJ3F3GE6CKZZPSX
+
+Apps:
+- XVideos: https://www.xvideos.com/manifest.json (01KVWY1J08A6A35KGD4KJEW5WV)
+
+========================= NordVPN ==========================
+Description: * Nothing *
+ID: 01KW1SE5P28AVBAMBBXXEZ7XW4
+
+Apps:
+- NordVPN: https://nordvpn.com/ (01KW1SE5QBMGXHPZFNNF9VHXNN)
+
+========================== Reddit ==========================
+Description: * Nothing *
+ID: 01KW1XNFF2Z2GBYEPX6R9AW5N9
+
+Apps:
+- Reddit: https://www.redditstatic.com/shreddit/assets/favicon/manifest.json (01KW1XNFM51C41SE39ZZ1262TM)
+
+========================== Lemmy ===========================
+Description: * Nothing *
+ID: 01KW49F3M68985GEDDFK9Z1DDZ
+
+Apps:
+- Lemmy: https://lemmy.eco.br/ (01KW49F3NEJESE821CPH7K3W6M)
+
+========================= FediNSFW =========================
+Description: * Nothing *
+ID: 01KW49GMZDXMR8JHB6S0WMBNEH
+
+Apps:
+- FediNSFW: https://fedinsfw.app/manifest.json (01KW49GNBHSZJ2NXTHB6BEPBCZ)
+
+========================= RedGIFs ==========================
+Description: * Nothing *
+ID: 01KW4A08CSF9SES1368EX4KH8K
+
+Apps:
+- RedGIFs: https://www.redgifs.com/site.webmanifest (01KW4A08HWBE8QHFPM6XQ82M5J)
+
+=========================== Qwen ===========================
+Description: * Nothing *
+ID: 01KWBA1410N2YB3PBZQDXWGNTP
+
+Apps:
+- Qwen: https://qwen.ai/home (01KWBA1429KVR066NB1G1W35S2)
+
+==================== Albion Online Site ====================
+Description: * Nothing *
+ID: 01KWF37B4YCJEE2JNXCSYK9ATS
+
+Apps:
+- Albion Online Site: https://albiononline.com/home (01KWF37B6BR31ZR2GHC13X3SFF)
+
+======================= KickAssAnime =======================
+Description: * Nothing *
+ID: 01KWQ4PCN3QRVJ0J3TV9CQXCX6
+
+Apps:
+- KickAssAnime: https://kaa.lt/_nuxt/manifest.1b26de58.json (01KWQ4PDG78ZG4YZTHKC4A3YFN)
+
+========================== Nuuvem ==========================
+Description: * Nothing *
+ID: 01KWW1JCDS0P0082KF4F5WHPT6
+
+Apps:
+- Nuuvem: https://www.nuuvem.com/br-en (01KWW1JCFBC5X33DH4MCAX389P)
+
+=========================== pHub ===========================
+Description: * Nothing *
+ID: 01KWW1R57FQ9ZHD05XNTZS68YA
+
+Apps:
+- pHub: https://www.pornhub.com/ (01KWW1R58JB1V3K592BKBB83KV)
+
+======================== LINUXTips =========================
+Description: * Nothing *
+ID: 01KX4MF8H301W56KAQF12J50A9
+
+Apps:
+- LINUXTips: https://linuxtips.io/ (01KX4MF8JPFKVQ7C9HQJN8DKSW)
+
+==================== Slackjeff Academy =====================
+Description: * Nothing *
+ID: 01KX4MGVZJ3R4FRNNHNFR7CF4E
+
+Apps:
+- Slackjeff Academy: https://academy.slackjeff.com.br/login/index.php (01KX4MGW0R6MBSR6TCX9ZNXNN6)
+
+======================== Spaceship =========================
+Description: * Nothing *
+ID: 01KXEBABEV5FBN69GTHXRBTZK8
+
+======================== Spaceship =========================
+Description: * Nothing *
+ID: 01KXEBAW64E5WYRGP35GP0GP9Y
+
+Apps:
+- Spaceship: https://www.spaceship.com/ (01KXEBAW77T5NGNK9GD9NK64H3)
+
+====================== SURI - Sameca =======================
+Description: * Nothing *
+ID: 01KXP335J9E1TSMZAQAYBE4X9P
+
+Apps:
+- SURI - Sameca: https://portal.chatbotmaker.io/ (01KXP335KHWSHAPRMDM6QGR522)
+
+======================== NordLocker ========================
+Description: * Nothing *
+ID: 01KXPG8KDNBV67Y6MQFFSXA908
+
+Apps:
+- NordLocker: https://nordlocker.com/manifest.webmanifest (01KXPG8KVTCQY16ZAN6NHY53QG)
+
+========================= Zenklub ==========================
+Description: * Nothing *
+ID: 01KY0SMBWSTXRVW2M8F8AEZ133
+
+Apps:
+- Zenklub: https://zenklub.com.br/ (01KY0SMBY4YB1WTZ6X893JMHE4)
+
+========================= Aniwave ==========================
+Description: * Nothing *
+ID: 01KYE4YASB416Y432JVDFEPWRC
+
+Apps:
+- Aniwave: https://aniwaves.ru/assets/images/favicons/manifest.json (01KYE4YB2S2MQN31W7WAAQSS3C)
+
+========================= Bluesky ==========================
+Description: * Nothing *
+ID: 01KYSJR6VQQFBVSH34PCCXN082
+
+Apps:
+- Bluesky: https://bsky.app/ (01KYSJR6X3FHJ63CCJF1CSKT12)
+
+========================= mailbox ==========================
+Description: * Nothing *
+ID: 01KZ749SHF1BVXDPC20CPVDSV7
+
+Apps:
+- mailbox: https://mailbox.org/themes/box/assets/site.webmanifest (01KZ749TGY6TR4SH5KD4AE6AH8)
+
+==================== Kimi API Platform =====================
+Description: * Nothing *
+ID: 01KZBFF3422QVKCTHGRXTJY43E
+
+Apps:
+- Kimi API Platform: https://platform.kimi.ai/ (01KZBFF35AQMW8NX7BVFBJ64BM)
+
+====================== Alibaba Cloud =======================
+Description: * Nothing *
+ID: 01KZKGPJJ2JRHENRSZC3K6K2CG
+
+Apps:
+- Alibaba Cloud: https://www.alibabacloud.com/en?_p_lc=1 (01KZKGPJKM5P6ZF0EAX1KJ2V1F)
+
+========================== Qoder ===========================
+Description: * Nothing *
+ID: 01KZKHVXW6NCETWSJ4QXDYKMCM
+
+Apps:
+- Qoder: https://qoder.com/ (01KZKHVXXGJVMBRBF0B669KGB9)
+

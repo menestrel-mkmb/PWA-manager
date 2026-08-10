@@ -1,14 +1,84 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
-import type { Persona, AppItem, LogEntry } from '../types'
+import { ref, computed, watch } from 'vue' // Add watch
+import type { Persona, AppItem, AppItemExtended, LogEntry } from '../types'
+
+// Storage Keys
+const STORAGE_KEY_PERSONAS = 'pwa_manager_personas'
+const STORAGE_KEY_AUTH = 'pwa_manager_auth'
 
 export const useAppStore = defineStore('app', () => {
   // --- State ---
   const personas = ref<Persona[]>([])
   const allApps = ref<AppItem[]>([])
   const logs = ref<LogEntry[]>([])
+  
+  // Auth State
+  const isLoggedIn = ref(false)
+
+  // 3-Mode State Machine
+  const currentMode = ref<'runtime' | 'edit' | 'install'>('runtime')
+  const editingPersonaId = ref<number | null>(null)
   const selectedPersonaId = ref<number | null>(null)
-  const isInstallMode = ref(false)
+  const preInstallPersonaState = ref<Persona[]>([])
+
+  // --- Computed ---
+  const sortedPersonas = computed(() => {
+    return [...personas.value].sort((a, b) => a.name.localeCompare(b.name))
+  })
+
+  const selectedPersona = computed(() =>
+    personas.value.find(p => p.id === selectedPersonaId.value)
+  )
+
+  const editingPersona = computed(() =>
+    personas.value.find(p => p.id === editingPersonaId.value)
+  )
+
+  const sortedAppsForEdit = computed(() => {
+    if (!editingPersona.value) return []
+    const selectedIds = new Set(editingPersona.value.app_ids)
+    
+    const selected = allApps.value
+      .filter(a => selectedIds.has(a.id))
+      .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+    
+    const unselected = allApps.value
+      .filter(a => !selectedIds.has(a.id))
+      .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+    
+    return [...selected, ...unselected]
+  })
+
+  const runtimeAppList = computed((): AppItemExtended[] => {
+    if (selectedPersona.value) {
+      const selectedIds = new Set(selectedPersona.value.app_ids)
+      return allApps.value
+        .filter(a => selectedIds.has(a.id))
+        .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+    } else {
+      const enabledPersonaIds = new Set(
+        personas.value.filter(p => p.enabled).map(p => p.id)
+      )
+      
+      const appCounts = new Map<number, number>()
+      personas.value
+        .filter(p => p.enabled)
+        .forEach(p => {
+          p.app_ids.forEach(id => {
+            appCounts.set(Number(id), (appCounts.get(Number(id)) || 0) + 1)
+          })
+        })
+      
+      return allApps.value
+        .filter(a => enabledPersonaIds.has(Number(a.id)) || appCounts.has(Number(a.id)))
+        .map(a => ({
+          ...a,
+          isUnique: (appCounts.get(Number(a.id)) || 0) === 1,
+          appearsInCount: appCounts.get(Number(a.id)) || 0
+        }))
+        .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+    }
+  })
 
   // --- Actions ---
   const addLog = (message: string) => {
@@ -16,105 +86,286 @@ export const useAppStore = defineStore('app', () => {
     logs.value.push({ time: now, message })
   }
 
+  // --- Persistence Logic ---
+  const savePersonasToStorage = () => {
+    localStorage.setItem(STORAGE_KEY_PERSONAS, JSON.stringify(personas.value))
+  }
+
+  const loadPersonasFromStorage = (): Persona[] | null => {
+    const stored = localStorage.getItem(STORAGE_KEY_PERSONAS)
+    return stored ? JSON.parse(stored) : null
+  }
+
+  // Watch for changes and auto-save
+  watch(personas, () => {
+    savePersonasToStorage()
+  }, { deep: true })
+
+  // Reconcile saved personas with live backend apps
+  const reconcilePersonas = (savedPersonas: Persona[], liveApps: AppItem[]) => {
+    const liveAppIds = new Set(liveApps.map(a => a.id))
+    let hasChanges = false
+
+    const reconciled = savedPersonas.map(p => {
+      // Filter out app_ids that no longer exist in the complete config
+      const validAppIds = p.app_ids.filter(id => {
+        if (liveAppIds.has(id)) return true
+        addLog(`⚠️ Pruned orphaned app '${id}' from persona '${p.name}' (no longer installed).`)
+        hasChanges = true
+        return false
+      })
+      return { ...p, app_ids: validAppIds }
+    })
+
+    if (hasChanges) {
+      addLog('Persona configuration updated to match current installations.')
+    }
+    return reconciled
+  }
+
   const fetchPersonas = async () => {
     try {
-      const res = await fetch('/api/personas')
-      if (res.ok) personas.value = await res.json()
-    } catch (e) {
-      addLog('Error fetching personas')
+      // 1. Always fetch the live app list first to know what's valid
+      await fetchApps()
+
+      // 2. Try to load from LocalStorage
+      const saved = loadPersonasFromStorage()
+      
+      if (saved && saved.length > 0) {
+        // Reconcile and load
+        personas.value = reconcilePersonas(saved, allApps.value)
+        addLog('Loaded personas from local storage.')
+      } else {
+        // Fallback: Fetch from backend (which currently returns hardcoded Work/Personal)
+        const res = await fetch('/api/personas')
+        if (res.ok) {
+          personas.value = await res.json()
+          addLog('Initialized default personas from backend.')
+        }
+      }
+    } catch { 
+      addLog('Error fetching personas') 
     }
   }
 
   const fetchApps = async () => {
     try {
       const res = await fetch('/api/apps/complete')
+      if (res.ok) allApps.value = await res.json()
+    } catch { addLog('Error fetching apps') }
+  }
+
+  const triggerMerge = async () => {
+    try {
+      const res = await fetch('/api/merge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ is_install_mode: currentMode.value === 'install' })
+      })
       if (res.ok) {
         const data = await res.json()
-        allApps.value = data
-        
-        // If no apps are found, it might be a first-run issue
-        if (data.length === 0) {
-          addLog('Warning: No apps found. Is config.complete.json missing?')
-        }
+        addLog(data.message)
       }
-    } catch (e) {
-      addLog('Error fetching apps')
+    } catch { addLog('Merge failed') }
+  }
+
+  // --- Auth Logic ---
+  const login = async (password: string) => {
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password })
+      })
+      if (res.ok) {
+        isLoggedIn.value = true
+        localStorage.setItem(STORAGE_KEY_AUTH, 'true')
+        return true
+      }
+      return false
+    } catch {
+      return false
     }
   }
 
-  // Add this action to trigger the backend initialization
-  const initCompleteConfig = async () => {
+  const logout = () => {
+    isLoggedIn.value = false
+    localStorage.removeItem(STORAGE_KEY_AUTH)
+  }
+
+  const checkAuth = () => {
+    if (localStorage.getItem(STORAGE_KEY_AUTH) === 'true') {
+      isLoggedIn.value = true
+    }
+  }
+
+  // --- Mode Transitions ---
+  const enterEditMode = (personaId: number) => {
+    const persona = personas.value.find(p => p.id === personaId)
+    if (!persona || persona.enabled) {
+      addLog(`Cannot edit enabled persona '${persona?.name}'. Disable it first.`)
+      return
+    }
+    currentMode.value = 'edit'
+    editingPersonaId.value = personaId
+    selectedPersonaId.value = personaId
+    addLog(`Editing persona '${persona.name}'...`)
+  }
+
+  const exitEditMode = async () => {
+    currentMode.value = 'runtime'
+    editingPersonaId.value = null
+    addLog('Exited edit mode. Returning to runtime view.')
+    await triggerMerge()
+  }
+
+  const savePersonaApps = async (personaId: number, appIds: string[]) => {
     try {
-      const res = await fetch('/api/init/complete-config', { method: 'POST' })
+      const res = await fetch(`/api/personas/${personaId}/apps`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ app_ids: appIds })
+      })
+      
       if (res.ok) {
-        addLog('config.complete.json created! Refreshing app list...')
-        await fetchApps()
+        addLog(`Saved ${appIds.length} apps to persona.`)
+        
+        // Update local state immediately to reflect changes without full reload
+        const personaIndex = personas.value.findIndex(p => p.id === personaId)
+        if (personaIndex !== -1) {
+          personas.value[personaIndex] = {
+            ...personas.value[personaIndex],
+            app_ids: appIds
+          }
+        }
+        
+        // Trigger merge to apply changes
+        await triggerMerge()
+        
+        return true
       } else {
         const err = await res.json()
-        addLog(`Init failed: ${err.detail}`)
+        addLog(`Failed to save apps: ${err.detail}`)
+        return false
       }
     } catch (e) {
-      addLog('Network error during initialization')
+      addLog('Network error saving persona apps')
+      return false
     }
+  }
+
+  const toggleInstallMode = async () => {
+    if (currentMode.value === 'edit') {
+      addLog('Exit edit mode before entering installation mode.')
+      return
+    }
+
+    if (currentMode.value !== 'install') {
+      preInstallPersonaState.value = JSON.parse(JSON.stringify(personas.value))
+      personas.value.forEach(p => p.enabled = true)
+      currentMode.value = 'install'
+      addLog('Entered INSTALLATION MODE. All personas temporarily enabled.')
+    } else {
+      personas.value = JSON.parse(JSON.stringify(preInstallPersonaState.value))
+      preInstallPersonaState.value = []
+      currentMode.value = 'runtime'
+      addLog('Exited installation mode. Previous state restored.')
+    }
+    await triggerMerge()
   }
 
   const togglePersona = async (persona: Persona) => {
-    addLog(`Toggling persona ${persona.name}...`)
+    if (currentMode.value === 'install') {
+      addLog('Cannot toggle personas during installation mode.')
+      return
+    }
+    if (currentMode.value === 'edit') {
+      addLog('Exit edit mode before toggling personas.')
+      return
+    }
+
+    const newState = !persona.enabled
     try {
       const res = await fetch(`/api/personas/${persona.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: persona.enabled })
+        body: JSON.stringify({ enabled: newState })
+      })
+      
+      if (res.ok) {
+        persona.enabled = newState
+        addLog(`Persona '${persona.name}' ${newState ? 'ENABLED' : 'DISABLED'}.`)
+        await triggerMerge()
+      } else {
+        addLog('Failed to toggle persona on backend.')
+      }
+    } catch {
+      addLog('Network error toggling persona.')
+    }
+  }
+
+  // --- CRUD Actions (Already implemented, just ensuring they are here) ---
+  const createPersona = async (name: string) => {
+    try {
+      const res = await fetch('/api/personas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name })
       })
       if (res.ok) {
-        addLog(`Persona ${persona.name} updated successfully.`)
-        // In Phase 4, we will trigger the merge here
+        const newPersona = await res.json()
+        personas.value.push(newPersona)
+        addLog(`Created persona '${name}'.`)
+        selectedPersonaId.value = newPersona.id
+      } else {
+        const err = await res.json()
+        addLog(`Failed to create persona: ${err.detail}`)
       }
-    } catch (e) {
-      addLog('Failed to update persona')
-      persona.enabled = !persona.enabled // Revert on failure
-    }
-  }
-  // Inside useAppStore...
-
-  const currentTaskId = ref<string | null>(null)
-  const taskProgress = ref(0)
-
-  const startUnlock = async (password: string) => {
-    const res = await fetch('/api/auth/unlock', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password })
-    })
-    const data = await res.json()
-    if (data.task_id) {
-      currentTaskId.value = data.task_id
-      pollTaskStatus(data.task_id)
-    }
+    } catch { addLog('Network error creating persona') }
   }
 
-  const pollTaskStatus = (taskId: string) => {
-    const interval = setInterval(async () => {
-      const res = await fetch(`/api/task/${taskId}/status`)
-      const status = await res.json()
-      
-      taskProgress.value = status.progress || 0
-      
-      if (status.status === 'completed') {
-        clearInterval(interval)
-        addLog('Profiles decrypted successfully.')
-        fetchPersonas() // Refresh UI
-        currentTaskId.value = null
-      } else if (status.status === 'failed') {
-        clearInterval(interval)
-        addLog('Decryption failed.')
+  const renamePersona = async (id: number, newName: string) => {
+    try {
+      const res = await fetch(`/api/personas/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: newName })
+      })
+      if (res.ok) {
+        const p = personas.value.find(x => x.id === id)
+        if (p) p.name = newName
+        addLog(`Renamed persona to '${newName}'.`)
       }
-    }, 1000)
+    } catch { addLog('Network error renaming persona') }
   }
 
-  return { 
-    personas, allApps, logs, selectedPersonaId, isInstallMode,
-    addLog, fetchPersonas, fetchApps, togglePersona ,
-    currentTaskId, taskProgress, startUnlock,
+  const deletePersona = async (id: number) => {
+    const p = personas.value.find(x => x.id === id)
+    if (!confirm(`Delete persona '${p?.name}'? This cannot be undone.`)) return
+
+    try {
+      const res = await fetch(`/api/personas/${id}`, { method: 'DELETE' })
+      if (res.ok) {
+        personas.value = personas.value.filter(x => x.id !== id)
+        if (selectedPersonaId.value === id) selectedPersonaId.value = null
+        addLog(`Deleted persona '${p?.name}'.`)
+        await triggerMerge()
+      }
+    } catch { addLog('Network error deleting persona') }
+  }
+
+  return {
+    // State
+    personas, allApps, logs, isLoggedIn,
+    currentMode, editingPersonaId, selectedPersonaId,
+    
+    // Computed
+    selectedPersona, editingPersona, sortedAppsForEdit, sortedPersonas, runtimeAppList,
+    
+    // Actions
+    addLog, fetchPersonas, fetchApps, triggerMerge,
+    login, logout, checkAuth,
+    enterEditMode, exitEditMode, toggleInstallMode, togglePersona,
+    createPersona, renamePersona, deletePersona, savePersonaApps
   }
 })
