@@ -522,7 +522,7 @@ async def trigger_merge(payload: dict = None):
                 if isinstance(s, dict) and "id" in s:
                     all_sites[s["id"]] = s
         
-        # Build merged config using jq for deterministic output
+        # Build set of enabled app IDs
         enabled_app_ids = set()
         if is_install:
             enabled_app_ids = set(all_sites.keys())
@@ -535,51 +535,31 @@ async def trigger_merge(payload: dict = None):
         
         logger.info(f"Merging {len(enabled_app_ids)} sites from {len([p for p in personas if p.get('enabled')])} enabled personas")
         
-        # Handle empty sites case
-        filtered_sites = []
-        if not all_sites:
-            logger.warning("No sites available in config.complete.json")
-            new_config = {
-                "sites": [],
-                "version": complete_config.get("version", 1),
-                "profiles": complete_config.get("profiles", {}),
-                "arguments": complete_config.get("arguments", {}),
-                "variables": complete_config.get("variables", {})
+        # Filter sites directly in Python (handles both dict and list formats)
+        if isinstance(sites_source, dict):
+            # Sites is an object keyed by site ID
+            filtered_sites = {
+                site_id: site_data
+                for site_id, site_data in sites_source.items()
+                if site_id in enabled_app_ids
             }
         else:
-            # Use jq to filter and sort for deterministic output
-            # Build safe ID list for jq filter
-            app_id_list = sorted(list(enabled_app_ids))
-            # Create jq-safe array string
-            ids_json = json.dumps(app_id_list)
-            
-            # Robust jq filter that handles the sites array properly
-            jq_filter = f'[.[] | select(.id as $id | {ids_json} | index($id))]'
-            
-            cmd = ['jq', '-S', jq_filter]
-            result = subprocess.run(
-                cmd,
-                input=json.dumps(list(all_sites.values())),
-                capture_output=True,
-                text=True,
-                check=False  # Don't auto-raise, we want to see stderr
-            )
-            
-            if result.returncode != 0:
-                logger.error(f"jq failed: {result.stderr}")
-                raise HTTPException(status_code=500, detail=f"jq processing failed: {result.stderr}")
-            
-            filtered_sites = json.loads(result.stdout)
-            logger.debug(f"Filtered {len(filtered_sites)} sites successfully")
-            
-            # Build final config preserving other sections
-            new_config = {
-                "sites": filtered_sites,
-                "version": complete_config.get("version", 1),
-                "profiles": complete_config.get("profiles", {}),
-                "arguments": complete_config.get("arguments", {}),
-                "variables": complete_config.get("variables", {})
-            }
+            # Sites is an array
+            filtered_sites = [
+                site for site in sites_source
+                if isinstance(site, dict) and site.get("id") in enabled_app_ids
+            ]
+        
+        logger.debug(f"Filtered {len(filtered_sites) if isinstance(filtered_sites, dict) else len(filtered_sites)} sites successfully")
+        
+        # Build final config preserving other sections
+        new_config = {
+            "sites": filtered_sites,
+            "version": complete_config.get("version", 1),
+            "profiles": complete_config.get("profiles", {}),
+            "arguments": complete_config.get("arguments", {}),
+            "variables": complete_config.get("variables", {})
+        }
         
         # Check if config actually changed to avoid unnecessary backups
         config_changed = True
@@ -595,15 +575,17 @@ async def trigger_merge(payload: dict = None):
                 logger.warning(f"Could not compare configs: {e}")
         
         if config_changed:
-            # Backup current config before writing
-            backup_path = backup_config_file(CONFIG_RUNTIME_PATH)
-            logger.info(f"Created backup at {backup_path}" if backup_path else "No previous config to backup")
+            # Create single static backup (no timestamp)
+            backup_path = CONFIG_RUNTIME_PATH.parent / "config_backup.json"
+            if CONFIG_RUNTIME_PATH.exists():
+                shutil.copy2(CONFIG_RUNTIME_PATH, backup_path)
+                logger.info(f"Created backup at {backup_path}")
             
             # Write to temporary file first, then atomic replace
             temp_fd, temp_path = tempfile.mkstemp(suffix='.json', dir=CONFIG_RUNTIME_PATH.parent)
             try:
                 with os.fdopen(temp_fd, 'w') as f:
-                    json.dump(new_config, f, indent=2)
+                    json.dump(new_config, f, indent=2, sort_keys=True)
                 
                 # Atomic replace
                 shutil.move(temp_path, CONFIG_RUNTIME_PATH)
@@ -619,7 +601,9 @@ async def trigger_merge(payload: dict = None):
         # Validate the new config
         if not validate_firefoxpwa_config(CONFIG_RUNTIME_PATH):
             logger.error("Validation failed, restoring backup...")
-            restore_from_backup(backup_path, CONFIG_RUNTIME_PATH)
+            if backup_path and backup_path.exists():
+                shutil.copy2(backup_path, CONFIG_RUNTIME_PATH)
+                logger.info(f"Restored config from backup: {backup_path}")
             raise HTTPException(status_code=500, detail="Config validation failed, restored backup")
         
         # Save current enabled persona state to SQLite
@@ -635,15 +619,16 @@ async def trigger_merge(payload: dict = None):
         mode_label = "INSTALLATION" if is_install else "RUNTIME"
         return {
             "status": "ok", 
-            "message": f"{mode_label} config merged successfully. {len(filtered_sites)} sites active."
+            "message": f"{mode_label} config merged successfully. {len(enabled_app_ids)} sites active."
         }
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Merge failed: {e}", exc_info=True)
         # Restore from backup on any error
-        if backup_path:
-            restore_from_backup(backup_path, CONFIG_RUNTIME_PATH)
+        if backup_path and backup_path.exists():
+            shutil.copy2(backup_path, CONFIG_RUNTIME_PATH)
+            logger.info(f"Restored config from backup: {backup_path}")
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/encrypt/now")
