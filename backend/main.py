@@ -517,6 +517,7 @@ async def trigger_merge(payload: dict = None):
         logger.info(f"Merging {len(enabled_app_ids)} sites from {len([p for p in personas if p.get('enabled')])} enabled personas")
         
         # Handle empty sites case
+        filtered_sites = []
         if not all_sites:
             logger.warning("No sites available in config.complete.json")
             new_config = {

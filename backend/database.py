@@ -118,10 +118,10 @@ def _initialize_default_persona(cursor):
             print("⚠️  No sites found in config.complete.json")
             return
         
-        # Create "All" persona
+        # Create "All" persona - ENABLED by default to ensure valid config.json
         cursor.execute(
             "INSERT INTO personas (name, enabled) VALUES (?, ?)",
-            ("All", 0)  # Start disabled to avoid immediate merge on first run
+            ("All", 1)  # Start ENABLED to provide valid fallback config
         )
         all_persona_id = cursor.lastrowid
         
@@ -132,8 +132,9 @@ def _initialize_default_persona(cursor):
                 (all_persona_id, site_id)
             )
         
-        print(f"✅ Created 'All' persona with {len(all_sites)} sites (ID: {all_persona_id})")
-        print(f"💡 Tip: Enable the 'All' persona to restore your previous installation mode behavior")
+        print(f"✅ Created 'All' persona with {len(all_sites)} sites (ID: {all_persona_id}) - ENABLED by default")
+        print(f"💡 The 'All' persona ensures a valid config.json on first run")
+        print(f"💡 Disable it and create custom personas to use selective mode")
         
     except Exception as e:
         print(f"❌ Error initializing default persona: {e}")
