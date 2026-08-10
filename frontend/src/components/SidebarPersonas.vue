@@ -14,7 +14,7 @@ const newPersonaName = ref('')
 const editingNameId = ref<number | null>(null)
 const tempName = ref('')
 
-const canEdit = (p: Persona) => !p.enabled && props.currentMode === 'runtime'
+const canEdit = (_p: Persona) => props.currentMode === 'runtime'
 const canToggle = (_p: Persona) => props.currentMode === 'runtime'
 const canModify = () => props.currentMode === 'runtime' // Only allow CRUD in runtime mode
 
