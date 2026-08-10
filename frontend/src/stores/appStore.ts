@@ -193,10 +193,20 @@ export const useAppStore = defineStore('app', () => {
       })
       
       if (res.ok) {
-        await res.json()
         addLog(`Saved ${appIds.length} apps to persona.`)
-        // Refresh personas from backend to get updated state
-        await fetchPersonas()
+        
+        // Update local state immediately to reflect changes without full reload
+        const personaIndex = personas.value.findIndex(p => p.id === personaId)
+        if (personaIndex !== -1) {
+          personas.value[personaIndex] = {
+            ...personas.value[personaIndex],
+            app_ids: appIds
+          }
+        }
+        
+        // Trigger merge to apply changes
+        await triggerMerge()
+        
         return true
       } else {
         const err = await res.json()

@@ -15,13 +15,15 @@ const emit = defineEmits(['log', 'save', 'save-apps'])
 const localAppIds = ref<string[]>([...props.persona.app_ids])
 
 // Watch for persona changes and update localAppIds accordingly
-watch(() => props.persona, (newPersona) => {
-  localAppIds.value = [...newPersona.app_ids]
+// This ensures that when the persona is updated after a save, localAppIds stays in sync
+watch(() => props.persona.app_ids, (newAppIds) => {
+  localAppIds.value = [...newAppIds]
 }, { deep: true })
 
 // Also watch for mode changes to ensure we have fresh data when entering edit mode
 watch(() => props.currentMode, (newMode) => {
   if (newMode === 'edit') {
+    // Force refresh from current persona state when entering edit mode
     localAppIds.value = [...props.persona.app_ids]
   }
 })
