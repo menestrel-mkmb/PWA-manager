@@ -25,7 +25,7 @@ def get_db_connection():
         conn.close()
 
 def init_db():
-    """Initialize the database schema."""
+    """Initialize the database schema and default data."""
     with get_db_connection() as conn:
         cursor = conn.cursor()
         
@@ -74,7 +74,71 @@ def init_db():
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_persona_apps_persona ON persona_apps(persona_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_persona_apps_app ON persona_apps(app_id)")
         
+        # Check if personas table is empty - if so, initialize with "All" persona
+        cursor.execute("SELECT COUNT(*) FROM personas")
+        if cursor.fetchone()[0] == 0:
+            print("📦 Initializing database with 'All' persona...")
+            _initialize_default_persona(cursor)
+        
         print(f"✓ Database initialized at {DB_PATH}")
+
+
+def _initialize_default_persona(cursor):
+    """Create config.complete.json if missing and initialize 'All' persona with all sites."""
+    import shutil
+    from pathlib import Path
+    
+    firefoxpwa_dir = Path.home() / '.local' / 'share' / 'firefoxpwa'
+    config_complete = firefoxpwa_dir / 'config.complete.json'
+    config_file = firefoxpwa_dir / 'config.json'
+    
+    # Strategy: Ensure config.complete.json exists
+    if not config_complete.exists():
+        if config_file.exists():
+            print(f"📋 Copying config.json to config.complete.json...")
+            shutil.copy2(config_file, config_complete)
+            print(f"✅ Created config.complete.json from config.json")
+        else:
+            print(f"⚠️  WARNING: Neither config.complete.json nor config.json exist!")
+            print(f"   Please run firefoxpwa first to generate initial config, or manually create config.complete.json")
+            # Create empty structure as fallback
+            config_complete.parent.mkdir(parents=True, exist_ok=True)
+            with open(config_complete, 'w') as f:
+                json.dump({"sites": {}, "profiles": {}}, f)
+    
+    # Load all site IDs from config.complete.json
+    try:
+        with open(config_complete) as f:
+            config_data = json.load(f)
+        
+        all_sites = list(config_data.get('sites', {}).keys())
+        print(f"📊 Found {len(all_sites)} sites in config.complete.json")
+        
+        if not all_sites:
+            print("⚠️  No sites found in config.complete.json")
+            return
+        
+        # Create "All" persona
+        cursor.execute(
+            "INSERT INTO personas (name, enabled) VALUES (?, ?)",
+            ("All", 0)  # Start disabled to avoid immediate merge on first run
+        )
+        all_persona_id = cursor.lastrowid
+        
+        # Add all sites to "All" persona
+        for site_id in all_sites:
+            cursor.execute(
+                "INSERT INTO persona_apps (persona_id, app_id) VALUES (?, ?)",
+                (all_persona_id, site_id)
+            )
+        
+        print(f"✅ Created 'All' persona with {len(all_sites)} sites (ID: {all_persona_id})")
+        print(f"💡 Tip: Enable the 'All' persona to restore your previous installation mode behavior")
+        
+    except Exception as e:
+        print(f"❌ Error initializing default persona: {e}")
+        import traceback
+        traceback.print_exc()
 
 # --- Personas CRUD Operations ---
 
