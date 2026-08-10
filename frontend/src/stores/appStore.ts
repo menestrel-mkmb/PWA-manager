@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed, watch } from 'vue' // Add watch
-import type { Persona, AppItem, LogEntry } from '../types'
+import type { Persona, AppItem, AppItemExtended, LogEntry } from '../types'
 
 // Storage Keys
 const STORAGE_KEY_PERSONAS = 'pwa_manager_personas'
@@ -22,6 +22,10 @@ export const useAppStore = defineStore('app', () => {
   const preInstallPersonaState = ref<Persona[]>([])
 
   // --- Computed ---
+  const sortedPersonas = computed(() => {
+    return [...personas.value].sort((a, b) => a.name.localeCompare(b.name))
+  })
+
   const selectedPersona = computed(() =>
     personas.value.find(p => p.id === selectedPersonaId.value)
   )
@@ -43,6 +47,37 @@ export const useAppStore = defineStore('app', () => {
       .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
     
     return [...selected, ...unselected]
+  })
+
+  const runtimeAppList = computed((): AppItemExtended[] => {
+    if (selectedPersona.value) {
+      const selectedIds = new Set(selectedPersona.value.app_ids)
+      return allApps.value
+        .filter(a => selectedIds.has(a.id))
+        .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+    } else {
+      const enabledPersonaIds = new Set(
+        personas.value.filter(p => p.enabled).map(p => p.id)
+      )
+      
+      const appCounts = new Map<number, number>()
+      personas.value
+        .filter(p => p.enabled)
+        .forEach(p => {
+          p.app_ids.forEach(id => {
+            appCounts.set(Number(id), (appCounts.get(Number(id)) || 0) + 1)
+          })
+        })
+      
+      return allApps.value
+        .filter(a => enabledPersonaIds.has(Number(a.id)) || appCounts.has(Number(a.id)))
+        .map(a => ({
+          ...a,
+          isUnique: (appCounts.get(Number(a.id)) || 0) === 1,
+          appearsInCount: appCounts.get(Number(a.id)) || 0
+        }))
+        .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
+    }
   })
 
   // --- Actions ---
@@ -325,7 +360,7 @@ export const useAppStore = defineStore('app', () => {
     currentMode, editingPersonaId, selectedPersonaId,
     
     // Computed
-    selectedPersona, editingPersona, sortedAppsForEdit,
+    selectedPersona, editingPersona, sortedAppsForEdit, sortedPersonas, runtimeAppList,
     
     // Actions
     addLog, fetchPersonas, fetchApps, triggerMerge,

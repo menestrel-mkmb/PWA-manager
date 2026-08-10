@@ -12,6 +12,13 @@ const isSidebarOpen = ref(true)
 const HEADER_HEIGHT = 56 
 const LOG_HEIGHT = 200   
 
+const cleanUrl = (url: string) => {
+  try {
+    const u = new URL(url)
+    return u.hostname.replace(/^www\./, '')
+  } catch { return url }
+}
+
 const handleSaveEdit = async () => {
   await store.exitEditMode()
 }
@@ -85,7 +92,7 @@ onMounted(async () => {
       >
         <SidebarPersonas
           v-if="isSidebarOpen"
-          :personas="store.personas"
+          :personas="store.sortedPersonas"
           :selected-id="store.selectedPersonaId"
           :current-mode="store.currentMode"
           @select="(id) => store.selectedPersonaId = id"
@@ -128,9 +135,37 @@ onMounted(async () => {
             :current-mode="store.currentMode"
             @log="store.addLog"
           />
-          <div v-else class="text-center text-muted mt-5 w-100">
-            <i class="bi bi-arrow-left-circle display-4 d-block mb-3"></i>
-            Select a persona to view its apps
+          <div v-else class="h-100 d-flex flex-column" style="min-height: 0;">
+            <div class="card-header bg-white" style="flex-shrink: 0;">
+              <h5 class="mb-0">
+                <i class="bi bi-house-door-fill me-2"></i>All Active Sites
+                <span class="badge bg-primary ms-2">{{ store.runtimeAppList.length }} sites</span>
+              </h5>
+            </div>
+            <div class="flex-grow-1 overflow-auto p-3" style="min-height: 0;">
+              <div
+                v-for="app in store.runtimeAppList"
+                :key="app.id"
+                class="d-flex justify-content-between align-items-center py-2 border-bottom"
+                :class="{ 'fw-bold': (app.appearsInCount || 0) === 1 }"
+              >
+                <div>
+                  <i 
+                    class="bi me-2" 
+                    :class="(app.appearsInCount || 0) === 1 ? 'bi-star-fill text-warning' : 'bi-check-circle-fill text-success'"
+                  ></i>
+                  {{ app.name || app.url }}
+                  <small v-if="(app.appearsInCount || 0) > 1" class="text-muted ms-2">
+                    (in {{ app.appearsInCount }} personas)
+                  </small>
+                </div>
+                <small class="text-muted">{{ cleanUrl(app.url) }}</small>
+              </div>
+              <div v-if="store.runtimeAppList.length === 0" class="text-center text-muted py-4">
+                <i class="bi bi-info-circle display-4 d-block mb-3"></i>
+                No personas enabled. Enable one or more personas to see active sites.
+              </div>
+            </div>
           </div>
         </div>
 
