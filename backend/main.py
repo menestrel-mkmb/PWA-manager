@@ -128,13 +128,44 @@ def merge_configs(personas: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 # --- Core Logic: Background Tasks ---
 def ensure_complete_config():
-    """If config.complete.json is missing, create it from the current config.json."""
-    if not CONFIG_COMPLETE_PATH.exists():
-        if CONFIG_RUNTIME_PATH.exists():
-            print("⚠️ config.complete.json not found. Creating from current config.json...")
-            shutil.copy2(CONFIG_RUNTIME_PATH, CONFIG_COMPLETE_PATH)
-            return True
-    return False
+    """
+    If config.complete.json is missing, try to create it from:
+    1. Current config.json (if exists)
+    2. Or initialize with empty structure if firefoxpwa hasn't been run yet
+    
+    Returns True if file was created/found, False if still missing.
+    """
+    if CONFIG_COMPLETE_PATH.exists():
+        return True
+    
+    # Try to copy from existing config.json
+    if CONFIG_RUNTIME_PATH.exists():
+        print("⚠️ config.complete.json not found. Creating from current config.json...")
+        shutil.copy2(CONFIG_RUNTIME_PATH, CONFIG_COMPLETE_PATH)
+        return True
+    
+    # firefoxpwa hasn't been run yet - create minimal valid structure
+    print("⚠️ No firefoxpwa config found. Initializing empty config.complete.json...")
+    FPWA_DIR.mkdir(parents=True, exist_ok=True)
+    
+    empty_config = {
+        "sites": {},
+        "profiles": {},
+        "arguments": {},
+        "variables": {},
+        "version": 1
+    }
+    
+    with open(CONFIG_COMPLETE_PATH, 'w') as f:
+        json.dump(empty_config, f, indent=2)
+    
+    # Also create empty config.json
+    with open(CONFIG_RUNTIME_PATH, 'w') as f:
+        json.dump(empty_config, f, indent=2)
+    
+    print(f"✅ Created empty config files at {FPWA_DIR}")
+    print("💡 Run firefoxpwa and add some sites first, then use 'Site Sync' to populate config.complete.json")
+    return True
 
 def process_decryption(task_id: str):
     """Simulates decrypting all enabled profiles"""
@@ -452,6 +483,9 @@ async def trigger_merge(payload: dict = None):
     backup_path = None
     
     try:
+        # Ensure config files exist before merging
+        ensure_complete_config()
+        
         # Fetch current personas from SQLite
         personas = get_all_personas()
         
@@ -482,41 +516,50 @@ async def trigger_merge(payload: dict = None):
         
         logger.info(f"Merging {len(enabled_app_ids)} sites from {len([p for p in personas if p.get('enabled')])} enabled personas")
         
-        # Use jq to filter and sort for deterministic output
-        # Build safe ID list for jq filter
-        app_id_list = sorted(list(enabled_app_ids))
-        # Create jq-safe array string
-        ids_json = json.dumps(app_id_list)
-        
-        # Robust jq filter that handles the sites array properly
-        jq_filter = f'''
-        [.[] | select(.id as $id | {ids_json} | index($id))]
-        '''
-        
-        cmd = ['jq', '-S', jq_filter]
-        result = subprocess.run(
-            cmd,
-            input=json.dumps(list(all_sites.values())),
-            capture_output=True,
-            text=True,
-            check=False  # Don't auto-raise, we want to see stderr
-        )
-        
-        if result.returncode != 0:
-            logger.error(f"jq failed: {result.stderr}")
-            raise HTTPException(status_code=500, detail=f"jq processing failed: {result.stderr}")
-        
-        filtered_sites = json.loads(result.stdout)
-        logger.debug(f"Filtered {len(filtered_sites)} sites successfully")
-        
-        # Build final config preserving other sections
-        new_config = {
-            "sites": filtered_sites,
-            "version": complete_config.get("version", 1),
-            "profiles": complete_config.get("profiles", {}),
-            "arguments": complete_config.get("arguments", {}),
-            "variables": complete_config.get("variables", {})
-        }
+        # Handle empty sites case
+        if not all_sites:
+            logger.warning("No sites available in config.complete.json")
+            new_config = {
+                "sites": [],
+                "version": complete_config.get("version", 1),
+                "profiles": complete_config.get("profiles", {}),
+                "arguments": complete_config.get("arguments", {}),
+                "variables": complete_config.get("variables", {})
+            }
+        else:
+            # Use jq to filter and sort for deterministic output
+            # Build safe ID list for jq filter
+            app_id_list = sorted(list(enabled_app_ids))
+            # Create jq-safe array string
+            ids_json = json.dumps(app_id_list)
+            
+            # Robust jq filter that handles the sites array properly
+            jq_filter = f'[.[] | select(.id as $id | {ids_json} | index($id))]'
+            
+            cmd = ['jq', '-S', jq_filter]
+            result = subprocess.run(
+                cmd,
+                input=json.dumps(list(all_sites.values())),
+                capture_output=True,
+                text=True,
+                check=False  # Don't auto-raise, we want to see stderr
+            )
+            
+            if result.returncode != 0:
+                logger.error(f"jq failed: {result.stderr}")
+                raise HTTPException(status_code=500, detail=f"jq processing failed: {result.stderr}")
+            
+            filtered_sites = json.loads(result.stdout)
+            logger.debug(f"Filtered {len(filtered_sites)} sites successfully")
+            
+            # Build final config preserving other sections
+            new_config = {
+                "sites": filtered_sites,
+                "version": complete_config.get("version", 1),
+                "profiles": complete_config.get("profiles", {}),
+                "arguments": complete_config.get("arguments", {}),
+                "variables": complete_config.get("variables", {})
+            }
         
         # Check if config actually changed to avoid unnecessary backups
         config_changed = True
