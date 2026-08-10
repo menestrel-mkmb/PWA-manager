@@ -9,61 +9,75 @@
     <!-- Main Profile List -->
     <div class="profile-section">
       <div class="section-header">
-        <h3>Profiles</h3>
+        <h3>Profiles (All Installed Sites)</h3>
         <div class="actions">
-          <button @click="selectAll" class="btn-secondary">Select All</button>
-          <button @click="deselectAll" class="btn-secondary">Deselect All</button>
-          <button @click="applyBatch" :disabled="selectedProfiles.length === 0 || loading" class="btn-primary">
+          <button @click="selectAll" class="btn-secondary btn-sm">Select All</button>
+          <button @click="deselectAll" class="btn-secondary btn-sm">Deselect All</button>
+          <button @click="applyBatch" :disabled="selectedProfiles.length === 0 || loading" class="btn-primary btn-sm">
             {{ loading ? 'Applying...' : 'Apply Selected' }}
           </button>
-          <button @click="revertBatch" :disabled="selectedProfiles.length === 0 || loading" class="btn-warning">
+          <button @click="revertBatch" :disabled="selectedProfiles.length === 0 || loading" class="btn-warning btn-sm">
             {{ loading ? 'Reverting...' : 'Revert Selected' }}
           </button>
-          <button @click="whitelistBatch" :disabled="selectedProfiles.length === 0 || loading" class="btn-secondary">
+          <button @click="whitelistBatch" :disabled="selectedProfiles.length === 0 || loading" class="btn-secondary btn-sm">
             Add to Whitelist
           </button>
         </div>
       </div>
 
       <div class="profile-list">
-        <div v-for="profile in sortedProfiles" :key="profile.id" class="profile-item">
-          <input 
-            type="checkbox" 
-            :id="`profile-${profile.id}`"
-            v-model="selectedProfiles"
-            :value="profile.id"
-          />
-          <label :for="`profile-${profile.id}`" class="profile-name">{{ profile.name }}</label>
-          <span :class="['status-badge', profile.cacheLimited ? 'status-applied' : 'status-default']">
-            {{ profile.cacheLimited ? 'Applied' : 'Default' }}
-          </span>
-          <div class="item-actions">
-            <button @click="applySingle(profile.id)" class="btn-small btn-primary">Apply</button>
-            <button @click="revertSingle(profile.id)" class="btn-small btn-warning">Revert</button>
-            <button @click="whitelistSingle(profile.id)" class="btn-small btn-secondary">Whitelist</button>
+        <div v-if="loading" class="empty-state">Loading profiles...</div>
+        <div v-else-if="sortedProfiles.length === 0" class="empty-state">No profiles found</div>
+        <div v-else class="list-group">
+          <div 
+            v-for="profile in sortedProfiles" 
+            :key="profile.app_id" 
+            class="list-group-item d-flex justify-content-between align-items-center"
+          >
+            <div class="form-check">
+              <input 
+                type="checkbox" 
+                class="form-check-input" 
+                :id="`profile-${profile.app_id}`"
+                v-model="selectedProfiles"
+                :value="profile.app_id"
+              />
+              <label :for="`profile-${profile.app_id}`" class="form-check-label fw-bold">{{ profile.name }}</label>
+              <div class="small text-muted">{{ profile.app_id }}</div>
+            </div>
+            <div class="d-flex align-items-center gap-2">
+              <span 
+                class="badge" 
+                :class="profile.has_cache_limit ? 'bg-success' : 'bg-secondary'"
+              >
+                {{ profile.has_cache_limit ? 'Applied' : 'Default' }}
+              </span>
+              <button @click="applySingle(profile.app_id)" class="btn-primary btn-sm">Apply</button>
+              <button @click="revertSingle(profile.app_id)" class="btn-warning btn-sm">Revert</button>
+              <button @click="whitelistSingle(profile.app_id)" class="btn-secondary btn-sm">Whitelist</button>
+            </div>
           </div>
-        </div>
-        
-        <div v-if="sortedProfiles.length === 0" class="empty-state">
-          <p>No profiles found</p>
         </div>
       </div>
     </div>
 
     <!-- Whitelist Section -->
-    <div class="whitelist-section">
+    <div class="whitelist-section mt-4">
       <div class="section-header">
         <h3>Whitelist (Excluded from Batch Operations)</h3>
       </div>
 
       <div class="whitelist-list">
-        <div v-for="profile in sortedWhitelist" :key="profile.id" class="whitelist-item">
-          <span class="profile-name">{{ profile.name }}</span>
-          <button @click="removeFromWhitelist(profile.id)" class="btn-small btn-danger">Remove</button>
-        </div>
-        
-        <div v-if="sortedWhitelist.length === 0" class="empty-state">
-          <p>No whitelisted profiles</p>
+        <div v-if="sortedWhitelist.length === 0" class="empty-state">No whitelisted profiles</div>
+        <div v-else class="list-group">
+          <div 
+            v-for="item in sortedWhitelist" 
+            :key="item.id" 
+            class="list-group-item d-flex justify-content-between align-items-center"
+          >
+            <span class="fw-bold">{{ item.name }}</span>
+            <button @click="removeFromWhitelist(item.id)" class="btn-danger btn-sm">Remove</button>
+          </div>
         </div>
       </div>
     </div>
@@ -72,44 +86,77 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
-import { useAppStore } from '../stores/appStore';
 
-const appStore = useAppStore();
+interface Profile {
+  app_id: string;
+  name: string;
+  has_cache_limit: boolean;
+}
+
 const loading = ref(false);
 const selectedProfiles = ref<string[]>([]);
-const profiles = ref<any[]>([]);
-const whitelist = ref<any[]>([]);
+const profiles = ref<Profile[]>([]);
+const whitelist = ref<string[]>([]);
 
 const sortedProfiles = computed(() => {
-  return [...profiles.value].sort((a, b) => a.name.localeCompare(b.name));
+  // Exclude whitelisted items and sort A-Z
+  return profiles.value
+    .filter(p => !whitelist.value.includes(p.app_id))
+    .sort((a, b) => a.name.localeCompare(b.name));
 });
 
 const sortedWhitelist = computed(() => {
-  return [...whitelist.value].sort((a, b) => a.name.localeCompare(b.name));
+  return whitelist.value
+    .map(appId => {
+      const p = profiles.value.find(x => x.app_id === appId);
+      return p ? { id: p.app_id, name: p.name } : { id: appId, name: appId };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
 });
 
 const fetchProfiles = async () => {
+  loading.value = true;
   try {
     const [profilesRes, whitelistRes] = await Promise.all([
-      fetch('/api/profiles'),
-      fetch('/api/cache/whitelist')
+      fetch('/api/scripts/cache/profiles'),
+      fetch('/api/scripts/cache/whitelist')
     ]);
     
     if (profilesRes.ok && whitelistRes.ok) {
-      profiles.value = await profilesRes.json();
-      whitelist.value = await whitelistRes.json();
+      const profilesData = await profilesRes.json();
+      const whitelistData = await whitelistRes.json();
+      profiles.value = profilesData.profiles || [];
+      whitelist.value = whitelistData.whitelist || [];
+    } else {
+      throw new Error('Failed to fetch');
     }
   } catch (error) {
     console.error('Failed to fetch profiles:', error);
+    alert('Failed to load profiles. Ensure backend is running.');
+  } finally {
+    loading.value = false;
   }
 };
 
 const selectAll = () => {
-  selectedProfiles.value = profiles.value.map(p => p.id);
+  selectedProfiles.value = sortedProfiles.value.map(p => p.app_id);
 };
 
 const deselectAll = () => {
   selectedProfiles.value = [];
+};
+
+const apiCall = async (endpoint: string, method: string = 'GET', data?: any) => {
+  const res = await fetch(endpoint, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: data ? JSON.stringify(data) : undefined
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Request failed');
+  }
+  return res.json();
 };
 
 const applyBatch = async () => {
@@ -117,22 +164,15 @@ const applyBatch = async () => {
   
   loading.value = true;
   try {
-    const response = await fetch('/api/cache/apply', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ profile_ids: selectedProfiles.value })
+    await apiCall('/api/scripts/cache/apply', 'POST', {
+      app_ids: selectedProfiles.value
     });
-    
-    if (response.ok) {
-      await fetchProfiles();
-      selectedProfiles.value = [];
-    } else {
-      const error = await response.json();
-      alert(`Failed to apply cache limits: ${error.detail}`);
-    }
-  } catch (error) {
+    await fetchProfiles();
+    selectedProfiles.value = [];
+    alert(`Successfully applied cache limit to ${sortedProfiles.value.length} profiles.`);
+  } catch (error: any) {
     console.error('Failed to apply cache limits:', error);
-    alert('Failed to apply cache limits');
+    alert(`Failed to apply cache limits: ${error.message}`);
   } finally {
     loading.value = false;
   }
@@ -143,22 +183,15 @@ const revertBatch = async () => {
   
   loading.value = true;
   try {
-    const response = await fetch('/api/cache/revert', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ profile_ids: selectedProfiles.value })
+    await apiCall('/api/scripts/cache/revert', 'POST', {
+      app_ids: selectedProfiles.value
     });
-    
-    if (response.ok) {
-      await fetchProfiles();
-      selectedProfiles.value = [];
-    } else {
-      const error = await response.json();
-      alert(`Failed to revert cache limits: ${error.detail}`);
-    }
-  } catch (error) {
+    await fetchProfiles();
+    selectedProfiles.value = [];
+    alert(`Successfully reverted cache limit for ${sortedProfiles.value.length} profiles.`);
+  } catch (error: any) {
     console.error('Failed to revert cache limits:', error);
-    alert('Failed to revert cache limits');
+    alert(`Failed to revert cache limits: ${error.message}`);
   } finally {
     loading.value = false;
   }
@@ -169,108 +202,72 @@ const whitelistBatch = async () => {
   
   loading.value = true;
   try {
-    const response = await fetch('/api/cache/whitelist', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ profile_ids: selectedProfiles.value })
+    await apiCall('/api/scripts/cache/whitelist', 'POST', {
+      app_ids: selectedProfiles.value
     });
-    
-    if (response.ok) {
-      await fetchProfiles();
-      selectedProfiles.value = [];
-    } else {
-      const error = await response.json();
-      alert(`Failed to add to whitelist: ${error.detail}`);
-    }
-  } catch (error) {
+    await fetchProfiles();
+    selectedProfiles.value = [];
+  } catch (error: any) {
     console.error('Failed to add to whitelist:', error);
-    alert('Failed to add to whitelist');
+    alert(`Failed to add to whitelist: ${error.message}`);
   } finally {
     loading.value = false;
   }
 };
 
-const applySingle = async (profileId: string) => {
+const applySingle = async (appId: string) => {
   loading.value = true;
   try {
-    const response = await fetch(`/api/cache/apply`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ profile_ids: [profileId] })
+    await apiCall('/api/scripts/cache/apply', 'POST', {
+      app_ids: [appId]
     });
-    
-    if (response.ok) {
-      await fetchProfiles();
-    } else {
-      const error = await response.json();
-      alert(`Failed to apply: ${error.detail}`);
-    }
-  } catch (error) {
+    await fetchProfiles();
+  } catch (error: any) {
     console.error('Failed to apply:', error);
+    alert(`Failed to apply: ${error.message}`);
   } finally {
     loading.value = false;
   }
 };
 
-const revertSingle = async (profileId: string) => {
+const revertSingle = async (appId: string) => {
   loading.value = true;
   try {
-    const response = await fetch(`/api/cache/revert`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ profile_ids: [profileId] })
+    await apiCall('/api/scripts/cache/revert', 'POST', {
+      app_ids: [appId]
     });
-    
-    if (response.ok) {
-      await fetchProfiles();
-    } else {
-      const error = await response.json();
-      alert(`Failed to revert: ${error.detail}`);
-    }
-  } catch (error) {
+    await fetchProfiles();
+  } catch (error: any) {
     console.error('Failed to revert:', error);
+    alert(`Failed to revert: ${error.message}`);
   } finally {
     loading.value = false;
   }
 };
 
-const whitelistSingle = async (profileId: string) => {
+const whitelistSingle = async (appId: string) => {
   loading.value = true;
   try {
-    const response = await fetch(`/api/cache/whitelist`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ profile_ids: [profileId] })
+    await apiCall('/api/scripts/cache/whitelist', 'POST', {
+      app_ids: [appId]
     });
-    
-    if (response.ok) {
-      await fetchProfiles();
-    } else {
-      const error = await response.json();
-      alert(`Failed to whitelist: ${error.detail}`);
-    }
-  } catch (error) {
+    await fetchProfiles();
+  } catch (error: any) {
     console.error('Failed to whitelist:', error);
+    alert(`Failed to whitelist: ${error.message}`);
   } finally {
     loading.value = false;
   }
 };
 
-const removeFromWhitelist = async (profileId: string) => {
+const removeFromWhitelist = async (appId: string) => {
   loading.value = true;
   try {
-    const response = await fetch(`/api/cache/whitelist/${profileId}`, {
-      method: 'DELETE'
-    });
-    
-    if (response.ok) {
-      await fetchProfiles();
-    } else {
-      const error = await response.json();
-      alert(`Failed to remove from whitelist: ${error.detail}`);
-    }
-  } catch (error) {
+    await apiCall(`/api/scripts/cache/whitelist/${appId}`, 'DELETE');
+    await fetchProfiles();
+  } catch (error: any) {
     console.error('Failed to remove from whitelist:', error);
+    alert(`Failed to remove from whitelist: ${error.message}`);
   } finally {
     loading.value = false;
   }
