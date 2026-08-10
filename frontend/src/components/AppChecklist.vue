@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { Persona, AppItem } from '../types'
 
 const props = defineProps<{
@@ -13,6 +13,18 @@ const emit = defineEmits(['log', 'save', 'save-apps'])
 
 // Local copy of app_ids for editing (prevents mutating prop directly)
 const localAppIds = ref<string[]>([...props.persona.app_ids])
+
+// Watch for persona changes and update localAppIds accordingly
+watch(() => props.persona, (newPersona) => {
+  localAppIds.value = [...newPersona.app_ids]
+}, { deep: true })
+
+// Also watch for mode changes to ensure we have fresh data when entering edit mode
+watch(() => props.currentMode, (newMode) => {
+  if (newMode === 'edit') {
+    localAppIds.value = [...props.persona.app_ids]
+  }
+})
 
 const cleanUrl = (url: string) => {
   try {
