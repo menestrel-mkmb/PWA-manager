@@ -35,6 +35,28 @@ from database import (
     log_desktop_file_action
 )
 
+# Import Phase 5 Foundation modules
+from desktop_manager import (
+    detect_desktop_environment,
+    reload_desktop_environment,
+    hide_desktop_file,
+    restore_desktop_file,
+    bulk_hide_desktop_files,
+    bulk_restore_desktop_files,
+    get_all_firefoxpwa_desktop_files
+)
+from cache_manager import (
+    get_all_profiles,
+    get_cache_config_status,
+    apply_cache_limit_to_profile,
+    remove_cache_limit_from_profile,
+    apply_cache_limit_batch,
+    remove_cache_limit_batch,
+    get_whitelisted_profiles,
+    add_to_whitelist,
+    remove_from_whitelist
+)
+
 load_dotenv()
 
 # --- Configuration Paths ---
@@ -725,6 +747,142 @@ async def update_persona_apps(persona_id: int, payload: PersonaAppUpdate):
     # Return updated persona
     updated_persona = db_update_persona(persona_id)  # Just fetch, no changes
     return {"status": "ok", "message": "Persona apps updated.", "persona": updated_persona}
+
+# ============================================
+# Phase 5 Foundation: Desktop & Cache Management
+# ============================================
+
+class ProfileCacheConfig(BaseModel):
+    profile_name: str
+    action: str  # 'apply' or 'remove'
+
+class WhitelistAction(BaseModel):
+    profile_name: str
+
+@app.get("/api/desktop/files")
+async def get_desktop_files():
+    """Lists all firefoxpwa .desktop files with their visibility status."""
+    return {"files": get_all_firefoxpwa_desktop_files()}
+
+@app.post("/api/desktop/hide")
+async def hide_single_desktop(payload: dict):
+    """Hides a single .desktop file by app_id."""
+    app_id = payload.get("app_id")
+    if not app_id:
+        raise HTTPException(status_code=400, detail="app_id required")
+    
+    success, path = hide_desktop_file(app_id)
+    if success:
+        reload_desktop_environment()
+        return {"status": "ok", "message": f"Hidden {app_id}", "path": path}
+    else:
+        raise HTTPException(status_code=404, detail=f"Desktop file not found for {app_id}")
+
+@app.post("/api/desktop/restore")
+async def restore_single_desktop(payload: dict):
+    """Restores a single hidden .desktop file by app_id."""
+    app_id = payload.get("app_id")
+    if not app_id:
+        raise HTTPException(status_code=400, detail="app_id required")
+    
+    success, path = restore_desktop_file(app_id)
+    if success:
+        reload_desktop_environment()
+        return {"status": "ok", "message": f"Restored {app_id}", "path": path}
+    else:
+        raise HTTPException(status_code=404, detail=f"Desktop file not found for {app_id}")
+
+@app.post("/api/desktop/bulk-hide")
+async def bulk_hide_desktop(payload: dict):
+    """Hides multiple .desktop files by app_ids."""
+    app_ids = payload.get("app_ids", [])
+    if not app_ids:
+        raise HTTPException(status_code=400, detail="app_ids list required")
+    
+    results = bulk_hide_desktop_files(app_ids, reload_de=True)
+    return {"status": "ok", "results": results}
+
+@app.post("/api/desktop/bulk-restore")
+async def bulk_restore_desktop(payload: dict):
+    """Restores multiple hidden .desktop files by app_ids."""
+    app_ids = payload.get("app_ids", [])
+    if not app_ids:
+        raise HTTPException(status_code=400, detail="app_ids list required")
+    
+    results = bulk_restore_desktop_files(app_ids, reload_de=True)
+    return {"status": "ok", "results": results}
+
+@app.get("/api/cache/status")
+async def get_cache_status():
+    """Gets cache configuration status for all Firefox profiles."""
+    return get_cache_config_status()
+
+@app.get("/api/profiles")
+async def list_profiles():
+    """Lists all Firefox profiles with their paths."""
+    return {"profiles": get_all_profiles()}
+
+@app.post("/api/cache/apply")
+async def apply_cache_to_profile(payload: ProfileCacheConfig):
+    """Applies 50MB cache limit to a specific profile."""
+    profiles = get_all_profiles()
+    profile = next((p for p in profiles if p['name'] == payload.profile_name), None)
+    
+    if not profile:
+        raise HTTPException(status_code=404, detail=f"Profile '{payload.profile_name}' not found")
+    
+    if payload.action == 'apply':
+        success = apply_cache_limit_to_profile(profile['absolute_path'])
+    elif payload.action == 'remove':
+        success = remove_cache_limit_from_profile(profile['absolute_path'])
+    else:
+        raise HTTPException(status_code=400, detail="action must be 'apply' or 'remove'")
+    
+    if success:
+        return {"status": "ok", "message": f"Cache limit {payload.action}d for {payload.profile_name}"}
+    else:
+        raise HTTPException(status_code=500, detail="Failed to apply cache limit")
+
+@app.post("/api/cache/batch-apply")
+async def batch_apply_cache(payload: dict):
+    """Applies 50MB cache limit to multiple profiles.
+    
+    payload: {
+        "profile_names": ["profile1", "profile2"],  # empty = all
+        "whitelist": ["excluded1"]  # optional
+    }
+    """
+    profile_names = payload.get("profile_names", [])
+    whitelist = set(payload.get("whitelist", []))
+    
+    results = apply_cache_limit_batch(profile_names, whitelist)
+    return {"status": "ok", "results": results}
+
+@app.post("/api/cache/batch-remove")
+async def batch_remove_cache(payload: dict):
+    """Removes cache limit from multiple profiles."""
+    profile_names = payload.get("profile_names", [])
+    whitelist = set(payload.get("whitelist", []))
+    
+    results = remove_cache_limit_batch(profile_names, whitelist)
+    return {"status": "ok", "results": results}
+
+@app.get("/api/cache/whitelist")
+async def get_cache_whitelist():
+    """Gets the list of whitelisted profiles."""
+    return {"whitelist": list(get_whitelisted_profiles())}
+
+@app.post("/api/cache/whitelist/add")
+async def add_profile_to_whitelist(payload: WhitelistAction):
+    """Adds a profile to the whitelist (excluded from batch operations)."""
+    add_to_whitelist(payload.profile_name)
+    return {"status": "ok", "message": f"Added {payload.profile_name} to whitelist"}
+
+@app.post("/api/cache/whitelist/remove")
+async def remove_profile_from_whitelist(payload: WhitelistAction):
+    """Removes a profile from the whitelist."""
+    remove_from_whitelist(payload.profile_name)
+    return {"status": "ok", "message": f"Removed {payload.profile_name} from whitelist"}
 
 # At the bottom of main.py
 ensure_complete_config()
