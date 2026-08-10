@@ -598,23 +598,27 @@ async def trigger_merge(payload: dict = None):
         else:
             logger.info("Skipping config write (no changes)")
         
-        # Validate the new config
-        if not validate_firefoxpwa_config(CONFIG_RUNTIME_PATH):
-            logger.error("Validation failed, restoring backup...")
-            if backup_path and backup_path.exists():
-                shutil.copy2(backup_path, CONFIG_RUNTIME_PATH)
-                logger.info(f"Restored config from backup: {backup_path}")
-            raise HTTPException(status_code=500, detail="Config validation failed, restored backup")
-        
-        # Save current enabled persona state to SQLite
-        enabled_persona_ids = [p["id"] for p in personas if p["enabled"]]
-        save_config_state("enabled_personas", enabled_persona_ids)
-        
-        # Manage desktop files (hide/show based on enabled state)
-        manage_desktop_files(personas, all_sites)
-        
-        # Reload daemon to apply changes
-        reload_daemon()
+        # Validate the new config (only if we wrote changes)
+        if config_changed:
+            if not validate_firefoxpwa_config(CONFIG_RUNTIME_PATH):
+                logger.error("Validation failed, restoring backup...")
+                if backup_path and backup_path.exists():
+                    shutil.copy2(backup_path, CONFIG_RUNTIME_PATH)
+                    logger.info(f"Restored config from backup: {backup_path}")
+                raise HTTPException(status_code=500, detail="Config validation failed, restored backup")
+            
+            # Save current enabled persona state to SQLite
+            enabled_persona_ids = [p["id"] for p in personas if p["enabled"]]
+            save_config_state("enabled_personas", enabled_persona_ids)
+            
+            # Manage desktop files (hide/show based on enabled state)
+            manage_desktop_files(personas, all_sites)
+            
+            # Reload daemon to apply changes
+            reload_daemon()
+            logger.info("Daemon reloaded due to config changes")
+        else:
+            logger.info("Skipping daemon reload (no config changes)")
         
         mode_label = "INSTALLATION" if is_install else "RUNTIME"
         return {
