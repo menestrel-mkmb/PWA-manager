@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 # Configure logging
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=logging.DEBUG)
 logger = logging.getLogger(__name__)
 
 # Import our custom crypto utilities
@@ -349,7 +349,11 @@ def backup_config_file(config_path: pathlib.Path) -> pathlib.Path:
     return backup_path
 
 def validate_firefoxpwa_config(config_path: pathlib.Path) -> bool:
-    """Validates that firefoxpwa can read the config file."""
+    """Validates that firefoxpwa can read the config file.
+    
+    Note: firefoxpwa profile list outputs human-readable text, not JSON.
+    We only check the exit code to determine success/failure.
+    """
     try:
         # Try to parse the JSON first
         with open(config_path, 'r') as f:
@@ -362,14 +366,29 @@ def validate_firefoxpwa_config(config_path: pathlib.Path) -> bool:
             text=True,
             timeout=10
         )
-        return result.returncode == 0
-    except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError):
+        
+        # Log output for debugging
+        logger.debug(f"firefoxpwa validation - exit code: {result.returncode}")
+        logger.debug(f"firefoxpwa stdout (first 200 chars): {result.stdout[:200]}...")
+        
+        if result.returncode != 0:
+            logger.error(f"firefoxpwa validation failed with exit code {result.returncode}")
+            logger.error(f"stderr: {result.stderr}")
+            logger.error(f"stdout: {result.stdout}")
+            return False
+        
+        logger.info("firefoxpwa validation passed (exit code 0)")
+        return True
+        
+    except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError) as e:
         # If firefoxpwa CLI isn't available, just validate JSON syntax
+        logger.warning(f"firefoxpwa CLI not available or JSON error, using fallback validation: {e}")
         try:
             with open(config_path, 'r') as f:
                 json.load(f)
             return True
-        except:
+        except Exception as json_err:
+            logger.error(f"JSON validation failed: {json_err}")
             return False
 
 def restore_from_backup(backup_path: pathlib.Path, original_path: pathlib.Path):
