@@ -4,8 +4,11 @@ import pathlib
 import shutil
 import uuid
 import time
+import subprocess
+import tempfile
 from dotenv import load_dotenv
 from urllib.parse import urlparse
+from typing import List, Dict, Any, Optional
 
 from fastapi import FastAPI, HTTPException, BackgroundTasks
 from fastapi.staticfiles import StaticFiles
@@ -23,7 +26,8 @@ from database import (
     delete_persona as db_delete_persona,
     set_persona_apps,
     save_config_state,
-    get_config_state
+    get_config_state,
+    log_desktop_file_action
 )
 
 load_dotenv()
@@ -295,27 +299,246 @@ def merge_configs(personas: List[Dict[str, Any]], is_install_mode: bool = False)
     }
 
 
+def backup_config_file(config_path: pathlib.Path) -> pathlib.Path:
+    """Creates a timestamped backup of the config file."""
+    if not config_path.exists():
+        return None
+    
+    backup_dir = config_path.parent / "backups"
+    backup_dir.mkdir(exist_ok=True)
+    
+    timestamp = time.strftime("%Y%m%d_%H%M%S")
+    backup_path = backup_dir / f"{config_path.stem}_{timestamp}.json"
+    shutil.copy2(config_path, backup_path)
+    return backup_path
+
+def validate_firefoxpwa_config(config_path: pathlib.Path) -> bool:
+    """Validates that firefoxpwa can read the config file."""
+    try:
+        # Try to parse the JSON first
+        with open(config_path, 'r') as f:
+            json.load(f)
+        
+        # If firefoxpwa CLI is available, use it to validate
+        result = subprocess.run(
+            ['firefoxpwa', 'profile', 'list'],
+            capture_output=True,
+            text=True,
+            timeout=10
+        )
+        return result.returncode == 0
+    except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError):
+        # If firefoxpwa CLI isn't available, just validate JSON syntax
+        try:
+            with open(config_path, 'r') as f:
+                json.load(f)
+            return True
+        except:
+            return False
+
+def restore_from_backup(backup_path: pathlib.Path, original_path: pathlib.Path):
+    """Restores config from backup if validation fails."""
+    if backup_path and backup_path.exists():
+        shutil.copy2(backup_path, original_path)
+        print(f"✅ Restored config from backup: {backup_path}")
+
+def reload_daemon():
+    """Attempts to reload the firefoxpwa daemon."""
+    try:
+        # Try systemctl first (systemd-based systems)
+        result = subprocess.run(
+            ['systemctl', '--user', 'reload-or-restart', 'firefoxpwa'],
+            capture_output=True,
+            text=True,
+            timeout=5
+        )
+        if result.returncode == 0:
+            print("✅ Daemon reloaded via systemctl")
+            return True
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        pass
+    
+    try:
+        # Fallback: send SIGHUP to daemon process
+        result = subprocess.run(
+            ['pgrep', '-f', 'firefoxpwa'],
+            capture_output=True,
+            text=True,
+            timeout=5
+        )
+        if result.stdout.strip():
+            pids = result.stdout.strip().split('\n')
+            for pid in pids:
+                subprocess.run(['kill', '-HUP', pid], capture_output=True)
+            print(f"✅ Sent SIGHUP to daemon processes: {pids}")
+            return True
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        pass
+    
+    print("⚠️ Could not reload daemon (not running or no permission)")
+    return False
+
+def manage_desktop_files(personas: List[Dict[str, Any]], all_sites: Dict[str, Any]):
+    """Hides/restores .desktop files based on enabled personas."""
+    # Determine which app IDs should be visible
+    enabled_app_ids = set()
+    for persona in personas:
+        if persona.get('enabled'):
+            enabled_app_ids.update(persona.get('app_ids', []))
+    
+    # If no personas enabled, show all (install mode fallback)
+    if not enabled_app_ids:
+        enabled_app_ids = set(all_sites.keys())
+    
+    # Find desktop file directory
+    desktop_dir = pathlib.Path.home() / ".local" / "share" / "applications"
+    if not desktop_dir.exists():
+        return
+    
+    # Hide/show desktop files based on enabled state
+    for app_id, site_data in all_sites.items():
+        # Desktop file naming convention varies; try common patterns
+        possible_names = [
+            f"firefoxpwa-{app_id}.desktop",
+            f"io.github.filippoocchiusi.firefoxpwa.{app_id}.desktop",
+            f"firefox-pwa-{app_id}.desktop"
+        ]
+        
+        desktop_file = None
+        for name in possible_names:
+            candidate = desktop_dir / name
+            if candidate.exists():
+                desktop_file = candidate
+                break
+        
+        if not desktop_file:
+            continue
+        
+        # Check current visibility state
+        is_hidden = desktop_file.name.startswith('.')
+        should_be_visible = app_id in enabled_app_ids
+        
+        if should_be_visible and is_hidden:
+            # Restore: rename to remove leading dot
+            new_name = desktop_file.name.lstrip('.')
+            new_path = desktop_dir / new_name
+            try:
+                desktop_file.rename(new_path)
+                log_desktop_file_action(app_id, str(desktop_file), "restored")
+                print(f"✅ Restored desktop file: {new_name}")
+            except Exception as e:
+                print(f"⚠️ Failed to restore {desktop_file.name}: {e}")
+                
+        elif not should_be_visible and not is_hidden:
+            # Hide: rename to add leading dot
+            hidden_name = '.' + desktop_file.name
+            hidden_path = desktop_dir / hidden_name
+            try:
+                desktop_file.rename(hidden_path)
+                log_desktop_file_action(app_id, str(hidden_path), "hidden")
+                print(f"✅ Hidden desktop file: {hidden_name}")
+            except Exception as e:
+                print(f"⚠️ Failed to hide {desktop_file.name}: {e}")
+
 @app.post("/api/merge")
 async def trigger_merge(payload: dict = None):
     """Triggers the merge engine with optional install mode flag."""
     is_install = payload.get("is_install_mode", False) if payload else False
+    backup_path = None
+    
     try:
         # Fetch current personas from SQLite
         personas = get_all_personas()
-        new_config = merge_configs(personas, is_install)
-        with open(CONFIG_RUNTIME_PATH, 'w') as f:
-            json.dump(new_config, f, indent=2)
+        
+        # Load complete config to get all sites
+        with open(CONFIG_COMPLETE_PATH, 'r') as f:
+            complete_config = json.load(f)
+        
+        # Normalize sites to dictionary format
+        sites_source = complete_config.get("sites", {})
+        all_sites = {}
+        if isinstance(sites_source, dict):
+            all_sites = sites_source
+        elif isinstance(sites_source, list):
+            for s in sites_source:
+                if isinstance(s, dict) and "id" in s:
+                    all_sites[s["id"]] = s
+        
+        # Build merged config using jq for deterministic output
+        enabled_app_ids = set()
+        if is_install:
+            enabled_app_ids = set(all_sites.keys())
+        else:
+            for persona in personas:
+                if persona.get('enabled'):
+                    enabled_app_ids.update(persona.get('app_ids', []))
+            if not enabled_app_ids:
+                enabled_app_ids = set(all_sites.keys())
+        
+        # Use jq to filter and sort for deterministic output
+        app_id_list = list(enabled_app_ids)
+        jq_filter = f'[.[] | select(.id as $id | {json.dumps(app_id_list)} | index($id))]'
+        
+        cmd = ['jq', '-S', jq_filter]
+        result = subprocess.run(
+            cmd,
+            input=json.dumps(list(all_sites.values())),
+            capture_output=True,
+            text=True,
+            check=True
+        )
+        filtered_sites = json.loads(result.stdout)
+        
+        # Build final config preserving other sections
+        new_config = {
+            "sites": filtered_sites,
+            "version": complete_config.get("version", 1),
+            "profiles": complete_config.get("profiles", {}),
+            "arguments": complete_config.get("arguments", {}),
+            "variables": complete_config.get("variables", {})
+        }
+        
+        # Backup current config before writing
+        backup_path = backup_config_file(CONFIG_RUNTIME_PATH)
+        
+        # Write to temporary file first, then atomic replace
+        temp_fd, temp_path = tempfile.mkstemp(suffix='.json', dir=CONFIG_RUNTIME_PATH.parent)
+        try:
+            with os.fdopen(temp_fd, 'w') as f:
+                json.dump(new_config, f, indent=2)
+            
+            # Atomic replace
+            shutil.move(temp_path, CONFIG_RUNTIME_PATH)
+        except:
+            if os.path.exists(temp_path):
+                os.unlink(temp_path)
+            raise
+        
+        # Validate the new config
+        if not validate_firefoxpwa_config(CONFIG_RUNTIME_PATH):
+            print("❌ Validation failed, restoring backup...")
+            restore_from_backup(backup_path, CONFIG_RUNTIME_PATH)
+            raise HTTPException(status_code=500, detail="Config validation failed, restored backup")
         
         # Save current enabled persona state to SQLite
         enabled_persona_ids = [p["id"] for p in personas if p["enabled"]]
         save_config_state("enabled_personas", enabled_persona_ids)
         
+        # Manage desktop files (hide/show based on enabled state)
+        manage_desktop_files(personas, all_sites)
+        
+        # Reload daemon to apply changes
+        reload_daemon()
+        
         mode_label = "INSTALLATION" if is_install else "RUNTIME"
         return {
             "status": "ok", 
-            "message": f"{mode_label} config merged successfully. {len(new_config['sites'])} sites active."
+            "message": f"{mode_label} config merged successfully. {len(filtered_sites)} sites active."
         }
     except Exception as e:
+        # Restore from backup on any error
+        if backup_path:
+            restore_from_backup(backup_path, CONFIG_RUNTIME_PATH)
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/encrypt/now")

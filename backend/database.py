@@ -310,5 +310,31 @@ def is_desktop_file_hidden(app_id: str) -> bool:
         
         return bool(row["hidden"]) if row else False
 
+def log_desktop_file_action(app_id: str, file_path: str, action: str) -> None:
+    """Log a desktop file hide/restore action.
+    
+    Args:
+        app_id: The application ID
+        file_path: Current path of the desktop file
+        action: Either 'hidden' or 'restored'
+    """
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        
+        if action == 'hidden':
+            # Track as hidden
+            cursor.execute(
+                """INSERT OR REPLACE INTO desktop_files (app_id, hidden, hidden_path, updated_at)
+                   VALUES (?, TRUE, ?, CURRENT_TIMESTAMP)""",
+                (app_id, file_path)
+            )
+        elif action == 'restored':
+            # Track as visible
+            cursor.execute(
+                """INSERT OR REPLACE INTO desktop_files (app_id, hidden, original_path, updated_at)
+                   VALUES (?, FALSE, ?, CURRENT_TIMESTAMP)""",
+                (app_id, file_path)
+            )
+
 # Initialize database on module import
 init_db()
