@@ -6,6 +6,7 @@ import uuid
 import time
 import subprocess
 import tempfile
+import logging
 from dotenv import load_dotenv
 from urllib.parse import urlparse
 from typing import List, Dict, Any, Optional
@@ -14,6 +15,10 @@ from fastapi import FastAPI, HTTPException, BackgroundTasks
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
+
+# Configure logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 # Import our custom crypto utilities
 from crypto_utils import encrypt_profile, decrypt_profile
@@ -475,9 +480,18 @@ async def trigger_merge(payload: dict = None):
             if not enabled_app_ids:
                 enabled_app_ids = set(all_sites.keys())
         
+        logger.info(f"Merging {len(enabled_app_ids)} sites from {len([p for p in personas if p.get('enabled')])} enabled personas")
+        
         # Use jq to filter and sort for deterministic output
-        app_id_list = list(enabled_app_ids)
-        jq_filter = f'[.[] | select(.id as $id | {json.dumps(app_id_list)} | index($id))]'
+        # Build safe ID list for jq filter
+        app_id_list = sorted(list(enabled_app_ids))
+        # Create jq-safe array string
+        ids_json = json.dumps(app_id_list)
+        
+        # Robust jq filter that handles the sites array properly
+        jq_filter = f'''
+        [.[] | select(.id as $id | {ids_json} | index($id))]
+        '''
         
         cmd = ['jq', '-S', jq_filter]
         result = subprocess.run(
@@ -485,9 +499,15 @@ async def trigger_merge(payload: dict = None):
             input=json.dumps(list(all_sites.values())),
             capture_output=True,
             text=True,
-            check=True
+            check=False  # Don't auto-raise, we want to see stderr
         )
+        
+        if result.returncode != 0:
+            logger.error(f"jq failed: {result.stderr}")
+            raise HTTPException(status_code=500, detail=f"jq processing failed: {result.stderr}")
+        
         filtered_sites = json.loads(result.stdout)
+        logger.debug(f"Filtered {len(filtered_sites)} sites successfully")
         
         # Build final config preserving other sections
         new_config = {
@@ -498,25 +518,44 @@ async def trigger_merge(payload: dict = None):
             "variables": complete_config.get("variables", {})
         }
         
-        # Backup current config before writing
-        backup_path = backup_config_file(CONFIG_RUNTIME_PATH)
+        # Check if config actually changed to avoid unnecessary backups
+        config_changed = True
+        if CONFIG_RUNTIME_PATH.exists():
+            try:
+                with open(CONFIG_RUNTIME_PATH, 'r') as f:
+                    old_config = json.load(f)
+                # Compare normalized JSON
+                if json.dumps(old_config, sort_keys=True) == json.dumps(new_config, sort_keys=True):
+                    config_changed = False
+                    logger.info("Config unchanged, skipping write and backup")
+            except Exception as e:
+                logger.warning(f"Could not compare configs: {e}")
         
-        # Write to temporary file first, then atomic replace
-        temp_fd, temp_path = tempfile.mkstemp(suffix='.json', dir=CONFIG_RUNTIME_PATH.parent)
-        try:
-            with os.fdopen(temp_fd, 'w') as f:
-                json.dump(new_config, f, indent=2)
+        if config_changed:
+            # Backup current config before writing
+            backup_path = backup_config_file(CONFIG_RUNTIME_PATH)
+            logger.info(f"Created backup at {backup_path}" if backup_path else "No previous config to backup")
             
-            # Atomic replace
-            shutil.move(temp_path, CONFIG_RUNTIME_PATH)
-        except:
-            if os.path.exists(temp_path):
-                os.unlink(temp_path)
-            raise
+            # Write to temporary file first, then atomic replace
+            temp_fd, temp_path = tempfile.mkstemp(suffix='.json', dir=CONFIG_RUNTIME_PATH.parent)
+            try:
+                with os.fdopen(temp_fd, 'w') as f:
+                    json.dump(new_config, f, indent=2)
+                
+                # Atomic replace
+                shutil.move(temp_path, CONFIG_RUNTIME_PATH)
+                logger.info("Config written successfully")
+            except Exception as e:
+                logger.error(f"Failed to write config: {e}")
+                if os.path.exists(temp_path):
+                    os.unlink(temp_path)
+                raise
+        else:
+            logger.info("Skipping config write (no changes)")
         
         # Validate the new config
         if not validate_firefoxpwa_config(CONFIG_RUNTIME_PATH):
-            print("❌ Validation failed, restoring backup...")
+            logger.error("Validation failed, restoring backup...")
             restore_from_backup(backup_path, CONFIG_RUNTIME_PATH)
             raise HTTPException(status_code=500, detail="Config validation failed, restored backup")
         
@@ -535,7 +574,10 @@ async def trigger_merge(payload: dict = None):
             "status": "ok", 
             "message": f"{mode_label} config merged successfully. {len(filtered_sites)} sites active."
         }
+    except HTTPException:
+        raise
     except Exception as e:
+        logger.error(f"Merge failed: {e}", exc_info=True)
         # Restore from backup on any error
         if backup_path:
             restore_from_backup(backup_path, CONFIG_RUNTIME_PATH)
