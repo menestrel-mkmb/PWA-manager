@@ -1,27 +1,35 @@
 ```
-# Database files
-*.db
+# Dependencies
+node_modules/
+package-lock.json
+
+# Environment
+.env
+.env.local
+*.env.*
+
+# Editors
+.vscode/
 
 # Python
 __pycache__/
 *.pyc
 *.pyo
 *.pyd
-.Python
-env/
-venv/
-.venv/
-.ENV
-.python-version
-pip-log.txt
-pip-delete-this-directory.txt
-.tox/
-.coverage
-.coverage.*
-.cache
-nosetests.xml
-coverage.xml
-*.cover
+
+# Build outputs
+dist/
+build/
+*.egg-info/
+
+# Logs
 *.log
+
+# OS generated files
 .DS_Store
+Thumbs.db
+
+# Temporary files
+*.tmp
+*.swp
 ```

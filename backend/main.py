@@ -871,12 +871,12 @@ async def batch_remove_cache(payload: dict):
     results = remove_cache_limit_batch(profile_names, whitelist)
     return {"status": "ok", "results": results}
 
-@app.get("/api/cache/whitelist")
+@app.get("/api/scripts/cache/whitelist")
 async def get_cache_whitelist_endpoint():
     """Gets the list of whitelisted profile app_ids."""
     return {"whitelist": list(get_whitelisted_profiles())}
 
-@app.post("/api/cache/whitelist")
+@app.post("/api/scripts/cache/whitelist")
 async def add_profile_to_whitelist(payload: dict):
     """Adds profiles to the whitelist (excluded from batch operations).
     
@@ -891,7 +891,7 @@ async def add_profile_to_whitelist(payload: dict):
         add_to_whitelist(app_id, name)
     return {"status": "ok", "message": f"Added {len(app_ids)} profiles to whitelist"}
 
-@app.delete("/api/cache/whitelist/{app_id}")
+@app.delete("/api/scripts/cache/whitelist/{app_id}")
 async def remove_profile_from_whitelist(app_id: str):
     """Removes a profile from the whitelist."""
     remove_from_whitelist(app_id)
