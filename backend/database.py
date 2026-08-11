@@ -70,6 +70,15 @@ def init_db():
             )
         """)
         
+        # Create cache_whitelist table for excluding profiles from batch operations
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS cache_whitelist (
+                app_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        
         # Create indexes for better query performance
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_persona_apps_persona ON persona_apps(persona_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_persona_apps_app ON persona_apps(app_id)")
@@ -400,6 +409,109 @@ def log_desktop_file_action(app_id: str, file_path: str, action: str) -> None:
                    VALUES (?, FALSE, ?, CURRENT_TIMESTAMP)""",
                 (app_id, file_path)
             )
+
+# --- Cache Whitelist Management ---
+
+def get_cache_whitelist() -> List[str]:
+    """Get list of whitelisted profile app_ids."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT app_id FROM cache_whitelist ORDER BY name")
+        rows = cursor.fetchall()
+        return [row["app_id"] for row in rows]
+
+def add_to_cache_whitelist(app_id: str, name: str) -> None:
+    """Add a profile to the cache whitelist."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT OR REPLACE INTO cache_whitelist (app_id, name, added_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
+            (app_id, name)
+        )
+
+def remove_from_cache_whitelist(app_id: str) -> None:
+    """Remove a profile from the cache whitelist."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM cache_whitelist WHERE app_id = ?", (app_id,))
+
+def sync_new_sites() -> List[str]:
+    """Sync new sites from config.json to config.complete.json and 'All' persona.
+    
+    Compares config.json (current state) with config.complete.json (master list).
+    Adds any missing sites to config.complete.json and the 'All' persona.
+    
+    Returns:
+        List of newly synced site IDs
+    """
+    import shutil
+    from pathlib import Path
+    
+    firefoxpwa_dir = Path.home() / '.local' / 'share' / 'firefoxpwa'
+    config_complete = firefoxpwa_dir / 'config.complete.json'
+    config_runtime = firefoxpwa_dir / 'config.json'
+    
+    if not config_complete.exists():
+        print("⚠️ config.complete.json not found, cannot sync")
+        return []
+    
+    if not config_runtime.exists():
+        print("⚠️ config.json not found, nothing to sync")
+        return []
+    
+    try:
+        with open(config_complete) as f:
+            complete_data = json.load(f)
+        with open(config_runtime) as f:
+            runtime_data = json.load(f)
+        
+        # Get site IDs from both configs
+        complete_sites = set(complete_data.get('sites', {}).keys())
+        runtime_sites = set(runtime_data.get('sites', {}).keys())
+        
+        # Find new sites in runtime that are not in complete
+        new_site_ids = runtime_sites - complete_sites
+        
+        if not new_site_ids:
+            print("✓ No new sites to sync")
+            return []
+        
+        # Add new sites to config.complete.json
+        for site_id in new_site_ids:
+            if site_id in runtime_data['sites']:
+                complete_data['sites'][site_id] = runtime_data['sites'][site_id]
+        
+        # Save updated config.complete.json
+        with open(config_complete, 'w') as f:
+            json.dump(complete_data, f, indent=2)
+        
+        # Add new sites to 'All' persona
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            
+            # Find 'All' persona
+            cursor.execute("SELECT id FROM personas WHERE name = 'All'")
+            row = cursor.fetchone()
+            
+            if row:
+                all_persona_id = row["id"]
+                for site_id in new_site_ids:
+                    cursor.execute(
+                        "INSERT OR IGNORE INTO persona_apps (persona_id, app_id) VALUES (?, ?)",
+                        (all_persona_id, site_id)
+                    )
+                print(f"✓ Added {len(new_site_ids)} new sites to 'All' persona")
+            else:
+                print("⚠️ 'All' persona not found, skipping persona assignment")
+        
+        print(f"✓ Synced {len(new_site_ids)} new sites to config.complete.json")
+        return list(new_site_ids)
+        
+    except Exception as e:
+        print(f"❌ Error syncing sites: {e}")
+        import traceback
+        traceback.print_exc()
+        return []
 
 # Initialize database on module import
 init_db()

@@ -6,7 +6,7 @@ import pathlib
 import json
 import re
 from typing import List, Dict, Optional, Set
-from database import save_config_state, get_config_state
+from database import save_config_state, get_config_state, get_cache_whitelist, add_to_cache_whitelist, remove_from_cache_whitelist
 
 # Cache configuration constants
 CACHE_LIMIT_BYTES = 52428800  # 50 MB in bytes
@@ -356,33 +356,86 @@ def remove_cache_limit_batch(profile_names: List[str], whitelist: Optional[Set[s
 
 def get_whitelisted_profiles() -> Set[str]:
     """
-    Gets the set of profile names excluded from batch operations.
+    Gets the set of profile app_ids excluded from batch operations.
+    Uses SQLite database for persistence.
     """
-    whitelist = get_config_state('cache_whitelist', [])
-    return set(whitelist)
+    return set(get_cache_whitelist())
 
 
-def add_to_whitelist(profile_name: str) -> bool:
+def add_to_whitelist(app_id: str, name: str = "") -> bool:
     """
     Adds a profile to the whitelist (excluded from batch operations).
+    Uses SQLite database for persistence.
     """
-    whitelist = get_config_state('cache_whitelist', [])
-    if profile_name not in whitelist:
-        whitelist.append(profile_name)
-        save_config_state('cache_whitelist', whitelist)
-        print(f"✅ Added {profile_name} to whitelist")
-        return True
+    add_to_cache_whitelist(app_id, name)
+    print(f"✅ Added {app_id} to whitelist")
+    return True
+
+
+def remove_from_whitelist(app_id: str) -> bool:
+    """
+    Removes a profile from the whitelist.
+    Uses SQLite database for persistence.
+    """
+    remove_from_cache_whitelist(app_id)
+    print(f"✅ Removed {app_id} from whitelist")
+    return True
+
+
+def apply_cache_limit_to_profile_by_app_id(app_id: str) -> bool:
+    """
+    Applies 50MB cache limit to a profile by app_id.
+    Finds the profile directory based on app_id and modifies user.js.
+    """
+    # For firefoxpwa, profiles are typically named after the app_id
+    # We need to find the actual Firefox profile directory
+    profiles_dir = find_firefox_profiles_dir()
+    if not profiles_dir:
+        print(f"⚠️ Firefox profiles directory not found")
+        return False
+    
+    # Search for profile matching app_id in profile name or in extensions
+    for profile_path in profiles_dir.iterdir():
+        if profile_path.is_dir():
+            # Check if this profile contains the app_id in its configuration
+            prefs_file = profile_path / "prefs.js"
+            if prefs_file.exists():
+                try:
+                    with open(prefs_file, 'r') as f:
+                        content = f.read()
+                        if app_id in content:
+                            # Found matching profile, apply cache limit
+                            return apply_cache_limit_to_profile(str(profile_path))
+                except Exception as e:
+                    print(f"Error reading prefs.js for {profile_path}: {e}")
+    
+    print(f"⚠️ Profile for app_id {app_id} not found")
     return False
 
 
-def remove_from_whitelist(profile_name: str) -> bool:
+def remove_cache_limit_from_profile_by_app_id(app_id: str) -> bool:
     """
-    Removes a profile from the whitelist.
+    Removes cache limit from a profile by app_id.
+    Finds the profile directory based on app_id and modifies user.js.
     """
-    whitelist = get_config_state('cache_whitelist', [])
-    if profile_name in whitelist:
-        whitelist.remove(profile_name)
-        save_config_state('cache_whitelist', whitelist)
-        print(f"✅ Removed {profile_name} from whitelist")
-        return True
+    profiles_dir = find_firefox_profiles_dir()
+    if not profiles_dir:
+        print(f"⚠️ Firefox profiles directory not found")
+        return False
+    
+    # Search for profile matching app_id
+    for profile_path in profiles_dir.iterdir():
+        if profile_path.is_dir():
+            prefs_file = profile_path / "prefs.js"
+            if prefs_file.exists():
+                try:
+                    with open(prefs_file, 'r') as f:
+                        content = f.read()
+                        if app_id in content:
+                            # Found matching profile, remove cache limit
+                            return remove_cache_limit_from_profile(str(profile_path))
+                except Exception as e:
+                    print(f"Error reading prefs.js for {profile_path}: {e}")
+    
+    print(f"⚠️ Profile for app_id {app_id} not found")
     return False

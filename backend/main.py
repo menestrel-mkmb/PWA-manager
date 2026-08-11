@@ -32,7 +32,11 @@ from database import (
     set_persona_apps,
     save_config_state,
     get_config_state,
-    log_desktop_file_action
+    log_desktop_file_action,
+    get_cache_whitelist,
+    add_to_cache_whitelist,
+    remove_from_cache_whitelist,
+    sync_new_sites
 )
 
 # Import Phase 5 Foundation modules
@@ -868,21 +872,109 @@ async def batch_remove_cache(payload: dict):
     return {"status": "ok", "results": results}
 
 @app.get("/api/cache/whitelist")
-async def get_cache_whitelist():
-    """Gets the list of whitelisted profiles."""
+async def get_cache_whitelist_endpoint():
+    """Gets the list of whitelisted profile app_ids."""
     return {"whitelist": list(get_whitelisted_profiles())}
 
-@app.post("/api/cache/whitelist/add")
-async def add_profile_to_whitelist(payload: WhitelistAction):
-    """Adds a profile to the whitelist (excluded from batch operations)."""
-    add_to_whitelist(payload.profile_name)
-    return {"status": "ok", "message": f"Added {payload.profile_name} to whitelist"}
+@app.post("/api/cache/whitelist")
+async def add_profile_to_whitelist(payload: dict):
+    """Adds profiles to the whitelist (excluded from batch operations).
+    
+    payload: {"app_ids": ["id1", "id2"]}
+    """
+    app_ids = payload.get("app_ids", [])
+    for app_id in app_ids:
+        # Get profile name if available
+        profiles = get_all_profiles()
+        profile = next((p for p in profiles if p.get('app_id') == app_id), None)
+        name = profile.get('name', '') if profile else ''
+        add_to_whitelist(app_id, name)
+    return {"status": "ok", "message": f"Added {len(app_ids)} profiles to whitelist"}
 
-@app.post("/api/cache/whitelist/remove")
-async def remove_profile_from_whitelist(payload: WhitelistAction):
+@app.delete("/api/cache/whitelist/{app_id}")
+async def remove_profile_from_whitelist(app_id: str):
     """Removes a profile from the whitelist."""
-    remove_from_whitelist(payload.profile_name)
-    return {"status": "ok", "message": f"Removed {payload.profile_name} from whitelist"}
+    remove_from_whitelist(app_id)
+    return {"status": "ok", "message": f"Removed {app_id} from whitelist"}
+
+@app.get("/api/scripts/cache/profiles")
+async def get_cache_profiles():
+    """Gets all profiles with their cache limit status.
+    
+    Returns profiles from config.complete.json with app_id and name.
+    """
+    if not CONFIG_COMPLETE_PATH.exists():
+        raise HTTPException(status_code=404, detail="config.complete.json not found")
+    
+    try:
+        with open(CONFIG_COMPLETE_PATH) as f:
+            data = json.load(f)
+        
+        sites = data.get('sites', {})
+        profiles = []
+        
+        for site_id, site_data in sites.items():
+            config = site_data.get('config', {})
+            name = config.get('name', 'Unknown')
+            
+            # Check if cache limit is applied
+            has_limit = get_cache_config_status().get(site_id, {}).get('has_cache_limit', False)
+            
+            profiles.append({
+                "app_id": site_id,
+                "name": name,
+                "has_cache_limit": has_limit
+            })
+        
+        return {"profiles": profiles}
+        
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/api/scripts/cache/apply")
+async def apply_cache_limit_batch_endpoint(payload: dict):
+    """Applies 50MB cache limit to selected profiles.
+    
+    payload: {"app_ids": ["id1", "id2"]}
+    """
+    app_ids = payload.get("app_ids", [])
+    if not app_ids:
+        raise HTTPException(status_code=400, detail="app_ids list required")
+    
+    results = []
+    for app_id in app_ids:
+        # Get profile path from firefoxpwa directory structure
+        # Profile directories are typically in ~/.mozilla/firefox/
+        success = apply_cache_limit_to_profile_by_app_id(app_id)
+        results.append({"app_id": app_id, "success": success})
+    
+    return {"status": "ok", "results": results}
+
+@app.post("/api/scripts/cache/revert")
+async def revert_cache_limit_batch_endpoint(payload: dict):
+    """Removes 50MB cache limit from selected profiles.
+    
+    payload: {"app_ids": ["id1", "id2"]}
+    """
+    app_ids = payload.get("app_ids", [])
+    if not app_ids:
+        raise HTTPException(status_code=400, detail="app_ids list required")
+    
+    results = []
+    for app_id in app_ids:
+        success = remove_cache_limit_from_profile_by_app_id(app_id)
+        results.append({"app_id": app_id, "success": success})
+    
+    return {"status": "ok", "results": results}
+
+@app.post("/api/sites/sync")
+async def sync_sites_endpoint():
+    """Manually trigger synchronization of new sites from config.json to config.complete.json."""
+    new_sites = sync_new_sites()
+    if new_sites:
+        return {"status": "ok", "synced": new_sites, "count": len(new_sites)}
+    else:
+        return {"status": "ok", "message": "No new sites to sync"}
 
 # At the bottom of main.py
 ensure_complete_config()

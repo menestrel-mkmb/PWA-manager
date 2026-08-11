@@ -1,29 +1,27 @@
 ```
-# Build artifacts
-static/dist/
-*.css
-*.js
-*.woff
-*.woff2
-*.svg
+# Database files
+*.db
 
-# Database
-persona_manager.db
-
-# Logs and temp files
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+env/
+venv/
+.venv/
+.ENV
+.python-version
+pip-log.txt
+pip-delete-this-directory.txt
+.tox/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
 *.log
-*.tmp
-
-# Environment
-.env
-.env.local
-*.env.*
-
-# Editors
-.vscode/
-.idea/
-
-# OS generated files
 .DS_Store
-Thumbs.db
 ```
