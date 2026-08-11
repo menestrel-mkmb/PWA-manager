@@ -905,6 +905,8 @@ async def get_cache_profiles():
     """Gets all profiles with their cache limit status.
     
     Returns profiles from config.complete.json with app_id and name.
+    Cache status is determined by checking user.js in Firefox profiles.
+    If Firefox profiles directory doesn't exist, all profiles show as 'Default' status.
     """
     if not CONFIG_COMPLETE_PATH.exists():
         raise HTTPException(status_code=404, detail="config.complete.json not found")
@@ -914,6 +916,7 @@ async def get_cache_profiles():
             data = json.load(f)
         
         # Get cache status by profile folder name (app_id)
+        # This may return empty dict if Firefox profiles dir doesn't exist
         cache_status = get_cache_config_status_by_app_id()
         
         sites = data.get('sites', {})
@@ -923,7 +926,8 @@ async def get_cache_profiles():
             config = site_data.get('config', {})
             name = config.get('name', 'Unknown')
             
-            # Check if cache limit is applied using the new function
+            # Check if cache limit is applied
+            # Direct match: site_id matches profile folder name
             has_limit = cache_status.get(site_id, False)
             
             profiles.append({
