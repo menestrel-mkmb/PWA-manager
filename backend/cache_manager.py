@@ -261,37 +261,19 @@ def remove_cache_limit_from_profile(profile_path: str) -> bool:
         return False
 
 
-def get_cache_config_status() -> Dict[str, any]:
+def get_cache_config_status_by_app_id() -> Dict[str, bool]:
     """
     Gets cache configuration status for all Firefox profiles.
-    Returns comprehensive status report.
+    Returns a dict mapping app_id (profile folder name) -> has_cache_limit boolean.
     """
     profiles = get_all_profiles()
-    
-    results = {
-        'profiles': [],
-        'total_count': len(profiles),
-        'configured_count': 0,
-        'unconfigured_count': 0
-    }
+    results = {}
     
     for profile in profiles:
         status = check_user_js_cache_config(profile['absolute_path'])
-        
-        profile_result = {
-            'name': profile['name'],
-            'path': profile['absolute_path'],
-            'configured': status['configured'],
-            'user_js_exists': status['exists'],
-            'prefs': status['prefs']
-        }
-        
-        results['profiles'].append(profile_result)
-        
-        if status['configured']:
-            results['configured_count'] += 1
-        else:
-            results['unconfigured_count'] += 1
+        # Use the profile folder name (last part of path) as app_id
+        profile_folder = pathlib.Path(profile['absolute_path']).name
+        results[profile_folder] = status['configured']
     
     return results
 

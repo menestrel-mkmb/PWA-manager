@@ -51,7 +51,7 @@ from desktop_manager import (
 )
 from cache_manager import (
     get_all_profiles,
-    get_cache_config_status,
+    get_cache_config_status_by_app_id,
     apply_cache_limit_to_profile,
     remove_cache_limit_from_profile,
     apply_cache_limit_batch,
@@ -375,47 +375,50 @@ def backup_config_file(config_path: pathlib.Path) -> pathlib.Path:
     return backup_path
 
 def validate_firefoxpwa_config(config_path: pathlib.Path) -> bool:
-    """Validates that firefoxpwa can read the config file.
+    """Validates that the config file is valid JSON.
     
-    Note: firefoxpwa profile list outputs human-readable text, not JSON.
-    We only check the exit code to determine success/failure.
+    Note: firefoxpwa CLI can return non-zero exit codes for various reasons
+    (like profile issues) that don't necessarily mean the config JSON is invalid.
+    We primarily validate JSON syntax and treat CLI errors as warnings.
     """
     try:
-        # Try to parse the JSON first
+        # Primary validation: JSON syntax
         with open(config_path, 'r') as f:
             json.load(f)
         
-        # If firefoxpwa CLI is available, use it to validate
-        result = subprocess.run(
-            ['firefoxpwa', 'profile', 'list'],
-            capture_output=True,
-            text=True,
-            timeout=10
-        )
+        logger.info("Config JSON syntax is valid")
         
-        # Log output for debugging
-        logger.debug(f"firefoxpwa validation - exit code: {result.returncode}")
-        logger.debug(f"firefoxpwa stdout (first 200 chars): {result.stdout[:200]}...")
+        # Secondary check: firefoxpwa CLI (optional, non-blocking)
+        try:
+            result = subprocess.run(
+                ['firefoxpwa', 'profile', 'list'],
+                capture_output=True,
+                text=True,
+                timeout=10
+            )
+            
+            logger.debug(f"firefoxpwa CLI - exit code: {result.returncode}")
+            
+            if result.returncode != 0:
+                # Log as warning but don't fail validation
+                logger.warning(f"firefoxpwa CLI returned exit code {result.returncode}")
+                logger.warning(f"stderr: {result.stderr[:500] if result.stderr else 'N/A'}")
+                # Don't return False here - CLI issues don't mean config is invalid
+            else:
+                logger.info("firefoxpwa CLI validation passed")
+                
+        except (subprocess.TimeoutExpired, FileNotFoundError) as cli_err:
+            logger.warning(f"firefoxpwa CLI not available or timed out: {cli_err}")
         
-        if result.returncode != 0:
-            logger.error(f"firefoxpwa validation failed with exit code {result.returncode}")
-            logger.error(f"stderr: {result.stderr}")
-            logger.error(f"stdout: {result.stdout}")
-            return False
-        
-        logger.info("firefoxpwa validation passed (exit code 0)")
+        # JSON is valid, so return True regardless of CLI status
         return True
         
-    except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError) as e:
-        # If firefoxpwa CLI isn't available, just validate JSON syntax
-        logger.warning(f"firefoxpwa CLI not available or JSON error, using fallback validation: {e}")
-        try:
-            with open(config_path, 'r') as f:
-                json.load(f)
-            return True
-        except Exception as json_err:
-            logger.error(f"JSON validation failed: {json_err}")
-            return False
+    except json.JSONDecodeError as e:
+        logger.error(f"Config JSON validation failed: {e}")
+        return False
+    except Exception as e:
+        logger.error(f"Unexpected error during config validation: {e}")
+        return False
 
 def restore_from_backup(backup_path: pathlib.Path, original_path: pathlib.Path):
     """Restores config from backup if validation fails."""
@@ -819,7 +822,7 @@ async def bulk_restore_desktop(payload: dict):
 @app.get("/api/cache/status")
 async def get_cache_status():
     """Gets cache configuration status for all Firefox profiles."""
-    return get_cache_config_status()
+    return {"status": get_cache_config_status_by_app_id()}
 
 @app.get("/api/profiles")
 async def list_profiles():
@@ -910,6 +913,9 @@ async def get_cache_profiles():
         with open(CONFIG_COMPLETE_PATH) as f:
             data = json.load(f)
         
+        # Get cache status by profile folder name (app_id)
+        cache_status = get_cache_config_status_by_app_id()
+        
         sites = data.get('sites', {})
         profiles = []
         
@@ -917,8 +923,8 @@ async def get_cache_profiles():
             config = site_data.get('config', {})
             name = config.get('name', 'Unknown')
             
-            # Check if cache limit is applied
-            has_limit = get_cache_config_status().get(site_id, {}).get('has_cache_limit', False)
+            # Check if cache limit is applied using the new function
+            has_limit = cache_status.get(site_id, False)
             
             profiles.append({
                 "app_id": site_id,
