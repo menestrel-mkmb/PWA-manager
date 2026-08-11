@@ -904,34 +904,50 @@ async def remove_profile_from_whitelist(app_id: str):
 async def get_cache_profiles():
     """Gets all profiles with their cache limit status.
     
-    Returns profiles from config.complete.json with app_id and name.
+    Returns all unique app_ids from the persona_apps junction table.
+    Names are resolved from config.complete.json if available, otherwise app_id is used.
     Cache status is determined by checking user.js in Firefox profiles.
     If Firefox profiles directory doesn't exist, all profiles show as 'Default' status.
     """
-    if not CONFIG_COMPLETE_PATH.exists():
-        raise HTTPException(status_code=404, detail="config.complete.json not found")
-    
     try:
-        with open(CONFIG_COMPLETE_PATH) as f:
-            data = json.load(f)
+        # Get all unique app_ids from the database (core source of truth)
+        from database import get_all_personas
+        personas = get_all_personas()
         
-        # Get cache status by profile folder name (app_id)
-        # This may return empty dict if Firefox profiles dir doesn't exist
+        # Collect all unique app_ids
+        all_app_ids = set()
+        for persona in personas:
+            all_app_ids.update(persona.get('app_ids', []))
+        
+        if not all_app_ids:
+            return {"profiles": []}
+        
+        # Try to get names from config.complete.json
+        app_names = {}
+        if CONFIG_COMPLETE_PATH.exists():
+            with open(CONFIG_COMPLETE_PATH) as f:
+                data = json.load(f)
+            sites = data.get('sites', {})
+            for site_id, site_data in sites.items():
+                config = site_data.get('config', {})
+                app_names[site_id] = config.get('name', site_id)
+        
+        # Get cache status by checking Firefox profiles
+        # This returns a dict mapping profile_folder_name -> has_cache_limit
         cache_status = get_cache_config_status_by_app_id()
         
-        sites = data.get('sites', {})
+        # Build profile list
         profiles = []
-        
-        for site_id, site_data in sites.items():
-            config = site_data.get('config', {})
-            name = config.get('name', 'Unknown')
+        for app_id in sorted(all_app_ids):
+            # Use name from config.complete.json or fall back to app_id
+            name = app_names.get(app_id, app_id)
             
             # Check if cache limit is applied
-            # Direct match: site_id matches profile folder name
-            has_limit = cache_status.get(site_id, False)
+            # Direct match: app_id matches profile folder name
+            has_limit = cache_status.get(app_id, False)
             
             profiles.append({
-                "app_id": site_id,
+                "app_id": app_id,
                 "name": name,
                 "has_cache_limit": has_limit
             })
