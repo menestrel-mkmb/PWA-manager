@@ -912,10 +912,11 @@ async def enter_install_mode(background_tasks: BackgroundTasks):
     return {"task_id": task_id, "message": "Installation mode entered. All personas enabled."}
 
 @app.post("/api/install-mode/exit")
-async def exit_install_mode():
+async def exit_install_mode(background_tasks: BackgroundTasks):
     """
     Exits Installation (Sandbox) Mode.
     Restores previous persona states and re-encrypts non-enabled profiles.
+    Triggers sync to merge newly installed sites.
     """
     # Get stored pre-install state
     pre_install_personas = get_config_state("pre_install_personas", [])
@@ -936,14 +937,22 @@ async def exit_install_mode():
     
     logger.info("Exited INSTALLATION MODE - restoring previous state")
     
-    # Trigger merge to revert config.json
+    # Trigger merge to revert config.json AND sync new sites to 'All' persona
     await trigger_merge({"is_install_mode": False})
     
-    # Encrypt all decrypted profiles in background
-    from fastapi import BackgroundTasks
-    # Note: This is a sync endpoint, encryption will happen on next unlock or manually
+    # Sync newly installed sites to 'All' persona
+    try:
+        await sync_new_sites()
+        logger.info("Synced newly installed sites to 'All' persona")
+    except Exception as e:
+        logger.error(f"Failed to sync new sites: {e}")
     
-    return {"status": "ok", "message": "Installation mode exited. Previous state restored."}
+    # Encrypt all decrypted profiles in background
+    task_id = str(uuid.uuid4())
+    TASK_STATUS[task_id] = {"status": "started", "progress": 0}
+    background_tasks.add_task(process_encryption, task_id)
+    
+    return {"status": "ok", "message": "Installation mode exited. Previous state restored and new sites synced."}
 
 @app.post("/api/init/complete-config")
 async def create_complete_config():

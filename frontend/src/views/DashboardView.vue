@@ -5,7 +5,6 @@ import SidebarPersonas from '../components/SidebarPersonas.vue'
 import AppChecklist from '../components/AppChecklist.vue'
 import ActivityLog from '../components/ActivityLog.vue'
 import CacheManager from '../components/CacheManager.vue'
-import SettingsView from './SettingsView.vue'
 
 const store = useAppStore()
 const isSidebarOpen = ref(true)
@@ -48,7 +47,7 @@ onMounted(async () => {
         <button class="btn btn-sm btn-outline-light me-3" @click="isSidebarOpen = !isSidebarOpen">
           <i class="bi bi-layout-sidebar"></i>
         </button>
-        <span class="navbar-brand mb-0 h1">
+        <span class="navbar-brand mb-0 h1" style="cursor: pointer;" @click="selectedPersonaId = null">
           <i class="bi bi-grid-fill me-2"></i>PWA Manager
           <span v-if="store.currentMode === 'edit'" class="badge bg-warning text-dark ms-2">EDIT MODE</span>
           <span v-if="store.currentMode === 'install'" class="badge bg-info ms-2">INSTALL MODE</span>
@@ -110,13 +109,6 @@ onMounted(async () => {
           >
             <i class="bi bi-wrench-adjustable me-1"></i> Scripts
           </button>
-          <button 
-            class="flex-fill btn btn-sm py-2"
-            :class="activeTab === 'settings' ? 'btn-primary' : 'btn-outline-secondary'"
-            @click="activeTab = 'settings'"
-          >
-            <i class="bi bi-gear-fill me-1"></i> Settings
-          </button>
         </div>
 
         <!-- Sidebar Content Based on Active Tab -->
@@ -138,21 +130,11 @@ onMounted(async () => {
             <small>Use the Scripts panel in the main content area</small>
           </div>
         </div>
-        <div v-if="isSidebarOpen && activeTab === 'settings'" class="flex-grow-1 overflow-auto p-2">
-          <div class="text-center text-muted py-3">
-            <small>Settings available in main content area</small>
-          </div>
-        </div>
       </div>
 
       <!-- Main Content Area (Remaining Width) -->
       <div class="flex-grow-1 d-flex flex-column p-3" style="background-color: #f8f9fa; overflow: hidden;">
         
-        <!-- Settings Tab -->
-        <div v-if="activeTab === 'settings'" class="h-100" style="overflow: auto;">
-          <SettingsView />
-        </div>
-
         <!-- Cache Manager Tab -->
         <div v-else-if="activeTab === 'scripts'" class="h-100" style="overflow: auto;">
           <CacheManager />

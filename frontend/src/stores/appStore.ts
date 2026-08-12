@@ -56,21 +56,24 @@ export const useAppStore = defineStore('app', () => {
         .filter(a => selectedIds.has(a.id))
         .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
     } else {
-      const enabledPersonaIds = new Set(
-        personas.value.filter(p => p.enabled).map(p => p.id)
-      )
+      const enabledPersonas = personas.value.filter(p => p.enabled)
+      const enabledPersonaIds = new Set(enabledPersonas.map(p => p.id))
       
+      // Count how many enabled personas each app appears in
       const appCounts = new Map<number, number>()
-      personas.value
-        .filter(p => p.enabled)
-        .forEach(p => {
-          p.app_ids.forEach(id => {
-            appCounts.set(Number(id), (appCounts.get(Number(id)) || 0) + 1)
-          })
+      enabledPersonas.forEach(p => {
+        p.app_ids.forEach(id => {
+          const numId = Number(id)
+          appCounts.set(numId, (appCounts.get(numId) || 0) + 1)
         })
+      })
       
       return allApps.value
-        .filter(a => enabledPersonaIds.has(Number(a.id)) || appCounts.has(Number(a.id)))
+        .filter(a => {
+          const numId = Number(a.id)
+          // Include app if it's in any enabled persona
+          return appCounts.has(numId)
+        })
         .map(a => ({
           ...a,
           isUnique: (appCounts.get(Number(a.id)) || 0) === 1,
