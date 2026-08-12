@@ -261,17 +261,48 @@ export const useAppStore = defineStore('app', () => {
     }
 
     if (currentMode.value !== 'install') {
-      preInstallPersonaState.value = JSON.parse(JSON.stringify(personas.value))
-      personas.value.forEach(p => p.enabled = true)
-      currentMode.value = 'install'
-      addLog('Entered INSTALLATION MODE. All personas temporarily enabled.')
+      // Enter install mode via backend API
+      try {
+        const res = await fetch('/api/install-mode/enter', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' }
+        })
+        
+        if (res.ok) {
+          const data = await res.json()
+          addLog(data.message || 'Entered INSTALLATION MODE.')
+          currentMode.value = 'install'
+          // Fetch updated personas to reflect enabled state
+          await fetchPersonas()
+        } else {
+          const err = await res.json()
+          addLog(`Failed to enter install mode: ${err.detail}`)
+        }
+      } catch (e) {
+        addLog('Network error entering install mode')
+      }
     } else {
-      personas.value = JSON.parse(JSON.stringify(preInstallPersonaState.value))
-      preInstallPersonaState.value = []
-      currentMode.value = 'runtime'
-      addLog('Exited installation mode. Previous state restored.')
+      // Exit install mode via backend API
+      try {
+        const res = await fetch('/api/install-mode/exit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' }
+        })
+        
+        if (res.ok) {
+          const data = await res.json()
+          addLog(data.message || 'Exited installation mode.')
+          currentMode.value = 'runtime'
+          // Fetch updated personas to reflect restored state
+          await fetchPersonas()
+        } else {
+          const err = await res.json()
+          addLog(`Failed to exit install mode: ${err.detail}`)
+        }
+      } catch (e) {
+        addLog('Network error exiting install mode')
+      }
     }
-    await triggerMerge()
   }
 
   const togglePersona = async (persona: Persona) => {

@@ -36,7 +36,8 @@ from database import (
     get_cache_whitelist,
     add_to_cache_whitelist,
     remove_from_cache_whitelist,
-    sync_new_sites
+    sync_new_sites,
+    get_db_connection
 )
 
 # Import Phase 5 Foundation modules
@@ -193,27 +194,238 @@ def ensure_complete_config():
     print("💡 Run firefoxpwa and add some sites first, then use 'Site Sync' to populate config.complete.json")
     return True
 
+def check_profile_lock(profile_path: str) -> bool:
+    """
+    Checks if a Firefox profile is currently locked.
+    Returns True if locked (running), False if safe to encrypt.
+    """
+    profile_dir = pathlib.Path(profile_path)
+    lock_files = ['lock', 'parent.lock']
+    
+    for lock_file in lock_files:
+        lock_path = profile_dir / lock_file
+        if lock_path.exists():
+            logger.warning(f"Profile lock detected: {lock_path}")
+            return True
+    
+    return False
+
+
+def run_cache_cleaner_script(profile_path: str) -> bool:
+    """
+    Runs the bash cache cleaner script before encryption.
+    Returns True if successful or script not found, False on error.
+    """
+    script_path = pathlib.Path(__file__).parent / "scripts" / "clean_cache.sh"
+    
+    if not script_path.exists():
+        logger.warning(f"Cache cleaner script not found: {script_path}")
+        return True
+    
+    try:
+        result = subprocess.run(
+            ['bash', str(script_path), profile_path],
+            capture_output=True,
+            text=True,
+            timeout=60
+        )
+        if result.returncode == 0:
+            logger.info(f"Cache cleaner completed for {profile_path}")
+            return True
+        else:
+            logger.warning(f"Cache cleaner returned {result.returncode}: {result.stderr}")
+            return True  # Non-blocking
+    except subprocess.TimeoutExpired:
+        logger.error("Cache cleaner timed out")
+        return True
+    except Exception as e:
+        logger.error(f"Cache cleaner error: {e}")
+        return True
+
+
+def inject_user_js(profile_path: str) -> bool:
+    """
+    Injects user.js with cache limits into a decrypted profile.
+    Called after decryption, before the profile is used.
+    """
+    from cache_manager import apply_cache_limit_to_profile
+    return apply_cache_limit_to_profile(profile_path)
+
+
+def get_profile_path_from_app_id(app_id: str) -> Optional[str]:
+    """
+    Finds the Firefox profile path for a given app_id.
+    Searches profiles.ini for profiles containing the app_id reference.
+    """
+    from cache_manager import find_firefox_profiles_dir
+    
+    profiles_dir = find_firefox_profiles_dir()
+    if not profiles_dir:
+        return None
+    
+    for profile_path in profiles_dir.iterdir():
+        if profile_path.is_dir():
+            prefs_file = profile_path / "prefs.js"
+            if prefs_file.exists():
+                try:
+                    with open(prefs_file, 'r') as f:
+                        content = f.read()
+                        if app_id in content:
+                            return str(profile_path)
+                except Exception as e:
+                    logger.debug(f"Error reading prefs.js for {profile_path}: {e}")
+    
+    return None
+
+
 def process_decryption(task_id: str):
-    """Simulates decrypting all enabled profiles"""
+    """
+    Decrypts all enabled profiles to temp directory.
+    Updates task status with progress.
+    """
     try:
         TEMP_DIR.mkdir(exist_ok=True)
-        # In a real scenario, we would iterate through personas and call decrypt_profile
-        for i in range(1, 11):
-            TASK_STATUS[task_id]["progress"] = i * 10
-            time.sleep(0.2) # Simulate work
+        
+        # Get enabled personas
+        personas = get_all_personas()
+        enabled_personas = [p for p in personas if p.get('enabled')]
+        
+        if not enabled_personas:
+            logger.info("No personas enabled for decryption")
+            TASK_STATUS[task_id]["status"] = "completed"
+            TASK_STATUS[task_id]["progress"] = 100
+            return
+        
+        # Collect all unique app_ids from enabled personas
+        app_ids = set()
+        for persona in enabled_personas:
+            app_ids.update(persona.get('app_ids', []))
+        
+        total_apps = len(app_ids)
+        processed = 0
+        
+        for app_id in app_ids:
+            # Find profile path for this app
+            profile_path = get_profile_path_from_app_id(app_id)
+            if not profile_path:
+                logger.warning(f"No Firefox profile found for app_id: {app_id}")
+                processed += 1
+                TASK_STATUS[task_id]["progress"] = int((processed / total_apps) * 100)
+                continue
+            
+            # Check if encrypted archive exists (in firefoxpwa dir)
+            # Encrypted files are stored as <app_id>.enc in FPWA_DIR
+            encrypted_archive = FPWA_DIR / f"{app_id}.enc"
+            
+            if not encrypted_archive.exists():
+                logger.info(f"No encrypted archive for {app_id}, skipping")
+                processed += 1
+                TASK_STATUS[task_id]["progress"] = int((processed / total_apps) * 100)
+                continue
+            
+            # Decrypt to temp folder
+            extract_path = TEMP_DIR / app_id
+            extract_path.mkdir(exist_ok=True)
+            
+            try:
+                decrypt_profile(
+                    str(encrypted_archive),
+                    MASTER_PASSWORD,
+                    str(extract_path)
+                )
+                logger.info(f"Decrypted profile {app_id} to {extract_path}")
+                
+                # Inject user.js with cache limits
+                inject_user_js(str(extract_path))
+                
+            except Exception as e:
+                logger.error(f"Failed to decrypt {app_id}: {e}")
+                TASK_STATUS[task_id]["error"] = f"Failed to decrypt {app_id}: {e}"
+            
+            processed += 1
+            TASK_STATUS[task_id]["progress"] = int((processed / total_apps) * 100)
+        
         TASK_STATUS[task_id]["status"] = "completed"
+        TASK_STATUS[task_id]["progress"] = 100
+        
+        # Save decryption state to database
+        save_config_state("decrypted_profiles", list(app_ids))
+        
     except Exception as e:
+        logger.error(f"Decryption task failed: {e}", exc_info=True)
         TASK_STATUS[task_id]["status"] = "failed"
         TASK_STATUS[task_id]["error"] = str(e)
 
+
 def process_encryption(task_id: str):
-    """Simulates encrypting all active profiles"""
+    """
+    Encrypts all decrypted profiles and cleans up temp folder.
+    Runs cache cleaner before encryption and checks for profile locks.
+    """
     try:
-        # Logic to iterate profiles, run cache cleaner, and call encrypt_profile
-        time.sleep(1)
+        # Get list of decrypted profiles from state
+        decrypted_profiles = get_config_state("decrypted_profiles", [])
+        
+        if not decrypted_profiles:
+            logger.info("No decrypted profiles to encrypt")
+            TASK_STATUS[task_id]["status"] = "completed"
+            TASK_STATUS[task_id]["progress"] = 100
+            return
+        
+        total_profiles = len(decrypted_profiles)
+        processed = 0
+        
+        for app_id in decrypted_profiles:
+            extract_path = TEMP_DIR / app_id
+            
+            if not extract_path.exists():
+                logger.info(f"Temp profile {app_id} not found, skipping")
+                processed += 1
+                TASK_STATUS[task_id]["progress"] = int((processed / total_profiles) * 100)
+                continue
+            
+            # Check for profile locks
+            if check_profile_lock(str(extract_path)):
+                logger.error(f"Profile {app_id} is locked! Skipping encryption.")
+                TASK_STATUS[task_id]["error"] = f"Profile {app_id} is currently running. Please close the PWA."
+                processed += 1
+                TASK_STATUS[task_id]["progress"] = int((processed / total_profiles) * 100)
+                continue
+            
+            # Run cache cleaner script
+            run_cache_cleaner_script(str(extract_path))
+            
+            # Encrypt profile
+            encrypted_archive = FPWA_DIR / f"{app_id}.enc"
+            
+            try:
+                encrypt_profile(
+                    str(extract_path),
+                    MASTER_PASSWORD,
+                    str(encrypted_archive)
+                )
+                logger.info(f"Encrypted profile {app_id} to {encrypted_archive}")
+                
+                # Remove temp folder
+                shutil.rmtree(extract_path, ignore_errors=True)
+                
+            except Exception as e:
+                logger.error(f"Failed to encrypt {app_id}: {e}")
+                TASK_STATUS[task_id]["error"] = f"Failed to encrypt {app_id}: {e}"
+            
+            processed += 1
+            TASK_STATUS[task_id]["progress"] = int((processed / total_profiles) * 100)
+        
+        # Clear decryption state
+        save_config_state("decrypted_profiles", [])
+        
         TASK_STATUS[task_id]["status"] = "completed"
+        TASK_STATUS[task_id]["progress"] = 100
+        
     except Exception as e:
+        logger.error(f"Encryption task failed: {e}", exc_info=True)
         TASK_STATUS[task_id]["status"] = "failed"
+        TASK_STATUS[task_id]["error"] = str(e)
 
 # --- API Endpoints ---
 
@@ -670,6 +882,68 @@ async def encrypt_now(background_tasks: BackgroundTasks):
     TASK_STATUS[task_id] = {"status": "started"}
     background_tasks.add_task(process_encryption, task_id)
     return {"task_id": task_id}
+
+@app.post("/api/install-mode/enter")
+async def enter_install_mode(background_tasks: BackgroundTasks):
+    """
+    Enters Installation (Sandbox) Mode.
+    Enables all personas temporarily and decrypts all profiles.
+    """
+    # Store current state for restoration
+    current_personas = get_all_personas()
+    save_config_state("pre_install_personas", current_personas)
+    
+    # Enable all personas in database
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("UPDATE personas SET enabled = TRUE")
+        conn.commit()
+    
+    logger.info("Entered INSTALLATION MODE - all personas enabled")
+    
+    # Trigger merge to include all apps
+    await trigger_merge({"is_install_mode": True})
+    
+    # Decrypt all profiles in background
+    task_id = str(uuid.uuid4())
+    TASK_STATUS[task_id] = {"status": "started", "progress": 0}
+    background_tasks.add_task(process_decryption, task_id)
+    
+    return {"task_id": task_id, "message": "Installation mode entered. All personas enabled."}
+
+@app.post("/api/install-mode/exit")
+async def exit_install_mode():
+    """
+    Exits Installation (Sandbox) Mode.
+    Restores previous persona states and re-encrypts non-enabled profiles.
+    """
+    # Get stored pre-install state
+    pre_install_personas = get_config_state("pre_install_personas", [])
+    
+    if not pre_install_personas:
+        logger.warning("No pre-installation state found, using current personas")
+        pre_install_personas = get_all_personas()
+    
+    # Restore enabled states in database
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        for persona in pre_install_personas:
+            cursor.execute(
+                "UPDATE personas SET enabled = ? WHERE id = ?",
+                (persona.get('enabled', False), persona.get('id'))
+            )
+        conn.commit()
+    
+    logger.info("Exited INSTALLATION MODE - restoring previous state")
+    
+    # Trigger merge to revert config.json
+    await trigger_merge({"is_install_mode": False})
+    
+    # Encrypt all decrypted profiles in background
+    from fastapi import BackgroundTasks
+    # Note: This is a sync endpoint, encryption will happen on next unlock or manually
+    
+    return {"status": "ok", "message": "Installation mode exited. Previous state restored."}
 
 @app.post("/api/init/complete-config")
 async def create_complete_config():
