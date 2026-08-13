@@ -1,185 +1,289 @@
-# PWA Manager - Persona Context & Isolation Engine
-
-## Project & Objective
-The **Persona Isolate Manager** is a self-hosted, web-based administration tool designed to bring dynamic profile isolation and context-switching to the Firefox PWA (Progressive Web App) ecosystem on Linux. 
-
-Its primary objective is to replace static, monolithic runtime configurations with a flexible, **single-user, multi-persona architecture**. Instead of forcing a user to maintain a single bulky `config.json` containing every installed web app, this application introduces a logical separation layer—allowing the user to define distinct "Personas" or Contexts (e.g., Work, Personal, Gaming, Banking). 
-
-The core goal is to enable seamless, real-time switching of browser contexts. By ensuring that only relevant web applications and their decrypted profile data are visible to the runtime environment at any given moment, it enhances privacy, prevents cross-context cookie hijacking, reduces system clutter, and streamlines daily digital workflows.
-
-## Strategy & Use Cases
-The strategy employs a secure, zero-knowledge client-server model (FastAPI backend with a reactive web frontend) that runs persistently on the Linux host. It ingests a master manifest (`config.complete.json`) and dynamically merges the web apps assigned to **enabled** personas into a deduplicated runtime `config.json`, while managing the heavy lifting of AES-GCM profile folder encryption. 
-
-**Primary Use Cases:**
-*   **Context Isolation:** A single Linux user segregating sensitive corporate PWAs from personal or gaming PWAs. If the "Gaming" context is compromised via a malicious PWA, the attacker only accesses the decrypted "Gaming" temp folder; "Work" and "Banking" remain encrypted and physically isolated on the disk.
-*   **Remote Management:** Remotely managing a headless home server from a laptop, phone, or tablet to switch between work and leisure profiles without touching the terminal.
-*   **System Cleanliness:** Automatically hiding/showing `.desktop` shortcuts from the Linux application menu based on active contexts, preventing menu clutter and broken shortcuts.
+Este é o **Plano de Implementação Completo e Atualizado para a Tentativa 2** do PWA Manager. Ele integra a arquitetura modular, a segurança em camadas, a resiliência determinística e os dois novos requisitos críticos (Secure Lock e Boot Reconciliation) discutidos, alinhando-se perfeitamente aos fluxos descritos no `PWA Manager v2.md`.
 
 ---
 
-### 1. Architectural Shift: Client-Server Model
-You will run a lightweight Python web server on your Linux machine. The UI is served via your browser.
-**Critical Security Rule:** Because profiles are decrypted in RAM and written to temporary disk, this web server MUST be protected by a strong admin password and served over HTTPS (even if self-signed) to prevent the derived decryption keys from being sniffed over the local network.
+# 🏗️ Plano de Implementação: PWA Manager v2 (Tentativa 2)
 
-### 2. Revised Tech Stack
-| Layer | Technology | Justification |
-|---|---|---|
-| **Backend API** | Python 3.10+ with FastAPI | Handles background tasks (encryption/decryption) beautifully with `asyncio`. Auto-generates OpenAPI spec. |
-| **Frontend UI** | Vue.js 3 (CDN) + Bootstrap 5 | Reactive UI without a massive build step. Served directly from FastAPI static folder. Excellent for checklist toggles. |
-| **Web Crypto** | Browser `SubtleCrypto` API | **Zero-Knowledge.** Derives the PBKDF2 key *in the browser*. The plaintext Master Password never touches the network or server RAM. |
-| **Web Server** | Uvicorn / Gunicorn | Run the FastAPI app. Bind to `0.0.0.0:8765`. |
-| **Session Security** | JWT (HTTP-only cookies) | Store the *derived key* only in server memory (per session). Never store the master password on disk. |
-| **Background Tasks** | FastAPI `BackgroundTasks` | For long-running operations. Shows progress via polling. |
+## 1. Visão Geral da Arquitetura
+O sistema adota uma abordagem **"CLI-First, Web-Second"**. A lógica de negócio reside inteiramente em uma CLI Python modular (`pwm`). O backend FastAPI atua apenas como um adaptador HTTP fino para a UI Vue.js. O Systemd garante supervisão e hooks de ciclo de vida.
 
-### 3. Zero-Knowledge Security & Encryption Flow
-1. **The Login:** The first screen asks for the Admin Password (prevents unauthorized network access to the UI).
-2. **The Decryption Passphrase:** You enter the Profile Master Password.
-3. **Client-Side Derivation (Web Crypto):** The browser uses the native `SubtleCrypto` API to derive a 256-bit AES key using PBKDF2. 
-4. **Secure Transmission:** The browser sends **only the derived key** (not the master password) to the FastAPI backend over HTTPS.
-5. **Server-Side Memory:** The server stores the derived key in the user's session cache (in-memory). Under no circumstances does the server write the master password or derived key to disk or logs.
+### Pilares Fundamentais
+-   **Modularidade Extrema:** Cada domínio (crypto, merge, desktop, db, sync) é um módulo independente e testável. Scripts bash/fish são opcionais e chamados pela CLI.
+-   **Segurança em Camadas:** SSH (L1) + Admin Hash .env (L2) + Master Password RAM-only via Web Crypto (L3).
+-   **DB como Fonte de Verdade:** SQLite guarda intenção e metadata; `config.json` e filesystem são estados derivados reconciliáveis.
+-   **Resiliência Determinística:** Recuperação pós-falha via re-derivação PBKDF2 + reconciliação proativa no boot (incluindo mudanças externas não gerenciadas).
+-   **UI Baseada em Fluxo:** Fim das abas complexas. Dashboard único com ações contextuais, feedback em tempo real e tela de recuperação guiada.
+-   **Operações Idempotentes:** Edição bottom-up de user.js, rename atômico de .desktop/.deskcrypt, merge ordenado de JSON.
 
-### 3.1 Data Persistence Layer (SQLite)
-All application state and configuration data is persisted in a local SQLite database (`persona_manager.db`) to ensure data survives server restarts and remains synchronized across sessions.
+---
 
-**Database Schema:**
-| Table | Columns | Description |
-|---|---|---|
-| `personas` | `id`, `name`, `enabled`, `created_at`, `updated_at` | Stores persona definitions and their enabled state |
-| `persona_apps` | `persona_id`, `app_id` | Junction table mapping personas to their assigned web app IDs |
-| `config_state` | `key`, `value`, `updated_at` | Key-value store for runtime state (e.g., `current_mode`, `last_merge_timestamp`) |
-| `desktop_files` | `app_id`, `original_path`, `hidden_path`, `is_hidden` | Tracks `.desktop` file locations and visibility state |
+## 2. Estrutura de Diretórios e Módulos
 
-**Persistence Strategy:**
-- **Personas & App Assignments:** Stored in `personas` and `persona_apps` tables. Replaces in-memory lists.
-- **Enabled State:** The `enabled` flag in `personas` table replaces frontend localStorage for authoritative state.
-- **Runtime Config:** `config_state` table tracks installation mode status, last merge time, and other transient states previously stored in `state.json`.
-- **Desktop File Tracking:** `desktop_files` table maintains the mapping of hidden/visible `.desktop` shortcuts for reliable restore operations.
-- **Migration:** On first run with SQLite, existing `config.complete.json` is parsed and imported; any legacy JSON state files are migrated and archived.
-
-**Backend Integration:**
-- All CRUD endpoints for personas now read/write directly to SQLite.
-- Merge operations update `config_state` with timestamps and mode flags.
-- Boot hook queries `personas` table to rebuild runtime `config.json` on startup.
-- Desktop file hide/restore operations log entries in `desktop_files` for idempotent operations.
-
-### 4. Revised User Interface (Web Pages)
-| Page/View | Functionality |
-|---|---|
-| **Login Screen** | Standard admin password prompt. |
-| **Unlock Screen** | Master Password prompt. Handles Web Crypto derivation locally before sending to backend. |
-| **Persona Dashboard** | Sidebar lists all personas. Toggle switch to Enable/Disable. Buttons for Create/Edit/Delete. |
-| **Persona Detail View** | Dynamic checklist of all available webapps. Check/uncheck to assign apps to the persona. |
-| **Mode Toggle (Top Bar)** | Prominent switch: **Normal Mode** vs. **Installation (Sandbox) Mode**. |
-| **Installation View** | Shows the full raw `complete.json` app list. Allows assigning newly installed CLI apps to personas. |
-| **Settings Page** | Set path to Bash cache-cleaner script, change Admin Password, change Master Passphrase (triggers full re-encryption). |
-| **Activity Log** | Terminal-like box showing real-time logs: *"Checking profile locks..."*, *"Decrypting..."*, *"Updating Desktop Menu..."*. |
-
-### 5. Backend API Endpoints (RESTful)
-| Method | Endpoint | Description |
-|---|---|---|
-| POST | `/api/auth/login` | Validates admin pass, starts session. |
-| POST | `/api/auth/unlock` | Accepts the **derived AES key** (from Web Crypto), stores in session. Triggers decryption of enabled profiles. |
-| GET | `/api/personas` | Gets list of personas + their assigned app IDs from SQLite. |
-| POST | `/api/personas` | Create new persona, persists to SQLite. |
-| PUT | `/api/personas/{id}` | Update name or enabled status in SQLite. Triggers DE menu update & Daemon reload. |
-| DELETE | `/api/personas/{id}` | Delete persona from SQLite (re-encrypts orphaned profiles if disabled). |
-| GET | `/api/apps/complete` | Reads `config.complete.json` to show the master app list. |
-| POST | `/api/merge` | **Core action:** Triggers the merge engine, updates `config.json`, reloads daemon, updates `.desktop` files, logs to `config_state`. |
-| POST | `/api/install-mode/enter` | Enters Sandbox Mode. Decrypts *all* profiles and merges *all* apps into `config.json`. Updates `config_state`. |
-| POST | `/api/install-mode/exit` | Exits Sandbox Mode. Reverts `config.json` to normal merged state. Updates `config_state`. |
-| POST | `/api/encrypt/now` | Manually triggers cache-clean + lock check + encryption for a specific profile. |
-| POST | `/api/shutdown` | Gracefully locks all profiles and shuts down the server remotely. |
-
-### 6. Data Integrity, Daemon Sync & Desktop Integration
-To ensure seamless operation with the native Linux environment and Firefox, the backend implements three critical hooks:
-
-#### A. Profile Locking (Data Corruption Prevention)
-Before encrypting a profile, the backend checks for the existence of `lock` and `parent.lock` files inside the profile directory. 
-*   **If locked:** The backend aborts encryption and alerts the UI: *"Profile is currently running. Please close the PWA."*
-*   **If unlocked:** Proceeds with the bash cache-cleaner and encryption.
-
-#### B. Firefoxpwa Daemon Synchronization
-Whenever the backend writes a new runtime `config.json` (during merge, persona toggle, or install mode exit), it immediately executes a daemon reload (e.g., `systemctl reload firefoxpwa` or sending `SIGHUP` to the daemon process). This ensures the browser runtime instantly reflects the added/removed PWAs without requiring a manual service restart.
-
-#### C. Desktop Environment (`.desktop`) Hiding
-When a persona is disabled, its associated `.desktop` shortcuts must disappear from the Linux app grid (GNOME/KDE/XFCE) to prevent menu clutter and broken shortcuts.
-*   **Hiding:** The backend moves `~/.local/share/applications/firefoxpwa-<uuid>.desktop` files into a hidden subfolder: `~/.local/share/applications/.persona-manager-hidden/`.
-*   **Restoring:** When enabled, files are moved back to the main `applications` directory.
-*   **Menu Refresh:** After moving files, the backend runs `update-desktop-database ~/.local/share/applications/` to force the Desktop Environment to rebuild its menu cache instantly.
-
-### 7. Resource Management & Crash Recovery
-#### A. Cache & Disk Space Optimization
-Firefox profiles can bloat rapidly. To prevent decrypted temp folders from consuming gigabytes of space:
-*   **`user.js` Injection:** Before launching a decrypted profile, the backend injects a `user.js` file forcing strict limits:
-    ```javascript
-    user_pref("browser.cache.disk.capacity", 51200); // 50MB disk cache
-    user_pref("browser.cache.memory.capacity", 10240); // 10MB memory cache
-    ```
-*   **Pre-Decryption Space Check:** Before bulk decryption, the backend runs `shutil.disk_usage(temp_dir)`. If required space exceeds available space, it aborts and warns the user.
-
-#### B. State Tracking (SQLite `config_state` table)
-To prevent plain-text profile leaks if the server crashes or restarts:
-*   The backend maintains a `config_state` table in SQLite tracking which profiles are currently decrypted in the temp folder, installation mode status, and last merge timestamp.
-*   **Boot Hook:** On startup, the server queries `config_state` to check for incomplete operations from a previous crashed session. If decrypted profiles are flagged, it automatically triggers the encryption routine to lock them down.
-*   **Replaces `state.json`:** This SQLite-based approach eliminates the need for a separate `state.json` file, providing atomic transactions and better crash resilience.
-
-### 8. Handling "Remote" Background Tasks
-When you decrypt 20 profiles from a remote browser, you cannot keep the tab waiting.
-*   The `/api/auth/unlock` endpoint returns immediately with a `task_id`.
-*   The backend uses FastAPI's `BackgroundTasks` to decrypt profiles sequentially.
-*   The Frontend polls `/api/task/{task_id}/status` every 2 seconds to update a progress bar.
-*   Once finished, the UI automatically refreshes and triggers the Daemon Reload.
-
-### 9. Deployment (Linux Systemd Service)
-Service file (`/etc/systemd/system/persona-manager.service`):
-```ini
-[Unit]
-Description=Persona Isolate Web Manager
-After=network.target
-
-[Service]
-User=yourlinuxuser
-WorkingDirectory=/home/yourlinuxuser/persona-manager
-ExecStart=/usr/bin/python3 -m uvicorn main:app --host 0.0.0.0 --port 8765 --ssl-keyfile=./key.pem --ssl-certfile=./cert.pem
-Environment="ADMIN_PASSWORD=your_strong_password"
-Restart=always
-
-[Install]
-WantedBy=multi-user.target
 ```
-*Note: Generate a self-signed cert using `openssl req -x509 -newkey rsa:4096 -keyout key.pem -out cert.pem -days 365` to enable HTTPS.*
+pwa-manager/
+├── pwm/                      # Core CLI (lógica de negócio pura)
+│   ├── __init__.py
+│   ├── cli.py                # Entry point Typer/Click
+│   ├── crypto.py             # AES-GCM encrypt/decrypt, PBKDF2 verify, atomic write
+│   ├── merge.py              # Merge engine, config.json generation, ordered JSON output
+│   ├── desktop.py            # .desktop/.deskcrypt rename, DE detection, daemon reload
+│   ├── profiles.py           # user.js editing (bottom-up), cache cleaning, lock check
+│   ├── db.py                 # SQLite DAO, migrations, schema
+│   ├── sync.py               # Reconciliação DB ↔ config.json ↔ filesystem + unmanaged detection
+│   ├── recovery.py           # Boot hook, state validation, pending decrypt/anomalies list
+│   ├── session.py            # Secure lock logic, key wiping, session invalidation
+│   └── config.py             # Constants, paths, env loading (.env hash only)
+├── adapter/                  # Thin FastAPI Backend
+│   ├── main.py               # App factory, static files, CORS
+│   ├── auth.py               # JWT session, admin password verify (bcrypt)
+│   ├── routes/
+│   │   ├── personas.py       # CRUD → chama pwm.db / pwm.merge
+│   │   ├── sites.py          # List/assign → chama pwm.sync
+│   │   ├── actions.py        # install-mode, encrypt-now, secure-lock → chama pwm.cli
+│   │   ├── recovery.py       # Recovery manifest, anomaly resolution endpoints
+│   │   └── status.py         # Task polling, SSE progress
+│   └── session_store.py      # In-memory key store (dict + TTL + wipe method)
+├── ui/                       # Vue.js 3 SPA (sem build step complexo)
+│   ├── index.html
+│   ├── app.js                # Vue app, Pinia store
+│   ├── components/
+│   │   ├── Dashboard.vue     # View única baseada em fluxo
+│   │   ├── PersonaList.vue   # Toggle enable/disable inline
+│   │   ├── SiteList.vue      # Filtrada por contexto, badges de status
+│   │   ├── RecoveryView.vue  # UI completa de restauração/anomalias pós-boot
+│   │   ├── SecureLockBtn.vue # Botão encerramento seguro com progresso
+│   │   ├── ActionLog.vue     # Logs em tempo real (SSE)
+│   │   └── InstallModeToggle.vue
+│   └── lib/
+│       ├── crypto.js         # Web Crypto PBKDF2 derivation
+│       └── api.js            # Fetch wrapper + error handling
+├── scripts/                  # Bash/Fish helpers (chamados pela CLI)
+│   ├── cache-clean.sh
+│   └── desktop-reload.sh
+├── systemd/
+│   └── pwa-manager.service   # Unit file com ExecStartPre=pwm recovery --full-scan
+├── data/                     # Runtime data (gitignored)
+│   ├── persona_manager.db
+│   ├── config.complete.json  # Backup completo ordenado
+│   ├── config.last_valid.json # Último estado válido ordenado
+│   └── backups/
+├── .env                      # ADMIN_PASSWORD_HASH apenas
+├── pyproject.toml            # Deps: fastapi, uvicorn, cryptography, typer, bcrypt
+└── README.md
+```
 
-### 10. Revised Summary of the Web Application Workflow
-1. **Start & Connect:** Linux machine boots the systemd service. You open `https://<linux-ip>:8765` on your tablet.
-2. **Login & Unlock:** Enter Admin password. Enter Master Password. Browser derives the key via Web Crypto and sends it to the server.
-3. **Manage Contexts:** 
-   * Toggle "Work" ON → Backend checks for file locks → decrypts folder → injects `user.js` → merges `config.json` → reloads daemon → moves `.desktop` files to visible folder → updates DE menu.
-   * Toggle "Gaming" OFF → Backend checks for file locks → runs bash cache cleaner → encrypts folder → removes apps from `config.json` → reloads daemon → moves `.desktop` files to hidden folder → updates DE menu.
-4. **Installation Mode (Adding new webapps):**
-   * Flip the "Installation Mode" toggle in the UI.
-   * Backend enters **Sandbox Mode**: Prompts for Master Password, decrypts *all* personas, and merges *every* PWA into `config.json`. Reloads daemon.
-   * SSH into the Linux box, run `firefoxpwa site install <url>`. The new app appears in the browser because the sandbox `config.json` sees everything.
-   * Open the web UI. The new app appears in the "Unassigned" list. Assign it to the "Work" persona.
-   * Click "Exit Install Mode" → Backend reverts `config.json` to the normal state (only "Work" apps visible), reloads daemon, and re-encrypts the other personas.
-5. **Lock/Shutdown:** Click "Lock Now" to re-encrypt all profiles, wipe the temp folder, hide all non-essential `.desktop` files, and shut down the server.
+---
 
-### 11. Core Logic Check
-| Feature | How it translates to Web |
-|---|---|
-| **Deduplication** | Python backend uses `set()` merging. |
-| **Bash Cache Hook** | Backend runs `subprocess.run([script, path])` before encryption. |
-| **Profile Locking** | Checks for `lock` and `parent.lock` before encryption. |
-| **Encryption** | Uses `cryptography` library. Compresses to `.tar.gz`, then AES-GCM encrypts. |
-| **Path Rewriting** | Rewrites `profile` paths in JSON to point to the decrypted temp folder. |
-| **Cache Control** | Injects `user.js` to limit cache to 50MB. |
-| **Desktop Integration** | Moves `.desktop` files to `.persona-manager-hidden` and runs `update-desktop-database`. Logs to `desktop_files` table. |
-| **Persistence** | All state (personas, app assignments, runtime config, desktop file tracking) stored in SQLite (`persona_manager.db`). |
+## 3. Schema SQLite (Fonte de Verdade)
 
-### 12. Development Milestones
-*   **Phase 1:** FastAPI boilerplate, static file serving, Login JWT system, SQLite database initialization with schema.
-*   **Phase 2:** Build Vue/Bootstrap dashboard UI (mock data).
-*   **Phase 3:** Implement Persona CRUD with SQLite persistence, App checklist, and Web Crypto API client-side derivation.
-*   **Phase 4:** Implement the Merge Engine API, Daemon Reload hook, and `.desktop` file hiding/restoring logic.
-*   **Phase 5:** Integrate Encryption/Decryption with Background Tasks, File Lock checking, and `user.js` injection.
-*   **Phase 6:** Implement Installation (Sandbox) Mode toggle logic.
-*   **Phase 7:** Add Bash script executor, SQLite-based crash recovery (replaces `state.json`), disk space checks, Systemd service, and HTTPS setup.
+```sql
+CREATE TABLE personas (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    enabled BOOLEAN DEFAULT 0,
+    sort_order INTEGER DEFAULT 0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE sites (
+    app_id TEXT PRIMARY KEY,
+    profile_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    url TEXT NOT NULL,
+    icon_url TEXT,
+    source ENUM('manager', 'external', 'imported') DEFAULT 'manager',
+    last_seen TIMESTAMP,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE persona_sites (
+    persona_id TEXT REFERENCES personas(id) ON DELETE CASCADE,
+    app_id TEXT REFERENCES sites(app_id) ON DELETE CASCADE,
+    PRIMARY KEY (persona_id, app_id)
+);
+
+CREATE TABLE runtime_state (
+    key TEXT PRIMARY KEY,
+    value TEXT, -- JSON serializado
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE desktop_files (
+    app_id TEXT PRIMARY KEY REFERENCES sites(app_id),
+    original_name TEXT NOT NULL,
+    is_hidden BOOLEAN DEFAULT 0,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+```
+
+---
+
+## 4. Fluxos Críticos Detalhados
+
+### 4.1 Autenticação e Derivação de Chave (Zero-Knowledge)
+1.  **Login:** POST `/api/auth/login` → verifica bcrypt hash do `.env` → retorna JWT HTTP-only.
+2.  **Unlock:** Frontend deriva chave via `SubtleCrypto.deriveKey(PBKDF2, salt_from_aes_header, 600k iterations)` → POST `/api/auth/unlock` com **apenas a chave AES (32 bytes base64)**.
+3.  **Session:** Backend armazena chave em `session_store[jwt_sub] = aes_key`. TTL configurável. **Nunca escrita em disco.**
+4.  **Operações:** Endpoints crypto buscam chave da sessão ativa ou recebem via header efêmero.
+
+### 4.2 Boot Hook com Reconciliação Proativa
+```ini
+# pwa-manager.service
+ExecStartPre=/usr/bin/python -m pwm.cli recovery --full-scan
+ExecStart=/usr/bin/python -m uvicorn adapter.main:app --host 127.0.0.1 --port 8765
+ExecStop=/usr/bin/python -m pwm.cli lock --force  # Secure lock no shutdown gracioso
+```
+
+**`pwm recovery --full-scan` executa:**
+1.  Valida integridade do DB e `config.complete.json`.
+2.  Scan completo de `profiles/`:
+    -   Perfis descriptografados sem entrada no DB → `unmanaged_decrypted`
+    -   Arquivos `.aes` sem entrada no DB → `orphan_archives`
+    -   Entradas no DB sem perfil correspondente → `missing_profiles`
+3.  Compara `config.json` atual do FFPWA com DB:
+    -   Sites novos não registrados → `external_installs`
+4.  Detecta personas ativas com perfis criptografados → `pending_decrypt`
+5.  Gera `/tmp/pwm-recovery-manifest.json` com todas as anomalias.
+6.  Se `requires_auth == true`, bloqueia dashboard normal até autenticação + resolução.
+
+### 4.3 Encerramento Seguro de Sessão ("Secure Lock")
+1.  Usuário clica "Encerrar Sessão Segura" ou `pwm lock`.
+2.  Backend valida sessão → inicia processo assíncrono.
+3.  **Criptografia Batch:**
+    -   Lista perfis descriptografados ativos.
+    -   Para cada: check lock → clean cache2 → encrypt AES-GCM (atomic write) → remove temp folder.
+    -   Progresso via SSE para UI.
+4.  **Limpeza de Estado:**
+    -   `session_store.wipe()` → zera chave AES da RAM.
+    -   Invalida JWT atual.
+    -   Atualiza `runtime_state`: todos perfis marcados `encrypted`.
+    -   Move `.desktop` ativos → `.deskcrypt` + reload DE menu.
+5.  **Feedback:** UI confirma "Todos os perfis criptografados. Sessão encerrada." → redireciona para login.
+
+### 4.4 Reconciliação Pós-Auth (Anomaly Resolution)
+Após usuário autenticar na tela de recuperação:
+-   **Unmanaged Decrypted:** Opções "Importar para persona X" ou "Criptografar e arquivar".
+-   **External Install:** Opções "Atribuir à persona Y" ou "Deixar unassigned".
+-   **Orphan Archive:** Opções "Importar metadata" ou "Mover para backup manual".
+-   **Missing Profile:** Botão "Reinstalar via CLI" (usa URL do DB).
+-   Após resolver → merge normal → dashboard liberado.
+
+### 4.5 Merge Engine e Ordenação
+-   Sempre gera `config.json` e `config.complete.json` com **chaves ordenadas alfabeticamente**.
+-   Mantém backup do último estado válido em `config.last_valid.json`.
+-   Deduplicação via `set()` durante merge de personas ativas.
+-   Modo instalação: merge ALL + decrypt ALL → ao sair, restaura `config.last_valid.json` + re-encrypt inativos.
+
+### 4.6 Edição Bottom-Up de user.js
+```python
+def edit_user_js(path: Path, operations: list[dict]):
+    lines = path.read_text().splitlines()
+    # Ordena operações por linha decrescente para evitar desalinhamento
+    for op in sorted(operations, key=lambda x: x['line'], reverse=True):
+        if op['action'] == 'remove' and 0 <= op['line'] < len(lines):
+            del lines[op['line']]
+        elif op['action'] == 'add':
+            lines.insert(op['line'], op['content'])
+    path.write_text('\n'.join(lines))
+```
+-   Verifica existência antes de adicionar/remover (idempotente).
+-   Backup automático antes de edição.
+-   Rollback on error.
+
+### 4.7 Desktop Integration Modular
+-   Detecta DE via `$XDG_CURRENT_DESKTOP`.
+-   KDE/GNOME/Cinnamon: rename `.desktop` ↔ `.deskcrypt` + `update-desktop-database`.
+-   Fallback: move para pasta `.persona-manager-hidden/`.
+-   Tudo registrado em `desktop_files` para idempotência.
+
+---
+
+## 5. Segurança e Credenciais
+
+| Item | Armazenamento | Formato | Acesso |
+| :--- | :--- | :--- | :--- |
+| Admin Password | `.env` | Bcrypt hash | Adapter (login) |
+| Master Password | **Nunca em disco** | RAM only (browser + server session) | Web Crypto → Adapter → PWM CLI |
+| Salt PBKDF2 | Header arquivo `.aes` | Raw bytes (público) | Crypto module |
+| SSH Key | `~/.ssh/` | OpenSSH padrão | Sistema operacional |
+| Metadata | SQLite | Plain text | PWM CLI + Adapter |
+| Perfis | `profiles/*.aes` | AES-256-GCM | PWM CLI (com chave derivada) |
+| Chave AES Session | RAM Server | Dict + TTL | session_store.wipe() no lock/shutdown |
+
+---
+
+## 6. Milestones de Implementação
+
+### Fase 1: Foundation (Semana 1-2)
+-   [ ] Setup `pyproject.toml`, venv, estrutura de diretórios
+-   [ ] Módulo `pwm/db.py` com schema e migrações
+-   [ ] Módulo `pwm/crypto.py` com AES-GCM + PBKDF2 verify + atomic write
+-   [ ] CLI básica (`pwm init`, `pwm recovery --full-scan`)
+-   [ ] `.env` com hash bcrypt + utilitário de geração
+
+### Fase 2: Core Logic (Semana 3-4)
+-   [ ] Módulo `pwm/merge.py` com ordenação e deduplicação
+-   [ ] Módulo `pwm/sync.py` com reconciliação tripartite + unmanaged detection
+-   [ ] Módulo `pwm/profiles.py` com edição bottom-up e cache clean
+-   [ ] Módulo `pwm/desktop.py` com detecção DE e rename idempotente
+-   [ ] Módulo `pwm/session.py` com secure lock e key wiping
+-   [ ] Testes unitários para cada módulo (mock filesystem)
+
+### Fase 3: Adapter + Auth (Semana 5)
+-   [ ] FastAPI thin adapter com rotas mapeadas para CLI
+-   [ ] Auth JWT + session_store com TTL e wipe
+-   [ ] Endpoint `/api/auth/unlock` aceitando chave derivada
+-   [ ] Endpoint `/api/auth/lock` com progresso SSE
+-   [ ] Endpoints `/api/recovery/*` para anomaly resolution
+
+### Fase 4: UI Flux-Based (Semana 6-7)
+-   [ ] Vue.js 3 setup (CDN ou Vite simples)
+-   [ ] Web Crypto derivation em `crypto.js`
+-   [ ] Dashboard único com PersonaList, SiteList
+-   [ ] RecoveryView completa com manifesto de anomalias
+-   [ ] SecureLockBtn com barra de progresso
+-   [ ] ActionLog em tempo real via SSE
+-   [ ] InstallModeToggle com feedback visual
+
+### Fase 5: Resilience + Polish (Semana 8)
+-   [ ] Systemd service com ExecStartPre recovery + ExecStop lock
+-   [ ] Teste de queda de energia simulada
+-   [ ] Teste de restauração pós-formatação
+-   [ ] Teste de unmanaged profile detection
+-   [ ] Teste de secure lock completo
+-   [ ] Documentação de uso e troubleshooting
+-   [ ] Validação final dos fluxos críticos
+
+---
+
+## 7. Riscos e Mitigações
+
+| Risco | Mitigação |
+| :--- | :--- |
+| Perda de dados por corrupção de crypto | Magic bytes + version header + atomic write (temp → rename) |
+| Senha mestra vazada por dump de memória | TTL curto + Secure Lock + nunca logar keys + wipe explícito |
+| Sync incorreto após instalação externa | Full scan no boot + Recovery UI guiada + campo `source` no DB |
+| DE não suportado quebrando menu | Fallback graceful para pasta hidden + log warning + módulo extensível |
+| user.js corrompido por edição | Backup pré-edição + validação sintática + rollback on error + bottom-up |
+| Sessão órfã após crash | Boot hook detecta + pede re-auth + nunca auto-decrypt sem chave |
+| Lock falha por perfil em uso | Check lock antes de encrypt + opção --force + aviso claro na UI |
+
+---
+
+## 8. Critérios de Sucesso da PoC
+
+-   ✅ Queda de energia durante decrypt → boot → UI pede senha → perfis restaurados sem perda
+-   ✅ Perfil deletado manualmente → sync detecta → botão reinstalar funciona → persona mantida
+-   ✅ Novo site instalado via CLI externa → aparece como unassigned na UI → atribuível
+-   ✅ Unmanaged decrypted profile detectado no boot → UI oferece import/isolate → após auth → resolvido
+-   ✅ Secure Lock: todos perfis criptografados + chave wiped da RAM + UI redireciona para login
+-   ✅ 75+ perfis editados em batch via user.js sem erro de linha
+-   ✅ Menu KDE atualizado corretamente ao toggle persona e no secure lock
+-   ✅ Master password nunca aparece em logs, disco ou network inspector
+-   ✅ Código modular: cada módulo testável isoladamente
+-   ✅ Config.json sempre ordenado para diff manual
+
+---
+
+Este plano está completo e pronto para execução. Deseja que eu detalhe a implementação de algum módulo específico (ex: `crypto.py`, `sync.py`, `recovery.py`) ou podemos prosseguir para a Fase 1?
