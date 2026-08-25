@@ -1,7 +1,7 @@
 import json
 import shutil
 
-import pwm.recovery as recovery
+from pwm import recovery
 from pwm.recovery import run_full_scan
 
 

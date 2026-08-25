@@ -1,12 +1,13 @@
-import typer
-import bcrypt
 from pathlib import Path
+
+import bcrypt
+import typer
 from rich.console import Console
 from rich.panel import Panel
 
 from pwm.config import ENV_FILE, ensure_directories, get_settings
+from pwm.crypto import decrypt_profile, encrypt_profile
 from pwm.db import initialize_db
-from pwm.crypto import encrypt_profile, decrypt_profile
 from pwm.recovery import run_full_scan
 
 app = typer.Typer(help="PWA Manager v2 CLI", no_args_is_help=True)
@@ -46,7 +47,7 @@ def crypto_test():
         decrypted = decrypt_profile(test_file, test_pass)
         assert decrypted == test_data
         console.print("[green]✅ Crypto round-trip OK[/]")
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 — comando de diagnóstico deve reportar qualquer falha
         console.print(f"[red]❌ Crypto FAILED: {e}[/]")
         raise typer.Exit(1)
     finally:

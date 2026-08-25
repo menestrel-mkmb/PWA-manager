@@ -1,11 +1,9 @@
 """Isolamento hermético: nenhum teste toca data/, .env ou /tmp reais."""
-import pytest
 from pathlib import Path
 
-import pwm.config as config
-import pwm.cli as cli
-import pwm.db as db
-import pwm.recovery as recovery
+import pytest
+
+from pwm import cli, config, db, recovery
 from pwm.config import get_settings
 
 

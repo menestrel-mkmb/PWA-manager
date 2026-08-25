@@ -1,12 +1,13 @@
 import sqlite3
+
 import pytest
 
-import pwm.db as db
+from pwm import db
 from pwm.db import (
     SCHEMA_VERSION,
     get_connection,
-    initialize_db,
     get_runtime_state,
+    initialize_db,
     set_runtime_state,
 )
 
@@ -38,11 +39,10 @@ def test_initialize_is_idempotent(app_env):
 def test_foreign_keys_actually_enforced(app_env):
     """Guarda do fix de PRAGMA por conexão: FK precisa valer FORA do init também."""
     initialize_db()
-    with pytest.raises(sqlite3.IntegrityError):
-        with get_connection() as conn:
-            conn.execute(
-                "INSERT INTO persona_sites (persona_id, app_id) VALUES ('ghost', 'nope')"
-            )
+    with pytest.raises(sqlite3.IntegrityError), get_connection() as conn:
+        conn.execute(
+            "INSERT INTO persona_sites (persona_id, app_id) VALUES ('ghost', 'nope')"
+        )
 
 
 def test_wal_mode_active(app_env):

@@ -1,6 +1,6 @@
 import os
-from pathlib import Path
 from functools import lru_cache
+from pathlib import Path
 
 from dotenv import load_dotenv
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(extra="forbid")  # Falha se houver var desconhecida
 
 
-@lru_cache()
+@lru_cache
 def get_settings() -> Settings:
     # _env_file explícito (em vez de env_file na classe): permite redirecionar
     # a fonte para um .env temporário nos testes via patch de ENV_FILE + cache_clear

@@ -1,14 +1,15 @@
-import pytest
 from pathlib import Path
 
-import pwm.crypto as crypto
+import pytest
+
+from pwm import crypto
 from pwm.crypto import (
-    MAGIC_BYTES,
-    HEADER_VERSION,
     HEADER_SIZE,
+    HEADER_VERSION,
+    MAGIC_BYTES,
     MIN_FILE_SIZE,
-    encrypt_profile,
     decrypt_profile,
+    encrypt_profile,
 )
 
 

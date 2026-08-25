@@ -1,10 +1,10 @@
 import os
 from pathlib import Path
 
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
-from cryptography.hazmat.primitives import hashes
-from cryptography.exceptions import InvalidTag
 
 from pwm.config import get_settings
 
@@ -50,7 +50,7 @@ def encrypt_profile(data: bytes, password: bytes, dest_path: Path) -> None:
     except Exception as e:
         if temp_path.exists():
             temp_path.unlink()
-        raise IOError(f"Falha na escrita atômica: {e}") from e
+        raise OSError(f"Falha na escrita atômica: {e}") from e
 
 
 def decrypt_profile(file_path: Path, password: bytes) -> bytes:

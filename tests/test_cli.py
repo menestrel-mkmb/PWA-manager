@@ -1,6 +1,6 @@
 from typer.testing import CliRunner
 
-import pwm.config as config
+from pwm import config
 from pwm.cli import app
 
 runner = CliRunner()

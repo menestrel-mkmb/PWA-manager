@@ -1,7 +1,7 @@
-import sqlite3
 import json
+import sqlite3
+from collections.abc import Generator
 from contextlib import contextmanager
-from typing import Generator
 
 from pwm.config import DB_PATH, ensure_directories
 

@@ -1,17 +1,18 @@
 import json
-from pathlib import Path
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
-from pwm.config import PROFILES_DIR, DB_PATH
+from pwm.config import DB_PATH, PROFILES_DIR
 from pwm.db import get_connection  # noqa: F401 (disponível para fases seguintes)
 
 # Constante de módulo: permite redirecionar o destino do manifesto em testes
 MANIFEST_PATH = Path("/tmp/pwm-recovery-manifest.json")
 
 
-def run_full_scan() -> dict:
+def run_full_scan() -> dict[str, Any]:
     """Scan completo pós-boot. Retorna manifesto de anomalias."""
-    manifest = {
+    manifest: dict[str, Any] = {
         "timestamp": datetime.now(UTC).isoformat(),
         "requires_auth": False,
         "anomalies": {

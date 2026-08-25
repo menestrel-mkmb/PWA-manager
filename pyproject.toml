@@ -28,6 +28,9 @@ pwm = "pwm.cli:app"
 testpaths = ["tests"]
 addopts = "-q"
 
+[tool.mypy]
+plugins = ["pydantic.mypy"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["pwm"]
 
