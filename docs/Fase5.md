@@ -193,7 +193,7 @@ def test_corrupted_header_detected_not_crashed(chaos_env):
     # Cria arquivo válido e corrompe header
     encrypt_profile(b"data", b"pass", profiles_dir / "corrupt.aes")
     raw = bytearray((profiles_dir / "corrupt.aes").read_bytes())
-    raw[0] = 0xFF  # Versão inválida
+    raw[0] = 0xFF  # Magic bytes inválidos (header: magic(4) + version(1) + salt(16) + nonce(12))
     (profiles_dir / "corrupt.aes").write_bytes(raw)
     
     # Recovery NÃO deve levantar exceção
