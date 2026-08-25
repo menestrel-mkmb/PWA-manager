@@ -1,0 +1,102 @@
+================================================================
+ PWA MANAGER v2 - GUIA DE COMANDOS
+ Fase 1: Foundation
+================================================================
+
+REQUISITOS DE SISTEMA
+---------------------
+- Linux com Python >= 3.11        (verifique: python3 --version)
+- jq (opcional, usado apenas pelo script de validacao)
+
+
+================================================================
+1. PRIMEIRA EXECUCAO (setup do ambiente)
+================================================================
+
+# 1.1 Criar o ambiente virtual (apenas uma vez, na raiz do projeto)
+python3 -m venv .venv
+
+# 1.2 Ativar o venv
+source .venv/bin/activate
+
+# 1.3 Instalar o projeto em modo editavel + dependencias de dev
+pip install -e ".[dev]"
+
+# 1.4 Inicializar a fundacao
+#     Cria data/, DB SQLite e .env.
+#     Vai pedir para definir a senha de admin (duas vezes).
+pwm init
+
+O que a primeira execucao gera (tudo fora do git):
+  data/persona_manager.db   -> banco SQLite (fonte de verdade)
+  data/profiles/            -> perfis (permissoes 0700)
+  .env                      -> hash bcrypt da senha admin
+
+Nota: sem ativar o venv, use os binarios diretos:
+  .venv/bin/pwm ...          .venv/bin/pytest
+
+
+================================================================
+2. EXECUTANDO A APLICACAO LOCALMENTE
+================================================================
+
+# Ativar o venv (necessario em cada nova sessao de terminal)
+source .venv/bin/activate
+
+# Comandos disponiveis da CLI:
+pwm --help                  # lista todos os comandos
+pwm init                    # idempotente; nao sobrescreve .env existente
+pwm crypto-test             # valida o ciclo completo encrypt/decrypt AES-GCM
+pwm recovery --full-scan    # scan de integridade + manifesto JSON das anomalias
+
+# Validacao completa da Fase 1 (limpa estado e testa tudo de ponta a ponta):
+./scripts/validate_phase1.sh
+
+# Reset completo do estado local (volta ao zero e reinicializa):
+rm -rf data .env && pwm init
+
+Nota: a interface web (FastAPI + Vue) chega nas Fases 3 e 4.
+Na Fase 1 a aplicacao se usa via CLI.
+
+
+================================================================
+3. TESTES (GUARDAS DE IMPLEMENTACAO)
+================================================================
+
+# Suite completa (com o venv ativado)
+pytest
+
+# Com cobertura de codigo (meta >= 85%)
+pytest --cov=pwm --cov-report=term-missing
+
+# Um arquivo especifico
+pytest tests/test_crypto.py
+
+# Filtrar testes por nome
+pytest -k password
+
+# Sem ativar o venv
+.venv/bin/pytest
+
+Regras da casa:
+- Suíte verde é PRE-CONDICAO para qualquer commit/tag (v0.1.0-foundation).
+- Bug encontrado = guarda criado ANTES do fix (regression guard).
+
+
+================================================================
+4. QUALIDADE (LINT + TYPE CHECK) [opcional]
+================================================================
+
+ruff check .                # linter (use --fix para corrigir sozinho)
+mypy pwm/                   # type checking estrito nos modulos core
+
+
+================================================================
+TROUBLESHOOTING RAPIDO
+================================================================
+- "command not found: pwm"     -> venv nao ativado (item 1.2)
+- "ImportError: pydantic_settings" -> refaca o passo 1.3
+- "ADMIN_PASSWORD_HASH não encontrado" -> rode pwm init
+- Perda de senha admin         -> rm .env && pwm init (define nova senha;
+                                  perfis criptografados dependem da master
+                                  password, nao desta)
