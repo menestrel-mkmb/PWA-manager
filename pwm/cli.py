@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import bcrypt
@@ -31,6 +32,10 @@ def init():
         console.print("[green]✅ Hash gerado e salvo em .env[/]")
     else:
         console.print("[green]✅ .env já configurado[/]")
+
+    # Hash bcrypt é alvo de brute-force offline: restrito ao dono,
+    # inclusive em .env pré-existentes com permissão frouxa
+    os.chmod(ENV_FILE, 0o600)
 
     console.print(Panel("🏗️  Foundation inicializada com sucesso!", border_style="blue"))
 

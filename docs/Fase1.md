@@ -317,6 +317,7 @@ Entry point Typer. Comandos mínimos para validar a fundação.
 
 ```python
 # pwm/cli.py
+import os
 import typer
 import bcrypt
 import secrets
@@ -350,6 +351,10 @@ def init():
     else:
         console.print("[green]✅ .env já configurado[/]")
     
+    # Hash bcrypt é alvo de brute-force offline: restrito ao dono,
+    # inclusive em .env pré-existentes com permissão frouxa
+    os.chmod(ENV_FILE, 0o600)
+
     console.print(Panel("🏗️  Foundation inicializada com sucesso!", border_style="blue"))
 
 @app.command()
