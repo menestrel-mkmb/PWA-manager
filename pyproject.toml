@@ -1,0 +1,36 @@
+[project]
+name = "pwa-manager"
+version = "0.1.0"
+description = "PWA Manager v2 - CLI Core"
+requires-python = ">=3.11"
+dependencies = [
+    "typer[all]>=0.9.0",         # CLI framework
+    "cryptography>=42.0.0",      # AES-GCM, PBKDF2
+    "python-dotenv>=1.0.0",      # .env loading
+    "bcrypt>=4.1.0",             # Admin password hashing
+    "pydantic>=2.5.0",           # Validação de dados/config
+    "pydantic-settings>=2.1.0",  # BaseSettings (pacote separado desde o Pydantic v2)
+    "rich>=13.7.0",              # Output bonito no terminal
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-cov>=4.1.0",
+    "ruff>=0.2.0",
+    "mypy>=1.8.0",
+]
+
+[project.scripts]
+pwm = "pwm.cli:app"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.hatch.build.targets.wheel]
+packages = ["pwm"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
