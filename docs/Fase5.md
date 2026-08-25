@@ -412,7 +412,7 @@ pwm db verify-integrity || { echo "❌ DB integrity failed"; exit 1; }
 echo "✅ DB intact"
 
 # 4. Crypto funcional
-pwm crypto test || { echo "❌ Crypto broken"; exit 1; }
+pwm crypto-test || { echo "❌ Crypto broken"; exit 1; }
 echo "✅ Crypto operational"
 
 # 5. UI serve

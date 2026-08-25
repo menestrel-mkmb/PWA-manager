@@ -9,9 +9,9 @@ O objetivo desta fase não é ter um produto funcional, mas sim um **núcleo inq
 ## 0. Checklist de Entregáveis da Fase 1
 Ao final desta fase, você deve ser capaz de rodar estes comandos no terminal e obter sucesso determinístico:
 1.  `pwm init` → Cria estrutura de pastas, DB vazio e `.env` com hash.
-2.  `pwm crypto test` → Criptografa e descriptografa um arquivo dummy usando uma chave derivada em memória.
+2.  `pwm crypto-test` → Criptografa e descriptografa um arquivo dummy usando uma chave derivada em memória.
 3.  `pwm recovery --full-scan` → Roda sem erros mesmo com DB vazio/pastas inexistentes e gera manifesto JSON.
-4.  Testes unitários passando para `db`, `crypto` e `config`.
+4.  Guardas unitários verdes para `config`, `db`, `crypto`, `recovery` e `cli` (seção 7).
 
 ---
 
@@ -56,8 +56,9 @@ build-backend = "hatchling.build"
 Crie exatamente esta estrutura. A separação física reforça a modularidade.
 
 ```bash
-mkdir -p pwm/{tests} adapter routes ui scripts systemd data/backups
+mkdir -p pwm tests adapter/routes ui scripts systemd data/backups
 touch pwm/__init__.py pwm/cli.py pwm/config.py pwm/db.py pwm/crypto.py pwm/recovery.py
+touch tests/conftest.py tests/test_config.py tests/test_db.py tests/test_crypto.py tests/test_recovery.py tests/test_cli.py
 touch .env .gitignore
 ```
 
@@ -93,14 +94,15 @@ class Settings(BaseSettings):
     pbkdf2_iterations: int = 600_000  # OWASP 2024 recommendation
     aes_key_size: int = 32            # 256 bits
     session_ttl_seconds: int = 900    # 15 min
-    
+
     class Config:
-        env_file = str(ENV_FILE)
         extra = "forbid"  # Falha se houver var desconhecida
 
 @lru_cache()
 def get_settings() -> Settings:
-    return Settings()
+    # _env_file explícito (em vez de env_file na classe): permite redirecionar
+    # a fonte para um .env temporário nos testes via patch de ENV_FILE + cache_clear
+    return Settings(_env_file=str(ENV_FILE))
 
 def ensure_directories():
     """Cria estrutura de dados idempotente. Chamado no init."""
@@ -396,6 +398,9 @@ from datetime import datetime
 from pwm.config import DATA_DIR, PROFILES_DIR, DB_PATH
 from pwm.db import get_connection
 
+# Constante de módulo: permite redirecionar o destino do manifesto em testes
+MANIFEST_PATH = Path("/tmp/pwm-recovery-manifest.json")
+
 def run_full_scan() -> dict:
     """Scan completo pós-boot. Retorna manifesto de anomalias."""
     manifest = {
@@ -428,7 +433,7 @@ def run_full_scan() -> dict:
     manifest["requires_auth"] = has_critical
     
     # Salva manifesto temporário para adapter/UI
-    manifest_path = Path("/tmp/pwm-recovery-manifest.json")
+    manifest_path = MANIFEST_PATH
     manifest_path.write_text(json.dumps(manifest, indent=2))
     
     return manifest
@@ -436,7 +441,373 @@ def run_full_scan() -> dict:
 
 ---
 
-## 7. Critérios de Aceite e Testes da Fase 1
+## 7. Testes Unitários como Guardas de Implementação
+
+Testes aqui não são burocracia pós-implementação: são **contratos executáveis escritos junto com o código**. Cada guarda trava um comportamento observável — atomicidade, permissões, formato on-disk, idempotência. Se uma refatoração quebrar qualquer garantia da fundação, um guarda fica vermelho **antes** do bug chegar aos dados do usuário.
+
+**Regras do jogo:**
+
+1. **Formato on-disk é contrato público.** O header `.aes` e o schema versionado têm guardas dedicados: alterá-los sem migração = corromper dados reais.
+2. **Bug encontrado = guarda criado.** Toda falha descoberta em qualquer fase entra na suíte **antes** do fix — regression guard para sempre.
+3. **O nome do teste é a mensagem de erro.** `test_foreign_keys_actually_enforced` falhou → você sabe exatamente qual garantia morreu.
+4. **Hermético por padrão.** Nenhum teste toca `data/`, `.env` ou `/tmp` reais — o fixture `app_env` isola tudo em `tmp_path`.
+
+### 7.1 Estrutura e Configuração
+
+```
+tests/
+├── conftest.py        # Fixture app_env: sandbox total (FS + env + cache de settings)
+├── test_config.py     # Guardas: permissões 0700, parâmetros de segurança travados
+├── test_db.py         # Guardas: schema, versão, FKs ativas, WAL, runtime_state
+├── test_crypto.py     # Guardas: formato on-disk, atomicidade, caminhos infelizes
+├── test_recovery.py   # Guardas: scan em estados degenerados e vazios
+└── test_cli.py        # Guardas: wiring dos comandos (init idempotente)
+```
+
+Adicione ao `pyproject.toml`:
+
+```toml
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+```
+
+### 7.2 `tests/conftest.py` — O Isolamento Hermético
+
+Este fixture é a peça central. Ele motiva duas decisões de produção deste doc: o `_env_file` explícito em `get_settings()` (seção 2) e a constante `MANIFEST_PATH` (seção 6) — sem elas, seria impossível redirecionar o `.env` e o manifesto para o sandbox.
+
+> 🔍 **Por que patch módulo a módulo?** `db.py` e `recovery.py` fazem `from pwm.config import DB_PATH` — vinculam o valor no próprio namespace em tempo de import. Patchear só `pwm.config` não afeta quem já importou; por isso o fixture pacha cada namespace consumidor.
+
+```python
+# tests/conftest.py
+"""Isolamento hermético: nenhum teste toca data/, .env ou /tmp reais."""
+import pytest
+from pathlib import Path
+
+import pwm.config as config
+import pwm.cli as cli
+import pwm.db as db
+import pwm.recovery as recovery
+from pwm.config import get_settings
+
+
+@pytest.fixture
+def app_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Redireciona todos os caminhos do app para um sandbox temporário."""
+    data_dir = tmp_path / "data"
+    (data_dir / "profiles").mkdir(parents=True)
+    (data_dir / "backups").mkdir()
+
+    fake_env = tmp_path / ".env"
+    fake_db = data_dir / "persona_manager.db"
+
+    monkeypatch.setattr(config, "DATA_DIR", data_dir)
+    monkeypatch.setattr(config, "PROFILES_DIR", data_dir / "profiles")
+    monkeypatch.setattr(config, "BACKUP_DIR", data_dir / "backups")
+    monkeypatch.setattr(config, "DB_PATH", fake_db)
+    monkeypatch.setattr(config, "ENV_FILE", fake_env)
+
+    # Módulos que vincularam constantes no próprio namespace no import
+    monkeypatch.setattr(db, "DB_PATH", fake_db)
+    monkeypatch.setattr(recovery, "DB_PATH", fake_db)
+    monkeypatch.setattr(recovery, "PROFILES_DIR", data_dir / "profiles")
+    monkeypatch.setattr(recovery, "MANIFEST_PATH", tmp_path / "manifest.json")
+    monkeypatch.setattr(cli, "ENV_FILE", fake_env)
+
+    # Ambiente sem segredo pré-existente (o .env real já foi carregado no import)
+    monkeypatch.delenv("ADMIN_PASSWORD_HASH", raising=False)
+
+    get_settings.cache_clear()
+    yield data_dir
+    get_settings.cache_clear()
+```
+
+### 7.3 Guardas de `config`
+
+```python
+# tests/test_config.py
+import stat
+import pytest
+from pydantic import ValidationError
+
+from pwm.config import Settings, ensure_directories, get_settings
+
+
+def test_directories_created_owner_only(app_env):
+    ensure_directories()
+    for d in (app_env, app_env / "profiles", app_env / "backups"):
+        assert d.is_dir()
+        assert stat.S_IMODE(d.stat().st_mode) == 0o700
+
+
+def test_security_parameters_locked(app_env):
+    """Guarda contra downgrade silencioso de parâmetros de segurança."""
+    s = get_settings()
+    assert s.pbkdf2_iterations >= 600_000
+    assert s.aes_key_size == 32
+    assert 0 < s.session_ttl_seconds <= 3600
+
+
+def test_reads_hash_from_sandboxed_env(app_env):
+    (app_env.parent / ".env").write_text("ADMIN_PASSWORD_HASH=$2b$12$abc\n")
+    get_settings.cache_clear()
+    assert get_settings().admin_password_hash == "$2b$12$abc"
+
+
+def test_unknown_setting_rejected(app_env):
+    with pytest.raises(ValidationError):
+        Settings(admin_password_hash="x", unknown_field="y")
+
+
+def test_settings_are_cached(app_env):
+    assert get_settings() is get_settings()
+```
+
+### 7.4 Guardas de `db`
+
+```python
+# tests/test_db.py
+import sqlite3
+import pytest
+
+import pwm.db as db
+from pwm.db import SCHEMA_VERSION, get_connection, initialize_db, \
+    get_runtime_state, set_runtime_state
+
+EXPECTED_TABLES = {"personas", "sites", "persona_sites", "runtime_state", "desktop_files"}
+
+
+def test_schema_complete(app_env):
+    initialize_db()
+    with get_connection() as conn:
+        names = {r["name"] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )}
+    assert names == EXPECTED_TABLES
+
+
+def test_schema_version_recorded(app_env):
+    initialize_db()
+    with get_connection() as conn:
+        assert db._get_schema_version(conn) == SCHEMA_VERSION
+
+
+def test_initialize_is_idempotent(app_env):
+    initialize_db()
+    initialize_db()  # segunda passada não duplica tabelas nem regrede versão
+    with get_connection() as conn:
+        assert db._get_schema_version(conn) == SCHEMA_VERSION
+
+
+def test_foreign_keys_actually_enforced(app_env):
+    """Guarda do fix de PRAGMA por conexão: FK precisa valer FORA do init também."""
+    initialize_db()
+    with pytest.raises(sqlite3.IntegrityError):
+        with get_connection() as conn:
+            conn.execute(
+                "INSERT INTO persona_sites (persona_id, app_id) VALUES ('ghost', 'nope')"
+            )
+
+
+def test_wal_mode_active(app_env):
+    initialize_db()
+    with get_connection() as conn:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+def test_runtime_state_roundtrip_and_overwrite(app_env):
+    initialize_db()
+    assert get_runtime_state("missing") is None
+    set_runtime_state("key", {"v": 1})
+    set_runtime_state("key", {"v": 2})  # INSERT OR REPLACE deve sobrescrever
+    assert get_runtime_state("key") == {"v": 2}
+```
+
+### 7.5 Guardas de `crypto`
+
+```python
+# tests/test_crypto.py
+import pytest
+from pathlib import Path
+
+import pwm.crypto as crypto
+from pwm.crypto import (
+    MAGIC_BYTES, HEADER_VERSION, HEADER_SIZE, MIN_FILE_SIZE,
+    encrypt_profile, decrypt_profile,
+)
+
+
+@pytest.fixture
+def aes_file(tmp_path: Path) -> Path:
+    return tmp_path / "profile.aes"
+
+
+def test_round_trip(aes_file):
+    secret = b"dados do perfil 0123456789"
+    encrypt_profile(secret, b"master-pass", aes_file)
+    assert decrypt_profile(aes_file, b"master-pass") == secret
+
+
+def test_on_disk_format_locked(aes_file):
+    """Qualquer mudança de formato exige nova HEADER_VERSION + migração."""
+    encrypt_profile(b"data", b"pw", aes_file)
+    raw = aes_file.read_bytes()
+    assert raw[:4] == MAGIC_BYTES
+    assert raw[4] == HEADER_VERSION
+    assert len(raw) >= MIN_FILE_SIZE
+
+
+def test_salt_and_nonce_never_repeat(aes_file):
+    encrypt_profile(b"data", b"pw", aes_file)
+    first = aes_file.read_bytes()
+    encrypt_profile(b"data", b"pw", aes_file)
+    assert aes_file.read_bytes()[6:] != first[6:]  # salt+nonce+ciphertext
+
+
+def test_wrong_password_denied(aes_file):
+    encrypt_profile(b"data", b"right", aes_file)
+    with pytest.raises(PermissionError):
+        decrypt_profile(aes_file, b"wrong")
+
+
+def test_bad_magic_rejected(aes_file):
+    encrypt_profile(b"data", b"pw", aes_file)
+    raw = bytearray(aes_file.read_bytes())
+    raw[0] ^= 0xFF
+    aes_file.write_bytes(bytes(raw))
+    with pytest.raises(ValueError, match="magic"):
+        decrypt_profile(aes_file, b"pw")
+
+
+def test_bad_version_rejected(aes_file):
+    encrypt_profile(b"data", b"pw", aes_file)
+    raw = bytearray(aes_file.read_bytes())
+    raw[4] = 99
+    aes_file.write_bytes(bytes(raw))
+    with pytest.raises(ValueError, match="Versão"):
+        decrypt_profile(aes_file, b"pw")
+
+
+def test_flipped_ciphertext_bit_detected(aes_file):
+    encrypt_profile(b"data", b"pw", aes_file)
+    raw = bytearray(aes_file.read_bytes())
+    raw[-1] ^= 0x01  # último byte = região da tag GCM
+    aes_file.write_bytes(bytes(raw))
+    with pytest.raises(PermissionError):
+        decrypt_profile(aes_file, b"pw")
+
+
+def test_truncated_file_rejected(aes_file):
+    encrypt_profile(b"data", b"pw", aes_file)
+    aes_file.write_bytes(aes_file.read_bytes()[:HEADER_SIZE])
+    with pytest.raises(ValueError, match="tamanho"):
+        decrypt_profile(aes_file, b"pw")
+
+
+def test_failed_write_leaves_no_debris(aes_file, monkeypatch):
+    """Simula crash no meio da escrita: destino e .tmp não podem sobrar."""
+    class Boom:
+        def __init__(self, key): ...
+        def encrypt(self, nonce, data, aad): raise RuntimeError("crash simulado")
+
+    monkeypatch.setattr(crypto, "AESGCM", Boom)
+    with pytest.raises(IOError):
+        encrypt_profile(b"data", b"pw", aes_file)
+    assert not aes_file.exists()
+    assert not aes_file.with_suffix(".aes.tmp").exists()
+```
+
+### 7.6 Guardas de `recovery`
+
+```python
+# tests/test_recovery.py
+import json
+import shutil
+
+import pwm.recovery as recovery
+from pwm.recovery import run_full_scan
+
+
+def test_empty_state_is_clean(app_env):
+    m = run_full_scan()
+    assert m["integrity"]["db_ok"] is False   # DB ainda não foi inicializado
+    assert all(v == [] for v in m["anomalies"].values())
+    assert m["requires_auth"] is False        # estado vazio não é anomalia
+
+
+def test_orphans_and_unmanaged_detected(app_env):
+    (app_env / "profiles" / "orphan.aes").write_bytes(b"\x00" * 64)
+    (app_env / "profiles" / "stray-dir").mkdir()
+    m = run_full_scan()
+    assert "orphan" in m["anomalies"]["orphan_archives"]
+    assert "stray-dir" in m["anomalies"]["unmanaged_decrypted"]
+    assert m["requires_auth"] is True
+
+
+def test_scan_survives_missing_profiles_dir(app_env):
+    shutil.rmtree(app_env / "profiles")
+    m = run_full_scan()
+    assert m["anomalies"]["orphan_archives"] == []
+
+
+def test_manifest_written_to_redirected_path(app_env):
+    m = run_full_scan()
+    saved = json.loads(recovery.MANIFEST_PATH.read_text())
+    assert saved["timestamp"] == m["timestamp"]
+```
+
+### 7.7 Guardas de CLI (Wiring)
+
+> 💡 Typer converte `crypto_test` no comando **`crypto-test`** (underscore → hífen). Os guardas abaixo travam esse contrato — era isso que referências antigas tipo `pwm crypto test` erravam.
+
+```python
+# tests/test_cli.py
+from typer.testing import CliRunner
+
+import pwm.config as config
+from pwm.cli import app
+
+runner = CliRunner()
+
+
+def test_init_fresh_bootstraps_everything(app_env):
+    result = runner.invoke(app, ["init"], input="admin-pass\nadmin-pass\n")
+    assert result.exit_code == 0, result.output
+    env_file = app_env.parent / ".env"
+    assert "ADMIN_PASSWORD_HASH=$2b$" in env_file.read_text()
+    assert (app_env / "persona_manager.db").exists()
+
+
+def test_init_second_run_preserves_hash(app_env):
+    env_file = app_env.parent / ".env"
+    env_file.write_text("ADMIN_PASSWORD_HASH=$2b$12$fixedhash\n")
+    config.get_settings.cache_clear()
+
+    result = runner.invoke(app, ["init"])  # NÃO deve perguntar senha de novo
+    assert result.exit_code == 0, result.output
+    assert "Defina a senha" not in result.output
+    assert env_file.read_text() == "ADMIN_PASSWORD_HASH=$2b$12$fixedhash\n"
+
+
+def test_crypto_command_smoke():
+    result = runner.invoke(app, ["crypto-test"])
+    assert result.exit_code == 0, result.output
+    assert "OK" in result.output
+```
+
+### 7.8 Executando os Guardas
+
+```bash
+pytest                                      # suíte completa
+pytest tests/test_crypto.py -k password     # subconjunto específico
+pytest --cov=pwm --cov-report=term-missing  # com cobertura (meta ≥ 85%)
+```
+
+A suíte verde é **pré-condição obrigatória** para o tag `v0.1.0-foundation`. Na Fase 2, novos módulos (`merge`, `sync`, `profiles`) entram na suíte no mesmo commit do código — nunca depois.
+
+---
+
+## 8. Critérios de Aceite e Testes da Fase 1
 
 Não avance para a Fase 2 sem validar estes pontos:
 
@@ -444,11 +815,12 @@ Não avance para a Fase 2 sem validar estes pontos:
 | :--- | :--- | :--- |
 | Init limpo | `rm -rf data .env && pwm init` | Cria tudo, pede senha, gera hash |
 | Init idempotente | `pwm init` (segunda vez) | Não sobrescreve .env, confirma DB existente |
-| Crypto válido | `pwm crypto test` | Exit code 0, mensagem verde |
+| Crypto válido | `pwm crypto-test` | Exit code 0, mensagem verde |
 | Crypto inválido | Corromper byte do ciphertext no .aes | `PermissionError` (senha/tag); magic ou version inválidos levantam `ValueError` |
 | Recovery vazio | `pwm recovery --full-scan` | JSON válido, `requires_auth: false` se data/ vazio |
 | Permissões | `ls -la data/profiles` | Drwx------ (700) |
 | DB WAL | `ls data/` | Arquivos `-wal` e `-shm` presentes após escrita |
+| Guardas de implementação | `pytest` | Suíte verde (seção 7); cobertura ≥ 85% com `--cov` |
 
 ### Script de Validação Rápida
 Crie `scripts/validate_phase1.sh`:
@@ -462,17 +834,20 @@ echo "🏗️  Testando init..."
 pwm init <<< $'testadmin\ntestadmin'
 
 echo "🔐 Testando crypto..."
-pwm crypto test
+pwm crypto-test
 
 echo "🔍 Testando recovery..."
 pwm recovery --full-scan | jq '.integrity.db_ok' | grep true
+
+echo "🧪 Rodando guardas unitários..."
+pytest -q
 
 echo "✅ Fase 1 VALIDADA!"
 ```
 
 ---
 
-## 8. Armadilhas Comuns na Fase 1 (Evite!)
+## 9. Armadilhas Comuns na Fase 1 (Evite!)
 
 1.  **Usar ORM prematuro:** SQLAlchemy adiciona complexidade desnecessária nesta fase. SQLite puro + context managers são mais transparentes e fáceis de debugar.
 2.  **Esquecer atomic writes:** Em criptografia, um crash durante escrita = perda total. Sempre use `temp + rename`.
@@ -485,9 +860,10 @@ echo "✅ Fase 1 VALIDADA!"
 
 ## Próximo Passo Pós-Fase 1
 
-Quando todos os testes acima passarem consistentemente:
-1.  Faça commit taggeado como `v0.1.0-foundation`
-2.  Revise este doc e marque checkboxes concluídos
-3.  Inicie **Fase 2: Core Logic** começando por `merge.py` (depende diretamente do DB e crypto validados aqui)
+Quando todos os critérios da seção 8 e os guardas da seção 7 passarem consistentemente:
+1.  Rode `pytest --cov=pwm` e confirme cobertura ≥ 85% nos módulos da fundação
+2.  Faça commit taggeado como `v0.1.0-foundation`
+3.  Revise este doc e marque checkboxes concluídos
+4.  Inicie **Fase 2: Core Logic** começando por `merge.py` (depende diretamente do DB e crypto validados aqui)
 
 Esta fundação é deliberadamente minimalista mas robusta. Cada linha de código aqui será exercitada milhares de vezes nas fases subsequentes. **Não tenha pressa nesta fase.**
