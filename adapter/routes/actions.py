@@ -1,0 +1,81 @@
+import asyncio
+import json
+
+from fastapi import APIRouter, Depends
+from fastapi.responses import StreamingResponse
+
+from adapter.dependencies import get_aes_key, get_current_session, get_session_store
+from adapter.session_store import SecureSessionStore
+from pwm.session import secure_lock
+
+router = APIRouter(prefix="/api/actions", tags=["actions"])
+
+DELETE_COOKIE_HEADER = "pwm_session=; Max-Age=0; Path=/; HttpOnly; SameSite=strict"
+
+
+@router.post("/lock")
+async def secure_lock_sse(
+    aes_key: bytes = Depends(get_aes_key),
+    session_id: str = Depends(get_current_session),
+    store: SecureSessionStore = Depends(get_session_store),
+):
+    """Secure lock via SSE: progress -> complete -> wiped.
+
+    Ao final, a chave AES é wiped do store e o cookie de sessão é invalidado.
+    """
+
+    async def event_generator():
+        queue: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
+
+        # Callback síncrono -> bridge para async queue (thread-safe via loop)
+        def sync_progress(current: int, total: int, msg: str) -> None:
+            queue.put_nowait((
+                "progress",
+                {"current": current, "total": total, "message": msg},
+            ))
+
+        # CPU-bound: executor para não bloquear o event loop
+        loop = asyncio.get_running_loop()
+        task = loop.run_in_executor(
+            None,
+            lambda: secure_lock(aes_key, progress_cb=sync_progress),
+        )
+
+        # Stream até task concluir, drenando eventos pendentes (sem perder nada)
+        while True:
+            try:
+                event_type, data = await asyncio.wait_for(queue.get(), timeout=0.5)
+                yield f"event: {event_type}\ndata: {json.dumps(data)}\n\n"
+            except TimeoutError:
+                if task.done():
+                    break
+                yield ": heartbeat\n\n"  # mantém conexão viva atrás de proxies
+
+        # Drena o que sobrou na fila após task.done()
+        while not queue.empty():
+            event_type, data = queue.get_nowait()
+            yield f"event: {event_type}\ndata: {json.dumps(data)}\n\n"
+
+        try:
+            result = task.result()
+        except Exception as e:  # noqa: BLE001 — falha vira evento, não conexão morta
+            yield f"event: error\ndata: {json.dumps({'error': str(e)})}\n\n"
+            store.wipe(session_id)
+            return
+
+        yield f"event: complete\ndata: {json.dumps(result)}\n\n"
+
+        # Wipe imediato após conclusão + invalidação do cookie de sessão
+        store.wipe(session_id)
+        yield "event: wiped\ndata: {}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",  # desabilita buffering em nginx/proxies
+            "Set-Cookie": DELETE_COOKIE_HEADER,
+        },
+    )

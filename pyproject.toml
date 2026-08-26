@@ -11,12 +11,17 @@ dependencies = [
     "pydantic>=2.5.0",           # Validação de dados/config
     "pydantic-settings>=2.1.0",  # BaseSettings (pacote separado desde o Pydantic v2)
     "rich>=13.7.0",              # Output bonito no terminal
+    "fastapi>=0.110.0",          # Adapter HTTP thin (Fase 3)
+    "uvicorn>=0.29.0",           # Servidor ASGI localhost-only
+    "pyjwt>=2.8.0",              # Sessão JWT (cookie assinado)
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0.0",
     "pytest-cov>=4.1.0",
+    "pytest-asyncio>=0.23.0",    # Testes async do adapter
+    "httpx>=0.27.0",             # AsyncClient para testes de integração
     "ruff>=0.2.0",
     "mypy>=1.8.0",
 ]
@@ -27,13 +32,15 @@ pwm = "pwm.cli:app"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+asyncio_mode = "auto"
 
 [tool.mypy]
 plugins = ["pydantic.mypy"]
 
 [tool.ruff.lint.per-file-ignores]
-# typer.Option em defaults é o padrão idiomático do Typer/Click
+# typer.Option / fastapi Depends em defaults são os padrões idiomáticos
 "pwm/cli.py" = ["B008"]
+"adapter/**/*.py" = ["B008"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["pwm"]
