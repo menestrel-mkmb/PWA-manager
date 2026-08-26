@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PWA Manager v2</title>
+
+    <!-- Vue 3 + Pinia via CDN: IMPORT MAP é obrigatório para resolver
+         os bare specifiers usados nos nossos ES modules E nas deps deles.
+         ⚠️ pinia não tem .esm-browser.prod.js e depende de "vue-demi"
+         (aspas simples no build dele — fácil de perder num grep) -->
+    <script type="importmap">
+    {
+        "imports": {
+            "vue": "https://unpkg.com/vue@3.4.38/dist/vue.esm-browser.prod.js",
+            "pinia": "https://unpkg.com/pinia@2.2.2/dist/pinia.esm-browser.js",
+            "vue-demi": "https://unpkg.com/vue-demi@0.14.10/lib/index.mjs",
+            "@vue/devtools-api": "https://unpkg.com/@vue/devtools-api@6.6.4/lib/esm/index.js"
+        }
+    }
+    </script>
+
+    <!-- PicoCSS minimalista -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css">
+
+    <style>
+        .flow-container { max-width: 800px; margin: 2rem auto; padding: 0 1rem; }
+        .progress-bar { height: 6px; background: var(--pico-muted-border-color); border-radius: 3px; overflow: hidden; }
+        .progress-fill { height: 100%; background: var(--pico-primary); transition: width 0.3s ease; }
+        .anomaly-card { border-left: 3px solid var(--pico-danger); padding-left: 1rem; margin-bottom: 1rem; }
+        .anomaly-card.resolved { border-left-color: var(--pico-primary); opacity: 0.55; }
+        .dashboard-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.5rem; }
+        .dashboard-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; }
+        @media (max-width: 720px) { .dashboard-grid { grid-template-columns: 1fr; } }
+        button, [role="button"] { min-height: 44px; } /* touch targets */
+        .actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+        pre.details { font-size: 0.72rem; white-space: pre-wrap; word-break: break-all; }
+        .action-log { max-height: 220px; overflow-y: auto; font-family: monospace; font-size: 0.75rem;
+                      background: var(--pico-secondary-background); padding: 0.75rem; border-radius: 4px; }
+        .action-log li { list-style: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        tr.selected { background: var(--pico-primary-background); }
+        [v-cloak] { display: none; }
+    </style>
+</head>
+<body>
+    <div id="app" v-cloak>
+        <component :is="view" />
+    </div>
+
+    <!-- Zero-build: componentes como objetos JS com template strings -->
+    <script type="module" src="./lib/crypto.js"></script>
+    <script type="module" src="./lib/api.js"></script>
+    <script type="module" src="./stores/auth.js"></script>
+    <script type="module" src="./stores/dashboard.js"></script>
+    <script type="module" src="./components/LoginView.js"></script>
+    <script type="module" src="./components/UnlockView.js"></script>
+    <script type="module" src="./components/RecoveryView.js"></script>
+    <script type="module" src="./components/Dashboard.js"></script>
+    <script type="module" src="./components/PersonaList.js"></script>
+    <script type="module" src="./components/SiteList.js"></script>
+    <script type="module" src="./components/SecureLockBtn.js"></script>
+    <script type="module" src="./components/ActionLog.js"></script>
+    <script type="module" src="./components/InstallModeToggle.js"></script>
+    <script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -1,0 +1,73 @@
+// Máquina de estados: login -> unlock -> (recovery) -> dashboard -> locking
+import { defineStore } from "pinia";
+import { computed, ref } from "vue";
+import { Api, onLog } from "../lib/api.js";
+import { CryptoUtil } from "../lib/crypto.js";
+
+export const useAuthStore = defineStore("auth", () => {
+    const state = ref("login"); // login | unlock | recovery | locking | dashboard
+    const errorMessage = ref("");
+
+    // 'locking' mantém o Dashboard montado: o SecureLockBtn conduz o fluxo
+    const currentView = computed(() => {
+        switch (state.value) {
+            case "login": return "LoginView";
+            case "unlock": return "UnlockView";
+            case "recovery": return "RecoveryView";
+            default: return "Dashboard";
+        }
+    });
+
+    async function login(password) {
+        errorMessage.value = "";
+        try {
+            await Api.post("/auth/login", { password });
+            state.value = "unlock";
+        } catch (e) {
+            errorMessage.value = e.message;
+            throw e;
+        }
+    }
+
+    async function unlock(masterPassword) {
+        // masterPassword vive APENAS neste escopo funcional (armadilha nº 2)
+        errorMessage.value = "";
+        try {
+            // Fonte única de parâmetros: backend expõe iterações + salt da sessão
+            const params = await Api.get("/config/crypto-params");
+
+            const aesKey = await CryptoUtil.deriveKey(
+                masterPassword,
+                params.salt_b64,
+                params.iterations,
+            );
+            const keyB64 = CryptoUtil.toBase64(aesKey);
+
+            await Api.post("/auth/unlock", { aes_key_b64: keyB64 });
+
+            const manifest = await Api.get("/recovery/manifest").catch(() => null);
+            if (manifest?.requires_auth) {
+                state.value = "recovery";
+            } else {
+                state.value = "dashboard";
+            }
+        } catch (e) {
+            errorMessage.value = e.message;
+            throw e;
+        }
+    }
+
+    function enterLockingMode() {
+        state.value = "locking";
+    }
+
+    function onLockComplete() {
+        state.value = "login";
+        errorMessage.value = "";
+    }
+
+    return {
+        state, errorMessage, currentView,
+        login, unlock, enterLockingMode, onLockComplete,
+    };
+});

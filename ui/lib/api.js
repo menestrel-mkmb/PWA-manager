@@ -1,0 +1,100 @@
+// API client + SSE-over-fetch (EventSource não suporta POST!)
+
+// Same-origin quando servido pelo próprio adapter (:8765);
+// fallback explícito para dev com servidor estático separado.
+const BASE_URL =
+    window.location.port === "8765" ? "/api" : "http://127.0.0.1:8765/api";
+
+// Barramento de log para o ActionLog (eventos observáveis do sistema)
+const logListeners = new Set();
+function emitLog(entry) {
+    logListeners.forEach(fn => fn(entry));
+}
+export function onLog(cb) {
+    logListeners.add(cb);
+    return () => logListeners.delete(cb);
+}
+
+export const Api = {
+    async request(path, options = {}) {
+        const method = options.method || "GET";
+        let status = 0;
+        try {
+            const resp = await fetch(`${BASE_URL}${path}`, {
+                credentials: "include", // cookies httponly (armadilha nº 6)
+                headers: { "Content-Type": "application/json" },
+                ...options,
+            });
+            status = resp.status;
+
+            if (!resp.ok) {
+                const error = await resp.json().catch(() => ({ detail: resp.statusText }));
+                throw new Error(error.detail || `HTTP ${resp.status}`);
+            }
+            return resp.status === 204 ? null : resp.json();
+        } finally {
+            emitLog({
+                time: new Date().toLocaleTimeString(),
+                method,
+                path,
+                status,
+                ok: status >= 200 && status < 400,
+            });
+        }
+    },
+
+    get: path => Api.request(path),
+    post: (path, body) =>
+        Api.request(path, { method: "POST", body: JSON.stringify(body ?? {}) }),
+
+    /**
+     * SSE sobre fetch: necessário porque /actions/lock é POST e
+     * EventSource só faz GET. Faz parse dos blocos event:/data:
+     * incluindo heartbeats ("comentários") ignorados.
+     *
+     * @returns {Promise<void>} resolve quando o stream termina
+     */
+    async streamSSE(path, body, handlers) {
+        const resp = await fetch(`${BASE_URL}${path}`, {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body ?? {}),
+        });
+
+        if (!resp.ok || !resp.body) {
+            throw new Error(`HTTP ${resp.status}`);
+        }
+
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+
+            let sep;
+            while ((sep = buffer.indexOf("\n\n")) !== -1) {
+                const block = buffer.slice(0, sep);
+                buffer = buffer.slice(sep + 2);
+
+                let event = null;
+                let dataStr = null;
+                for (const line of block.split("\n")) {
+                    if (line.startsWith("event:")) event = line.slice(6).trim();
+                    else if (line.startsWith("data:")) dataStr = line.slice(5).trim();
+                }
+
+                if (event && dataStr && handlers[event]) {
+                    try {
+                        handlers[event](JSON.parse(dataStr));
+                    } catch (err) {
+                        console.error(`SSE parse error [${event}]:`, err);
+                    }
+                }
+            }
+        }
+    },
+};
