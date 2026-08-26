@@ -16,6 +16,7 @@ class AnomalyType(str, Enum):
     MISSING_PROFILE = "missing_profile"
     EXTERNAL_INSTALL = "external_install"
     CONFIG_DRIFT = "config_drift"
+    PENDING_DECRYPT = "pending_decrypt"  # dir + .aes coexistindo (ciclo interrompido)
 
 
 @dataclass
@@ -63,13 +64,15 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
             fs_decrypted = set()
 
         # 3. Detecta anomalias FS
-        for archive in fs_archives - db_profiles:
+        both = fs_archives & fs_decrypted  # dir + .aes juntos: ciclo interrompido
+
+        for archive in fs_archives - db_profiles - both:
             report.add_anomaly(
                 AnomalyType.ORPHAN_ARCHIVE, archive,
                 {"path": str(PROFILES_DIR / f"{archive}.aes")},
             )
 
-        for decrypted in fs_decrypted - db_profiles:
+        for decrypted in fs_decrypted - db_profiles - both:
             report.add_anomaly(
                 AnomalyType.UNMANAGED_DECRYPTED, decrypted,
                 {"path": str(PROFILES_DIR / decrypted)},
@@ -82,6 +85,15 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
                     str(PROFILES_DIR / f"{profile}.aes"),
                     str(PROFILES_DIR / profile),
                 ]},
+            )
+
+        for pid in sorted(both):
+            report.add_anomaly(
+                AnomalyType.PENDING_DECRYPT, pid,
+                {
+                    "dir": str(PROFILES_DIR / pid),
+                    "archive": str(PROFILES_DIR / f"{pid}.aes"),
+                },
             )
 
         _ = db_sites  # external_installs: detecção completa na Fase 3 (adapter)
@@ -151,3 +163,106 @@ def regenerate_config() -> Path:
     out = DATA_DIR / "config.complete.json"
     write_config(out, DATA_DIR / "config.last_valid.json")
     return out
+
+
+def restore_snapshot() -> Path:
+    """Resolve config_drift confiando no último snapshot gerado.
+
+    Copia config.complete.json (ou last_valid, em falta do primeiro)
+    por cima do config vivo — byte-a-byte, sem tocar no DB.
+    """
+    from pwm.config import DATA_DIR
+
+    for candidate in (
+        DATA_DIR / "config.complete.json",
+        DATA_DIR / "config.last_valid.json",
+    ):
+        if candidate.exists():
+            LIVE_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(candidate, LIVE_CONFIG_PATH)
+            return candidate
+    raise FileNotFoundError(
+        "Nenhum snapshot encontrado (config.complete.json / config.last_valid.json)"
+    )
+
+
+def resolve_missing_relink(persona_id: str, found_name: str) -> Path:
+    """Usuário renomeou/movou a pasta: aponta de volta ao id esperado."""
+    src = PROFILES_DIR / found_name
+    dest = PROFILES_DIR / persona_id
+    if not src.is_dir():
+        raise FileNotFoundError(f"Diretório {src} não encontrado")
+    if dest.exists():
+        raise FileExistsError(f"Destino {dest} já existe")
+    src.rename(dest)
+    return dest
+
+
+def resolve_missing_restore_archive(persona_id: str) -> Path:
+    """O .aes da persona está em backups/: traz de volta para profiles/."""
+    from pwm.config import BACKUP_DIR
+
+    src = BACKUP_DIR / f"{persona_id}.aes"
+    if not src.exists():
+        raise FileNotFoundError(f"Backup {src} não encontrado")
+    dest = PROFILES_DIR / f"{persona_id}.aes"
+    shutil.move(str(src), str(dest))
+    return dest
+
+
+def resolve_pending_complete(profile_id: str, master_password: bytes) -> Path:
+    """Conclui ciclo interrompido: re-criptografa o dir sobre o .aes antigo."""
+    from pwm.session import archive_profile  # import tardio: evita ciclo
+
+    result = archive_profile(profile_id, master_password)
+    if result is None:
+        raise FileNotFoundError(f"Perfil {profile_id} ausente")
+    return result
+
+
+def resolve_pending_discard(profile_id: str) -> Path:
+    """Descarta o dir parcial e mantém o .aes já válido."""
+    import shutil as _shutil
+
+    d = PROFILES_DIR / profile_id
+    if not d.is_dir():
+        raise FileNotFoundError(f"Dir {d} não encontrado")
+    _shutil.rmtree(d)
+    return PROFILES_DIR / f"{profile_id}.aes"
+
+
+def rebuild_db_from_snapshot(snapshot_path: Path) -> int:
+    """(Re)importa metadados de um config JSON para o DB.
+
+    INSERT OR IGNORE: seguro sobre DB vazio ou já populado.
+    Usado tanto pelo `pwm db rebuild-from-snapshot` (DB destruído)
+    quanto pela resolução 'missing_profile -> import' na UI.
+    """
+    data = json.loads(Path(snapshot_path).read_text())
+    imported = 0
+
+    with get_connection() as conn:
+        for pid, persona in data.get("personas", {}).items():
+            conn.execute(
+                "INSERT OR IGNORE INTO personas (id, name, enabled, sort_order)"
+                " VALUES (?, ?, 0,"
+                " COALESCE((SELECT MAX(sort_order) + 1 FROM personas), 0))",
+                (pid, persona.get("name", pid)),
+            )
+            imported += 1
+
+            for aid, site in persona.get("sites", {}).items():
+                conn.execute(
+                    "INSERT OR IGNORE INTO sites"
+                    " (app_id, profile_id, name, url, icon_url, source)"
+                    " VALUES (?, ?, ?, ?, ?, 'imported')",
+                    (aid, f"profile-{pid}",
+                     site.get("name", aid), site.get("url"),
+                     site.get("icon")),
+                )
+                conn.execute(
+                    "INSERT OR IGNORE INTO persona_sites (persona_id, app_id)"
+                    " VALUES (?, ?)",
+                    (pid, aid),
+                )
+    return imported

@@ -9,10 +9,21 @@ from rich.panel import Panel
 from pwm.config import ENV_FILE, ensure_directories, get_settings
 from pwm.crypto import decrypt_profile, encrypt_profile
 from pwm.db import initialize_db
+from pwm.logging_config import setup_logging
 from pwm.recovery import run_full_scan
 
 app = typer.Typer(help="PWA Manager v2 CLI", no_args_is_help=True)
 console = Console()
+
+
+@app.callback()
+def _cli_main(
+    log_level: str = typer.Option(
+        None, "--log-level", envvar="PWM_LOG_LEVEL", help="DEBUG/INFO/WARNING"
+    ),
+):
+    """PWA Manager v2."""
+    setup_logging(log_level)
 
 
 @app.command()
@@ -61,13 +72,62 @@ def crypto_test():
 
 
 @app.command()
-def recovery(full_scan: bool = typer.Option(False, "--full-scan")):
+def recovery(
+    full_scan: bool = typer.Option(False, "--full-scan"),
+    strict: bool = typer.Option(
+        False, "--strict",
+        help="Exit 1 se a integridade do DB falhar (anomalias normais só warnam)",
+    ),
+):
     """Executa verificação de integridade e reconciliação."""
     if full_scan:
-        manifest = run_full_scan()
+        manifest = run_full_scan(strict=strict)
         console.print_json(data=manifest)
     else:
         console.print("Use --full-scan para execução completa.")
+
+
+# ------------------------------------------------------------------
+# Fase 5: Resilience — db / lock timeout / resolve offline
+# ------------------------------------------------------------------
+
+db_app = typer.Typer(help="Operações do banco de dados")
+app.add_typer(db_app, name="db")
+
+
+@db_app.command("verify-integrity")
+def db_verify_integrity():
+    """PRAGMA quick_check + foreign_key_check + schema version."""
+    from pwm.db import verify_integrity
+
+    report = verify_integrity()
+    console.print_json(data=report)
+    if not report["ok"]:
+        raise typer.Exit(1)
+
+
+@db_app.command("backup")
+def db_backup(
+    dest: Path | None = typer.Option(None, "--dest", help="Default: data/backups/")
+):
+    """Cópia consistente do DB (sqlite backup API)."""
+    from pwm.db import backup_db
+
+    path = backup_db(dest)
+    console.print(f"[green]✅ Backup criado:[/] {path}")
+
+
+@db_app.command("rebuild-from-snapshot")
+def db_rebuild_from_snapshot(snapshot: Path = typer.Argument(...)):
+    """Recria personas/sites/vínculos a partir de um config JSON salvo."""
+    from pwm.sync import rebuild_db_from_snapshot
+
+    try:
+        n = rebuild_db_from_snapshot(snapshot)
+    except FileNotFoundError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    console.print(f"[green]✅ {n} personas importadas de {snapshot}[/]")
 
 
 # ------------------------------------------------------------------
@@ -117,6 +177,9 @@ def sync():
 @app.command()
 def lock(
     force: bool = typer.Option(False, "--force", help="Ignora .lock files"),
+    timeout: float = typer.Option(
+        None, "--timeout", help="Deadline global em segundos (perfis restantes = skipped)"
+    ),
 ):
     """Encerra sessão segura: criptografa perfis e limpa estado."""
     from pwm.session import secure_lock
@@ -126,7 +189,7 @@ def lock(
     def progress(current: int, total: int, msg: str) -> None:
         console.print(f"[{current + 1}/{total}] {msg}")
 
-    results = secure_lock(pwd, progress_cb=progress, force=force)
+    results = secure_lock(pwd, progress_cb=progress, force=force, deadline_seconds=timeout)
 
     if results["failed"]:
         console.print(f"[red]❌ {len(results['failed'])} perfis falharam[/]")
@@ -170,6 +233,67 @@ def desktop_toggle(
     result_path = toggle_visibility(app_id, hide)
     state = "oculto (.deskcrypt)" if hide else "visível (.desktop)"
     console.print(f"[green]✅ {app_id}: {state}[/] -> {result_path}")
+
+
+@app.command()
+def resolve(
+    anomaly_type: str = typer.Option(..., "--type", help="ex.: orphan_archive"),
+    entity_id: str = typer.Option(..., "--id"),
+    action: str = typer.Option(...),
+    target: str | None = typer.Option(
+        None, "--target", help="dir p/ relink (missing/relink)"
+    ),
+):
+    """Resolve uma anomalia offline (mesmas ações da RecoveryView)."""
+    from pwm import sync as sync_mod
+
+    try:
+        result_msg = ""
+
+        if anomaly_type == "config_drift" and action == "regenerate":
+            result_msg = f"regenerado -> {sync_mod.regenerate_config()}"
+        elif anomaly_type == "config_drift" and action == "restore_snapshot":
+            result_msg = f"restaurado -> {sync_mod.restore_snapshot()}"
+        elif anomaly_type == "unmanaged_decrypted" and action == "import":
+            pid = sync_mod.resolve_unmanaged_import(target or entity_id)
+            result_msg = f"persona '{pid}' criada"
+        elif anomaly_type == "unmanaged_decrypted" and action == "archive":
+            from pwm.session import archive_profile
+
+            pwd = typer.prompt("Master Password", hide_input=True).encode()
+            path = archive_profile(entity_id, pwd)
+            result_msg = f"arquivado -> {path}"
+
+        elif anomaly_type == "orphan_archive" and action == "archive":
+            path = sync_mod.resolve_orphan_archive(entity_id)
+            result_msg = f"movido -> {path}"
+        elif anomaly_type == "missing_profile" and action == "forget":
+            sync_mod.resolve_missing_forget(entity_id)
+            result_msg = f"persona '{entity_id}' esquecida"
+        elif anomaly_type == "missing_profile" and action == "relink":
+            if not target:
+                console.print("[red]relink exige --target (nome atual da pasta)[/]")
+                raise typer.Exit(1)
+            path = sync_mod.resolve_missing_relink(entity_id, target)
+            result_msg = f"relinkado -> {path}"
+        elif anomaly_type == "missing_profile" and action == "restore_archive":
+            path = sync_mod.resolve_missing_restore_archive(entity_id)
+            result_msg = f".aes restaurado -> {path}"
+        elif anomaly_type == "pending_decrypt" and action == "complete":
+            pwd = typer.prompt("Master Password", hide_input=True).encode()
+            path = sync_mod.resolve_pending_complete(entity_id, pwd)
+            result_msg = f"ciclo concluído -> {path}"
+        elif anomaly_type == "pending_decrypt" and action == "discard":
+            path = sync_mod.resolve_pending_discard(entity_id)
+            result_msg = f"dir descartado; mantido {path}"
+        else:
+            console.print(f"[red]Combinação não suportada: {anomaly_type}/{action}[/]")
+            raise typer.Exit(1)
+
+        console.print(f"[green]✅ {result_msg}[/]")
+    except (FileNotFoundError, FileExistsError) as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
 
 
 if __name__ == "__main__":

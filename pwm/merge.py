@@ -4,6 +4,9 @@ from pathlib import Path
 from typing import Any
 
 from pwm.db import get_connection
+from pwm.logging_config import get_logger
+
+log = get_logger("merge")
 
 
 def generate_config() -> dict[str, Any]:
@@ -79,3 +82,5 @@ def write_config(output_path: Path, backup_path: Path | None = None) -> None:
     tmp = output_path.with_suffix(".json.tmp")
     tmp.write_text(content)
     tmp.replace(output_path)
+    log.info("Config escrito: %s (%d personas)",
+             output_path.name, len(config.get("personas", {})))

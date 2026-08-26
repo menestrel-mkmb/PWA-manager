@@ -1,13 +1,17 @@
 import base64
 import os
 import shutil
+import time
 from collections.abc import Callable
 from pathlib import Path
 
 from pwm.config import PROFILES_DIR
 from pwm.crypto import encrypt_profile
 from pwm.db import get_runtime_state, set_runtime_state
+from pwm.logging_config import get_logger
 from pwm.profiles import clean_cache
+
+log = get_logger("session")
 
 ProgressCallback = Callable[[int, int, str], None]  # current, total, message
 
@@ -57,12 +61,15 @@ def secure_lock(
     master_password: bytes,
     progress_cb: ProgressCallback | None = None,
     force: bool = False,
+    deadline_seconds: float | None = None,
 ) -> dict:
     """Criptografa todos os perfis descriptografados e limpa estado.
 
-    master_password é bytes e NUNCA é logada ou impressa aqui.
-    Retorna relatório de sucesso/falha por perfil.
+    master_password aqui é na prática a CHAVE AES da sessão (bytes) —
+    nunca é logada ou impressa. deadline_seconds: limite global de
+    wall-clock; perfis não iniciados viram skipped ("deadline").
     """
+    start = time.monotonic()
     results: dict[str, list] = {"encrypted": [], "failed": [], "skipped": []}
 
     # Lista perfis descriptografados
@@ -74,8 +81,19 @@ def secure_lock(
         ]
 
     total = len(decrypted_dirs)
+    log.info("Secure lock iniciado: %d perfis a criptografar", total)
     for i, profile_dir in enumerate(decrypted_dirs):
         profile_id = profile_dir.name
+
+        if deadline_seconds is not None and time.monotonic() - start > deadline_seconds:
+            if progress_cb:
+                progress_cb(i, total, f"Deadline atingido — pulando {profile_id}")
+            results["skipped"].append({
+                "id": profile_id,
+                "reason": "deadline",
+            })
+            continue
+
         msg = f"Criptografando {profile_id}..."
         if progress_cb:
             progress_cb(i, total, msg)
@@ -101,12 +119,18 @@ def secure_lock(
             clean_cache(profile_id)
             shutil.rmtree(profile_dir)
 
+            log.debug("Locked %s (%d/%d)", profile_id, i + 1, total)
             results["encrypted"].append(profile_id)
 
         except Exception as e:  # noqa: BLE001 — batch: um perfil falho não derruba os demais
             results["failed"].append({"id": profile_id, "error": str(e)})
 
     # Runtime state honesto: só locked se nada falhou E nada ficou pendente
+    log.info(
+        "Secure lock: %d ok, %d failed, %d skipped (deadline=%s)",
+        len(results["encrypted"]), len(results["failed"]),
+        len(results["skipped"]), deadline_seconds,
+    )
     locked = not results["failed"] and not results["skipped"]
     set_runtime_state("session_status", {
         "locked": locked,

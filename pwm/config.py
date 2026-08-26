@@ -5,13 +5,14 @@ from pathlib import Path
 from dotenv import load_dotenv
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# Caminhos base (ajustáveis via patch nos testes)
+# Caminhos base — override por env permite sandbox de subprocessos
+# (testes de caos) sem monkeypatch: PWM_DATA_DIR/PWM_PROFILES_DIR/PWM_DB_PATH
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE_DIR / "data"
-PROFILES_DIR = DATA_DIR / "profiles"
-BACKUP_DIR = DATA_DIR / "backups"
-DB_PATH = DATA_DIR / "persona_manager.db"
-ENV_FILE = BASE_DIR / ".env"
+DATA_DIR = Path(os.environ.get("PWM_DATA_DIR", str(BASE_DIR / "data")))
+PROFILES_DIR = Path(os.environ.get("PWM_PROFILES_DIR", str(DATA_DIR / "profiles")))
+BACKUP_DIR = Path(os.environ.get("PWM_BACKUP_DIR", str(DATA_DIR / "backups")))
+DB_PATH = Path(os.environ.get("PWM_DB_PATH", str(DATA_DIR / "persona_manager.db")))
+ENV_FILE = Path(os.environ.get("PWM_ENV_FILE", str(BASE_DIR / ".env")))
 
 # Config viva do FFPWA, comparada pelo sync. Override via env para
 # testes e validação sem tocar no HOME real

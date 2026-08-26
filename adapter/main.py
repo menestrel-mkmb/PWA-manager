@@ -12,12 +12,31 @@ from pwm.db import initialize_db
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from pwm.logging_config import setup_logging
+
+    setup_logging()
     print("🔐 PWA Manager Adapter iniciando...")
     # Idempotente: garante schema p/ runtime_state (crypto_salt, install_mode)
     initialize_db()
     yield
-    # Shutdown: wipe ALL sessions (armadilha nº 7 — crash sem wipe = chave órfã)
+
+    # Shutdown: lock de emergência com a chave EM RAM. "pwm lock no ExecStop"
+    # (doc original) é inviável — systemd não tem TTY nem deveria ter segredos;
+    # secure_lock usa a CHAVE da sessão, que está exatamente aqui.
     store = get_session_store()
+    key = store.any_key()
+    if key is not None:
+        print("🔒 Shutdown com sessão aberta: secure lock de emergência (25s)...")
+        try:
+            from pwm.session import secure_lock
+
+            results = secure_lock(key, force=True, deadline_seconds=25)
+            print(f"   {len(results['encrypted'])} perfis, "
+                  f"{len(results['failed'])} falhas, "
+                  f"{len(results['skipped'])} pendentes")
+        except Exception as e:  # noqa: BLE001 — nunca segurar o shutdown da máquina
+            print(f"⚠️  Lock de emergência falhou: {e}")
+
     wiped = store.wipe()
     print(f"🧹 Shutdown: {wiped} sessões wiped da RAM")
 

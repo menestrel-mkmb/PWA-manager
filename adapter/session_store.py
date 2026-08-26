@@ -41,6 +41,17 @@ class SecureSessionStore:
                 return None
             return key
 
+    def any_key(self) -> bytes | None:
+        """Primeira chave viva do store (single-user: qualquer serve).
+
+        Usada pelo lock de emergência no shutdown do adapter.
+        """
+        with self._lock:
+            self.cleanup_expired()
+            for key, _expires in self._store.values():
+                return key
+            return None
+
     def wipe(self, session_id: str | None = None) -> int:
         """Remove sessões da RAM. Se session_id=None, limpa TODAS.
 

@@ -1,0 +1,52 @@
+# Template do serviço — renderizado por scripts/install-service.sh
+# Placeholders: @@REPO_DIR@@ @@VENV_BIN@@ (paths absolutos preenchidos na instalação)
+#
+# ⚠️ Diferenças vs. doc original da Fase 5:
+# - Sem ExecStop=pwm lock: systemd não tem TTY para a master password.
+#   O lock de emergência vive no lifespan shutdown do adapter (usa a chave
+#   AES em RAM) — ver adapter/main.py.
+# - Serviço de USUÁRIO (systemctl --user): roda como você, sem sudo,
+#   WantedBy=default.target.
+
+[Unit]
+Description=PWA Manager v2 - Secure Profile Manager
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=@@REPO_DIR@@
+Environment=PWM_LOG_LEVEL=INFO
+
+# Hook de recuperação pré-start:
+#  - --strict: aborta se a INTEGRIDADE do DB falhar (anomalias normais só warnam)
+ExecStartPre=@@VENV_BIN@@/pwm recovery --full-scan --strict
+ExecStartPre=@@VENV_BIN@@/pwm db verify-integrity
+
+# Servidor principal — --workers 1 É OBRIGATÓRIO (session store in-process)
+ExecStart=@@VENV_BIN@@/uvicorn adapter.main:app \
+    --host 127.0.0.1 \
+    --port 8765 \
+    --workers 1
+
+# Lock de emergência acontece no shutdown GRACIOSO do adapter (SIGTERM).
+# TimeoutStopSec dá tempo para o crypto batch do lifespan shutdown.
+TimeoutStopSec=120
+
+Restart=on-failure
+RestartSec=5s
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=@@REPO_DIR@@/data /tmp
+PrivateTmp=true
+MemoryDenyWriteExecute=true
+RestrictRealtime=true
+MemoryMax=512M
+CPUQuota=80%
+
+[Install]
+WantedBy=default.target

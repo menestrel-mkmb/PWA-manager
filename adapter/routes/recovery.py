@@ -8,8 +8,13 @@ from pwm.session import archive_profile
 from pwm.sync import (
     regenerate_config,
     resolve_missing_forget,
+    resolve_missing_relink,
+    resolve_missing_restore_archive,
     resolve_orphan_archive,
+    resolve_pending_complete,
+    resolve_pending_discard,
     resolve_unmanaged_import,
+    restore_snapshot,
     run_sync,
 )
 
@@ -21,6 +26,7 @@ class ResolveRequest(BaseModel):
     entity_id: str
     action: str
     target_persona_id: str | None = None  # p/ unmanaged_decrypted -> import
+    target: str | None = None             # p/ missing_profile -> relink
 
 
 @router.get("/manifest")
@@ -55,13 +61,34 @@ async def resolve_anomaly(
             path = resolve_orphan_archive(body.entity_id)
             return {"status": "moved_to_backup", "path": str(path)}
 
-        elif body.type == "missing_profile" and body.action == "forget":
-            resolve_missing_forget(body.entity_id)
-            return {"status": "forgotten", "id": body.entity_id}
+        elif body.type == "missing_profile":
+            if body.action == "forget":
+                resolve_missing_forget(body.entity_id)
+                return {"status": "forgotten", "id": body.entity_id}
+            if body.action == "relink":
+                if not body.target:
+                    raise HTTPException(400, "relink exige --target (nome do dir)")
+                path = resolve_missing_relink(body.entity_id, body.target)
+                return {"status": "relinked", "path": str(path)}
+            if body.action == "restore_archive":
+                path = resolve_missing_restore_archive(body.entity_id)
+                return {"status": "archive_restored", "path": str(path)}
 
-        elif body.type == "config_drift" and body.action == "regenerate":
-            path = regenerate_config()
-            return {"status": "regenerated", "path": str(path)}
+        elif body.type == "config_drift":
+            if body.action == "regenerate":
+                path = regenerate_config()
+                return {"status": "regenerated", "path": str(path)}
+            if body.action == "restore_snapshot":
+                src = restore_snapshot()
+                return {"status": "snapshot_restored", "path": str(src)}
+
+        elif body.type == "pending_decrypt":
+            if body.action == "complete":
+                path = resolve_pending_complete(body.entity_id, aes_key)
+                return {"status": "completed", "path": str(path)}
+            if body.action == "discard":
+                path = resolve_pending_discard(body.entity_id)
+                return {"status": "discarded", "kept": str(path)}
 
         raise HTTPException(
             400,
