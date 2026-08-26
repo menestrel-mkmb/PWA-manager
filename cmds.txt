@@ -66,6 +66,19 @@ uvicorn adapter.main:app --host 127.0.0.1 --port 8765
 ./scripts/validate_phase3.sh
                             # E2E: login -> unlock -> SSE lock -> revogacao
 
+# Fase 4 (UI Flux-Based): a UI e servida pelo PROPRIO adapter
+uvicorn adapter.main:app --host 127.0.0.1 --port 8765
+# abra http://127.0.0.1:8765/ no navegador:
+#   1) Login com a senha admin do .env
+#   2) Unlock com a master password (deriva PBKDF2 no browser,
+#      usando salt/iteracoes de /api/config/crypto-params)
+#   3) Se houver anomalias -> RecoveryView com acoes contextuais
+#   4) Dashboard: personas/sites, modo instalacao, log de atividades
+#   5) "Encerrar sessao segura" -> progresso SSE -> volta ao login
+
+./scripts/validate_phase4.sh
+                            # E2E UI: arquivos, sintaxe JS, serving + fluxo API
+
 # Fluxo de auth manual (curl):
 # 1) login:  POST /api/auth/login  {"password": "..."}   -> cookie JWT httponly
 # 2) unlock: POST /api/auth/unlock {"aes_key_b64": "<b64 de 32 bytes>"}
