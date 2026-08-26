@@ -10,6 +10,7 @@ const TYPE_LABELS = {
     external_install: "🌐 Instalação externa detectada",
     missing_profile: "❌ Perfil faltante",
     config_drift: "⚙️ Configuração dessincronizada",
+    pending_decrypt: "⏳ Ciclo interrompido (dir + .aes)",
 };
 
 export default {
@@ -36,7 +37,9 @@ export default {
             manifest.value.anomalies.some(a => !resolvedIds.value.has(a.entity_id))
         );
 
-        // Ações contextuais por tipo (o que existe implementado no adapter)
+        // Ações contextuais por tipo — tudo explícito, nada automático.
+        // pending_decrypt/complete usa a CHAVE DA SESSÃO no servidor
+        // (usuário já está desbloqueado): nenhuma senha é pedida aqui.
         function actionsFor(anomaly) {
             switch (anomaly.type) {
                 case "unmanaged_decrypted":
@@ -50,28 +53,64 @@ export default {
                     ];
                 case "missing_profile":
                     return [
+                        { action: "relink", label: "🔗 Relinkar pasta", cls: "" },
+                        { action: "restore_archive", label: "♻️ Restaurar .aes do backup", cls: "secondary" },
                         { action: "forget", label: "🗑️ Esquecer persona", cls: "secondary" },
                     ];
                 case "config_drift":
                     return [
-                        { action: "regenerate", label: "♻️ Regenerar config", cls: "secondary" },
+                        { action: "regenerate", label: "♻️ Regenerar do DB", cls: "" },
+                        { action: "restore_snapshot", label: "↩️ Restaurar snapshot", cls: "secondary" },
+                    ];
+                case "pending_decrypt":
+                    return [
+                        { action: "complete", label: "✅ Concluir ciclo", cls: "" },
+                        { action: "discard", label: "🗑️ Descartar pasta parcial", cls: "secondary" },
                     ];
                 default:
-                    return []; // external_install: resolução chega na Fase 5
+                    return []; // external_install: resolução chega na Fase 6+
+            }
+        }
+
+        async function postResolve(payload) {
+            busyId.value = payload.entity_id;
+            try {
+                await Api.post("/recovery/resolve", payload);
+                resolvedIds.value.add(payload.entity_id);
+                return true;
+            } catch (e) {
+                alert(`Falha ao resolver: ${e.message}`);
+                return false;
+            } finally {
+                busyId.value = "";
             }
         }
 
         async function resolve(anomaly, action) {
-            busyId.value = anomaly.entity_id;
+            let target;
+            if (anomaly.type === "missing_profile" && action === "relink") {
+                target = window.prompt("Nome ATUAL da pasta dentro de profiles/:");
+                if (!target) return;
+            }
+            await postResolve({
+                type: anomaly.type,
+                entity_id: anomaly.entity_id,
+                action,
+                target,
+            });
+        }
+
+        async function globalRestoreSnapshot() {
+            busyId.value = "__global__";
             try {
                 await Api.post("/recovery/resolve", {
-                    type: anomaly.type,
-                    entity_id: anomaly.entity_id,
-                    action,
+                    type: "config_drift",
+                    entity_id: "__global_reset__",
+                    action: "restore_snapshot",
                 });
-                resolvedIds.value.add(anomaly.entity_id);
+                await loadManifest();
             } catch (e) {
-                alert(`Falha ao resolver: ${e.message}`);
+                alert(`Falha ao restaurar snapshot: ${e.message}`);
             }
             busyId.value = "";
         }
@@ -90,14 +129,15 @@ export default {
         return {
             auth, manifest, resolvedIds, busyId, loadError,
             hasUnresolved, actionsFor, resolve, finishRecovery,
-            typeLabel: type => TYPE_LABELS[type] || type, // exposto p/ template
+            globalRestoreSnapshot,
+            typeLabel: type => TYPE_LABELS[type] || type,
         };
     },
     template: `
       <div class="flow-container">
         <h2>⚠️ Recuperação necessária</h2>
         <p>Inconsistências detectadas entre DB, config e filesystem.
-           Resolva cada item para continuar.</p>
+           Tudo é explícito: escolha a resolução de cada item.</p>
 
         <article v-if="loadError" style="border-color: var(--pico-danger);">
           {{ loadError }}
@@ -126,7 +166,19 @@ export default {
           <p>Nenhuma anomalia. 🎉</p>
         </article>
 
-        <button @click="finishRecovery" :disabled="hasUnresolved" class="primary">
+        <!-- Escape global: sempre disponível, independe de drift detectado -->
+        <article style="margin-top: 1.5rem;">
+          <h4>Estado global</h4>
+          <p><small>Restaura o config vivo para o último snapshot gerado
+             (config.complete.json), sem tocar em personas.</small></p>
+          <button class="outline" :disabled="busyId === '__global__'"
+                  @click="globalRestoreSnapshot">
+            ↩️ Restaurar config.complete.json para o vivo
+          </button>
+        </article>
+
+        <button @click="finishRecovery" :disabled="hasUnresolved" class="primary"
+                style="margin-top: 1rem;">
           ✅ Concluir recuperação
         </button>
       </div>
