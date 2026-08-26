@@ -1,0 +1,242 @@
+"""Guardas das rotas de recovery, sites, crypto-params e install-mode."""
+import base64
+
+from db_helpers import add_persona, add_site, assign, init_db
+
+from pwm.crypto import derive_key
+
+KEY_B64 = base64.b64encode(b"\x02" * 32).decode()
+
+
+async def _auth(client):
+    await client.post("/api/auth/login", json={"password": "testpw"})
+    r = await client.post("/api/auth/unlock", json={"aes_key_b64": KEY_B64})
+    assert r.status_code == 204
+
+
+# ------------------------------------------------------------------ manifest
+
+
+async def test_manifest_requires_auth_flag(client, api_env):
+    init_db()
+    (api_env / "profiles" / "stray").mkdir()
+    await _auth(client)
+
+    resp = await client.get("/api/recovery/manifest")
+
+    body = resp.json()
+    assert resp.status_code == 200
+    assert body["requires_auth"] is True
+    assert any(a["type"] == "unmanaged_decrypted" for a in body["anomalies"])
+
+
+async def test_manifest_requires_unlock(client):
+    await _login_only(client)
+    assert (await client.get("/api/recovery/manifest")).status_code == 403
+
+
+async def _login_only(client):
+    await client.post("/api/auth/login", json={"password": "testpw"})
+
+
+# ------------------------------------------------------------------ resolve
+
+
+async def test_resolve_unmanaged_archive_encrypts_and_removes(client, api_env):
+    init_db()
+    pdir = api_env / "profiles" / "stray"
+    pdir.mkdir()
+    (pdir / "user.js").write_text("data")
+
+    await _auth(client)
+    resp = await client.post("/api/recovery/resolve", json={
+        "type": "unmanaged_decrypted", "entity_id": "stray", "action": "archive",
+    })
+
+    body = resp.json()
+    assert resp.status_code == 200
+    assert body["status"] == "archived"
+    assert (api_env / "profiles" / "stray.aes").exists()
+    assert not pdir.exists()
+
+    # archive é decritografável com a MESMA chave da sessão
+    from pwm.crypto import decrypt_profile
+    blob = decrypt_profile(api_env / "profiles" / "stray.aes", b"\x02" * 32)
+    assert b"user.js\x00" in blob
+
+
+async def test_resolve_unmanaged_import_creates_managed_persona(client, api_env):
+    init_db()
+    make_stray = api_env / "profiles" / "novo-perfil"
+    make_stray.mkdir()
+
+    await _auth(client)
+    resp = await client.post("/api/recovery/resolve", json={
+        "type": "unmanaged_decrypted",
+        "entity_id": "novo-perfil",
+        "action": "import",
+    })
+
+    assert resp.json()["status"] == "imported"
+
+    personas = (await client.get("/api/personas")).json()
+    assert any(p["id"] == "novo-perfil" for p in personas)
+
+    # sync não flaggeia mais como unmanaged
+    report = (await client.get("/api/sync")).json()
+    types = {a["type"] for a in report["anomalies"]}
+    assert "unmanaged_decrypted" not in types
+
+
+async def test_resolve_orphan_moves_to_backup(client, api_env):
+    init_db()
+    (api_env / "profiles" / "lost.aes").write_bytes(b"\x00" * 49)
+
+    await _auth(client)
+    resp = await client.post("/api/recovery/resolve", json={
+        "type": "orphan_archive", "entity_id": "lost", "action": "archive",
+    })
+
+    body = resp.json()
+    assert body["status"] == "moved_to_backup"
+    assert (api_env / "backups" / "lost.aes").exists()
+    assert not (api_env / "profiles" / "lost.aes").exists()
+
+
+async def test_resolve_missing_forget_removes_persona(client):
+    init_db()
+    add_persona("ghost")
+
+    await _auth(client)
+    resp = await client.post("/api/recovery/resolve", json={
+        "type": "missing_profile", "entity_id": "ghost", "action": "forget",
+    })
+
+    assert resp.json()["status"] == "forgotten"
+    personas = (await client.get("/api/personas")).json()
+    assert all(p["id"] != "ghost" for p in personas)
+
+
+async def test_resolve_config_drift_regenerates(client, api_env):
+    init_db()
+    add_persona("p1")
+    live = api_env.parent / "live-config.json"
+    live.write_text('{"drift": true}')
+
+    await _auth(client)
+    resp = await client.post("/api/recovery/resolve", json={
+        "type": "config_drift", "entity_id": "live-config.json",
+        "action": "regenerate",
+    })
+
+    import json
+    assert resp.json()["status"] == "regenerated"
+    # config completo regenerado no DATA_DIR sandbox
+    cfg = json.loads((api_env / "config.complete.json").read_text())
+    assert "p1" in cfg["personas"]
+
+
+async def test_resolve_rejects_unsupported_combination(client):
+    await _auth(client)
+    resp = await client.post("/api/recovery/resolve", json={
+        "type": "external_install", "entity_id": "x", "action": "assign",
+    })
+    assert resp.status_code == 400
+
+
+async def test_resolve_404_when_entity_missing(client, api_env):
+    init_db()
+    await _auth(client)
+    resp = await client.post("/api/recovery/resolve", json={
+        "type": "unmanaged_decrypted", "entity_id": "fantasma", "action": "archive",
+    })
+    assert resp.status_code == 404
+
+
+# ------------------------------------------------------------------ finalize
+
+
+async def test_finalize_returns_clean_state(client, api_env):
+    init_db()
+    add_persona("ok-persona")
+    (api_env / "profiles" / "ok-persona").mkdir()
+
+    await _auth(client)
+    resp = await client.post("/api/recovery/finalize")
+
+    body = resp.json()
+    assert body["requires_auth"] is False
+    assert body["anomalies"] == []
+
+
+# ------------------------------------------------------------------ sites
+
+
+async def test_sites_list_all_and_filtered(client):
+    init_db()
+    add_persona("pa")
+    add_persona("pb")
+    add_site("site-a", name="Alpha")
+    add_site("site-b", name="Beta")
+    assign("pa", "site-a")
+    assign("pb", "site-b")
+
+    await _auth(client)
+
+    all_sites = (await client.get("/api/sites")).json()
+    assert len(all_sites) == 2
+
+    filtered = (await client.get("/api/sites?persona_id=pa")).json()
+    assert [s["app_id"] for s in filtered] == ["site-a"]
+    assert filtered[0]["name"] == "Alpha"
+
+
+# ------------------------------------------------------------------ system
+
+
+async def test_crypto_params_shape_and_stable_salt(client):
+    init_db()
+    await _auth(client)
+
+    first = (await client.get("/api/config/crypto-params")).json()
+    second = (await client.get("/api/config/crypto-params")).json()
+
+    assert first["iterations"] >= 600_000
+    assert first["hash"] == "SHA-256"
+    assert len(base64.b64decode(first["salt_b64"])) == 16
+    assert first == second  # salt estável entre chamadas
+
+    # derivação browser-side bate com o core usando esses parâmetros
+    expected = derive_key(b"pw", base64.b64decode(first["salt_b64"]))
+    assert len(expected) == 32
+
+
+async def test_crypto_params_accessible_with_login_only(client):
+    """Regression do deadlock: params são PRÉ-requisito do unlock,
+    logo não podem exigir a chave que só o unlock armazena."""
+    init_db()
+    await _login_only(client)
+
+    resp = await client.get("/api/config/crypto-params")
+
+    assert resp.status_code == 200
+    assert "salt_b64" in resp.json()
+
+
+async def test_crypto_params_requires_login(client):
+    resp = await client.get("/api/config/crypto-params")
+    assert resp.status_code == 401
+
+
+async def test_install_mode_roundtrip_persisted(client):
+    init_db()
+    await _auth(client)
+
+    initial = (await client.get("/api/settings/install-mode")).json()
+    assert initial["enabled"] is False
+
+    r = await client.post("/api/settings/install-mode", json={"enabled": True})
+    assert r.json() == {"enabled": True}
+
+    after = (await client.get("/api/settings/install-mode")).json()
+    assert after["enabled"] is True

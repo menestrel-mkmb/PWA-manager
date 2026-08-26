@@ -39,6 +39,7 @@ def app_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(session, "PROFILES_DIR", profiles_dir)
     monkeypatch.setattr(sync, "PROFILES_DIR", profiles_dir)
     monkeypatch.setattr(sync, "LIVE_CONFIG_PATH", fake_live_cfg)
+    monkeypatch.setattr(sync, "BACKUP_DIR", data_dir / "backups")
     monkeypatch.setattr(desktop, "APPS_DIR", fake_apps_dir)
 
     # Ambiente sem segredo pré-existente (o .env real já foi carregado no import)
