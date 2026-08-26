@@ -60,9 +60,22 @@ pwm profile edit <id> --set key=value [--set k2=v2]
 pwm desktop toggle <app_id> --hide|--show
                             # renomeia .desktop <-> .deskcrypt (idempotente)
 
+# Fase 3 (Adapter + Auth):
+uvicorn adapter.main:app --host 127.0.0.1 --port 8765
+                            # sobe a API (localhost-only); /docs tem OpenAPI
+./scripts/validate_phase3.sh
+                            # E2E: login -> unlock -> SSE lock -> revogacao
+
+# Fluxo de auth manual (curl):
+# 1) login:  POST /api/auth/login  {"password": "..."}   -> cookie JWT httponly
+# 2) unlock: POST /api/auth/unlock {"aes_key_b64": "<b64 de 32 bytes>"}
+# 3) usar endpoints protegidos (GET /api/personas, GET /api/sync)
+# 4) lock:   POST /api/actions/lock (SSE: progress -> complete -> wiped)
+
 # Validacao completa por fase:
 ./scripts/validate_phase1.sh
 ./scripts/validate_phase2.sh
+./scripts/validate_phase3.sh
 
 # Reset completo do estado local (volta ao zero e reinicializa):
 rm -rf data .env && pwm init

@@ -16,6 +16,8 @@ Ao final desta fase, você deve ter:
 6.  Endpoint `/lock` com SSE para progresso em tempo real.
 7.  Testes de integração validando auth flow completo e key wiping.
 
+> 📦 **Novas dependências desta fase:** runtime → `fastapi`, `uvicorn`, `pyjwt>=2.8` (o doc original usava `import jwt` sem declarar o pacote); dev → `httpx`, `pytest-asyncio`.
+
 ---
 
 ## 1. Arquitetura do Adapter e Segurança de Sessão
@@ -108,15 +110,16 @@ class SecureSessionStore:
         with self._lock:
             targets = [session_id] if session_id else list(self._store.keys())
             for sid in targets:
-                entry = self._store.pop(sid, None)
-                if entry:
-                    key, _ = entry
-                    # Overwrite com zeros (best-effort em Python GC)
-                    zeroed = b'\x00' * len(key)
-                    # Força referência a ser atualizada
-                    self._store[sid] = (zeroed, 0) if sid in self._store else None
-                    del zeroed
-                    wiped += 1
+            entry = self._store.pop(sid, None)
+            if entry is not None:
+                key, _ = entry
+                # Best-effort overwrite: solta a referência antiga.
+                # ⚠️ NUNCA reinserir nada no dict — o código original fazia
+                # `self._store[sid] = ... else None` após o pop, criando
+                # entradas mortas None que quebravam o unpack de cleanup_expired
+                key = b"\x00" * len(key)
+                del key
+                wiped += 1
         return wiped
     
     def cleanup_expired(self) -> int:
@@ -150,7 +153,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response, Request
 from pydantic import BaseModel, field_validator
 from pwm.config import get_settings
 from adapter.session_store import SecureSessionStore
-from adapter.dependencies import get_current_session, get_session_store
+from adapter.dependencies import get_session_id, get_session_store
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -193,13 +196,11 @@ async def login(body: LoginRequest, response: Response):
     store = get_session_store()
     session_id = store.create_session()
     
-    # JWT simples (sem key externa nesta fase, usa session_id como claim)
-    # Em produção, use python-jose com secret do .env
-    import jwt
-    from datetime import datetime, timedelta
+    # JWT simples; exp usa timezone-aware (utcnow() é deprecated)
     token = jwt.encode(
-        {"sub": session_id, "exp": datetime.utcnow() + timedelta(minutes=15)},
-        settings.admin_password_hash,  # Usa hash como signing key (não ideal, mas funcional para PoC)
+        {"sub": session_id,
+         "exp": datetime.now(timezone.utc) + timedelta(minutes=15)},
+        settings.admin_password_hash,  # signing key PoC (doc §10.2)
         algorithm="HS256"
     )
     
@@ -219,16 +220,9 @@ async def unlock(
     aes_key = base64.b64decode(body.aes_key_b64)
     store.set_key(session_id, aes_key)
     return Response(status_code=204)
-
-@router.post("/lock")
-async def lock(
-    request: Request,
-    session_id: str = Depends(get_current_session),
-    store: SecureSessionStore = Depends(get_session_store)
-):
-    """Endpoint placeholder. Implementação SSE na seção 5."""
-    pass
 ```
+
+> 🔒 **O `/lock` real vive em `/api/actions/lock` (seção 5)** — não criar o placeholder `/api/auth/lock` do doc original: devolvia `null` e conflitava com o SSE.
 
 ---
 
@@ -245,35 +239,47 @@ import jwt
 from pwm.config import get_settings
 
 # Singleton global (process-level)
-_session_store = SecureSessionStore(ttl_seconds=900)
+_session_store = SecureSessionStore(ttl_seconds=get_settings().session_ttl_seconds)
 
 def get_session_store() -> SecureSessionStore:
     return _session_store
 
 cookie_scheme = APIKeyCookie(name="pwm_session", auto_error=False)
 
-async def get_current_session(token: str = Depends(cookie_scheme)) -> str:
+def get_session_id(token: str = Depends(cookie_scheme)) -> str:
+    """Valida APENAS o JWT (sem exigir chave derivada).
+
+    Corrige deadlock do fluxo original: /unlock roda ANTES de qualquer
+    chave existir — se depender de get_current_session (que exige chave),
+    o unlock seria impossível (chicken-and-egg).
+    """
     if not token:
         raise HTTPException(401, "Não autenticado")
-    
+
     try:
         settings = get_settings()
         payload = jwt.decode(token, settings.admin_password_hash, algorithms=["HS256"])
-        session_id = payload["sub"]
     except jwt.ExpiredSignatureError:
         raise HTTPException(401, "Sessão expirada")
     except jwt.InvalidTokenError:
         raise HTTPException(401, "Token inválido")
-    
-    # Valida se sessão ainda existe no store (pode ter sido wiped)
-    store = get_session_store()
-    if store.get_key(session_id) is None:
-        raise HTTPException(401, "Sessão não encontrada ou chave não derivada")
-    
+
+    session_id = payload.get("sub")
+    if not session_id or not isinstance(session_id, str):
+        raise HTTPException(401, "Token inválido")
     return session_id
 
-async def get_aes_key(session_id: str = Depends(get_current_session)) -> bytes:
-    """Dependência para endpoints que precisam da chave AES."""
+def get_current_session(session_id: str = Depends(get_session_id)) -> str:
+    """Sessão válida COM chave derivada presente."""
+    if get_session_store().get_key(session_id) is None:
+        raise HTTPException(401, "Chave não derivada para esta sessão")
+    return session_id
+
+async def get_aes_key(session_id: str = Depends(get_session_id)) -> bytes:
+    """Dependência para endpoints que precisam da chave AES.
+
+    403 (não 401): JWT é válido, mas unlock não aconteceu.
+    """
     store = get_session_store()
     key = store.get_key(session_id)
     if key is None:
@@ -319,17 +325,30 @@ async def secure_lock_sse(
             lambda: secure_lock(aes_key, progress_cb=sync_progress)
         )
         
-        # Stream events até conclusão
-        while not task.done():
+        # Stream até a task concluir, DRENANDO eventos pendentes:
+        # sair no task.done() sem drenar perde progress já enfileirado
+        while True:
             try:
                 event_type, data = await asyncio.wait_for(queue.get(), timeout=0.5)
                 yield f"event: {event_type}\ndata: {json.dumps(data)}\n\n"
             except asyncio.TimeoutError:
-                # Heartbeat para manter conexão viva
+                if task.done():
+                    break
+                # Heartbeat para manter conexão viva atrás de proxies
                 yield ": heartbeat\n\n"
-        
-        # Resultado final
-        result = task.result()
+
+        # Drena o que sobrou na fila após task.done()
+        while not queue.empty():
+            event_type, data = queue.get_nowait()
+            yield f"event: {event_type}\ndata: {json.dumps(data)}\n\n"
+
+        # Resultado final (falha vira evento error, não conexão morta)
+        try:
+            result = task.result()
+        except Exception as e:
+            yield f"event: error\ndata: {json.dumps({'error': str(e)})}\n\n"
+            store.wipe(session_id)
+            return
         yield f"event: complete\ndata: {json.dumps(result)}\n\n"
         
         # Wipe imediato após conclusão
@@ -490,12 +509,19 @@ async def test_full_auth_unlock_lock_flow(client):
     # 4. Lock via SSE
     async with client.stream("POST", "/api/actions/lock") as resp:
         events = []
+        current_event = None
         async for line in resp.aiter_lines():
-            if line.startswith("data:"):
-                events.append(line)
-    
-    assert any("complete" in e for e in events)
-    assert any("wiped" in e for e in events)
+            if line.startswith("event:"):
+                current_event = line.split(":", 1)[1].strip()
+            elif line.startswith("data:") and current_event:
+                events.append((current_event, line.split(":", 1)[1].strip()))
+
+# ⚠️ nomes de evento vivem em linhas "event:", payload em "data:" —
+# coletar só "data:" (bug do doc original) nunca encontra complete/wiped
+
+names = [e for e, _ in events]
+assert "complete" in names
+assert names[-1] == "wiped"
     
     # 5. Após lock, acesso é negado
     resp = await client.get("/api/personas/")
