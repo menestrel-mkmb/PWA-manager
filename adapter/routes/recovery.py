@@ -1,0 +1,81 @@
+"""Rotas de recuperação: manifesto + resolução guiada de anomalias."""
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+
+from adapter.dependencies import get_aes_key
+from pwm.session import archive_profile
+from pwm.sync import (
+    regenerate_config,
+    resolve_missing_forget,
+    resolve_orphan_archive,
+    resolve_unmanaged_import,
+    run_sync,
+)
+
+router = APIRouter(prefix="/api/recovery", tags=["recovery"])
+
+
+class ResolveRequest(BaseModel):
+    type: str
+    entity_id: str
+    action: str
+    target_persona_id: str | None = None  # p/ unmanaged_decrypted -> import
+
+
+@router.get("/manifest")
+async def recovery_manifest(_: bytes = Depends(get_aes_key)):
+    report = run_sync()
+    return {
+        "requires_auth": report.requires_resolution,
+        "anomalies": report.anomalies,
+        "fs_consistent": report.fs_consistent,
+        "config_valid": report.config_valid,
+    }
+
+
+@router.post("/resolve")
+async def resolve_anomaly(
+    body: ResolveRequest,
+    aes_key: bytes = Depends(get_aes_key),
+):
+    try:
+        if body.type == "unmanaged_decrypted":
+            if body.action == "archive":
+                result = archive_profile(body.entity_id, aes_key)
+                if result is None:
+                    raise FileNotFoundError(f"Perfil {body.entity_id} ausente")
+                return {"status": "archived", "path": str(result)}
+            if body.action == "import":
+                pid = body.target_persona_id or body.entity_id
+                resolve_unmanaged_import(pid)
+                return {"status": "imported", "persona_id": pid}
+
+        elif body.type == "orphan_archive" and body.action == "archive":
+            path = resolve_orphan_archive(body.entity_id)
+            return {"status": "moved_to_backup", "path": str(path)}
+
+        elif body.type == "missing_profile" and body.action == "forget":
+            resolve_missing_forget(body.entity_id)
+            return {"status": "forgotten", "id": body.entity_id}
+
+        elif body.type == "config_drift" and body.action == "regenerate":
+            path = regenerate_config()
+            return {"status": "regenerated", "path": str(path)}
+
+        raise HTTPException(
+            400,
+            f"Resolução não suportada nesta fase: {body.type}/{body.action}",
+        )
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+
+
+@router.post("/finalize")
+async def finalize_recovery(_: bytes = Depends(get_aes_key)):
+    """Re-roda o sync: UI segue para o dashboard se não restar anomalia."""
+    report = run_sync()
+    return {
+        "requires_auth": report.requires_resolution,
+        "anomalies": report.anomalies,
+    }

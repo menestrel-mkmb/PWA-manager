@@ -67,16 +67,18 @@ ui/
 │   ├── recovery.js     # Anomaly manifest + resolution state
 │   └── dashboard.js    # Personas, sites, install mode
 └── components/
-    ├── LoginView.vue
-    ├── UnlockView.vue
-    ├── RecoveryView.vue
-    ├── Dashboard.vue
-    ├── PersonaList.vue
-    ├── SiteList.vue
-    ├── SecureLockBtn.vue
-    ├── ActionLog.vue
-    └── InstallModeToggle.vue
+    ├── LoginView.js       # ⚠️ implementado como objetos JS c/ template strings
+    ├── UnlockView.js      #    (zero-build: browsers não parseiam SFC .vue)
+    ├── RecoveryView.js
+    ├── Dashboard.js
+    ├── PersonaList.js
+    ├── SiteList.js
+    ├── SecureLockBtn.js
+    ├── ActionLog.js
+    └── InstallModeToggle.js
 ```
+
+> ✅ **Decisão implementada (zero-build puro):** conforme a nota abaixo do §2.2, os componentes são `.js` com `template: \`...\``, carregados como ES modules direto pelo browser. Nenhum loader de SFC, nenhum build step.
 
 ### 2.2 `index.html` (CDN-Based para Zero Build)
 ```html
@@ -125,7 +127,11 @@ ui/
 </html>
 ```
 
-> 💡 **Nota sobre SFCs (.vue) com CDN:** Para desenvolvimento rápido sem build, use [vue3-sfc-loader](https://github.com/nicolo-ribaudo/vue3-sfc-loader) ou migre para Vite simples. Os exemplos abaixo assumem SFCs padrão. Se optar por zero-build puro, converta para `template: \`...\`` strings.
+> 💡 **Nota sobre SFCs (.vue) com CDN:** ✅ **Resolvido na implementação** — optamos por zero-build puro com `template` strings (ver nota do §2.1). Os blocos abaixo foram convertidos para essa forma em `ui/components/*.js`.
+
+> 🗺️ **Correção crítica (página em branco):** o `index.html` original carregava Vue/Pinia como `<script>` clássicos (globals), mas nossos módulos fazem `import ... from "vue"`. Bare specifiers não são resolvidos por browsers sem um **`<script type="importmap">`** apontando para os builds ESM (`vue.esm-browser.prod.js`, `pinia.esm-browser.prod.js`). Sem import map: erro `Failed to resolve module specifier` e tela 100% em branco. O validador agora verifica que todo bare specifier do grafo tem entrada no mapa.
+
+> 📡 **Correção crítica no SSE:** `EventSource` só faz **GET** — nunca funcionaria contra `/actions/lock` (POST). A implementação real usa **SSE-over-fetch** (`Api.streamSSE`): POST + credentials + parse manual dos blocos `event:`/`data:` via ReadableStream, ignorando heartbeats.
 
 ---
 
@@ -188,7 +194,9 @@ export const CryptoUtil = {
 };
 ```
 
-> ⚠️ **Critical Sync:** O `iterations=600000` e `hash="SHA-256"` DEVEM ser idênticos ao `pwm/crypto.py`. Mismatch = decrypt falha silenciosamente. Considere expor esses parâmetros via endpoint `/api/config/crypto-params` na Fase 3 para evitar hardcode duplo.
+> ⚠️ **Critical Sync:** ✅ **Resolvido**: o backend expõe `/api/config/crypto-params` (iterations, hash, salt da sessão persistido em runtime_state) e a UI consome esses parâmetros no unlock — sem hardcode duplo, com salt estável entre boots (re-derivação determinística).
+
+> ➕ **Endpoints que a UI exige e foram adicionados ao adapter nesta fase:** `/api/recovery/{manifest,resolve,finalize}`, `/api/sites`, `/api/settings/install-mode`, `/api/config/crypto-params`. Resoluções suportadas: unmanaged→(archive|import), orphan→backup, missing→forget, drift→regenerate; external_install fica para a Fase 5.
 
 ---
 
@@ -219,28 +227,41 @@ export const Api = {
     post: (path, body) => Api.request(path, { method: 'POST', body: JSON.stringify(body) }),
     
     /**
-     * SSE consumer com reconnect automático e parsing de eventos
+     * SSE consumer — implementação real: SSE-over-fetch.
+     * EventSource foi descartado: não suporta POST (necessário p/ /actions/lock)
      */
-    subscribeSSE(path, handlers) {
-        const evtSource = new EventSource(`${BASE_URL}${path}`, { withCredentials: true });
-        
-        Object.entries(handlers).forEach(([event, handler]) => {
-            evtSource.addEventListener(event, (e) => {
-                try {
-                    handler(JSON.parse(e.data));
-                } catch (err) {
-                    console.error(`SSE parse error [${event}]:`, err);
-                }
-            });
+    async streamSSE(path, body, handlers) {
+        const resp = await fetch(`${BASE_URL}${path}`, {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body ?? {}),
         });
-        
-        evtSource.onerror = () => {
-            console.warn('SSE connection lost, will retry...');
-            // EventSource reconecta automaticamente
-        };
-        
-        // Retorna cleanup function
-        return () => evtSource.close();
+        if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
+
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+
+            let sep;
+            while ((sep = buffer.indexOf("\n\n")) !== -1) {
+                const block = buffer.slice(0, sep);
+                buffer = buffer.slice(sep + 2);
+                let event = null, dataStr = null;
+                for (const line of block.split("\n")) {
+                    if (line.startsWith("event:")) event = line.slice(6).trim();
+                    else if (line.startsWith("data:")) dataStr = line.slice(5).trim();
+                }
+                if (event && dataStr && handlers[event]) {
+                    try { handlers[event](JSON.parse(dataStr)); }
+                    catch (err) { console.error(`SSE parse error [${event}]:`, err); }
+                }
+            } // heartbeats (": heartbeat") viram blocos sem event/data: ignorados
+        }
     }
 };
 ```
@@ -283,25 +304,26 @@ export const useAuthStore = defineStore('auth', () => {
         }
     }
     
-    async function unlock(masterPassword, saltBase64) {
+    async function unlock(masterPassword) {
         errorMessage.value = '';
         try {
-            // Deriva chave NO BROWSER
-            const aesKey = await CryptoUtil.deriveKey(masterPassword, saltBase64);
+            // Parâmetros vêm SEMPRE do backend (fonte única, salt estável)
+            const params = await Api.get('/config/crypto-params');
+            const aesKey = await CryptoUtil.deriveKey(
+                masterPassword, params.salt_b64, params.iterations);
             const keyB64 = CryptoUtil.toBase64(aesKey);
-            
+
             // Envia APENAS a chave derivada
             await Api.post('/auth/unlock', { aes_key_b64: keyB64 });
-            
+
             // Verifica se recovery é necessário
             const manifest = await Api.get('/recovery/manifest').catch(() => null);
             if (manifest?.requires_auth) {
                 state.value = 'recovery';
-                recoveryRequired.value = true;
             } else {
                 state.value = 'dashboard';
             }
-            
+
             // Zera senha do escopo imediatamente
             masterPassword = null;
         } catch (e) {
@@ -366,23 +388,24 @@ function startLock() {
   auth.enterLockingMode();
   progressPercent.value = 0;
   progressMessage.value = 'Iniciando criptografia...';
-  
-  const cleanup = Api.subscribeSSE('/actions/lock', {
+
+  // streamSSE é awaitable: termina quando o server fecha o stream
+  await Api.streamSSE('/actions/lock', {}, {
     progress: (data) => {
-      progressPercent.value = ((data.current + 1) / data.total) * 100;
+      progressPercent.value = data.total ? ((data.current + 1) / data.total) * 100 : 100;
       progressMessage.value = data.message;
     },
     complete: (data) => {
-      progressMessage.value = `✅ ${data.encrypted_count} perfis criptografados`;
-      if (data.failed_count > 0) {
-        progressMessage.value += ` (${data.failed_count} falharam)`;
-      }
+      // payload REAL do core: {encrypted:[], failed:[], skipped:[]}
+      const n = data.encrypted?.length ?? 0;
+      const f = data.failed?.length ?? 0;
+      progressMessage.value = `✅ ${n} perfis criptografados` +
+        (f ? ` (${f} falharam)` : '');
     },
-    wiped: () => {
-      cleanup();
-      setTimeout(() => auth.onLockComplete(), 1500); // Delay para feedback visual
-    }
+    error:   (data) => { progressMessage.value = `❌ ${data.error}`; },
+    wiped:   ()     => { progressMessage.value = '🧹 Chave removida da RAM.'; },
   });
+  setTimeout(() => auth.onLockComplete(), 1500); // feedback visual antes do login
 }
 </script>
 ```

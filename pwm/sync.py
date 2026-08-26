@@ -1,12 +1,13 @@
 import json
+import shutil
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from pwm.config import LIVE_CONFIG_PATH, PROFILES_DIR
+from pwm.config import BACKUP_DIR, LIVE_CONFIG_PATH, PROFILES_DIR
 from pwm.db import get_connection
-from pwm.merge import generate_config
+from pwm.merge import generate_config, write_config
 
 
 class AnomalyType(str, Enum):
@@ -102,3 +103,51 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
             )
 
     return report
+
+
+# ------------------------------------------------------------------
+# Resoluções (Fase 4): cada uma corrige UMA anomalia. Nunca destrutivas.
+# ------------------------------------------------------------------
+
+
+def resolve_orphan_archive(entity_id: str) -> Path:
+    """Move .aes órfão para backups/ (arquivamento manual reversível)."""
+    src = PROFILES_DIR / f"{entity_id}.aes"
+    if not src.exists():
+        raise FileNotFoundError(f"Archive {entity_id}.aes não encontrado")
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    dest = BACKUP_DIR / f"{entity_id}.aes"
+    shutil.move(str(src), str(dest))
+    return dest
+
+
+def resolve_unmanaged_import(profile_id: str) -> str:
+    """Importa perfil descriptografado como persona gerenciada.
+
+    Cria persona com o mesmo id (desabilitada) — sync para de flaggear.
+    """
+    with get_connection() as conn:
+        conn.execute(
+            "INSERT INTO personas (id, name, enabled, sort_order)"
+            " VALUES (?, ?, 0,"
+            " COALESCE((SELECT MAX(sort_order) + 1 FROM personas), 0))",
+            (profile_id, profile_id.replace("-", " ").title()),
+        )
+    return profile_id
+
+
+def resolve_missing_forget(persona_id: str) -> None:
+    """Esquece persona cujos arquivos sumiram (remove intenção do DB)."""
+    with get_connection() as conn:
+        cur = conn.execute("DELETE FROM personas WHERE id = ?", (persona_id,))
+        if cur.rowcount == 0:
+            raise FileNotFoundError(f"Persona {persona_id} não encontrada")
+
+
+def regenerate_config() -> Path:
+    """Resolve config_drift regenerando o derivado a partir do DB."""
+    from pwm.config import DATA_DIR
+
+    out = DATA_DIR / "config.complete.json"
+    write_config(out, DATA_DIR / "config.last_valid.json")
+    return out

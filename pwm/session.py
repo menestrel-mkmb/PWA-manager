@@ -1,12 +1,56 @@
+import base64
+import os
 import shutil
 from collections.abc import Callable
+from pathlib import Path
 
 from pwm.config import PROFILES_DIR
 from pwm.crypto import encrypt_profile
-from pwm.db import set_runtime_state
+from pwm.db import get_runtime_state, set_runtime_state
 from pwm.profiles import clean_cache
 
 ProgressCallback = Callable[[int, int, str], None]  # current, total, message
+
+
+def _pack_profile(profile_dir: Path) -> bytes:
+    """Empacota arquivos do perfil em blob determinístico rel\x00content."""
+    blob = b""
+    for f in sorted(profile_dir.rglob("*")):
+        if f.is_file():
+            rel = f.relative_to(profile_dir)
+            blob += f"{rel}\x00".encode() + f.read_bytes()
+    return blob
+
+
+def archive_profile(profile_id: str, master_password: bytes) -> Path | None:
+    """Criptografa UM perfil descriptografado específico e remove o dir.
+
+    Usado pela resolução de anomalias 'unmanaged_decrypted -> archive'.
+    Retorna o caminho do .aes gerado, ou None se o perfil não existe.
+    """
+    profile_dir = PROFILES_DIR / profile_id
+    if not profile_dir.is_dir():
+        return None
+
+    aes_path = PROFILES_DIR / f"{profile_id}.aes"
+    encrypt_profile(_pack_profile(profile_dir), master_password, aes_path)
+    shutil.rmtree(profile_dir)
+    return aes_path
+
+
+def get_session_salt() -> bytes:
+    """Salt estável da sessão (persistido em runtime_state).
+
+    Garante que a chave derivada no browser seja a mesma entre boots —
+    pilar de re-derivação determinística. Gerado uma única vez.
+    """
+    state = get_runtime_state("crypto_salt")
+    if state and "salt_b64" in state:
+        return base64.b64decode(state["salt_b64"])
+
+    salt = os.urandom(16)
+    set_runtime_state("crypto_salt", {"salt_b64": base64.b64encode(salt).decode()})
+    return salt
 
 
 def secure_lock(
@@ -47,12 +91,7 @@ def secure_lock(
                 continue
 
             # Empacota dados do perfil em blob determinístico
-            profile_data = b""
-            for f in sorted(profile_dir.rglob("*")):
-                if f.is_file():
-                    rel = f.relative_to(profile_dir)
-                    header = f"{rel}\x00".encode()
-                    profile_data += header + f.read_bytes()
+            profile_data = _pack_profile(profile_dir)
 
             # Criptografa atomicamente (garantia da Fase 1)
             aes_path = PROFILES_DIR / f"{profile_id}.aes"
