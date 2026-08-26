@@ -1,9 +1,11 @@
 import os
 import stat
 
+from db_helpers import add_persona, add_site, init_db, make_profile
 from typer.testing import CliRunner
 
 from pwm import config
+from pwm import desktop as desktop_mod
 from pwm.cli import app
 
 runner = CliRunner()
@@ -52,3 +54,77 @@ def test_crypto_command_smoke():
     result = runner.invoke(app, ["crypto-test"])
     assert result.exit_code == 0, result.output
     assert "OK" in result.output
+
+
+# ------------------------------------------------------------------ Fase 2
+
+
+def test_merge_command_smoke(app_env):
+    init_db()
+    add_persona("p1")
+
+    result = runner.invoke(app, ["merge"])
+
+    assert result.exit_code == 0, result.output
+    out = app_env / "config.complete.json"
+    assert out.exists()
+    assert '"personas"' in out.read_text()
+
+
+def test_sync_command_consistent(app_env):
+    init_db()
+
+    result = runner.invoke(app, ["sync"])
+
+    assert result.exit_code == 0, result.output
+    assert "consistente" in result.output.lower()
+
+
+def test_sync_command_reports_anomaly(app_env):
+    init_db()
+    make_profile(app_env / "profiles", "unmanaged")
+
+    result = runner.invoke(app, ["sync"])
+
+    assert "unmanaged_decrypted" in result.output
+
+
+def test_desktop_toggle_cli(app_env):
+    init_db()
+    add_site("app.x")
+    (desktop_mod.APPS_DIR / "app.x.desktop").write_text("[Desktop Entry]\n")
+
+    result = runner.invoke(app, ["desktop", "toggle", "app.x"])
+
+    assert result.exit_code == 0, result.output
+    assert (desktop_mod.APPS_DIR / "app.x.deskcrypt").exists()
+
+
+def test_profile_edit_cli_set_pref(app_env):
+    init_db()
+    make_profile(app_env / "profiles", "p1")
+
+    result = runner.invoke(
+        app,
+        ["profile", "edit", "p1", "--set", "browser.foo=true", "--set", "title=Olá"],
+    )
+
+    assert result.exit_code == 0, result.output
+    content = (app_env / "profiles" / "p1" / "user.js").read_text()
+    assert 'user_pref("browser.foo", true);' in content
+    assert 'user_pref("title", "Olá");' in content
+
+
+def test_lock_cli_encrypts_profiles(app_env):
+    init_db()
+    profiles_dir = app_env / "profiles"
+    make_profile(profiles_dir, "p1")
+    make_profile(profiles_dir, "p2")
+
+    result = runner.invoke(app, ["lock"], input="pw123\n")
+
+    assert result.exit_code == 0, result.output
+    assert (profiles_dir / "p1.aes").exists()
+    assert (profiles_dir / "p2.aes").exists()
+    assert not (profiles_dir / "p1").exists()
+    assert "criptografados" in result.output
