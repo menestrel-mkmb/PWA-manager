@@ -49,8 +49,20 @@ pwm init                    # idempotente; nao sobrescreve .env existente
 pwm crypto-test             # valida o ciclo completo encrypt/decrypt AES-GCM
 pwm recovery --full-scan    # scan de integridade + manifesto JSON das anomalias
 
-# Validacao completa da Fase 1 (limpa estado e testa tudo de ponta a ponta):
+# Fase 2 (Core Logic):
+pwm merge                   # gera data/config.complete.json ordenado e dedup
+pwm merge --no-backup       # sem backup em config.last_valid.json
+pwm sync                    # reconciliacao tripartite (somente diagnostico)
+pwm lock                    # secure lock: criptografa perfis e limpa estado
+pwm lock --force            # ignora .lock files (perfis em uso)
+pwm profile edit <id> --set key=value [--set k2=v2]
+                            # edita user.js com backup+rollback automaticos
+pwm desktop toggle <app_id> --hide|--show
+                            # renomeia .desktop <-> .deskcrypt (idempotente)
+
+# Validacao completa por fase:
 ./scripts/validate_phase1.sh
+./scripts/validate_phase2.sh
 
 # Reset completo do estado local (volta ao zero e reinicializa):
 rm -rf data .env && pwm init

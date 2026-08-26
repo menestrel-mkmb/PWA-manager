@@ -25,8 +25,9 @@ O merge engine é **puro e funcional**: recebe estado do DB, retorna JSON ordena
 ```python
 # pwm/merge.py
 import json
+import shutil
+from pathlib import Path  # faltava no doc original: write_config assina com Path
 from typing import Any
-from collections import OrderedDict
 from pwm.db import get_connection
 
 def generate_config() -> dict[str, Any]:
@@ -47,13 +48,16 @@ def generate_config() -> dict[str, Any]:
         persona_ids = [p["id"] for p in personas]
         placeholders = ",".join("?" * len(persona_ids))
         
-        # Busca sites atribuídos às personas ativas
+        # Busca sites atribuídos às personas ativas.
+        # JOIN com personas + ORDER BY sort_order garante dedup determinístico:
+        # site duplicado fica na persona de MENOR sort_order (critério de aceite)
         sites = conn.execute(f"""
             SELECT s.app_id, s.name, s.url, s.icon_url, ps.persona_id
             FROM sites s
             JOIN persona_sites ps ON s.app_id = ps.app_id
+            JOIN personas p ON p.id = ps.persona_id
             WHERE ps.persona_id IN ({placeholders})
-            ORDER BY s.name
+            ORDER BY p.sort_order, p.name, s.name
         """, persona_ids).fetchall()
     
     # Constrói estrutura aninhada ordenada
@@ -91,10 +95,12 @@ def write_config(output_path: Path, backup_path: Path | None = None):
     content = json.dumps(config, indent=2, ensure_ascii=False) + "\n"
     
     if backup_path and output_path.exists():
-        # Backup só se arquivo já existe e é válido
+        # Backup só se arquivo já existe e é válido.
+        # copy2 (não replace!): original permanece intocado até o novo
+        # replace atômico concluir — se a escrita nova falhar, nada se perde
         try:
             json.loads(output_path.read_text())
-            output_path.replace(backup_path)
+            shutil.copy2(output_path, backup_path)
         except json.JSONDecodeError:
             pass  # Não faz backup de arquivo corrompido
     
@@ -115,11 +121,11 @@ O módulo mais complexo da fase. Sincroniza **DB ↔ config.json ↔ filesystem*
 ### 2.1 Estrutura do Relatório de Sync
 ```python
 # pwm/sync.py
+import json
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Literal
-from pwm.config import PROFILES_DIR
+from pwm.config import LIVE_CONFIG_PATH, PROFILES_DIR  # constante patcheável em testes
 from pwm.db import get_connection
 from pwm.merge import generate_config
 
@@ -155,7 +161,7 @@ class SyncReport:
 
 ### 2.2 Lógica de Detecção
 ```python
-def run_sync() -> SyncReport:
+def run_sync(live_config_path: Path | None = None) -> SyncReport:
     """Reconciliação completa. NUNCA modifica estado, apenas reporta."""
     report = SyncReport()
     
@@ -192,7 +198,9 @@ def run_sync() -> SyncReport:
             )
     
     # 4. Valida config.json contra DB
-    current_config_path = Path.home() / ".config/pwa-manager/config.json"
+    # 4. Valida config vivo contra DB (caminho vem de config.py,
+    #    nunca hardcode de Path.home() — inviabiliza sandbox de testes)
+    current_config_path = live_config_path or LIVE_CONFIG_PATH
     if current_config_path.exists():
         try:
             current = json.loads(current_config_path.read_text())
@@ -223,12 +231,12 @@ Edição de `user.js` é operação crítica. Um erro aqui quebra o perfil Firef
 ```python
 # pwm/profiles.py
 import shutil
+from datetime import UTC, datetime
 from pathlib import Path
-from datetime import datetime
-from typing import Literal
+from typing import Any
 from pwm.config import PROFILES_DIR
 
-Operation = dict[Literal["action", "line", "content"], str | int]
+Operation = dict[str, Any]  # chaves: action/line/content
 
 def edit_user_js(profile_id: str, operations: list[Operation]) -> Path:
     """Edita user.js com backup prévio e rollback on error.
@@ -241,12 +249,16 @@ def edit_user_js(profile_id: str, operations: list[Operation]) -> Path:
     # Backup timestamped
     backup_dir = PROFILES_DIR / profile_id / ".backups"
     backup_dir.mkdir(exist_ok=True)
-    ts = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+    ts = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
     backup_path = backup_dir / f"user.js.{ts}"
     shutil.copy2(user_js, backup_path)
     
     try:
-        lines = user_js.read_text().splitlines(keepends=True)
+        # ⚠️ newline="" é OBRIGATÓRIO: read_text() padrão aplica universal
+        # newlines e DESTRÓI o \r\n antes do split — o guardá testou isso
+        with open(user_js, encoding="utf-8", newline="") as f:
+            raw = f.read()
+        lines = raw.splitlines(keepends=True)
         
         # Valida todas as operações ANTES de modificar
         for op in operations:
@@ -278,7 +290,7 @@ def edit_user_js(profile_id: str, operations: list[Operation]) -> Path:
         if content.count("(") != content.count(")"):
             raise SyntaxError("Parênteses desbalanceados após edição")
             
-        user_js.write_text(content)
+        user_js.write_bytes(final.encode("utf-8"))  # byte-exato, sem tradução
         return user_js
         
     except Exception as e:
@@ -383,7 +395,6 @@ Orquestra criptografia batch, limpeza de cache e invalidação de sessão. Este 
 import shutil
 from pathlib import Path
 from typing import Callable, Optional
-from cryptography.fernet import InvalidToken
 from pwm.config import PROFILES_DIR
 from pwm.crypto import encrypt_profile
 from pwm.db import get_connection, set_runtime_state
@@ -446,10 +457,13 @@ def secure_lock(
             results["failed"].append({"id": profile_id, "error": str(e)})
     
     # Atualiza runtime state
+    # Runtime state honesto: locked só se NADA ficou pendente
+    locked = not results["failed"] and not results["skipped"]
     set_runtime_state("session_status", {
-        "locked": True,
+        "locked": locked,
         "encrypted_count": len(results["encrypted"]),
-        "failed_count": len(results["failed"])
+        "failed_count": len(results["failed"]),
+        "skipped_count": len(results["skipped"]),
     })
     
     return results
@@ -490,7 +504,8 @@ def sync():
     if report.requires_resolution:
         console.print("[yellow]⚠️  Anomalias detectadas:[/]")
         for a in report.anomalies:
-            console.print(f"  • [{a['type']}] {a['entity_id']}: {a['details']}")
+            # \[ escapado: Rich interpretaria [tipo] como tag de markup e a engoliria
+            console.print(f"  • \\[{a['type']}] {a['entity_id']}: {a['details']}")
         console.print("\nUse 'pwm sync resolve' para corrigir.")
     else:
         console.print("[green]✅ Sistema consistente[/]")
@@ -589,7 +604,7 @@ def test_rollback_on_syntax_error(mock_profile):
 | :--- | :--- | :--- |
 | Merge ordenado | `pwm merge && cat data/config.complete.json \| jq 'keys'` | Chaves em ordem alfabética estrita |
 | Merge dedup | Adicionar mesmo site em 2 personas → `pwm merge` | Site aparece apenas na persona com menor `sort_order` |
-| Sync read-only | Modificar config.json manualmente → `pwm sync` | Reporta `CONFIG_DRIFT`, NÃO corrige automaticamente |
+| Sync read-only | Modificar config.json manualmente → `pwm sync` | Reporta `config_drift`, NÃO corrige automaticamente |
 | User.js safe edit | Editar linha 0 e última no mesmo call | Ambas corretas, sem off-by-one |
 | User.js rollback | Inserir syntax error intencional | Arquivo restaurado, backup criado, exceção clara |
 | Desktop idempotent | `pwm desktop toggle X` 2x seguidas | Segundo call é no-op, DB não duplica entrada |
