@@ -34,6 +34,7 @@ def app_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(recovery, "DB_PATH", fake_db)
     monkeypatch.setattr(recovery, "PROFILES_DIR", profiles_dir)
     monkeypatch.setattr(recovery, "MANIFEST_PATH", tmp_path / "manifest.json")
+    monkeypatch.setattr(recovery, "LIVE_CONFIG_PATH", tmp_path / "live-config.json")
     monkeypatch.setattr(cli, "ENV_FILE", fake_env)
     monkeypatch.setattr(profiles, "PROFILES_DIR", profiles_dir)
     monkeypatch.setattr(session, "PROFILES_DIR", profiles_dir)
