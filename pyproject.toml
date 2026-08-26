@@ -31,6 +31,10 @@ addopts = "-q"
 [tool.mypy]
 plugins = ["pydantic.mypy"]
 
+[tool.ruff.lint.per-file-ignores]
+# typer.Option em defaults é o padrão idiomático do Typer/Click
+"pwm/cli.py" = ["B008"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["pwm"]
 

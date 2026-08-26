@@ -13,6 +13,15 @@ BACKUP_DIR = DATA_DIR / "backups"
 DB_PATH = DATA_DIR / "persona_manager.db"
 ENV_FILE = BASE_DIR / ".env"
 
+# Config viva do FFPWA, comparada pelo sync. Override via env para
+# testes e validação sem tocar no HOME real
+LIVE_CONFIG_PATH = Path(
+    os.environ.get(
+        "PWM_LIVE_CONFIG",
+        str(Path.home() / ".config/pwa-manager/config.json"),
+    )
+)
+
 # Carrega .env explicitamente
 load_dotenv(ENV_FILE)
 
