@@ -1,5 +1,16 @@
 Este documento é o **Guia de Implementação Técnica da Fase 5: Resilience + Polish**. Ele assume que a Fase 4 (UI Flux-Based) está completa e funcional.
 
+> 🔧 **Correções aplicadas na implementação (contrato atualizado):**
+> 1. **`ExecStop=pwm lock` removido** — systemd não tem TTY para master password. O lock de emergência vive no **lifespan shutdown do adapter**, usando a chave AES em RAM (`secure_lock(force=True, deadline_seconds=25)`). Unit ganhou `TimeoutStopSec=120`.
+> 2. **`--strict` definido**: exit 1 SOMENTE em falha de integridade do DB (`PRAGMA quick_check`); anomalias normais (orphan/unmanaged/missing/pending/drift) = warn + RecoveryView. Saída para DB quebrado: `pwm db rebuild-from-snapshot`.
+> 3. **`--timeout` do lock** = deadline global wall-clock; excedidos viram `skipped/deadline`.
+> 4. **Sandbox de subprocessos por env**: `PWM_DATA_DIR`/`PWM_PROFILES_DIR`/`PWM_DB_PATH`/`PWM_ENV_FILE` em `config.py` — testes de caos rodam em subprocessos sem tocar no data/ real.
+> 5. **Novo tipo `pending_decrypt`** (dir + .aes coexistindo) — o teste §2.1 original afirmava uma anomalia que a lógica nunca produziria.
+> 6. **Recovery agora é DB-aware** — o scanner da Fase 1 tratava todo `.aes` como órfão; cruzamento com personas implementado (+`missing_profiles` populado).
+> 7. **Logging com rotação** (3×1MB) e nível via `PWM_LOG_LEVEL`; smoke test corrigido (login sem corpo dá 422, não sucesso) e degrada sem systemd.
+> 8. **Instalação**: unit vira template (`@@REPO_DIR@@`/`@@VENV_BIN@@`) renderizado por `scripts/install-service.sh` (serviço de usuário).
+> 9. Critérios PoC reescritos em `docs/poc-validation.md` — reinstall/KDE-auto documentados como limitações.
+
 Esta fase não adiciona features novas. Ela **valida e endurece** o sistema contra falhas reais. O objetivo é transformar um protótipo funcional em software confiável para uso diário. Se o sistema não sobreviver aos testes desta fase, ele não está pronto.
 
 ---
@@ -50,8 +61,10 @@ ExecStart=/usr/local/bin/uvicorn adapter.main:app \
     --log-level warning \
     --access-log
 
-# Secure lock no shutdown gracioso (timeout generoso para crypto batch)
-ExecStop=/usr/local/bin/pwm lock --force --timeout 120
+# Secure lock no shutdown: implementado no LIFESPAN do adapter
+# (adapter/main.py), usando a chave AES da RAM — ver banner de correções.
+# ExecStop=pwm lock do doc original era inviável (sem TTY/segredo no systemd).
+TimeoutStopSec=120
 
 # Resiliência a crashes
 Restart=on-failure
@@ -110,12 +123,9 @@ Testes unitários validam lógica. Testes de caos validam **resiliência**. Crie
 ### 2.1 Simulador de Power Loss Durante Decrypt
 ```python
 # tests/chaos/test_power_loss_decrypt.py
+import json
 import pytest
-import shutil
-import signal
 import subprocess
-import time
-from pathlib import Path
 from pwm.config import PROFILES_DIR, DATA_DIR
 from pwm.crypto import encrypt_profile
 from pwm.db import initialize_db, get_connection
@@ -228,7 +238,7 @@ def test_external_profile_install_detected(chaos_env):
         capture_output=True, text=True
     )
     
-    assert "UNMANAGED_DECRYPTED" in result.stdout
+    assert "unmanaged_decrypted" in result.stdout
     assert "external-app" in result.stdout
 ```
 
@@ -403,8 +413,10 @@ echo "🔍 PWA Manager Smoke Test"
 systemctl is-active --quiet pwa-manager@$USER.service || { echo "❌ Service inactive"; exit 1; }
 echo "✅ Service active"
 
-# 2. API responde
-curl -sf http://127.0.0.1:8765/api/auth/login -o /dev/null || { echo "❌ API unreachable"; exit 1; }
+# 2. API responde (senha errada => 401 provam pipeline vivo; -f sozinho falharia)
+CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8765/api/auth/login \
+  -H "Content-Type: application/json" -d '{"password":"__wrong__"}')
+[[ "$CODE" == "401" || "$CODE" == "500" ]] || { echo "❌ API unreachable ($CODE)"; exit 1; }
 echo "✅ API responsive"
 
 # 3. DB íntegro

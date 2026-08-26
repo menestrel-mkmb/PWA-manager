@@ -11,10 +11,14 @@ ok()   { echo "  ✅ $1"; }
 fail() { echo "  ❌ $1"; exit 1; }
 
 echo "🚀 Iniciando servidor..."
-PATH="$PWD/.venv/bin:$PATH" uvicorn adapter.main:app --host 127.0.0.1 --port "${PORT}" &
-SERVER_PID=$!
-trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
-sleep 2
+if curl -s -o /dev/null --max-time 1 "${BASE}/"; then
+  echo "  ℹ️  reaproveitando servidor já rodando em ${BASE}"
+else
+  PATH="$PWD/.venv/bin:$PATH" uvicorn adapter.main:app --host 127.0.0.1 --port "${PORT}" &
+  SERVER_PID=$!
+  trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
+  sleep 2
+fi
 
 echo "🔐 Login..."
 COOKIE=$(curl -s -c - -X POST "${BASE}/api/auth/login" \
@@ -58,8 +62,10 @@ CODE=$(curl -s -o /dev/null -w "%{http_code}" -b "pwm_session=${COOKIE}" \
   && ok "acesso negado (${CODE})" || fail "sessão ainda válida após lock (${CODE})"
 
 echo "🛑 Parando servidor..."
-kill ${SERVER_PID}
-wait ${SERVER_PID} 2>/dev/null || true
-trap - EXIT
+if [ -n "${SERVER_PID:-}" ]; then
+  kill ${SERVER_PID} 2>/dev/null || true
+  wait ${SERVER_PID} 2>/dev/null || true
+  trap - EXIT
+fi
 
 echo "✅ Fase 3 VALIDADA!"

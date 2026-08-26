@@ -1,6 +1,12 @@
 #!/bin/bash
 set -e
 
+# GUARDA DESTRUTIVA (idem fase 1): apaga data/ e .env antes de validar.
+if [ "${PWM_ALLOW_RESET:-0}" != "1" ]; then
+  echo "⛔ Este script APAGA data/ e .env. Confirme com: PWM_ALLOW_RESET=1 $0"
+  exit 1
+fi
+
 ok()   { echo "  ✅ $1"; }
 fail() { echo "  ❌ $1"; exit 1; }
 

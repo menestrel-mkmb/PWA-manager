@@ -89,12 +89,31 @@ uvicorn adapter.main:app --host 127.0.0.1 --port 8765
 ./scripts/validate_phase1.sh
 ./scripts/validate_phase2.sh
 ./scripts/validate_phase3.sh
+./scripts/validate_phase4.sh
+
+# Fase 5 (Resilience + Polish):
+systemd/pwa-manager.service     # template — NAO copiar na mao
+./scripts/install-service.sh    # renderiza paths reais; servico de usuario
+./scripts/install-service.sh --uninstall
+
+pwm recovery --full-scan --strict   # exit 1 so se INTEGRIDADE do DB falhar
+pwm db verify-integrity             # quick_check + FKs + schema version
+pwm db backup                       # copia consistente em data/backups/
+pwm db rebuild-from-snapshot data/config.last_valid.json
+                                    # reconstrui metadados pos-DB quebrado
+pwm resolve --type <tipo> --id <id> --action <acao> [--target <dir>]
+                                    # resolucoes offline (mesmas da RecoveryView)
+
+python scripts/benchmark_phase5.py  # 75 perfis: batch-edit + lock (<30s)
+./scripts/smoke-test.sh             # pos-deploy (degrada sem systemd)
+PWM_LOG_LEVEL=DEBUG ...             # override de nivel de log
+
+# Docs da fase 5:
+#   docs/troubleshooting.md   - fluxos de recuperacao validados
+#   docs/poc-validation.md    - criterios PoC com status/evidencias
 
 # Reset completo do estado local (volta ao zero e reinicializa):
 rm -rf data .env && pwm init
-
-Nota: a interface web (FastAPI + Vue) chega nas Fases 3 e 4.
-Na Fase 1 a aplicacao se usa via CLI.
 
 
 ================================================================
