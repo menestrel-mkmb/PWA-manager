@@ -48,8 +48,9 @@ export const useDashboardStore = defineStore("dashboard", () => {
     );
 
     const sitesForActivePersona = computed(() => {
-        if (!activePersonaId.value) return sites.value;
-        return sites.value.filter(s => s.persona_id === activePersonaId.value);
+        if (!activePersona.value) return sites.value;
+        const assigned = new Set(activePersona.value.site_ids || []);
+        return sites.value.filter(s => assigned.has(s.app_id));
     });
 
     const sortedSitesForEdit = computed(() => {
@@ -92,11 +93,16 @@ export const useDashboardStore = defineStore("dashboard", () => {
             addLog("Saia do modo de edição antes de alternar personas.");
             return;
         }
-        await Api.post(`/personas/${personaId}/toggle`);
         const p = personas.value.find(x => x.id === personaId);
-        if (p) {
-            p.enabled = !p.enabled;
+        if (!p) return;
+        const prev = p.enabled;
+        try {
+            await Api.post(`/personas/${personaId}/toggle`);
+            p.enabled = !prev;
             addLog(`Persona '${p.name}' ${p.enabled ? "ATIVADA" : "DESATIVADA"}.`);
+        } catch (e) {
+            p.enabled = prev;
+            addLog(`Falha ao alternar persona: ${e.message}`);
         }
     }
 
@@ -114,6 +120,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
 
     async function renamePersona(id, newName) {
         if (!newName?.trim()) return;
+        if (id === 'all') { addLog("A persona 'All' não pode ser renomeada."); return; }
         try {
             await Api.post(`/personas/${id}/rename`, { name: newName.trim() });
             const p = personas.value.find(x => x.id === id);
@@ -129,6 +136,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
     async function deletePersona(id) {
         const p = personas.value.find(x => x.id === id);
         if (!p) return;
+        if (id === 'all') { addLog("A persona 'All' não pode ser excluída."); return; }
         if (!confirm(`Excluir persona '${p.name}'? Esta ação não pode ser desfeita.`)) return;
         try {
             await Api.post(`/personas/${id}/delete`);
@@ -144,6 +152,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
     function enterEditMode(personaId) {
         const p = personas.value.find(x => x.id === personaId);
         if (!p) return;
+        if (personaId === 'all') { addLog("A persona 'All' não pode ser editada."); return; }
         if (p.enabled) {
             addLog(`Desative a persona '${p.name}' antes de editar.`);
             return;

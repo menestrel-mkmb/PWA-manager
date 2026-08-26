@@ -47,10 +47,14 @@ async def list_personas(_: bytes = Depends(get_aes_key)):
         rows = conn.execute(
             "SELECT id, name, enabled, sort_order FROM personas ORDER BY sort_order, name"
         ).fetchall()
+        all_site_ids = [r["app_id"] for r in conn.execute("SELECT app_id FROM sites").fetchall()]
         result = []
         for r in rows:
             d = dict(r)
-            d["site_ids"] = _get_site_ids(conn, d["id"])
+            if d["id"] == "all":
+                d["site_ids"] = all_site_ids
+            else:
+                d["site_ids"] = _get_site_ids(conn, d["id"])
             result.append(d)
     return result
 
@@ -80,6 +84,8 @@ async def create_persona(body: CreatePersonaIn, _: bytes = Depends(get_aes_key))
 @router.post("/{persona_id}/rename")
 async def rename_persona(persona_id: str, body: RenamePersonaIn, _: bytes = Depends(get_aes_key)):
     """Renomeia uma persona."""
+    if persona_id == "all":
+        raise HTTPException(400, "A persona 'All' não pode ser renomeada")
     name = body.name.strip()
     if not name:
         raise HTTPException(400, "Nome não pode ser vazio")
@@ -96,6 +102,8 @@ async def rename_persona(persona_id: str, body: RenamePersonaIn, _: bytes = Depe
 @router.post("/{persona_id}/delete")
 async def delete_persona(persona_id: str, _: bytes = Depends(get_aes_key)):
     """Exclui uma persona e suas associações."""
+    if persona_id == "all":
+        raise HTTPException(400, "A persona 'All' não pode ser excluída")
     with get_connection() as conn:
         cur = conn.execute("DELETE FROM personas WHERE id = ?", (persona_id,))
         if cur.rowcount == 0:
@@ -107,6 +115,8 @@ async def delete_persona(persona_id: str, _: bytes = Depends(get_aes_key)):
 @router.post("/{persona_id}/sites")
 async def set_persona_sites(persona_id: str, body: SetSitesIn, _: bytes = Depends(get_aes_key)):
     """Substitui os sites atribuídos a uma persona."""
+    if persona_id == "all":
+        raise HTTPException(400, "A persona 'All' é administrada automaticamente com todos os sites")
     with get_connection() as conn:
         exists = conn.execute(
             "SELECT id FROM personas WHERE id = ?", (persona_id,)

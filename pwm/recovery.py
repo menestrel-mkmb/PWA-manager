@@ -71,7 +71,9 @@ def run_full_scan(strict: bool = False) -> dict:
             try:
                 with get_connection() as conn:
                     db_profiles = {
-                        r["id"] for r in conn.execute("SELECT id FROM personas")
+                        r["profile_id"] for r in conn.execute(
+                            "SELECT DISTINCT profile_id FROM sites WHERE profile_id IS NOT NULL"
+                        )
                     }
             except sqlite3.DatabaseError:
                 db_profiles = set()

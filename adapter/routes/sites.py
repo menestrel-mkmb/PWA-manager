@@ -12,19 +12,40 @@ async def list_sites(
     persona_id: str | None = None,
     _: bytes = Depends(get_aes_key),
 ):
-    """Lista sites, opcionalmente filtrados por persona."""
+    """Lista sites. Sem JOIN com persona_sites para evitar duplicatas."""
     query = """
-        SELECT s.app_id, s.name, s.url, s.icon_url, s.source,
-               s.profile_id, ps.persona_id
+        SELECT s.app_id, s.name, s.url, s.icon_url, s.source, s.profile_id,
+               (SELECT COUNT(*) FROM persona_sites ps WHERE ps.app_id = s.app_id) AS persona_count
         FROM sites s
-        LEFT JOIN persona_sites ps ON s.app_id = ps.app_id
     """
     params: list[str] = []
     if persona_id:
-        query += " WHERE ps.persona_id = ?"
+        query += """
+            INNER JOIN persona_sites ps ON s.app_id = ps.app_id
+            WHERE ps.persona_id = ?
+        """
         params.append(persona_id)
-    query += " ORDER BY s.name"
+    query += " ORDER BY name"
 
     with get_connection() as conn:
         rows = conn.execute(query, params).fetchall()
-    return [dict(r) for r in rows]
+        result = [dict(r) for r in rows]
+
+        # Fetch persona names for each site
+        site_ids = [r["app_id"] for r in result]
+        if site_ids:
+            placeholders = ",".join("?" * len(site_ids))
+            name_rows = conn.execute(f"""
+                SELECT ps.app_id, p.name
+                FROM persona_sites ps
+                JOIN personas p ON p.id = ps.persona_id
+                WHERE ps.app_id IN ({placeholders})
+                ORDER BY p.name
+            """, site_ids).fetchall()
+            names_map: dict[str, list[str]] = {}
+            for nr in name_rows:
+                names_map.setdefault(nr["app_id"], []).append(nr["name"])
+            for r in result:
+                r["persona_names"] = names_map.get(r["app_id"], [])
+
+    return result

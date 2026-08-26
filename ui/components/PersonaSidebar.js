@@ -11,6 +11,7 @@ export default {
         const editName = ref("");
 
         function startRename(p) {
+            if (p.id === 'all') return;
             editingId.value = p.id;
             editName.value = p.name;
         }
@@ -67,21 +68,24 @@ export default {
             <span v-else class="persona-name">{{ p.name }}</span>
 
             <div class="persona-actions" v-if="store.currentMode === 'runtime'">
-              <button v-if="editingId !== p.id" class="btn btn-sm p-0 text-secondary"
-                      title="Renomear" @click.stop="startRename(p)"
-                      style="background:none;border:none;">
-                <i class="bi bi-pencil" style="font-size:0.8rem;"></i>
-              </button>
-              <button v-if="editingId !== p.id && !p.enabled" class="btn btn-sm p-0 text-info"
-                      title="Editar apps" @click.stop="store.enterEditMode(p.id)"
-                      style="background:none;border:none;">
-                <i class="bi bi-list-check" style="font-size:0.8rem;"></i>
-              </button>
-              <button v-if="editingId !== p.id" class="btn btn-sm p-0 text-danger"
-                      title="Excluir" @click.stop="store.deletePersona(p.id)"
-                      style="background:none;border:none;">
-                <i class="bi bi-trash" style="font-size:0.8rem;"></i>
-              </button>
+              <template v-if="p.id !== 'all'">
+                <button v-if="editingId !== p.id" class="btn btn-sm p-0 text-secondary"
+                        title="Renomear" @click.stop="startRename(p)"
+                        style="background:none;border:none;">
+                  <i class="bi bi-pencil" style="font-size:0.8rem;"></i>
+                </button>
+                <button v-if="editingId !== p.id && !p.enabled" class="btn btn-sm p-0 text-info"
+                        title="Editar apps" @click.stop="store.enterEditMode(p.id)"
+                        style="background:none;border:none;">
+                  <i class="bi bi-list-check" style="font-size:0.8rem;"></i>
+                </button>
+                <button v-if="editingId !== p.id" class="btn btn-sm p-0 text-danger"
+                        title="Excluir" @click.stop="store.deletePersona(p.id)"
+                        style="background:none;border:none;">
+                  <i class="bi bi-trash" style="font-size:0.8rem;"></i>
+                </button>
+              </template>
+              <span v-else class="text-muted" style="font-size:0.7rem;">todos</span>
             </div>
           </div>
 

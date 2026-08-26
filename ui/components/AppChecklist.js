@@ -82,6 +82,11 @@ export default {
               <i class="bi bi-check-circle-fill text-success"></i>
               <span class="app-name">{{ site.name || cleanUrl(site.url) }}</span>
               <span class="app-url">{{ cleanUrl(site.url) }}</span>
+              <span v-if="site.persona_count > 1" class="badge bg-secondary ms-auto"
+                    style="font-size:0.65rem; cursor:help;"
+                    :title="site.persona_names?.join(', ') || ''">
+                {{ site.persona_count }} personas
+              </span>
             </div>
           </template>
 

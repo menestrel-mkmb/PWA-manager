@@ -29,6 +29,25 @@ async def lifespan(app: FastAPI):
     except Exception as e:  # noqa: BLE001 — importação nunca deve derrubar o server
         print(f"⚠️  Importação de sites falhou: {e}")
 
+    # Sincroniza config vivo com o DB (evita config_drift no primeiro boot)
+    try:
+        from pwm.config import DATA_DIR, LIVE_CONFIG_PATH
+        from pwm.merge import generate_config
+        import json as _json
+        expected = generate_config()
+        if LIVE_CONFIG_PATH.exists():
+            current = _json.loads(LIVE_CONFIG_PATH.read_text())
+        else:
+            current = {}
+        if current != expected:
+            LIVE_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+            LIVE_CONFIG_PATH.write_text(
+                _json.dumps(expected, indent=2, ensure_ascii=False) + "\n"
+            )
+            print(f"🔄 Config vivo sincronizado: {LIVE_CONFIG_PATH}")
+    except Exception as e:
+        print(f"⚠️  Sincronização de config falhou: {e}")
+
     yield
 
     # Shutdown: lock de emergência com a chave EM RAM. "pwm lock no ExecStop"

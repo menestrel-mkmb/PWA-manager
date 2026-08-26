@@ -171,6 +171,9 @@ def test_resolve_offline_pending_complete(chaos):
     conn.execute(
         "INSERT INTO personas (id, name, enabled) VALUES ('stuck', 'Stuck', 1)"
     )
+    conn.execute(
+        "INSERT INTO sites (app_id, profile_id, name, url) VALUES ('s1', 'stuck', 'StuckSite', 'https://x.example')"
+    )
     conn.commit()
     conn.close()
 
