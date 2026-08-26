@@ -1,6 +1,7 @@
 """Isolamento hermético: nenhum teste toca data/, .env ou /tmp reais."""
 from pathlib import Path
 
+import bcrypt
 import pytest
 
 from pwm import cli, config, db, desktop, profiles, recovery, session, sync
@@ -48,3 +49,33 @@ def app_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     yield data_dir
     desktop.detect_de.cache_clear()
     get_settings.cache_clear()
+
+
+# ------------------------------------------------------------------ Fase 3
+
+
+@pytest.fixture
+def api_env(app_env):
+    """Sandbox + hash admin conhecido ('testpw') + session store zerado."""
+    fake_env = app_env.parent / ".env"
+    hashed = bcrypt.hashpw(b"testpw", bcrypt.gensalt()).decode()
+    fake_env.write_text(f"ADMIN_PASSWORD_HASH={hashed}\n")
+    get_settings.cache_clear()
+
+    from adapter.dependencies import _session_store
+
+    _session_store.wipe()
+    yield app_env
+    _session_store.wipe()
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+async def client(api_env):
+    from httpx import ASGITransport, AsyncClient
+
+    from adapter.main import app
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        yield ac
