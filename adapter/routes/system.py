@@ -1,14 +1,19 @@
-"""Rotas de sistema: crypto-params, install-mode e relatório de sync."""
+"""Rotas de sistema: crypto-params, install-mode, sync e importação de sites."""
 import base64
+import json
+from pathlib import Path
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
 from adapter.dependencies import get_aes_key, get_session_id
 from pwm.config import get_settings
-from pwm.db import get_runtime_state, set_runtime_state
+from pwm.db import get_connection, get_runtime_state, set_runtime_state
+from pwm.logging_config import get_logger
 from pwm.session import get_session_salt
 from pwm.sync import run_sync
+
+log = get_logger("system")
 
 router = APIRouter(prefix="/api", tags=["system"])
 
@@ -66,3 +71,142 @@ async def get_install_mode(_: bytes = Depends(get_aes_key)):
 async def set_install_mode(body: InstallModeBody, _: bytes = Depends(get_aes_key)):
     set_runtime_state(INSTALL_MODE_KEY, {"enabled": body.enabled})
     return {"enabled": body.enabled}
+
+
+# ------------------------------------------------------------------
+# Importação de sites do Firefox PWA config.json
+# ------------------------------------------------------------------
+
+def _find_firefoxpwa_config() -> Path | None:
+    """Localiza config.json do firefoxpwa (Flatpak ou nativo)."""
+    home = Path.home()
+    for candidate in [
+        home / ".local" / "share" / "firefoxpwa" / "config.json",
+        home / ".var" / "app" / "org.mozilla.firefox" / ".local" / "share" / "firefoxpwa" / "config.json",
+    ]:
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def _import_sites_from_config() -> dict:
+    """Lê config.json do firefoxpwa e popula tabela sites + persona 'All'.
+
+    Cria estrutura de perfis completa que o sistema espera:
+    - data/profiles/{persona_id}/  (diretório vazio para personas novas)
+    - persona_sites junction table
+
+    Returns dict com estatísticas da importação.
+    """
+    from pwm.config import PROFILES_DIR
+
+    config_path = _find_firefoxpwa_config()
+    if not config_path:
+        return {"error": "config.json do firefoxpwa não encontrado", "imported": 0}
+
+    with open(config_path) as f:
+        cfg = json.load(f)
+
+    raw_sites = cfg.get("sites", {})
+    imported = 0
+    skipped = 0
+    profiles_created = 0
+
+    with get_connection() as conn:
+        for site_id, site_data in raw_sites.items():
+            # Extrai nome: config.name > manifest.name > manifest.short_name
+            config_block = site_data.get("config", {})
+            manifest_block = site_data.get("manifest", {})
+            name = (
+                config_block.get("name")
+                or manifest_block.get("name")
+                or manifest_block.get("short_name")
+                or "Sem nome"
+            )
+            url = (
+                config_block.get("document_url")
+                or manifest_block.get("start_url")
+                or ""
+            )
+            icon_url = config_block.get("icon_url") or ""
+            profile_id = site_data.get("profile", "")
+
+            # Pega primeiro ícone do manifest se não tiver icon_url
+            if not icon_url and manifest_block.get("icons"):
+                icon_url = manifest_block["icons"][0].get("src", "")
+
+            existing = conn.execute(
+                "SELECT app_id FROM sites WHERE app_id = ?", (site_id,)
+            ).fetchone()
+
+            if existing:
+                # Atualiza dados caso tenham mudado
+                conn.execute(
+                    "UPDATE sites SET name = ?, url = ?, icon_url = ?, profile_id = ? WHERE app_id = ?",
+                    (name, url, icon_url, profile_id, site_id),
+                )
+                skipped += 1
+            else:
+                conn.execute(
+                    "INSERT INTO sites (app_id, profile_id, name, url, icon_url, source) VALUES (?, ?, ?, ?, ?, 'imported')",
+                    (site_id, profile_id, name, url, icon_url),
+                )
+                imported += 1
+
+        # Cria persona "All" se não existir e atribui todos os sites
+        all_persona = conn.execute(
+            "SELECT id FROM personas WHERE name = 'All'"
+        ).fetchone()
+        if not all_persona:
+            conn.execute(
+                "INSERT INTO personas (id, name, enabled, sort_order) VALUES ('all', 'All', 1, 0)"
+            )
+            all_persona_id = "all"
+        else:
+            all_persona_id = all_persona["id"]
+
+        # Atribui todos os sites à persona "All" (se não tiver atribuições)
+        existing_assignments = conn.execute(
+            "SELECT COUNT(*) as n FROM persona_sites WHERE persona_id = ?",
+            (all_persona_id,),
+        ).fetchone()["n"]
+        if existing_assignments == 0:
+            all_site_ids = [r[0] for r in conn.execute("SELECT app_id FROM sites").fetchall()]
+            for sid in all_site_ids:
+                conn.execute(
+                    "INSERT OR IGNORE INTO persona_sites (persona_id, app_id) VALUES (?, ?)",
+                    (all_persona_id, sid),
+                )
+
+    # Cria estrutura de perfis para todas as personas
+    # Se já existe .aes, NÃO cria o diretório (evita "ciclo interrompido")
+    PROFILES_DIR.mkdir(parents=True, exist_ok=True)
+    with get_connection() as conn:
+        all_personas = [r["id"] for r in conn.execute("SELECT id FROM personas").fetchall()]
+
+    for persona_id in all_personas:
+        persona_dir = PROFILES_DIR / persona_id
+        aes_path = PROFILES_DIR / f"{persona_id}.aes"
+        if not persona_dir.exists() and not aes_path.exists():
+            persona_dir.mkdir(parents=True, exist_ok=True)
+            profiles_created += 1
+        elif persona_dir.exists() and aes_path.exists():
+            # Conflito: ambos existem → remove o diretório vazio
+            import shutil
+            if not any(persona_dir.iterdir()):  # diretório vazio
+                shutil.rmtree(persona_dir)
+                log.info("Removido diretório vazio conflitante: %s", persona_dir)
+
+    return {
+        "imported": imported,
+        "updated": skipped,
+        "total_in_config": len(raw_sites),
+        "profiles_created": profiles_created,
+    }
+
+
+@router.post("/sites/sync")
+async def sync_sites(_: bytes = Depends(get_aes_key)):
+    """Importa sites do config.json do firefoxpwa para o DB."""
+    result = _import_sites_from_config()
+    return result

@@ -2,6 +2,7 @@
 import { onMounted, ref } from "vue";
 import { useAuthStore } from "../stores/auth.js";
 import { useDashboardStore } from "../stores/dashboard.js";
+import { Api } from "../lib/api.js";
 import PersonaSidebar from "./PersonaSidebar.js";
 import AppChecklist from "./AppChecklist.js";
 import ActionLog from "./ActionLog.js";
@@ -15,10 +16,23 @@ export default {
         const auth = useAuthStore();
         const store = useDashboardStore();
         const sidebarOpen = ref(true);
+        const syncing = ref(false);
 
         onMounted(() => store.load());
 
-        return { auth, store, sidebarOpen };
+        async function syncSites() {
+            syncing.value = true;
+            try {
+                const result = await Api.post("/sites/sync");
+                store.addLog(`Sync: ${result.imported} novos, ${result.updated} atualizados, ${result.total_in_config} total`);
+                await store.load();
+            } catch (e) {
+                store.addLog(`Sync falhou: ${e.message}`);
+            }
+            syncing.value = false;
+        }
+
+        return { auth, store, sidebarOpen, syncing, syncSites };
     },
     template: `
       <div class="d-flex flex-column" style="height:100vh;">
@@ -39,6 +53,10 @@ export default {
             <button v-if="store.currentMode === 'edit'"
                     class="btn btn-sm btn-outline-warning" @click="store.exitEditMode">
               <i class="bi bi-x-lg me-1"></i> Cancelar Edição
+            </button>
+            <button class="btn btn-sm btn-outline-secondary" @click="syncSites" :disabled="syncing">
+              <i class="bi me-1" :class="syncing ? 'bi-arrow-clockwise spin' : 'bi-arrow-repeat'"></i>
+              {{ syncing ? 'Sincronizando...' : 'Sync Sites' }}
             </button>
             <InstallModeToggle />
             <SecureLockBtn />

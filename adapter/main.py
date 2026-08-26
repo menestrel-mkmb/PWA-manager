@@ -18,6 +18,17 @@ async def lifespan(app: FastAPI):
     print("🔐 PWA Manager Adapter iniciando...")
     # Idempotente: garante schema p/ runtime_state (crypto_salt, install_mode)
     initialize_db()
+
+    # Importa sites do config.json do firefoxpwa (idempotente)
+    try:
+        from adapter.routes.system import _import_sites_from_config
+        result = _import_sites_from_config()
+        imported = result.get("imported", 0)
+        if imported:
+            print(f"📦 {imported} sites importados do firefoxpwa")
+    except Exception as e:  # noqa: BLE001 — importação nunca deve derrubar o server
+        print(f"⚠️  Importação de sites falhou: {e}")
+
     yield
 
     # Shutdown: lock de emergência com a chave EM RAM. "pwm lock no ExecStop"
