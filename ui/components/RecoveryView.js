@@ -1,16 +1,16 @@
-// Resolução guiada de anomalias (consome /api/recovery/*)
+// Resolução guiada de anomalias
 import { computed, onMounted, ref } from "vue";
 import { Api } from "../lib/api.js";
 import { useAuthStore } from "../stores/auth.js";
 import { useDashboardStore } from "../stores/dashboard.js";
 
 const TYPE_LABELS = {
-    unmanaged_decrypted: "📂 Perfil descriptografado não gerenciado",
-    orphan_archive: "🗄️ Arquivo .aes órfão",
-    external_install: "🌐 Instalação externa detectada",
-    missing_profile: "❌ Perfil faltante",
-    config_drift: "⚙️ Configuração dessincronizada",
-    pending_decrypt: "⏳ Ciclo interrompido (dir + .aes)",
+    unmanaged_decrypted: "Perfil descriptografado não gerenciado",
+    orphan_archive: "Arquivo .aes órfão",
+    external_install: "Instalação externa detectada",
+    missing_profile: "Perfil faltante",
+    config_drift: "Configuração dessincronizada",
+    pending_decrypt: "Ciclo interrompido (dir + .aes)",
 };
 
 export default {
@@ -24,11 +24,8 @@ export default {
         const loadError = ref("");
 
         async function loadManifest() {
-            try {
-                manifest.value = await Api.get("/recovery/manifest");
-            } catch (e) {
-                loadError.value = e.message;
-            }
+            try { manifest.value = await Api.get("/recovery/manifest"); }
+            catch (e) { loadError.value = e.message; }
         }
 
         onMounted(loadManifest);
@@ -37,38 +34,35 @@ export default {
             manifest.value.anomalies.some(a => !resolvedIds.value.has(a.entity_id))
         );
 
-        // Ações contextuais por tipo — tudo explícito, nada automático.
-        // pending_decrypt/complete usa a CHAVE DA SESSÃO no servidor
-        // (usuário já está desbloqueado): nenhuma senha é pedida aqui.
         function actionsFor(anomaly) {
             switch (anomaly.type) {
                 case "unmanaged_decrypted":
                     return [
-                        { action: "import", label: "⬇️ Importar como Persona", cls: "" },
-                        { action: "archive", label: "🔒 Criptografar e arquivar", cls: "secondary" },
+                        { action: "import", label: "Importar como Persona", cls: "primary" },
+                        { action: "archive", label: "Criptografar e arquivar", cls: "outline-secondary" },
                     ];
                 case "orphan_archive":
                     return [
-                        { action: "archive", label: "📦 Mover para backups", cls: "secondary" },
+                        { action: "archive", label: "Mover para backups", cls: "outline-secondary" },
                     ];
                 case "missing_profile":
                     return [
-                        { action: "relink", label: "🔗 Relinkar pasta", cls: "" },
-                        { action: "restore_archive", label: "♻️ Restaurar .aes do backup", cls: "secondary" },
-                        { action: "forget", label: "🗑️ Esquecer persona", cls: "secondary" },
+                        { action: "relink", label: "Relinkar pasta", cls: "primary" },
+                        { action: "restore_archive", label: "Restaurar .aes do backup", cls: "outline-secondary" },
+                        { action: "forget", label: "Esquecer persona", cls: "outline-danger" },
                     ];
                 case "config_drift":
                     return [
-                        { action: "regenerate", label: "♻️ Regenerar do DB", cls: "" },
-                        { action: "restore_snapshot", label: "↩️ Restaurar snapshot", cls: "secondary" },
+                        { action: "regenerate", label: "Regenerar do DB", cls: "primary" },
+                        { action: "restore_snapshot", label: "Restaurar snapshot", cls: "outline-secondary" },
                     ];
                 case "pending_decrypt":
                     return [
-                        { action: "complete", label: "✅ Concluir ciclo", cls: "" },
-                        { action: "discard", label: "🗑️ Descartar pasta parcial", cls: "secondary" },
+                        { action: "complete", label: "Concluir ciclo", cls: "primary" },
+                        { action: "discard", label: "Descartar pasta parcial", cls: "outline-danger" },
                     ];
                 default:
-                    return []; // external_install: resolução chega na Fase 6+
+                    return [];
             }
         }
 
@@ -92,21 +86,14 @@ export default {
                 target = window.prompt("Nome ATUAL da pasta dentro de profiles/:");
                 if (!target) return;
             }
-            await postResolve({
-                type: anomaly.type,
-                entity_id: anomaly.entity_id,
-                action,
-                target,
-            });
+            await postResolve({ type: anomaly.type, entity_id: anomaly.entity_id, action, target });
         }
 
         async function globalRestoreSnapshot() {
             busyId.value = "__global__";
             try {
                 await Api.post("/recovery/resolve", {
-                    type: "config_drift",
-                    entity_id: "__global_reset__",
-                    action: "restore_snapshot",
+                    type: "config_drift", entity_id: "__global_reset__", action: "restore_snapshot",
                 });
                 await loadManifest();
             } catch (e) {
@@ -122,65 +109,74 @@ export default {
                 await loadManifest();
                 return;
             }
-            dashboard.load(); // pré-carrega dados p/ dashboard
+            dashboard.load();
             auth.state = "dashboard";
         }
 
         return {
             auth, manifest, resolvedIds, busyId, loadError,
-            hasUnresolved, actionsFor, resolve, finishRecovery,
-            globalRestoreSnapshot,
-            typeLabel: type => TYPE_LABELS[type] || type,
+            hasUnresolved, actionsFor, resolve, finishRecovery, globalRestoreSnapshot,
+            typeLabel: t => TYPE_LABELS[t] || t,
         };
     },
     template: `
-      <div class="flow-container">
-        <h2>⚠️ Recuperação necessária</h2>
-        <p>Inconsistências detectadas entre DB, config e filesystem.
-           Tudo é explícito: escolha a resolução de cada item.</p>
+      <div class="d-flex align-items-center justify-content-center" style="height:100vh;">
+        <div class="card shadow" style="width:100%; max-width:600px; max-height:90vh; overflow-y:auto;">
+          <div class="card-body p-4">
+            <h4 class="card-title mb-3">
+              <i class="bi bi-exclamation-triangle text-warning me-2"></i>Recuperação necessária
+            </h4>
+            <p class="text-secondary small">
+              Inconsistências detectadas entre DB, config e filesystem.
+              Escolha a resolução de cada item.
+            </p>
 
-        <article v-if="loadError" style="border-color: var(--pico-danger);">
-          {{ loadError }}
-        </article>
+            <div v-if="loadError" class="alert alert-danger py-2">{{ loadError }}</div>
 
-        <div v-for="a in manifest.anomalies" :key="a.type + a.entity_id"
-             class="anomaly-card"
-             :class="{ resolved: resolvedIds.has(a.entity_id) }">
-          <h4>{{ typeLabel(a.type) }}</h4>
-          <p><strong>Entidade:</strong> {{ a.entity_id }}</p>
-          <pre class="details">{{ JSON.stringify(a.details) }}</pre>
+            <div v-for="a in manifest.anomalies" :key="a.type + a.entity_id"
+                 class="card mb-3" :class="resolvedIds.has(a.entity_id) ? 'border-success' : 'border-warning'">
+              <div class="card-body py-2 px-3">
+                <h6 class="card-title mb-1">{{ typeLabel(a.type) }}</h6>
+                <p class="mb-1"><small class="text-secondary">Entidade:</small> {{ a.entity_id }}</p>
+                <pre class="small bg-dark text-light p-2 rounded mb-2"
+                     style="white-space:pre-wrap; word-break:break-all; font-size:0.72rem;">{{ JSON.stringify(a.details) }}</pre>
 
-          <div v-if="!resolvedIds.has(a.entity_id)" class="actions">
-            <button v-for="act in actionsFor(a)" :key="act.action"
-                    :class="act.cls"
-                    :disabled="busyId === a.entity_id"
-                    @click="resolve(a, act.action)">
-              {{ act.label }}
+                <div v-if="!resolvedIds.has(a.entity_id)" class="d-flex flex-wrap gap-2">
+                  <button v-for="act in actionsFor(a)" :key="act.action"
+                          class="btn btn-sm" :class="'btn-' + act.cls"
+                          :disabled="busyId === a.entity_id"
+                          @click="resolve(a, act.action)">
+                    {{ act.label }}
+                  </button>
+                  <span v-if="!actionsFor(a).length" class="text-secondary small">Sem ação nesta fase</span>
+                </div>
+                <p v-else class="text-success small mb-0">Resolvido</p>
+              </div>
+            </div>
+
+            <div v-if="!manifest.anomalies?.length && !loadError" class="alert alert-success">
+              Nenhuma anomalia detectada.
+            </div>
+
+            <div class="card border-secondary mt-3">
+              <div class="card-body py-2 px-3">
+                <h6 class="mb-1">Estado global</h6>
+                <p class="text-secondary small mb-2">
+                  Restaura o config vivo para o último snapshot, sem tocar em personas.
+                </p>
+                <button class="btn btn-sm btn-outline-secondary"
+                        :disabled="busyId === '__global__'" @click="globalRestoreSnapshot">
+                  Restaurar config para o vivo
+                </button>
+              </div>
+            </div>
+
+            <button @click="finishRecovery" class="btn btn-primary w-100 mt-3"
+                    :disabled="hasUnresolved">
+              Concluir recuperação
             </button>
-            <span v-if="!actionsFor(a).length" class="outline">Sem ação nesta fase</span>
           </div>
-          <p v-else><small>✅ Resolvido</small></p>
         </div>
-
-        <article v-if="!manifest.anomalies?.length && !loadError">
-          <p>Nenhuma anomalia. 🎉</p>
-        </article>
-
-        <!-- Escape global: sempre disponível, independe de drift detectado -->
-        <article style="margin-top: 1.5rem;">
-          <h4>Estado global</h4>
-          <p><small>Restaura o config vivo para o último snapshot gerado
-             (config.complete.json), sem tocar em personas.</small></p>
-          <button class="outline" :disabled="busyId === '__global__'"
-                  @click="globalRestoreSnapshot">
-            ↩️ Restaurar config.complete.json para o vivo
-          </button>
-        </article>
-
-        <button @click="finishRecovery" :disabled="hasUnresolved" class="primary"
-                style="margin-top: 1rem;">
-          ✅ Concluir recuperação
-        </button>
       </div>
     `,
 };

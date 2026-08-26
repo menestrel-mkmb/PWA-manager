@@ -1,54 +1,67 @@
-// View única contextual: header + personas/sites + log (zero abas)
-import { onMounted } from "vue";
+// Dashboard: navbar + sidebar + main content + log panel
+import { onMounted, ref } from "vue";
 import { useAuthStore } from "../stores/auth.js";
 import { useDashboardStore } from "../stores/dashboard.js";
-import PersonaList from "./PersonaList.js";
-import SiteList from "./SiteList.js";
+import PersonaSidebar from "./PersonaSidebar.js";
+import AppChecklist from "./AppChecklist.js";
+import ActionLog from "./ActionLog.js";
 import SecureLockBtn from "./SecureLockBtn.js";
 import InstallModeToggle from "./InstallModeToggle.js";
-import ActionLog from "./ActionLog.js";
 
 export default {
     name: "Dashboard",
-    components: { PersonaList, SiteList, SecureLockBtn, InstallModeToggle, ActionLog },
+    components: { PersonaSidebar, AppChecklist, ActionLog, SecureLockBtn, InstallModeToggle },
     setup() {
         const auth = useAuthStore();
         const store = useDashboardStore();
+        const sidebarOpen = ref(true);
 
         onMounted(() => store.load());
 
-        return { auth, store };
+        return { auth, store, sidebarOpen };
     },
     template: `
-      <div class="flow-container">
-        <header class="dashboard-header">
-          <h1>PWA Manager</h1>
-          <div class="actions">
+      <div class="d-flex flex-column" style="height:100vh;">
+        <!-- Navbar -->
+        <nav class="header navbar navbar-dark px-3 d-flex justify-content-between"
+             style="background:#1a1d23;">
+          <div class="d-flex align-items-center gap-3">
+            <button class="btn-sidebar-toggle" @click="sidebarOpen = !sidebarOpen">
+              <i class="bi" :class="sidebarOpen ? 'bi-layout-sidebar' : 'bi-list'"></i>
+            </button>
+            <span class="navbar-brand mb-0 h6">
+              <i class="bi bi-grid-fill me-2"></i>PWA Manager
+            </span>
+            <span v-if="store.currentMode === 'edit'" class="badge bg-warning text-dark">EDITANDO</span>
+            <span v-if="store.currentMode === 'install'" class="badge bg-info">MODO INSTALAÇÃO</span>
+          </div>
+          <div class="d-flex align-items-center gap-3">
+            <button v-if="store.currentMode === 'edit'"
+                    class="btn btn-sm btn-outline-warning" @click="store.exitEditMode">
+              <i class="bi bi-x-lg me-1"></i> Cancelar Edição
+            </button>
             <InstallModeToggle />
             <SecureLockBtn />
           </div>
-        </header>
+        </nav>
 
-        <article v-if="store.error" style="border-color: var(--pico-danger);">
-          {{ store.error }} — <a href="#" onclick="location.reload()">recarregar</a>
-        </article>
+        <!-- Body -->
+        <div class="body">
+          <!-- Sidebar -->
+          <div class="sidebar" :class="{ collapsed: !sidebarOpen }">
+            <PersonaSidebar />
+          </div>
 
-        <div class="dashboard-grid">
-          <section>
-            <h2>Personas</h2>
-            <PersonaList />
-          </section>
-          <section>
-            <h2>Sites <small v-if="store.activePersonaId">(contexto:
-              {{ store.activePersonaId }})</small></h2>
-            <SiteList />
-          </section>
+          <!-- Main + Log -->
+          <div class="main-area">
+            <div class="content-card">
+              <AppChecklist />
+            </div>
+            <div class="log-panel">
+              <ActionLog />
+            </div>
+          </div>
         </div>
-
-        <footer style="margin-top: 1.5rem;">
-          <h2>Atividade</h2>
-          <ActionLog />
-        </footer>
       </div>
     `,
 };

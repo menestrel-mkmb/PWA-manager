@@ -1,4 +1,4 @@
-// Tela de unlock: derivação PBKDF2 no BROWSER com salt do backend
+// Tela de unlock: derivação PBKDF2 no browser
 import { onMounted, ref } from "vue";
 import { useAuthStore } from "../stores/auth.js";
 
@@ -11,28 +11,24 @@ export default {
         const phase = ref("Digite a master password");
         let cryptoParams = null;
 
-        async function fetchCryptoParams() {
+        async function fetchParams() {
             phase.value = "Carregando parâmetros...";
-            const params = await (await import("../lib/api.js")).Api
-                .get("/config/crypto-params");
-            cryptoParams = params;
+            const { Api } = await import("../lib/api.js");
+            cryptoParams = await Api.get("/config/crypto-params");
             phase.value = "Digite a master password";
         }
 
-        onMounted(() => {
-            // pré-busca dos parâmetros enquanto o usuário digita
-            fetchCryptoParams().catch(() => {});
-        });
+        onMounted(() => fetchParams().catch(() => {}));
 
         async function submit() {
             if (!masterPassword.value || busy.value) return;
             busy.value = true;
             try {
-                if (!cryptoParams) await fetchCryptoParams();
+                if (!cryptoParams) await fetchParams();
                 phase.value = "Derivando chave (PBKDF2)...";
                 await auth.unlock(masterPassword.value);
             } catch { /* erro no store */ }
-            masterPassword.value = "";  // zero imediato; nunca em reactive state
+            masterPassword.value = "";
             busy.value = false;
             phase.value = "Digite a master password";
         }
@@ -40,30 +36,39 @@ export default {
         return { auth, masterPassword, busy, phase, submit };
     },
     template: `
-      <div class="flow-container">
-        <h1>🔓 Desbloquear sessão</h1>
-        <p>A chave AES será derivada <em>neste navegador</em> e nunca sai dele em texto puro.</p>
-
-        <form @submit.prevent="submit">
-          <label>
-            Master password
-            <input type="password" v-model="masterPassword"
-                   autocomplete="current-password"
-                   :disabled="busy" placeholder="********" required />
-          </label>
-          <p><small>{{ phase }}</small></p>
-          <div class="actions">
-            <button type="submit" :disabled="busy || !masterPassword" :aria-busy="busy">
-              {{ busy ? 'Derivando...' : 'Desbloquear' }}
-            </button>
-            <button type="button" class="outline" @click="auth.state = 'login'"
-                    :disabled="busy">Voltar</button>
+      <div class="d-flex align-items-center justify-content-center" style="height:100vh;">
+        <div class="card shadow" style="width:100%; max-width:380px;">
+          <div class="card-body p-4">
+            <h4 class="card-title text-center mb-3">
+              <i class="bi bi-unlock me-2"></i>Desbloquear sessão
+            </h4>
+            <p class="text-secondary small text-center mb-3">
+              A chave AES é derivada <em>neste navegador</em> e nunca sai dele em texto puro.
+            </p>
+            <form @submit.prevent="submit">
+              <div class="mb-2">
+                <label class="form-label">Master password</label>
+                <input type="password" class="form-control" v-model="masterPassword"
+                       autocomplete="current-password" :disabled="busy"
+                       placeholder="********" required>
+              </div>
+              <p class="text-secondary small">{{ phase }}</p>
+              <div class="d-flex gap-2">
+                <button type="submit" class="btn btn-primary flex-fill"
+                        :disabled="busy || !masterPassword">
+                  {{ busy ? 'Derivando...' : 'Desbloquear' }}
+                </button>
+                <button type="button" class="btn btn-outline-secondary"
+                        @click="auth.state = 'login'" :disabled="busy">
+                  Voltar
+                </button>
+              </div>
+            </form>
+            <div v-if="auth.errorMessage" class="alert alert-danger mt-3 py-2 mb-0">
+              {{ auth.errorMessage }}
+            </div>
           </div>
-        </form>
-
-        <article v-if="auth.errorMessage" style="border-color: var(--pico-danger);">
-          <p><strong>{{ auth.errorMessage }}</strong></p>
-        </article>
+        </div>
       </div>
     `,
 };

@@ -1,14 +1,10 @@
 <!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="pt-BR" data-bs-theme="dark">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>PWA Manager v2</title>
 
-    <!-- Vue 3 + Pinia via CDN: IMPORT MAP é obrigatório para resolver
-         os bare specifiers usados nos nossos ES modules E nas deps deles.
-         ⚠️ pinia não tem .esm-browser.prod.js e depende de "vue-demi"
-         (aspas simples no build dele — fácil de perder num grep) -->
     <script type="importmap">
     {
         "imports": {
@@ -20,34 +16,68 @@
     }
     </script>
 
-    <!-- PicoCSS minimalista -->
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
 
     <style>
-        .flow-container { max-width: 800px; margin: 2rem auto; padding: 0 1rem; }
-        .progress-bar { height: 6px; background: var(--pico-muted-border-color); border-radius: 3px; overflow: hidden; }
-        .progress-fill { height: 100%; background: var(--pico-primary); transition: width 0.3s ease; }
-        .anomaly-card { border-left: 3px solid var(--pico-danger); padding-left: 1rem; margin-bottom: 1rem; }
-        .anomaly-card.resolved { border-left-color: var(--pico-primary); opacity: 0.55; }
-        .dashboard-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.5rem; }
-        .dashboard-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; }
-        @media (max-width: 720px) { .dashboard-grid { grid-template-columns: 1fr; } }
-        button, [role="button"] { min-height: 44px; } /* touch targets */
-        .actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
-        pre.details { font-size: 0.72rem; white-space: pre-wrap; word-break: break-all; }
-        .action-log { max-height: 220px; overflow-y: auto; font-family: monospace; font-size: 0.75rem;
-                      background: var(--pico-secondary-background); padding: 0.75rem; border-radius: 4px; }
-        .action-log li { list-style: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        tr.selected { background: var(--pico-primary-background); }
-        [v-cloak] { display: none; }
+        :root { --header-h: 52px; --log-h: 180px; --sidebar-w: 280px; }
+        * { box-sizing: border-box; }
+        html, body { height: 100%; margin: 0; overflow: hidden; }
+        #app { height: 100vh; display: flex; flex-direction: column; }
+
+        .header { height: var(--header-h); flex-shrink: 0; }
+        .body { flex: 1; display: flex; overflow: hidden; }
+
+        .sidebar { width: var(--sidebar-w); flex-shrink: 0; overflow-y: auto;
+                   border-right: 1px solid var(--bs-border-color); background: var(--bs-body-bg); }
+        .sidebar.collapsed { width: 0; min-width: 0; overflow: hidden; }
+
+        .main-area { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+
+        .content-card { flex: 1; overflow-y: auto; min-height: 0; }
+
+        .log-panel { height: var(--log-h); flex-shrink: 0; overflow: hidden;
+                     border-top: 1px solid var(--bs-border-color); }
+        .log-panel .log-scroll { height: 100%; overflow-y: auto; font-family: ui-monospace, Consolas, monospace; font-size: 0.78rem; }
+
+        .persona-item { cursor: pointer; padding: 0.55rem 0.75rem; border-radius: 0.375rem;
+                        margin: 0.15rem 0.35rem; display: flex; align-items: center; gap: 0.5rem;
+                        transition: background 0.15s; }
+        .persona-item:hover { background: var(--bs-tertiary-bg); }
+        .persona-item.active { background: var(--bs-primary); color: #fff; }
+        .persona-item.disabled { opacity: 0.5; }
+
+        .persona-item .form-check-input { flex-shrink: 0; }
+        .persona-item .persona-name { flex: 1; font-weight: 500; overflow: hidden;
+                                      text-overflow: ellipsis; white-space: nowrap; }
+        .persona-item .persona-actions { display: flex; gap: 0.15rem; opacity: 0; transition: opacity 0.15s; }
+        .persona-item:hover .persona-actions { opacity: 1; }
+
+        .app-row { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0;
+                   border-bottom: 1px solid var(--bs-border-color); }
+        .app-row:last-child { border-bottom: none; }
+        .app-row .app-name { flex: 1; font-weight: 500; }
+        .app-row .app-url { color: var(--bs-secondary-color); font-size: 0.82rem; }
+
+        .log-entry { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0.12rem 0; }
+        .log-time { color: var(--bs-secondary-color); }
+
+        .btn-sidebar-toggle { background: transparent; border: none; color: var(--bs-light);
+                               font-size: 1.1rem; cursor: pointer; padding: 0.25rem 0.5rem; }
+
+        .create-row { display: flex; gap: 0.35rem; padding: 0.5rem 0.75rem; }
+        .create-row input { flex: 1; }
+
+        @media (max-width: 768px) {
+            :root { --sidebar-w: 240px; }
+        }
     </style>
 </head>
 <body>
     <div id="app" v-cloak>
-        <component :is="view" />
+        <component :is="auth.currentView" />
     </div>
 
-    <!-- Zero-build: componentes como objetos JS com template strings -->
     <script type="module" src="./lib/crypto.js"></script>
     <script type="module" src="./lib/api.js"></script>
     <script type="module" src="./stores/auth.js"></script>
@@ -56,10 +86,10 @@
     <script type="module" src="./components/UnlockView.js"></script>
     <script type="module" src="./components/RecoveryView.js"></script>
     <script type="module" src="./components/Dashboard.js"></script>
-    <script type="module" src="./components/PersonaList.js"></script>
-    <script type="module" src="./components/SiteList.js"></script>
-    <script type="module" src="./components/SecureLockBtn.js"></script>
+    <script type="module" src="./components/PersonaSidebar.js"></script>
+    <script type="module" src="./components/AppChecklist.js"></script>
     <script type="module" src="./components/ActionLog.js"></script>
+    <script type="module" src="./components/SecureLockBtn.js"></script>
     <script type="module" src="./components/InstallModeToggle.js"></script>
     <script type="module" src="./app.js"></script>
 </body>
