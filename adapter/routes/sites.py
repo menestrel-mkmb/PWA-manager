@@ -46,6 +46,8 @@ async def list_sites(
             for nr in name_rows:
                 names_map.setdefault(nr["app_id"], []).append(nr["name"])
             for r in result:
-                r["persona_names"] = names_map.get(r["app_id"], [])
+                # "All" is auto-managed with all sites — count it
+                r["persona_count"] = r["persona_count"] + 1
+                r["persona_names"] = ["All"] + names_map.get(r["app_id"], [])
 
     return result

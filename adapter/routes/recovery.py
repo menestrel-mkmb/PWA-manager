@@ -13,6 +13,7 @@ from pwm.sync import (
     resolve_orphan_archive,
     resolve_pending_complete,
     resolve_pending_discard,
+    resolve_stale_forget,
     resolve_unmanaged_import,
     restore_snapshot,
     run_sync,
@@ -89,6 +90,11 @@ async def resolve_anomaly(
             if body.action == "discard":
                 path = resolve_pending_discard(body.entity_id)
                 return {"status": "discarded", "kept": str(path)}
+
+        elif body.type == "stale_site":
+            if body.action == "forget":
+                resolve_stale_forget(body.entity_id)
+                return {"status": "forgotten", "id": body.entity_id}
 
         raise HTTPException(
             400,

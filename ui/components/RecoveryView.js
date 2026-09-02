@@ -11,6 +11,7 @@ const TYPE_LABELS = {
     missing_profile: "Perfil faltante",
     config_drift: "Configuração dessincronizada",
     pending_decrypt: "Ciclo interrompido (dir + .aes)",
+    stale_site: "Site removido do Firefox PWA",
 };
 
 export default {
@@ -60,6 +61,10 @@ export default {
                     return [
                         { action: "complete", label: "Concluir ciclo", cls: "primary" },
                         { action: "discard", label: "Descartar pasta parcial", cls: "outline-danger" },
+                    ];
+                case "stale_site":
+                    return [
+                        { action: "forget", label: "Remover do DB", cls: "outline-danger" },
                     ];
                 default:
                     return [];

@@ -207,6 +207,24 @@ def _import_sites_from_config() -> dict:
 
 @router.post("/sites/sync")
 async def sync_sites(_: bytes = Depends(get_aes_key)):
-    """Importa sites do config.json do firefoxpwa para o DB."""
+    """Importa sites do config.json do firefoxpwa para o DB e sincroniza config vivo."""
     result = _import_sites_from_config()
+    # Sincroniza config vivo após importação
+    try:
+        from pwm.config import DATA_DIR, LIVE_CONFIG_PATH
+        from pwm.merge import generate_config
+        import json as _json
+        expected = generate_config()
+        if LIVE_CONFIG_PATH.exists():
+            current = _json.loads(LIVE_CONFIG_PATH.read_text())
+        else:
+            current = {}
+        if current != expected:
+            LIVE_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+            LIVE_CONFIG_PATH.write_text(
+                _json.dumps(expected, indent=2, ensure_ascii=False) + "\n"
+            )
+            result["config_synced"] = True
+    except Exception:
+        pass  # falha na sincronização de config não deve afetar o resultado
     return result

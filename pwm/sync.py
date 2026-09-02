@@ -17,6 +17,7 @@ class AnomalyType(str, Enum):
     EXTERNAL_INSTALL = "external_install"
     CONFIG_DRIFT = "config_drift"
     PENDING_DECRYPT = "pending_decrypt"  # dir + .aes coexistindo (ciclo interrompido)
+    STALE_SITE = "stale_site"  # site no DB mas não no config.json do firefoxpwa
 
 
 @dataclass
@@ -97,6 +98,28 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
             )
 
         _ = db_sites  # external_installs: detecção completa na Fase 3 (adapter)
+
+        # 3b. Detecta sites stale (no DB mas não no config.json do firefoxpwa)
+        from adapter.routes.system import _find_firefoxpwa_config
+        fw_config_path = _find_firefoxpwa_config()
+        if fw_config_path:
+            try:
+                fw_config = json.loads(fw_config_path.read_text())
+                fw_site_ids = set(fw_config.get("sites", {}).keys())
+                stale = db_sites - fw_site_ids
+                for site_id in sorted(stale):
+                    row = conn.execute(
+                        "SELECT name, url FROM sites WHERE app_id = ?", (site_id,)
+                    ).fetchone()
+                    report.add_anomaly(
+                        AnomalyType.STALE_SITE, site_id,
+                        {
+                            "name": row["name"] if row else site_id,
+                            "url": row["url"] if row else None,
+                        },
+                    )
+            except (json.JSONDecodeError, OSError):
+                pass  # config.json ilegível: não detecta stale
 
     # 4. Valida config vivo contra DB
     if live_cfg.exists():
@@ -229,6 +252,15 @@ def resolve_pending_discard(profile_id: str) -> Path:
         raise FileNotFoundError(f"Dir {d} não encontrado")
     _shutil.rmtree(d)
     return PROFILES_DIR / f"{profile_id}.aes"
+
+
+def resolve_stale_forget(site_id: str) -> None:
+    """Remove site stale do DB (removido do firefoxpwa externamente)."""
+    with get_connection() as conn:
+        conn.execute("DELETE FROM persona_sites WHERE app_id = ?", (site_id,))
+        cur = conn.execute("DELETE FROM sites WHERE app_id = ?", (site_id,))
+        if cur.rowcount == 0:
+            raise FileNotFoundError(f"Site {site_id} não encontrado no DB")
 
 
 def rebuild_db_from_snapshot(snapshot_path: Path) -> int:
