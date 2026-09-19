@@ -34,7 +34,7 @@ async def lifespan(app: FastAPI):
         from adapter.routes.system import _sync_live_config
         _sync_live_config()
         print("🔄 Config vivo sincronizado")
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 — sincronização nunca deve derrubar o boot
         print(f"⚠️  Sincronização de config falhou: {e}")
 
     # Inicia watcher se modo instalação estava ativo no último boot
@@ -43,7 +43,7 @@ async def lifespan(app: FastAPI):
         if _read_install_mode():
             _start_watcher()
             print("👁️  Watcher de sites iniciado (modo instalação ativo)")
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 — watcher é otimização, nunca bloqueia boot
         print(f"⚠️  Watcher falhou ao iniciar: {e}")
 
     yield
@@ -52,7 +52,8 @@ async def lifespan(app: FastAPI):
     try:
         from adapter.routes.system import _stop_watcher
         _stop_watcher()
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
+        # Watcher é best-effort: falha no shutdown não deve travar a máquina
         pass
 
     # Shutdown: lock de emergência com a chave EM RAM. "pwm lock no ExecStop"

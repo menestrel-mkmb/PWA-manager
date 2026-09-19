@@ -170,7 +170,7 @@ def _import_sites_from_config() -> dict:
     from pwm.config import PROFILES_DIR
 
     config_path = _find_firefoxpwa_config()
-    if not config_path:
+    if not config_path or not config_path.exists():
         return {"error": "config.json do firefoxpwa não encontrado", "imported": 0}
 
     with open(config_path) as f:
@@ -281,6 +281,7 @@ async def sync_sites(_: bytes = Depends(get_aes_key)):
     try:
         _sync_live_config()
         result["config_synced"] = True
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
+        # falha na sincronização de config não deve afetar o resultado do import
         pass
     return result

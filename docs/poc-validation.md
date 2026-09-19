@@ -17,6 +17,14 @@
 - **Teste:** `::test_unmanaged_detected_lowercase`
 - **Resultado:** PASS
 
+## ✅ Importação automática de sites no modo instalação (pós-fase 5)
+- **Novo:** com o install mode ativo, um watcher (polling 3s) lê o
+  `config.json` do firefoxpwa e importa/atualiza sites no DB + persona "All";
+  `merge.py` trata TODAS as personas como habilitadas nesse modo.
+- **Guardas:** `tests/test_install_mode.py` (merge/install, import idempotente,
+  sync_live_config, ciclo de vida do watcher)
+- **Resultado:** PASS
+
 ## ✅ `--strict`: aborta SÓ em falha de integridade do DB
 - **Testes:** `::test_strict_aborts_on_corrupt_db_but_plain_warns`,
   `::test_config_drift_warns_and_continues_even_strict`

@@ -108,6 +108,10 @@ python scripts/benchmark_phase5.py  # 75 perfis: batch-edit + lock (<30s)
 ./scripts/smoke-test.sh             # pos-deploy (degrada sem systemd)
 PWM_LOG_LEVEL=DEBUG ...             # override de nivel de log
 
+# Modo instalacao: ao ativar, um watcher (polling 3s) importa sites novos
+# do config.json do firefoxpwa automaticamente; todas as personas entram
+# no config derivado enquanto ativo (ver tests/test_install_mode.py).
+
 # Docs da fase 5:
 #   docs/troubleshooting.md   - fluxos de recuperacao validados
 #   docs/poc-validation.md    - criterios PoC com status/evidencias
