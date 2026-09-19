@@ -28,6 +28,7 @@ def app_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(config, "DB_PATH", fake_db)
     monkeypatch.setattr(config, "ENV_FILE", fake_env)
     monkeypatch.setattr(config, "LIVE_CONFIG_PATH", fake_live_cfg)
+    monkeypatch.setattr(config, "VAULT_PATH", data_dir / "vault.json")
 
     # Módulos que vincularam constantes no próprio namespace no import
     monkeypatch.setattr(db, "DB_PATH", fake_db)

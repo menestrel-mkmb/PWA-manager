@@ -1,13 +1,14 @@
-import base64
-import os
+import io
 import shutil
+import tarfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
+from pwm import vault
 from pwm.config import PROFILES_DIR
-from pwm.crypto import encrypt_profile
-from pwm.db import get_runtime_state, set_runtime_state
+from pwm.crypto import decrypt_profile, encrypt_profile
+from pwm.db import set_runtime_state
 from pwm.logging_config import get_logger
 from pwm.profiles import clean_cache
 
@@ -17,13 +18,77 @@ ProgressCallback = Callable[[int, int, str], None]  # current, total, message
 
 
 def _pack_profile(profile_dir: Path) -> bytes:
-    """Empacota arquivos do perfil em blob determinístico rel\x00content."""
-    blob = b""
-    for f in sorted(profile_dir.rglob("*")):
-        if f.is_file():
-            rel = f.relative_to(profile_dir)
-            blob += f"{rel}\x00".encode() + f.read_bytes()
-    return blob
+    """Empacota o perfil em TAR determinístico (formato parseável).
+
+    Substitui o formato legado `path\\x00content`, que era ambíguo quando o
+    conteúdo continha bytes NUL (caches/SQLite do Firefox) e impedia restore.
+    """
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        for f in sorted(profile_dir.rglob("*")):
+            if f.is_file() or f.is_symlink():
+                tar.add(f, arcname=str(f.relative_to(profile_dir)), recursive=False)
+    return buffer.getvalue()
+
+
+def _unpack_profile(blob: bytes, dest_dir: Path) -> None:
+    """Extrai um blob de _pack_profile. TAR (novo) ou legado best-effort."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    with io.BytesIO(blob) as buffer:
+        if tarfile.is_tarfile(buffer):
+            buffer.seek(0)
+            with tarfile.open(fileobj=buffer, mode="r") as tar:
+                vault.safe_extractall(tar, dest_dir)
+            return
+    _unpack_profile_legacy(blob, dest_dir)
+
+
+def _unpack_profile_legacy(blob: bytes, dest_dir: Path) -> None:
+    """Formato antigo `path\\x00content`: NÃO é reconstruível com segurança.
+
+    O formato não delimita fim de conteúdo, então falha de forma explícita
+    em vez de corromper dados silenciosamente. Novos locks usam TAR.
+    """
+    raise ValueError(
+        "Formato .aes legado (pré-Fase 6) não é reconstruível com segurança. "
+        "Re-encripte o perfil com a versão atual."
+    )
+
+
+def restore_profile(profile_id: str, vault_key: bytes) -> Path:
+    """Descriptografa `<id>.aes` e reconstrói o diretório do perfil."""
+    aes_path = PROFILES_DIR / f"{profile_id}.aes"
+    if not aes_path.exists():
+        raise FileNotFoundError(f"Arquivo {aes_path} não encontrado")
+    dest = PROFILES_DIR / profile_id
+    if dest.exists():
+        raise FileExistsError(f"Destino {dest} já existe")
+
+    blob = decrypt_profile(aes_path, vault_key)
+    tmp = PROFILES_DIR / f".restore-{profile_id}"
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    try:
+        _unpack_profile(blob, tmp)
+        tmp.replace(dest)  # rename atômico de diretório inteiro
+    except Exception:
+        if tmp.exists():
+            shutil.rmtree(tmp)
+        raise
+    log.info("Perfil restaurado: %s", dest)
+    return dest
+
+
+def restore_profiles(profile_ids: Iterable[str], vault_key: bytes) -> dict:
+    """Restaura vários perfis; uma falha não aborta os demais."""
+    results: dict[str, list] = {"restored": [], "failed": []}
+    for pid in profile_ids:
+        try:
+            restore_profile(pid, vault_key)
+            results["restored"].append(pid)
+        except Exception as e:  # noqa: BLE001 — batch: reporta por perfil
+            results["failed"].append({"id": pid, "error": str(e)})
+    return results
 
 
 def archive_profile(profile_id: str, master_password: bytes) -> Path | None:
@@ -43,18 +108,12 @@ def archive_profile(profile_id: str, master_password: bytes) -> Path | None:
 
 
 def get_session_salt() -> bytes:
-    """Salt estável da sessão (persistido em runtime_state).
+    """Salt estável e portátil, vindo do vault.json (Fase 6).
 
-    Garante que a chave derivada no browser seja a mesma entre boots —
-    pilar de re-derivação determinística. Gerado uma única vez.
+    Antes vivia no runtime_state (DB) e sumia na formatação, inviabilizando
+    a rederivação da chave. Agora é co-locado aos perfis e exportável.
     """
-    state = get_runtime_state("crypto_salt")
-    if state and "salt_b64" in state:
-        return base64.b64decode(state["salt_b64"])
-
-    salt = os.urandom(16)
-    set_runtime_state("crypto_salt", {"salt_b64": base64.b64encode(salt).decode()})
-    return salt
+    return vault.get_vault_salt()
 
 
 def secure_lock(

@@ -22,14 +22,20 @@ HEADER_SIZE = len(MAGIC_BYTES) + 1 + SALT_SIZE + NONCE_SIZE  # 33 bytes
 MIN_FILE_SIZE = HEADER_SIZE + GCM_TAG_SIZE  # Menor arquivo válido possível
 
 
-def derive_key(password: bytes, salt: bytes) -> bytes:
-    """Deriva chave AES-256 via PBKDF2-SHA256."""
+def derive_key(
+    password: bytes, salt: bytes, iterations: int | None = None
+) -> bytes:
+    """Deriva chave AES-256 via PBKDF2-SHA256.
+
+    `iterations` explícito (vindo do vault.json) garante que arquivos
+    antigos continuem legíveis mesmo se o default do settings mudar.
+    """
     settings = get_settings()
     kdf = PBKDF2HMAC(
         algorithm=hashes.SHA256(),
         length=settings.aes_key_size,
         salt=salt,
-        iterations=settings.pbkdf2_iterations,
+        iterations=iterations or settings.pbkdf2_iterations,
     )
     return kdf.derive(password)
 

@@ -100,8 +100,12 @@ def test_resolve_pending_complete_uses_provided_password(app_env):
     add_persona("pd")
     d = make_profile(app_env / "profiles", "pd")
     from pwm.crypto import decrypt_profile, encrypt_profile
+    from pwm.vault import derive_vault_key
 
-    encrypt_profile(b"velho", b"qualquer", app_env / "profiles" / "pd.aes")
+    # Fase 6: o .aes é cifrado com a vault key derivada da senha digitada
+    encrypt_profile(
+        b"velho", derive_vault_key(b"nova-master"), app_env / "profiles" / "pd.aes"
+    )
 
     result = runner.invoke(
         app, ["resolve", "--type", "pending_decrypt", "--id", "pd",
@@ -110,8 +114,10 @@ def test_resolve_pending_complete_uses_provided_password(app_env):
 
     assert result.exit_code == 0, result.output
     assert not d.exists()
-    blob = decrypt_profile(app_env / "profiles" / "pd.aes", b"nova-master")
-    assert b"user.js\x00" in blob
+    blob = decrypt_profile(
+        app_env / "profiles" / "pd.aes", derive_vault_key(b"nova-master")
+    )
+    assert b"user.js" in blob
 
 
 def test_resolve_config_drift_restore_without_snapshot_fails_cleanly(app_env):

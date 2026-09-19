@@ -1,16 +1,42 @@
 import asyncio
 import json
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 
 from adapter.dependencies import get_aes_key, get_current_session, get_session_store
 from adapter.session_store import SecureSessionStore
-from pwm.session import secure_lock
+from pwm.session import restore_profiles, secure_lock
 
 router = APIRouter(prefix="/api/actions", tags=["actions"])
 
 DELETE_COOKIE_HEADER = "pwm_session=; Max-Age=0; Path=/; HttpOnly; SameSite=strict"
+
+
+class RestoreRequest(BaseModel):
+    profile_ids: list[str] | None = None
+    all: bool = False
+
+
+@router.post("/restore")
+async def restore_profiles_route(
+    body: RestoreRequest,
+    aes_key: bytes = Depends(get_aes_key),
+):
+    """Descriptografa .aes -> diretório (Fase 6, caminho de restore)."""
+    from pwm.config import PROFILES_DIR
+
+    if body.all:
+        ids = sorted(p.stem for p in PROFILES_DIR.glob("*.aes"))
+    else:
+        ids = body.profile_ids or []
+
+    if not ids:
+        raise HTTPException(400, "Informe profile_ids ou all=true")
+
+    # CPU/IO-bound: não bloquear o event loop
+    return await asyncio.to_thread(restore_profiles, ids, aes_key)
 
 
 @router.post("/lock")

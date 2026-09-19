@@ -13,6 +13,9 @@ PROFILES_DIR = Path(os.environ.get("PWM_PROFILES_DIR", str(DATA_DIR / "profiles"
 BACKUP_DIR = Path(os.environ.get("PWM_BACKUP_DIR", str(DATA_DIR / "backups")))
 DB_PATH = Path(os.environ.get("PWM_DB_PATH", str(DATA_DIR / "persona_manager.db")))
 ENV_FILE = Path(os.environ.get("PWM_ENV_FILE", str(BASE_DIR / ".env")))
+# Descritor NÃO-secreto do cofre (salt/KDF). Co-locado aos profiles para
+# permitir recuperação em outra máquina apenas com senha + arquivos. Fase 6.
+VAULT_PATH = Path(os.environ.get("PWM_VAULT_PATH", str(DATA_DIR / "vault.json")))
 
 # Config viva do FFPWA, comparada pelo sync. Override via env para
 # testes e validação sem tocar no HOME real

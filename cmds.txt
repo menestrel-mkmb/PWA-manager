@@ -112,6 +112,18 @@ PWM_LOG_LEVEL=DEBUG ...             # override de nivel de log
 # do config.json do firefoxpwa automaticamente; todas as personas entram
 # no config derivado enquanto ativo (ver tests/test_install_mode.py).
 
+# Fase 6 (Cofre portatil + restore):
+pwm restore <profile_id>            # descriptografa um .aes -> diretorio
+pwm restore --all                   # restaura todos os .aes (pede master password)
+pwm vault export rescue.tar.gz      # bundle: profiles/ + vault.json + README
+pwm vault import rescue.tar.gz      # restaura o bundle em data/
+
+# Resgate pos-formatacao (objetivo macro #3):
+#   1) guarde o bundle (ou profiles/ + data/vault.json) em local seguro
+#   2) apos formatar/reinstalar: pwm init; pwm vault import rescue.tar.gz
+#   3) pwm restore --all  (mesma master password) -> pwm sync
+#   data/vault.json e' NAO-secreto (salt/KDF); a senha nunca e' salva.
+
 # Docs da fase 5:
 #   docs/troubleshooting.md   - fluxos de recuperacao validados
 #   docs/poc-validation.md    - criterios PoC com status/evidencias

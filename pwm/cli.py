@@ -183,13 +183,15 @@ def lock(
 ):
     """Encerra sessão segura: criptografa perfis e limpa estado."""
     from pwm.session import secure_lock
+    from pwm.vault import derive_vault_key
 
     pwd = typer.prompt("Master Password", hide_input=True).encode()
+    key = derive_vault_key(pwd)
 
     def progress(current: int, total: int, msg: str) -> None:
         console.print(f"[{current + 1}/{total}] {msg}")
 
-    results = secure_lock(pwd, progress_cb=progress, force=force, deadline_seconds=timeout)
+    results = secure_lock(key, progress_cb=progress, force=force, deadline_seconds=timeout)
 
     if results["failed"]:
         console.print(f"[red]❌ {len(results['failed'])} perfis falharam[/]")
@@ -259,9 +261,10 @@ def resolve(
             result_msg = f"persona '{pid}' criada"
         elif anomaly_type == "unmanaged_decrypted" and action == "archive":
             from pwm.session import archive_profile
+            from pwm.vault import derive_vault_key
 
             pwd = typer.prompt("Master Password", hide_input=True).encode()
-            path = archive_profile(entity_id, pwd)
+            path = archive_profile(entity_id, derive_vault_key(pwd))
             result_msg = f"arquivado -> {path}"
 
         elif anomaly_type == "orphan_archive" and action == "archive":
@@ -280,8 +283,10 @@ def resolve(
             path = sync_mod.resolve_missing_restore_archive(entity_id)
             result_msg = f".aes restaurado -> {path}"
         elif anomaly_type == "pending_decrypt" and action == "complete":
+            from pwm.vault import derive_vault_key
+
             pwd = typer.prompt("Master Password", hide_input=True).encode()
-            path = sync_mod.resolve_pending_complete(entity_id, pwd)
+            path = sync_mod.resolve_pending_complete(entity_id, derive_vault_key(pwd))
             result_msg = f"ciclo concluído -> {path}"
         elif anomaly_type == "pending_decrypt" and action == "discard":
             path = sync_mod.resolve_pending_discard(entity_id)
@@ -294,6 +299,69 @@ def resolve(
     except (FileNotFoundError, FileExistsError) as e:
         console.print(f"[red]{e}[/]")
         raise typer.Exit(1)
+
+
+# ------------------------------------------------------------------
+# Fase 6: cofre portátil — restore e export/import
+# ------------------------------------------------------------------
+
+vault_app = typer.Typer(help="Export/import do cofre portátil (rescue)")
+app.add_typer(vault_app, name="vault")
+
+
+@app.command()
+def restore(
+    profile_id: str = typer.Argument(None, help="ID do perfil (.aes) a restaurar"),
+    restore_all: bool = typer.Option(False, "--all", help="Restaura todos os .aes"),
+):
+    """Descriptografa .aes de volta para diretórios utilizáveis."""
+    from pwm.config import PROFILES_DIR
+    from pwm.session import restore_profiles
+    from pwm.vault import derive_vault_key
+
+    if restore_all:
+        ids = sorted(p.stem for p in PROFILES_DIR.glob("*.aes"))
+    elif profile_id:
+        ids = [profile_id]
+    else:
+        console.print("[red]Informe um <profile_id> ou use --all[/]")
+        raise typer.Exit(1)
+
+    if not ids:
+        console.print("[yellow]Nenhum .aes encontrado.[/]")
+        return
+
+    pwd = typer.prompt("Master Password", hide_input=True).encode()
+    results = restore_profiles(ids, derive_vault_key(pwd))
+
+    for pid in results["restored"]:
+        console.print(f"[green]✅ restaurado: {pid}[/]")
+    for f in results["failed"]:
+        console.print(f"[red]❌ {f['id']}: {f['error']}[/]")
+    if results["failed"]:
+        raise typer.Exit(1)
+
+
+@vault_app.command("export")
+def vault_export(dest: Path = typer.Argument(..., help="Destino do .tar.gz")):
+    """Empacota profiles/ + vault.json + README para resgate/troca de máquina."""
+    from pwm.vault import export_bundle
+
+    path = export_bundle(dest)
+    console.print(f"[green]✅ Bundle exportado: {path}[/]")
+
+
+@vault_app.command("import")
+def vault_import(src: Path = typer.Argument(..., help="Bundle .tar.gz a restaurar")):
+    """Restaura profiles/ e vault.json a partir de um bundle."""
+    from pwm.vault import import_bundle
+
+    try:
+        import_bundle(src)
+    except FileNotFoundError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    console.print("[green]✅ Bundle importado em data/[/]")
 
 
 if __name__ == "__main__":

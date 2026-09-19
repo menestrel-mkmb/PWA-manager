@@ -1,0 +1,188 @@
+"""Cofre portátil: descritor não-secreto que permite rederivar a chave
+mestra em outra máquina apenas com a senha + os arquivos criptografados.
+
+`data/vault.json` guarda somente KDF/salt (público). A chave nunca é salva.
+Incluído no `export_bundle` para que o resgate pós-formatação não dependa
+do banco SQLite (Fase 6, decisão D1).
+"""
+import base64
+import io
+import json
+import os
+import tarfile
+from datetime import UTC, datetime
+from pathlib import Path
+
+from pwm import config
+from pwm.crypto import derive_key
+from pwm.logging_config import get_logger
+
+log = get_logger("vault")
+
+VAULT_VERSION = 1
+SALT_SIZE = 16
+DEFAULT_ITERATIONS = 600_000
+_README = """PWA Manager — bundle de recuperação
+====================================
+
+Este arquivo contém:
+  profiles/*.aes   -> perfis criptografados (AES-256-GCM)
+  vault.json       -> descritor de derivação (salt/KDF, NÃO é segredo)
+
+Para restaurar em outra máquina (ou após formatar):
+  1. Instale o PWA Manager e rode `pwm init` (define a senha de admin).
+  2. `pwm vault import <este-arquivo.tar.gz>`
+  3. `pwm restore --all`  (pede a master password)
+  4. `pwm sync` para reconciliar o estado.
+
+A senha mestra NÃO está neste bundle e nunca é armazenada.
+"""
+
+
+def _vault_path() -> Path:
+    # Acesso dinâmico ao módulo config: respeita monkeypatch nos testes.
+    return config.VAULT_PATH
+
+
+def _current_iterations() -> int:
+    from pwm.config import get_settings
+
+    return int(get_settings().pbkdf2_iterations)
+
+
+def load_vault() -> dict | None:
+    """Lê o vault.json; None se ausente ou ilegível."""
+    path = _vault_path()
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text())
+    except (json.JSONDecodeError, OSError) as e:
+        log.error("vault.json ilegível: %s", e)
+        return None
+
+
+def _write_vault(data: dict) -> None:
+    path = _vault_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(path)
+    os.chmod(path, 0o600)
+
+
+def _migrate_from_db() -> dict | None:
+    """Instalações da Fase 5 guardavam o salt em runtime_state.crypto_salt.
+    Promove-o para o vault.json para não invalidar a chave já derivada."""
+    from pwm import db as db_mod
+
+    if not config.DB_PATH.exists():
+        return None
+    try:
+        state = db_mod.get_runtime_state("crypto_salt")
+    except Exception:  # noqa: BLE001 — DB antigo/ausente não deve quebrar o boot
+        return None
+    if not state or "salt_b64" not in state:
+        return None
+
+    data = {
+        "version": VAULT_VERSION,
+        "kdf": "PBKDF2-SHA256",
+        "iterations": _current_iterations(),
+        "salt_b64": state["salt_b64"],
+        "created_at": datetime.now(UTC).isoformat(),
+        "migrated_from": "runtime_state.crypto_salt",
+    }
+    _write_vault(data)
+    log.info("vault.json migrado de runtime_state.crypto_salt")
+    return data
+
+
+def load_or_create_vault() -> dict:
+    """Retorna o vault existente, promove do DB, ou cria um novo."""
+    existing = load_vault()
+    if existing:
+        return existing
+    migrated = _migrate_from_db()
+    if migrated:
+        return migrated
+
+    salt = os.urandom(SALT_SIZE)
+    data = {
+        "version": VAULT_VERSION,
+        "kdf": "PBKDF2-SHA256",
+        "iterations": _current_iterations(),
+        "salt_b64": base64.b64encode(salt).decode(),
+        "created_at": datetime.now(UTC).isoformat(),
+    }
+    _write_vault(data)
+    log.info("vault.json criado")
+    return data
+
+
+def get_vault_salt() -> bytes:
+    return base64.b64decode(load_or_create_vault()["salt_b64"])
+
+
+def get_vault_iterations() -> int:
+    return int(load_or_create_vault().get("iterations", DEFAULT_ITERATIONS))
+
+
+def derive_vault_key(master_password: bytes) -> bytes:
+    """Rederiva a vault key determinística: senha + salt do vault.json."""
+    vault = load_or_create_vault()
+    salt = base64.b64decode(vault["salt_b64"])
+    return derive_key(master_password, salt, iterations=int(vault["iterations"]))
+
+
+# ------------------------------------------------------------------
+# Export / import (rescue / troca de máquina)
+# ------------------------------------------------------------------
+
+
+def export_bundle(dest: Path, profiles_dir: Path | None = None) -> Path:
+    """Empacota profiles/ + vault.json + README em um .tar.gz portátil."""
+    profiles = profiles_dir or config.PROFILES_DIR
+    vault_path = _vault_path()
+    load_or_create_vault()  # garante que o vault.json existe
+
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".tmp")
+
+    with tarfile.open(tmp, "w:gz") as tar:
+        if profiles.exists():
+            for f in sorted(profiles.rglob("*")):
+                if f.is_file():
+                    tar.add(f, arcname=str(Path("profiles") / f.relative_to(profiles)))
+        if vault_path.exists():
+            tar.add(vault_path, arcname="vault.json")
+        readme = io.BytesIO(_README.encode())
+        info = tarfile.TarInfo("README.txt")
+        info.size = len(_README.encode())
+        info.mtime = 0
+        tar.addfile(info, readme)
+
+    tmp.replace(dest)
+    os.chmod(dest, 0o600)
+    log.info("Bundle exportado: %s", dest)
+    return dest
+
+
+def import_bundle(src: Path, dest_dir: Path | None = None) -> None:
+    """Restaura profiles/ e vault.json a partir de um bundle exportado."""
+    dest_dir = dest_dir or config.DATA_DIR
+    src = Path(src)
+    with tarfile.open(src, "r:gz") as tar:
+        safe_extractall(tar, dest_dir)
+    log.info("Bundle importado para %s", dest_dir)
+
+
+def safe_extractall(tar: tarfile.TarFile, dest_dir: Path) -> None:
+    """Extração sem path traversal (rejeita absolutos e '..' para fora)."""
+    dest_root = dest_dir.resolve()
+    for member in tar.getmembers():
+        target = (dest_dir / member.name).resolve()
+        if target != dest_root and dest_root not in target.parents:
+            raise ValueError(f"Membro fora do destino: {member.name}")
+    tar.extractall(dest_dir, filter="data")
