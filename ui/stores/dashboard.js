@@ -14,7 +14,6 @@ export const useDashboardStore = defineStore("dashboard", () => {
     // 3-mode state machine: runtime | edit | install
     const currentMode = ref("runtime");
     const editingPersonaId = ref(null);
-    const preInstallSnapshot = ref([]);
 
     // Log
     const log = ref([]);
@@ -77,6 +76,11 @@ export const useDashboardStore = defineStore("dashboard", () => {
             personas.value = p;
             sites.value = s;
             installMode.value = im.enabled;
+            if (im.enabled) {
+                currentMode.value = "install";
+            } else if (currentMode.value === "install") {
+                currentMode.value = "runtime";
+            }
 
             if (!p.some(x => x.id === activePersonaId.value)) {
                 activePersonaId.value = p.length ? p[0].id : null;
@@ -187,19 +191,13 @@ export const useDashboardStore = defineStore("dashboard", () => {
             addLog("Saia do modo de edição antes de entrar no modo instalação.");
             return;
         }
-        if (enabled) {
-            preInstallSnapshot.value = JSON.parse(JSON.stringify(personas.value));
-            personas.value.forEach(p => { p.enabled = true; });
-            currentMode.value = "install";
-            addLog("Modo instalação ATIVADO. Todas as personas habilitadas temporariamente.");
-        } else {
-            personas.value = JSON.parse(JSON.stringify(preInstallSnapshot.value));
-            preInstallSnapshot.value = [];
-            currentMode.value = "runtime";
-            addLog("Modo instalação DESATIVADO. Estado anterior restaurado.");
-        }
         const resp = await Api.post("/settings/install-mode", { enabled });
         installMode.value = resp.enabled;
+        currentMode.value = resp.enabled ? "install" : "runtime";
+        addLog(resp.enabled
+            ? "Modo instalação ATIVADO. Todas as personas habilitadas temporariamente."
+            : "Modo instalação DESATIVADO. Estado anterior restaurado.");
+        await load();
     }
 
     function selectPersona(id) {

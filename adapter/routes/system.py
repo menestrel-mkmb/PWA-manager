@@ -1,4 +1,5 @@
 """Rotas de sistema: crypto-params, install-mode, sync e importação de sites."""
+import asyncio
 import base64
 import json
 from pathlib import Path
@@ -62,6 +63,67 @@ def _read_install_mode() -> bool:
     return bool(state and state.get("enabled"))
 
 
+# ------------------------------------------------------------------
+# Background file-watcher: monitora config.json do firefoxpwa enquanto
+# o modo instalação está ativo. Rode em asyncio.Task.
+# ------------------------------------------------------------------
+_watcher_task: asyncio.Task | None = None
+_last_mtime: float = 0.0
+_last_size: int = -1
+_WATCH_INTERVAL = 3  # segundos
+
+
+async def _config_watcher_loop():
+    """Periodicamente verifica se config.json mudou e importa novos sites."""
+    global _last_mtime, _last_size
+    while True:
+        try:
+            config_path = _find_firefoxpwa_config()
+            if config_path and config_path.exists():
+                stat = config_path.stat()
+                if stat.st_mtime != _last_mtime or stat.st_size != _last_size:
+                    _last_mtime = stat.st_mtime
+                    _last_size = stat.st_size
+                    await asyncio.to_thread(_import_sites_from_config)
+                    await asyncio.to_thread(_sync_live_config)
+                    log.info("Watcher: config.json atualizado, sites importados")
+        except Exception:
+            log.exception("Watcher: erro ao verificar config.json")
+        await asyncio.sleep(_WATCH_INTERVAL)
+
+
+def _start_watcher():
+    global _watcher_task
+    if _watcher_task and not _watcher_task.done():
+        return
+    _watcher_task = asyncio.create_task(_config_watcher_loop())
+    log.info("Watcher iniciado (intervalo %ds)", _WATCH_INTERVAL)
+
+
+def _stop_watcher():
+    global _watcher_task
+    if _watcher_task and not _watcher_task.done():
+        _watcher_task.cancel()
+        log.info("Watcher parado")
+    _watcher_task = None
+
+
+def _sync_live_config():
+    """Sincroniza config vivo (LIVE_CONFIG_PATH) com o DB."""
+    from pwm.config import LIVE_CONFIG_PATH
+    from pwm.merge import generate_config
+    expected = generate_config()
+    if LIVE_CONFIG_PATH.exists():
+        current = json.loads(LIVE_CONFIG_PATH.read_text())
+    else:
+        current = {}
+    if current != expected:
+        LIVE_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        LIVE_CONFIG_PATH.write_text(
+            json.dumps(expected, indent=2, ensure_ascii=False) + "\n"
+        )
+
+
 @router.get("/settings/install-mode")
 async def get_install_mode(_: bytes = Depends(get_aes_key)):
     return {"enabled": _read_install_mode()}
@@ -70,6 +132,13 @@ async def get_install_mode(_: bytes = Depends(get_aes_key)):
 @router.post("/settings/install-mode")
 async def set_install_mode(body: InstallModeBody, _: bytes = Depends(get_aes_key)):
     set_runtime_state(INSTALL_MODE_KEY, {"enabled": body.enabled})
+    if body.enabled:
+        _start_watcher()
+    else:
+        _stop_watcher()
+        # Sync completo ao desativar: importa sites + sincroniza config vivo
+        await asyncio.to_thread(_import_sites_from_config)
+        await asyncio.to_thread(_sync_live_config)
     return {"enabled": body.enabled}
 
 
@@ -209,22 +278,9 @@ def _import_sites_from_config() -> dict:
 async def sync_sites(_: bytes = Depends(get_aes_key)):
     """Importa sites do config.json do firefoxpwa para o DB e sincroniza config vivo."""
     result = _import_sites_from_config()
-    # Sincroniza config vivo após importação
     try:
-        from pwm.config import DATA_DIR, LIVE_CONFIG_PATH
-        from pwm.merge import generate_config
-        import json as _json
-        expected = generate_config()
-        if LIVE_CONFIG_PATH.exists():
-            current = _json.loads(LIVE_CONFIG_PATH.read_text())
-        else:
-            current = {}
-        if current != expected:
-            LIVE_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-            LIVE_CONFIG_PATH.write_text(
-                _json.dumps(expected, indent=2, ensure_ascii=False) + "\n"
-            )
-            result["config_synced"] = True
+        _sync_live_config()
+        result["config_synced"] = True
     except Exception:
-        pass  # falha na sincronização de config não deve afetar o resultado
+        pass
     return result

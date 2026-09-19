@@ -31,24 +31,29 @@ async def lifespan(app: FastAPI):
 
     # Sincroniza config vivo com o DB (evita config_drift no primeiro boot)
     try:
-        from pwm.config import DATA_DIR, LIVE_CONFIG_PATH
-        from pwm.merge import generate_config
-        import json as _json
-        expected = generate_config()
-        if LIVE_CONFIG_PATH.exists():
-            current = _json.loads(LIVE_CONFIG_PATH.read_text())
-        else:
-            current = {}
-        if current != expected:
-            LIVE_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-            LIVE_CONFIG_PATH.write_text(
-                _json.dumps(expected, indent=2, ensure_ascii=False) + "\n"
-            )
-            print(f"🔄 Config vivo sincronizado: {LIVE_CONFIG_PATH}")
+        from adapter.routes.system import _sync_live_config
+        _sync_live_config()
+        print("🔄 Config vivo sincronizado")
     except Exception as e:
         print(f"⚠️  Sincronização de config falhou: {e}")
 
+    # Inicia watcher se modo instalação estava ativo no último boot
+    try:
+        from adapter.routes.system import _read_install_mode, _start_watcher
+        if _read_install_mode():
+            _start_watcher()
+            print("👁️  Watcher de sites iniciado (modo instalação ativo)")
+    except Exception as e:
+        print(f"⚠️  Watcher falhou ao iniciar: {e}")
+
     yield
+
+    # Para watcher se estiver rodando
+    try:
+        from adapter.routes.system import _stop_watcher
+        _stop_watcher()
+    except Exception:
+        pass
 
     # Shutdown: lock de emergência com a chave EM RAM. "pwm lock no ExecStop"
     # (doc original) é inviável — systemd não tem TTY nem deveria ter segredos;
