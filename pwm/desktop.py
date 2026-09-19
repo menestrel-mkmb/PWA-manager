@@ -63,16 +63,63 @@ def toggle_visibility(app_id: str, hide: bool) -> Path:
                 updated_at = CURRENT_TIMESTAMP
         """, (app_id, new_path.stem + ".desktop", hide))
 
-    # Reload DE menu (best-effort, nunca bloqueia)
-    de = detect_de()
+    # Reload DE menu (best-effort, nunca bloqueia).
+    # `update-desktop-database` é o comando correto para o cache de menu em
+    # KDE/GNOME/Cinnamon; `gtk-update-icon-cache` cuida só de ícones.
     try:
-        if de == DesktopEnv.KDE:
-            run(["update-desktop-database", str(new_path.parent)],
-                capture_output=True, timeout=5, check=False)
-        elif de in (DesktopEnv.GNOME, DesktopEnv.CINNAMON):
-            run(["gtk-update-icon-cache", "-f", str(new_path.parent)],
-                capture_output=True, timeout=5, check=False)
+        run(
+            ["update-desktop-database", str(new_path.parent)],
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
     except (TimeoutExpired, FileNotFoundError):
         pass  # Non-fatal: DE vai recarregar eventualmente
 
     return new_path
+
+
+def detect_visibility_drift() -> list[str]:
+    """Sites cujo estado no DB diverge do filesystem.
+
+    Caso típico: `firefoxpwa site update` recria o `.desktop` de um app que
+    o manager havia ocultado. Retorna os app_ids divergentes (read-only).
+    """
+    from pwm.db import get_connection
+
+    drift: list[str] = []
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT app_id, is_hidden FROM desktop_files"
+        ).fetchall()
+
+    for r in rows:
+        app_id = r["app_id"]
+        is_hidden = bool(r["is_hidden"])
+        desktop_exists = (APPS_DIR / f"{app_id}.desktop").exists()
+        deskcrypt_exists = (APPS_DIR / f"{app_id}.deskcrypt").exists()
+
+        # Esperado oculto mas .desktop presente, ou esperado visível mas só
+        # há .deskcrypt -> drift (ex.: firefoxpwa recriou o .desktop)
+        drifted = (
+            (is_hidden and desktop_exists)
+            or (not is_hidden and deskcrypt_exists and not desktop_exists)
+        )
+        if drifted:
+            drift.append(app_id)
+
+    return sorted(drift)
+
+
+def reapply_visibility(app_id: str) -> Path:
+    """Reaplica a visibilidade desejada (do DB) sobre o filesystem."""
+    from pwm.db import get_connection
+
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT is_hidden FROM desktop_files WHERE app_id = ?", (app_id,)
+        ).fetchone()
+    if row is None:
+        raise FileNotFoundError(f"{app_id} não registrado em desktop_files")
+
+    return toggle_visibility(app_id, hide=bool(row["is_hidden"]))

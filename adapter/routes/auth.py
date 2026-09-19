@@ -57,13 +57,15 @@ async def login(body: LoginRequest, response: Response):
     store = get_session_store()
     session_id = store.create_session()
 
-    # PoC localhost-only: hash admin como signing key (ver doc §10.2)
+    # Fase 6: segredo dedicado (aleatório, no runtime_state) em vez do hash admin
+    from pwm.security import get_jwt_secret
+
     token = jwt.encode(
         {
             "sub": session_id,
             "exp": datetime.now(UTC) + timedelta(minutes=JWT_TTL_MINUTES),
         },
-        settings.admin_password_hash,
+        get_jwt_secret(),
         algorithm="HS256",
     )
 

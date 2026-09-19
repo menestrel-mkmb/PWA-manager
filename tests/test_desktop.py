@@ -95,3 +95,57 @@ def test_kde_reload_invoked_best_effort(desktop_ready, monkeypatch):
 
     assert len(calls) == 1
     assert calls[0][0][0] == "update-desktop-database"
+
+
+def test_reload_uses_update_desktop_database_on_all_des(desktop_ready, monkeypatch):
+    """Bug C2: GNOME/Cinnamon também usam update-desktop-database (menu),
+    não gtk-update-icon-cache (que só cuida de ícones)."""
+    for de_name in ("GNOME", "X-Cinnamon", "UnknownDE"):
+        calls: list = []
+
+        def _record(*a, _calls=calls, **k):
+            _calls.append(a)
+
+        monkeypatch.setattr(desktop, "run", _record)
+        monkeypatch.setenv("XDG_CURRENT_DESKTOP", de_name)
+        desktop.detect_de.cache_clear()
+        # volta ao estado visível para forçar rename a cada iteração
+        toggle_visibility("app.one", hide=False)
+
+        toggle_visibility("app.one", hide=True)
+
+        assert calls, de_name
+        assert calls[0][0][0] == "update-desktop-database", de_name
+
+
+def test_detect_visibility_drift_when_desktop_recreated(desktop_ready):
+    """firefoxpwa site update recria .desktop de app oculto -> drift."""
+    from pwm.desktop import detect_visibility_drift
+
+    toggle_visibility("app.one", hide=True)
+    assert detect_visibility_drift() == []
+
+    # simula recriação externa pelo firefoxpwa
+    (desktop_ready / "app.one.desktop").write_text("[Desktop Entry]\n")
+
+    assert detect_visibility_drift() == ["app.one"]
+
+
+def test_reapply_visibility_restores_hidden_state(desktop_ready):
+    from pwm.desktop import detect_visibility_drift, reapply_visibility
+
+    toggle_visibility("app.one", hide=True)
+    (desktop_ready / "app.one.desktop").write_text("[Desktop Entry]\n")
+
+    reapply_visibility("app.one")
+
+    assert detect_visibility_drift() == []
+    assert not (desktop_ready / "app.one.desktop").exists()
+    assert (desktop_ready / "app.one.deskcrypt").exists()
+
+
+def test_reapply_unknown_app_raises(desktop_ready):
+    from pwm.desktop import reapply_visibility
+
+    with pytest.raises(FileNotFoundError):
+        reapply_visibility("nao.registrado")

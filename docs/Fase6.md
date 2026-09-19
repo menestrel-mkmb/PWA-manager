@@ -193,10 +193,22 @@ leitura; se não parsearem como TAR, aplica-se o parser legado. Sem perda.
 
 ### B1. Mapeamento de identidades
 
-- `site → profile real` já vive em `sites.profile_id` (`pwm/db.py:26`).
+> ⚠️ **Correção empírica (Fase D):** a revisão inicial supôs que
+> `sync.py:53` (`personas.id`) estava errado e `recovery.py:74`
+> (`sites.profile_id`) certo. Os dados reais mostram o oposto para o store
+> gerenciado: `data/profiles/*.aes` é keyed por **persona id** (8 hex, ex.
+> `04bbcc25.aes`), enquanto `sites.profile_id` são ULIDs dos profiles
+> **reais** do firefoxpwa (`~/.local/share/firefoxpwa/profiles/`). São dois
+> namespaces distintos e não devem ser cruzados.
+>
+> Correção aplicada: `pwm/db.py` expõe `managed_persona_ids()` e
+> `managed_profile_ids()`; `sync.py` e `recovery.py` usam o primeiro para
+> `data/profiles/`, e o store real é reconciliado por `effective.apply_state`.
+
+- `site → profile real` vive em `sites.profile_id` (`pwm/db.py:26`).
 - `persona → sites` em `persona_sites`.
-- Corrigir a divergência: `recovery.py:74` usa `sites.profile_id`, `sync.py:53`
-  usa `personas.id`. **Unificar** em `compute_effective_state` e no scan (D3).
+- Store gerenciado `data/profiles/` → namespace de **persona id**.
+- Store real do firefoxpwa → namespace de `sites.profile_id` (Fase B).
 
 ### B2. `pwm/profiles_io.py` (novo) — profiles reais
 
@@ -322,19 +334,24 @@ def retry_pending(vault_key: bytes, force=False) -> ApplyReport
 
 ### D3. Corrigir identidade
 
-- Unificar `db_profiles` (`pwm/sync.py:53` vs `pwm/recovery.py:74`) em uma única
-  função compartilhada.
+- Implementado: `managed_persona_ids()` / `managed_profile_ids()` em
+  `pwm/db.py`; `sync.py` e `recovery.py` agora usam o namespace de persona
+  para `data/profiles/` (corrigiu o bug de anomalias falsas em massa do
+  `recovery.py`, que usava `sites.profile_id`).
+- Store real é reconciliado on-demand por `effective.apply_state`.
 
 ---
 
 ## 7. Fase E — Hardening & release
 
-- JWT com **secret dedicado** (hoje usa `admin_password_hash`,
-  `adapter/routes/auth.py:66`): gerar e persistir `jwt_secret` no `vault.json`
-  ou DB.
-- Tag `v1.0.0-stable` após critérios de aceite.
-- Atualizar `docs/poc-validation.md`, `docs/troubleshooting.md`, `cmds.txt`.
-- Relatório final de validação.
+- ✅ JWT com **secret dedicado** (`pwm/security.py::get_jwt_secret`), gerado e
+  persistido em `runtime_state.jwt_secret` (nunca no `vault.json`, que é
+  exportado). `get_session_id` aceita o hash admin apenas como compat de
+  tokens pré-migração.
+- ⏳ Tag `v1.0.0-stable` — pendente de aprovação explícita do usuário.
+- ✅ Docs atualizadas (`docs/poc-validation-final.md`, `cmds.txt`).
+- ✅ Relatório final de validação.
+- Suíte verde, `ruff`/`mypy` limpos, cobertura 91% (core ≥ 85%).
 
 ---
 

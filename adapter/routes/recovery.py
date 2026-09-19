@@ -96,6 +96,12 @@ async def resolve_anomaly(
                 resolve_stale_forget(body.entity_id)
                 return {"status": "forgotten", "id": body.entity_id}
 
+        elif body.type == "desktop_visibility_drift" and body.action == "reapply":
+            from pwm.desktop import reapply_visibility
+
+            path = reapply_visibility(body.entity_id)
+            return {"status": "reapplied", "path": str(path)}
+
         raise HTTPException(
             400,
             f"Resolução não suportada nesta fase: {body.type}/{body.action}",

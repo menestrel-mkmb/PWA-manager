@@ -69,12 +69,12 @@ def run_full_scan(strict: bool = False) -> dict:
         db_profiles: set[str] = set()
         if db_ok:
             try:
-                with get_connection() as conn:
-                    db_profiles = {
-                        r["profile_id"] for r in conn.execute(
-                            "SELECT DISTINCT profile_id FROM sites WHERE profile_id IS NOT NULL"
-                        )
-                    }
+                # Namespace do store gerenciado (data/profiles/) é persona id.
+                # Bug corrigido na Fase 6: usava sites.profile_id (namespace
+                # dos profiles REAIS), o que gerava anomalias falsas em massa.
+                from pwm.db import managed_persona_ids
+
+                db_profiles = managed_persona_ids()
             except sqlite3.DatabaseError:
                 db_profiles = set()
 

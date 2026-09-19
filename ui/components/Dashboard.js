@@ -8,10 +8,11 @@ import AppChecklist from "./AppChecklist.js";
 import ActionLog from "./ActionLog.js";
 import SecureLockBtn from "./SecureLockBtn.js";
 import InstallModeToggle from "./InstallModeToggle.js";
+import PendingPanel from "./PendingPanel.js";
 
 export default {
     name: "Dashboard",
-    components: { PersonaSidebar, AppChecklist, ActionLog, SecureLockBtn, InstallModeToggle },
+    components: { PersonaSidebar, AppChecklist, ActionLog, SecureLockBtn, InstallModeToggle, PendingPanel },
     setup() {
         const auth = useAuthStore();
         const store = useDashboardStore();
@@ -62,6 +63,9 @@ export default {
             <SecureLockBtn />
           </div>
         </nav>
+
+        <!-- Aviso persistente de locks pendentes (Fase 6) -->
+        <PendingPanel />
 
         <!-- Body -->
         <div class="body">

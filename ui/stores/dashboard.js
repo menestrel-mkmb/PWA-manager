@@ -10,6 +10,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
     const installMode = ref(false);
     const loaded = ref(false);
     const error = ref("");
+    const pending = ref([]);
 
     // 3-mode state machine: runtime | edit | install
     const currentMode = ref("runtime");
@@ -68,14 +69,16 @@ export const useDashboardStore = defineStore("dashboard", () => {
     async function load() {
         error.value = "";
         try {
-            const [p, s, im] = await Promise.all([
+            const [p, s, im, pend] = await Promise.all([
                 Api.get("/personas"),
                 Api.get("/sites"),
                 Api.get("/settings/install-mode"),
+                Api.get("/actions/pending").catch(() => ({ items: [] })),
             ]);
             personas.value = p;
             sites.value = s;
             installMode.value = im.enabled;
+            pending.value = pend.items || [];
             if (im.enabled) {
                 currentMode.value = "install";
             } else if (currentMode.value === "install") {
@@ -204,12 +207,25 @@ export const useDashboardStore = defineStore("dashboard", () => {
         activePersonaId.value = id;
     }
 
+    async function retryPending() {
+        try {
+            const r = await Api.post("/actions/retry");
+            const n = (r.locked?.length || 0) + (r.hidden?.length || 0);
+            addLog(n
+                ? `Retry: ${n} ação(ões) aplicada(s).`
+                : "Retry: nada a fazer (ainda em uso?).");
+            await load();
+        } catch (e) {
+            addLog(`Falha no retry: ${e.message}`);
+        }
+    }
+
     return {
-        personas, sites, activePersonaId, installMode, loaded, error, log,
+        personas, sites, activePersonaId, installMode, loaded, error, log, pending,
         currentMode, editingPersonaId,
         sortedPersonas, activePersona, editingPersona, sitesForActivePersona, sortedSitesForEdit,
         load, addLog, togglePersona, createPersona, renamePersona, deletePersona,
         enterEditMode, exitEditMode, savePersonaSites,
-        setInstallMode, selectPersona,
+        setInstallMode, selectPersona, retryPending,
     };
 });

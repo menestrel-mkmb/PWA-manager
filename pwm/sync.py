@@ -18,6 +18,7 @@ class AnomalyType(str, Enum):
     CONFIG_DRIFT = "config_drift"
     PENDING_DECRYPT = "pending_decrypt"  # dir + .aes coexistindo (ciclo interrompido)
     STALE_SITE = "stale_site"  # site no DB mas não no config.json do firefoxpwa
+    DESKTOP_VISIBILITY_DRIFT = "desktop_visibility_drift"  # .desktop recriado
 
 
 @dataclass
@@ -49,8 +50,10 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
     live_cfg = live_config_path or LIVE_CONFIG_PATH
 
     with get_connection() as conn:
-        # 1. Coleta estado do DB
-        db_profiles = {r["id"] for r in conn.execute("SELECT id FROM personas")}
+        # 1. Coleta estado do DB (namespace do store gerenciado: persona id)
+        from pwm.db import managed_persona_ids
+
+        db_profiles = managed_persona_ids()
         db_sites = {r["app_id"] for r in conn.execute("SELECT app_id FROM sites")}
 
         # 2. Scan filesystem
@@ -100,12 +103,12 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
         _ = db_sites  # external_installs: detecção completa na Fase 3 (adapter)
 
         # 3b. Detecta sites stale (no DB mas não no config.json do firefoxpwa)
-        from adapter.routes.system import _find_firefoxpwa_config
-        fw_config_path = _find_firefoxpwa_config()
+        from pwm.firefoxpwa import find_config_path, read_sites
+
+        fw_config_path = find_config_path()
         if fw_config_path:
             try:
-                fw_config = json.loads(fw_config_path.read_text())
-                fw_site_ids = set(fw_config.get("sites", {}).keys())
+                fw_site_ids = set(read_sites(fw_config_path).keys())
                 stale = db_sites - fw_site_ids
                 for site_id in sorted(stale):
                     row = conn.execute(
@@ -136,6 +139,16 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
                 AnomalyType.CONFIG_DRIFT, live_cfg.name,
                 {"error": "JSON inválido"},
             )
+
+    # 5. Desktop: `.desktop` recriado externamente (firefoxpwa site update)
+    from pwm.desktop import detect_visibility_drift
+
+    for app_id in detect_visibility_drift():
+        report.add_anomaly(
+            AnomalyType.DESKTOP_VISIBILITY_DRIFT, app_id,
+            {"hint": "rode 'pwm resolve --type desktop_visibility_drift "
+                     f"--id {app_id} --action reapply'"},
+        )
 
     return report
 

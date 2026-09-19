@@ -233,9 +233,10 @@ def test_recovery_strict_raises_systemexit_on_corrupt_db(app_env):
 
 def test_recovery_manifest_lists_missing_profiles(app_env):
     init_db()
-    from db_helpers import add_site
-    add_site("ghostsite", name="Ghost")
+    from db_helpers import add_persona
+    # Fase 6: o store gerenciado (data/profiles/) é keyed por persona
+    add_persona("ghostpersona")
     m = run_full_scan()
-    assert "profile-ghostsite" in m["anomalies"]["missing_profiles"]
+    assert "ghostpersona" in m["anomalies"]["missing_profiles"]
     assert m["requires_auth"] is True
 

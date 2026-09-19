@@ -111,3 +111,44 @@ def test_sync_is_strictly_read_only(app_env):
 
     assert report.requires_resolution is True
     assert before == after
+
+
+def test_desktop_visibility_drift_detected(app_env):
+    """`.desktop` recriado por `firefoxpwa site update` vira anomalia."""
+    from db_helpers import add_site
+
+    from pwm.desktop import APPS_DIR, toggle_visibility
+
+    init_db()
+    add_site("app.one")
+    (APPS_DIR / "app.one.desktop").write_text("[Desktop Entry]\n")
+    toggle_visibility("app.one", hide=True)
+    (APPS_DIR / "app.one.desktop").write_text("[Desktop Entry]\n")  # recriado
+
+    report = run_sync()
+
+    assert AnomalyType.DESKTOP_VISIBILITY_DRIFT.value in _types(report)
+
+
+def test_stale_site_detected_via_firefoxpwa_config(app_env, monkeypatch):
+    """Site no DB mas ausente do config.json do firefoxpwa -> stale_site.
+
+    Reconcilição on-demand (fora do modo instalação) via pwm.firefoxpwa.
+    """
+    import json
+
+    from db_helpers import add_site
+
+    init_db()
+    add_site("installed")
+    add_site("removido")
+
+    cfg = app_env.parent / "fw.json"
+    cfg.write_text(json.dumps({"sites": {"installed": {}}}))
+    monkeypatch.setenv("PWM_FIREFOX_CONFIG", str(cfg))
+
+    report = run_sync()
+
+    assert AnomalyType.STALE_SITE.value in _types(report)
+    stale = next(a for a in report.anomalies if a["type"] == "stale_site")
+    assert stale["entity_id"] == "removido"

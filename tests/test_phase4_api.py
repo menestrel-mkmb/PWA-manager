@@ -144,6 +144,28 @@ async def test_resolve_rejects_unsupported_combination(client):
     assert resp.status_code == 400
 
 
+async def test_resolve_desktop_visibility_drift_reapply(client, api_env):
+    from db_helpers import add_site
+
+    from pwm.desktop import APPS_DIR, toggle_visibility
+
+    init_db()
+    add_site("app.one")
+    (APPS_DIR / "app.one.desktop").write_text("[Desktop Entry]\n")
+    toggle_visibility("app.one", hide=True)
+    (APPS_DIR / "app.one.desktop").write_text("[Desktop Entry]\n")  # recriado
+
+    await _auth(client)
+    resp = await client.post("/api/recovery/resolve", json={
+        "type": "desktop_visibility_drift", "entity_id": "app.one",
+        "action": "reapply",
+    })
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "reapplied"
+    assert not (APPS_DIR / "app.one.desktop").exists()
+
+
 async def test_resolve_404_when_entity_missing(client, api_env):
     init_db()
     await _auth(client)

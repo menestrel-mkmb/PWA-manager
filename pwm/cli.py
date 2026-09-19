@@ -291,6 +291,11 @@ def resolve(
         elif anomaly_type == "pending_decrypt" and action == "discard":
             path = sync_mod.resolve_pending_discard(entity_id)
             result_msg = f"dir descartado; mantido {path}"
+        elif anomaly_type == "desktop_visibility_drift" and action == "reapply":
+            from pwm.desktop import reapply_visibility
+
+            path = reapply_visibility(entity_id)
+            result_msg = f"visibilidade reaplicada -> {path}"
         else:
             console.print(f"[red]Combinação não suportada: {anomaly_type}/{action}[/]")
             raise typer.Exit(1)

@@ -132,6 +132,11 @@ pwm pending                         # lista locks adiados (app em uso)
 pwm retry                           # reaplica apos fechar o app (exit 2 se ainda aberto)
 #   API: GET /api/actions/pending | POST /api/actions/retry
 
+# Desktop (Fase 6): recarga de menu usa 'update-desktop-database' em todos os DEs.
+#   Se 'firefoxpwa site update' recriar um .desktop oculto, o sync reporta
+#   'desktop_visibility_drift' e a resolucao e' reapply:
+pwm resolve --type desktop_visibility_drift --id <app_id> --action reapply
+
 # Docs da fase 5:
 #   docs/troubleshooting.md   - fluxos de recuperacao validados
 #   docs/poc-validation.md    - criterios PoC com status/evidencias

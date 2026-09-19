@@ -168,15 +168,13 @@ async def set_install_mode(body: InstallModeBody, aes_key: bytes = Depends(get_a
 # ------------------------------------------------------------------
 
 def _find_firefoxpwa_config() -> Path | None:
-    """Localiza config.json do firefoxpwa (Flatpak ou nativo)."""
-    home = Path.home()
-    for candidate in [
-        home / ".local" / "share" / "firefoxpwa" / "config.json",
-        home / ".var" / "app" / "org.mozilla.firefox" / ".local" / "share" / "firefoxpwa" / "config.json",
-    ]:
-        if candidate.exists():
-            return candidate
-    return None
+    """Localiza config.json do firefoxpwa (delegado a pwm.firefoxpwa).
+
+    Mantido como função de módulo para permitir monkeypatch nos testes.
+    """
+    from pwm.firefoxpwa import find_config_path
+
+    return find_config_path()
 
 
 def _import_sites_from_config() -> dict:
@@ -188,16 +186,14 @@ def _import_sites_from_config() -> dict:
 
     Returns dict com estatísticas da importação.
     """
+    from pwm import firefoxpwa
     from pwm.config import PROFILES_DIR
 
     config_path = _find_firefoxpwa_config()
     if not config_path or not config_path.exists():
         return {"error": "config.json do firefoxpwa não encontrado", "imported": 0}
 
-    with open(config_path) as f:
-        cfg = json.load(f)
-
-    raw_sites = cfg.get("sites", {})
+    raw_sites = firefoxpwa.read_sites(config_path)
     imported = 0
     skipped = 0
     profiles_created = 0

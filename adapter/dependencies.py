@@ -29,12 +29,25 @@ def get_session_id(token: str = Depends(cookie_scheme)) -> str:
     if not token:
         raise HTTPException(401, "Não autenticado")
 
+    # Fase 6: segredo dedicado; aceita o hash admin apenas como compat de
+    # tokens emitidos antes da migração (até expirarem).
+    from pwm.security import get_jwt_secret
+
     settings = get_settings()
-    try:
-        payload = jwt.decode(token, settings.admin_password_hash, algorithms=["HS256"])
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(401, "Sessão expirada")
-    except jwt.InvalidTokenError:
+    candidates = [get_jwt_secret()]
+    if settings.admin_password_hash:
+        candidates.append(settings.admin_password_hash)
+
+    payload = None
+    for secret in candidates:
+        try:
+            payload = jwt.decode(token, secret, algorithms=["HS256"])
+            break
+        except jwt.ExpiredSignatureError:
+            raise HTTPException(401, "Sessão expirada")
+        except jwt.InvalidTokenError:
+            continue
+    if payload is None:
         raise HTTPException(401, "Token inválido")
 
     session_id = payload.get("sub")

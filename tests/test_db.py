@@ -57,3 +57,32 @@ def test_runtime_state_roundtrip_and_overwrite(app_env):
     set_runtime_state("key", {"v": 1})
     set_runtime_state("key", {"v": 2})  # INSERT OR REPLACE deve sobrescrever
     assert get_runtime_state("key") == {"v": 2}
+
+
+def test_managed_identity_namespaces_are_distinct(app_env):
+    """Fase 6/D3: personas e profiles reais têm namespaces distintos.
+
+    `data/profiles/` é keyed por persona; o store real do firefoxpwa é
+    keyed por sites.profile_id. As duas funções não devem se misturar.
+    """
+    from db_helpers import add_persona, add_site
+
+    initialize_db()
+    add_persona("pessoa1")
+    add_site("app1", name="App")
+    with get_connection() as conn:
+        conn.execute("UPDATE sites SET profile_id = 'REAL_ULID' WHERE app_id = 'app1'")
+
+    assert db.managed_persona_ids() == {"pessoa1"}
+    assert db.managed_profile_ids() == {"REAL_ULID"}
+
+
+def test_managed_profile_ids_ignores_empty(app_env):
+    from db_helpers import add_site
+
+    initialize_db()
+    add_site("app1")
+    with get_connection() as conn:
+        conn.execute("UPDATE sites SET profile_id = '' WHERE app_id = 'app1'")
+
+    assert db.managed_profile_ids() == set()

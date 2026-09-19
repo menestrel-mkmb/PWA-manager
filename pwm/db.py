@@ -105,6 +105,35 @@ def set_runtime_state(key: str, value: dict):
 
 
 # ------------------------------------------------------------------
+# Identidades de profile (Fase 6)
+# ------------------------------------------------------------------
+
+def managed_persona_ids() -> set[str]:
+    """IDs de persona (namespace do arquivo gerenciado `data/profiles/`).
+
+    O store do manager é keyed por persona (ver data/profiles/<id>.aes);
+    é esta a identidade que sync/recovery devem cruzar nesse diretório.
+    """
+    with get_connection() as conn:
+        return {r["id"] for r in conn.execute("SELECT id FROM personas")}
+
+
+def managed_profile_ids() -> set[str]:
+    """IDs de profile REAIS do firefoxpwa referenciados por sites (Fase 6).
+
+    Namespace de `~/.local/share/firefoxpwa/profiles/<profile_id>/`.
+    """
+    with get_connection() as conn:
+        return {
+            r["profile_id"]
+            for r in conn.execute(
+                "SELECT DISTINCT profile_id FROM sites"
+                " WHERE profile_id IS NOT NULL AND profile_id != ''"
+            )
+        }
+
+
+# ------------------------------------------------------------------
 # Integridade e backup (Fase 5)
 # ------------------------------------------------------------------
 

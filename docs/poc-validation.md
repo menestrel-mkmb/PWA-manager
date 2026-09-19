@@ -50,10 +50,14 @@
 - **Script:** idem
 - **Resultado:** [MEDIR] — última execução: ~4,6s (0,06s/perfil)
 
-## ⚠️ Menu KDE atualizado corretamente — [MANUAL] / LIMITAÇÃO
-- Toggle de persona **não** altera `.desktop` automaticamente (gap vs. macro §4.7).
-  Integração manual disponível: `pwm desktop toggle <app_id> --hide/--show`
-- Wire automático persona↔desktop fica para iteração futura
+## ✅ Menu do DE atualizado corretamente (Fase 6)
+- Toggle de persona agora **encadeia** `.desktop` ↔ `.deskcrypt` via
+  `effective.apply_state` (semântica de OU por site). Recarga de menu usa
+  `update-desktop-database` em KDE/GNOME/Cinnamon.
+- `.desktop` recriado por `firefoxpwa site update` → `desktop_visibility_drift`
+  → resolução `reapply`.
+- **Evidências:** `tests/test_effective.py`, `tests/test_desktop.py`,
+  `tests/test_sync.py::test_desktop_visibility_drift_detected`
 
 ## ❌→📋 Reinstalação de perfil faltante — LIMITAÇÃO DOCUMENTADA
 - Reinstall exige máquina de instalação FFPWA (fora do escopo PoC).
