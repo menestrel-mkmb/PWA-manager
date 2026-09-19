@@ -1,0 +1,254 @@
+"""Estado efetivo do sistema: quais sites/profiles devem estar ativos.
+
+Regra de negócio (Fase 6, decisão D3): um site está ativo se QUALQUER
+persona habilitada o contém. A persona `all` é uma view auto-gerenciada e
+NÃO entra no cálculo (senão nada nunca desativaria). A criptografia é por
+profile real, então um profile só cai quando todos os seus sites caem.
+"""
+from dataclasses import dataclass, field
+
+from pwm.db import get_connection, get_runtime_state
+from pwm.logging_config import get_logger
+
+log = get_logger("effective")
+
+INSTALL_MODE_KEY = "install_mode"
+
+
+def install_mode_active() -> bool:
+    state = get_runtime_state(INSTALL_MODE_KEY)
+    return bool(state and state.get("enabled"))
+
+
+@dataclass(frozen=True)
+class EffectiveState:
+    active_sites: frozenset[str]
+    inactive_sites: frozenset[str]
+    active_profiles: frozenset[str]
+    inactive_profiles: frozenset[str]
+    install_mode: bool
+    site_profiles: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class ActionPlan:
+    encrypt_profiles: list[str] = field(default_factory=list)
+    decrypt_profiles: list[str] = field(default_factory=list)
+    hide_sites: list[str] = field(default_factory=list)
+    show_sites: list[str] = field(default_factory=list)
+
+
+def compute_effective_state() -> EffectiveState:
+    install_mode = install_mode_active()
+
+    with get_connection() as conn:
+        site_rows = conn.execute(
+            "SELECT app_id, profile_id FROM sites"
+        ).fetchall()
+        site_profiles = {
+            r["app_id"]: (r["profile_id"] or "") for r in site_rows
+        }
+        all_sites = set(site_profiles)
+
+        if install_mode:
+            active_sites = set(all_sites)
+        else:
+            rows = conn.execute("""
+                SELECT DISTINCT ps.app_id
+                FROM persona_sites ps
+                JOIN personas p ON p.id = ps.persona_id
+                WHERE p.enabled = 1 AND p.id != 'all'
+            """).fetchall()
+            active_sites = {r["app_id"] for r in rows} & all_sites
+
+    inactive_sites = all_sites - active_sites
+
+    active_profiles = {
+        site_profiles[a] for a in active_sites if site_profiles.get(a)
+    }
+    inactive_profiles = {
+        site_profiles[i] for i in inactive_sites
+        if site_profiles.get(i) and site_profiles[i] not in active_profiles
+    }
+
+    return EffectiveState(
+        active_sites=frozenset(active_sites),
+        inactive_sites=frozenset(inactive_sites),
+        active_profiles=frozenset(active_profiles),
+        inactive_profiles=frozenset(inactive_profiles),
+        install_mode=install_mode,
+        site_profiles=site_profiles,
+    )
+
+
+def plan_actions(state: EffectiveState) -> ActionPlan:
+    """Compara o estado desejado com o filesystem (idempotente, read-only)."""
+    from pwm import profiles_io
+    from pwm.desktop import APPS_DIR
+
+    plan = ActionPlan()
+
+    for pid in sorted(state.inactive_profiles):
+        d = profiles_io.profile_path(pid)
+        if d.is_dir():
+            plan.encrypt_profiles.append(pid)
+
+    for pid in sorted(state.active_profiles):
+        aes = profiles_io.archive_path(pid)
+        if aes.exists():
+            plan.decrypt_profiles.append(pid)
+
+    for app_id in sorted(state.inactive_sites):
+        if (APPS_DIR / f"{app_id}.desktop").exists():
+            plan.hide_sites.append(app_id)
+
+    for app_id in sorted(state.active_sites):
+        if (APPS_DIR / f"{app_id}.deskcrypt").exists():
+            plan.show_sites.append(app_id)
+
+    return plan
+
+
+# ------------------------------------------------------------------
+# Fase 6: pendências (app em uso) + aplicação do plano
+# ------------------------------------------------------------------
+
+PENDING_KEY = "pending_lock"
+
+
+@dataclass
+class ApplyReport:
+    locked: list[str] = field(default_factory=list)
+    unlocked: list[str] = field(default_factory=list)
+    hidden: list[str] = field(default_factory=list)
+    shown: list[str] = field(default_factory=list)
+    pending: list[dict] = field(default_factory=list)
+    failed: list[dict] = field(default_factory=list)
+
+
+def get_pending() -> list[dict]:
+    state = get_runtime_state(PENDING_KEY)
+    return list(state.get("items", [])) if state else []
+
+
+def _set_pending(items: list[dict]) -> None:
+    from pwm.db import set_runtime_state
+
+    set_runtime_state(PENDING_KEY, {"items": items})
+
+
+def _add_pending(kind: str, entity_id: str, app_id: str | None, reason: str) -> None:
+    import datetime as _dt
+
+    items = [i for i in get_pending() if i["id"] != entity_id]
+    items.append({
+        "kind": kind,
+        "id": entity_id,
+        "app_id": app_id,
+        "reason": reason,
+        "since": _dt.datetime.now(_dt.UTC).isoformat(),
+    })
+    _set_pending(items)
+
+
+def _remove_pending(entity_id: str) -> None:
+    _set_pending([i for i in get_pending() if i["id"] != entity_id])
+
+
+def clear_pending() -> None:
+    _set_pending([])
+
+
+def _sites_for_profile(state: EffectiveState, profile_id: str) -> list[str]:
+    return [
+        app_id for app_id, pid in state.site_profiles.items() if pid == profile_id
+    ]
+
+
+def apply_state(
+    state: EffectiveState | None = None,
+    vault_key: bytes | None = None,
+    force: bool = False,
+) -> ApplyReport:
+    """Executa o plano efetivo: cripto dos profiles reais + visibilidade .desktop.
+
+    Apps em uso viram `pending` (avisados na UI) e adiam TAMBÉM a ocultação
+    do .desktop, conforme decisão D4; `pwm retry` reaplica depois.
+    """
+    from pwm import profiles_io
+    from pwm.desktop import toggle_visibility
+
+    state = state or compute_effective_state()
+    report = ApplyReport()
+
+    # Em modo instalação inactive_profiles/inactive_sites são vazios, então
+    # o plano naturalmente só descriptografa/exibe tudo (sem early-return).
+
+    # 1. Criptografa profiles inativos (com pendência se em uso)
+    pending_profiles: set[str] = set()
+    if vault_key is not None:
+        from pwm.session import lock_profile
+
+        for pid in state.inactive_profiles:
+            if not profiles_io.profile_path(pid).is_dir():
+                continue
+            try:
+                res = lock_profile(pid, vault_key, force=force)
+            except Exception as e:  # noqa: BLE001 — reporta por perfil
+                report.failed.append({"id": pid, "error": str(e)})
+                continue
+            if res.status == "locked":
+                report.locked.append(pid)
+                _remove_pending(pid)
+            elif res.status == "pending":
+                pending_profiles.add(pid)
+                _add_pending("profile", pid, None, res.reason)
+                report.pending.append({"id": pid, "reason": res.reason})
+
+        for pid in state.active_profiles:
+            try:
+                from pwm.session import unlock_profile
+
+                res = unlock_profile(pid, vault_key)
+                if res.status == "unlocked":
+                    report.unlocked.append(pid)
+                _remove_pending(pid)
+            except Exception as e:  # noqa: BLE001
+                report.failed.append({"id": pid, "error": str(e)})
+
+    # 2. Visibilidade .desktop (adia se algum site depende de profile pendente)
+    for app_id in state.inactive_sites:
+        pid = state.site_profiles.get(app_id, "")
+        if pid in pending_profiles:
+            continue  # decisão D4: pendência adia cripto E ocultação
+        try:
+            result = toggle_visibility(app_id, hide=True)
+            report.hidden.append(app_id)
+            _ = result
+        except FileNotFoundError:
+            pass  # site sem .desktop instalado: nada a ocultar
+        except Exception as e:  # noqa: BLE001
+            report.failed.append({"id": app_id, "error": str(e)})
+
+    for app_id in state.active_sites:
+        try:
+            toggle_visibility(app_id, hide=False)
+            report.shown.append(app_id)
+        except FileNotFoundError:
+            pass
+        except Exception as e:  # noqa: BLE001
+            report.failed.append({"id": app_id, "error": str(e)})
+
+    log.info(
+        "apply_state: %d locked, %d unlocked, %d hidden, %d shown, %d pending",
+        len(report.locked), len(report.unlocked),
+        len(report.hidden), len(report.shown), len(report.pending),
+    )
+    return report
+
+
+def retry_pending(vault_key: bytes | None = None, force: bool = False) -> ApplyReport:
+    """Reavalia pendências após o usuário fechar o app."""
+    if not get_pending():
+        return ApplyReport()
+    return apply_state(compute_effective_state(), vault_key, force=force)

@@ -364,5 +364,52 @@ def vault_import(src: Path = typer.Argument(..., help="Bundle .tar.gz a restaura
     console.print("[green]✅ Bundle importado em data/[/]")
 
 
+# ------------------------------------------------------------------
+# Fase 6: pendências de lock (apps em uso) + retry
+# ------------------------------------------------------------------
+
+
+@app.command()
+def pending():
+    """Lista locks adiados porque o app estava em uso."""
+    from pwm.effective import get_pending
+
+    items = get_pending()
+    if not items:
+        console.print("[green]✅ Nenhuma pendência de lock.[/]")
+        return
+    console.print(f"[yellow]⚠️  {len(items)} pendência(s) — feche os apps e rode 'pwm retry':[/]")
+    for it in items:
+        console.print(f"  • [{it['kind']}] {it['id']} — {it['reason']} (desde {it['since']})")
+
+
+@app.command()
+def retry(
+    force: bool = typer.Option(False, "--force", help="Criptografa mesmo se em uso"),
+):
+    """Reaplica o estado efetivo nas pendências (após fechar o app)."""
+    from pwm.effective import get_pending, retry_pending
+    from pwm.vault import derive_vault_key
+
+    if not get_pending():
+        console.print("[green]✅ Nenhuma pendência de lock.[/]")
+        return
+
+    pwd = typer.prompt("Master Password", hide_input=True).encode()
+    report = retry_pending(derive_vault_key(pwd), force=force)
+
+    for pid in report.locked:
+        console.print(f"[green]✅ criptografado: {pid}[/]")
+    for app_id in report.hidden:
+        console.print(f"[green]✅ oculto no menu: {app_id}[/]")
+    for it in report.pending:
+        console.print(f"[yellow]⏸️  ainda em uso: {it['id']}[/]")
+    for f in report.failed:
+        console.print(f"[red]❌ {f['id']}: {f['error']}[/]")
+
+    if report.pending:
+        raise typer.Exit(2)
+
+
 if __name__ == "__main__":
     app()

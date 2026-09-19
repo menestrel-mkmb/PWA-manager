@@ -96,6 +96,12 @@ def _start_watcher():
     global _watcher_task
     if _watcher_task and not _watcher_task.done():
         return
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        # Sem event loop (ex.: teste sync/CLI): watcher é best-effort
+        log.debug("Watcher não iniciado: sem event loop ativo")
+        return
     _watcher_task = asyncio.create_task(_config_watcher_loop())
     log.info("Watcher iniciado (intervalo %ds)", _WATCH_INTERVAL)
 
@@ -130,16 +136,31 @@ async def get_install_mode(_: bytes = Depends(get_aes_key)):
 
 
 @router.post("/settings/install-mode")
-async def set_install_mode(body: InstallModeBody, _: bytes = Depends(get_aes_key)):
+async def set_install_mode(body: InstallModeBody, aes_key: bytes = Depends(get_aes_key)):
     set_runtime_state(INSTALL_MODE_KEY, {"enabled": body.enabled})
     if body.enabled:
         _start_watcher()
+        # Modo instalação: tudo ativo -> descriptografa/exibe (Fase 6)
+        await asyncio.to_thread(_import_sites_from_config)
+        await asyncio.to_thread(_sync_live_config)
     else:
         _stop_watcher()
         # Sync completo ao desativar: importa sites + sincroniza config vivo
         await asyncio.to_thread(_import_sites_from_config)
         await asyncio.to_thread(_sync_live_config)
-    return {"enabled": body.enabled}
+
+    # Aplica a resultante (cripto dos inativos + visibilidade .desktop)
+    from pwm.effective import apply_state
+
+    report = await asyncio.to_thread(apply_state, None, aes_key, False)
+    return {
+        "enabled": body.enabled,
+        "locked": report.locked,
+        "unlocked": report.unlocked,
+        "hidden": report.hidden,
+        "shown": report.shown,
+        "pending": report.pending,
+    }
 
 
 # ------------------------------------------------------------------
@@ -204,35 +225,30 @@ def _import_sites_from_config() -> dict:
             if not icon_url and manifest_block.get("icons"):
                 icon_url = manifest_block["icons"][0].get("src", "")
 
+            # UPSERT atômico: evita corrida SELECT-then-INSERT entre o watcher
+            # e o endpoint de sync importando ao mesmo tempo (UNIQUE violation)
             existing = conn.execute(
-                "SELECT app_id FROM sites WHERE app_id = ?", (site_id,)
+                "SELECT 1 FROM sites WHERE app_id = ?", (site_id,)
             ).fetchone()
-
+            conn.execute(
+                "INSERT INTO sites (app_id, profile_id, name, url, icon_url, source)"
+                " VALUES (?, ?, ?, ?, ?, 'imported')"
+                " ON CONFLICT(app_id) DO UPDATE SET"
+                " name = excluded.name, url = excluded.url,"
+                " icon_url = excluded.icon_url, profile_id = excluded.profile_id",
+                (site_id, profile_id, name, url, icon_url),
+            )
             if existing:
-                # Atualiza dados caso tenham mudado
-                conn.execute(
-                    "UPDATE sites SET name = ?, url = ?, icon_url = ?, profile_id = ? WHERE app_id = ?",
-                    (name, url, icon_url, profile_id, site_id),
-                )
                 skipped += 1
             else:
-                conn.execute(
-                    "INSERT INTO sites (app_id, profile_id, name, url, icon_url, source) VALUES (?, ?, ?, ?, ?, 'imported')",
-                    (site_id, profile_id, name, url, icon_url),
-                )
                 imported += 1
 
         # Cria persona "All" se não existir e atribui todos os sites
-        all_persona = conn.execute(
-            "SELECT id FROM personas WHERE name = 'All'"
-        ).fetchone()
-        if not all_persona:
-            conn.execute(
-                "INSERT INTO personas (id, name, enabled, sort_order) VALUES ('all', 'All', 1, 0)"
-            )
-            all_persona_id = "all"
-        else:
-            all_persona_id = all_persona["id"]
+        conn.execute(
+            "INSERT OR IGNORE INTO personas (id, name, enabled, sort_order)"
+            " VALUES ('all', 'All', 1, 0)"
+        )
+        all_persona_id = "all"
 
         # Atribui todos os sites à persona "All" (se não tiver atribuições)
         existing_assignments = conn.execute(

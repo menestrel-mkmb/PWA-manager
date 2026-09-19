@@ -236,7 +236,7 @@ async def test_install_mode_roundtrip_persisted(client):
     assert initial["enabled"] is False
 
     r = await client.post("/api/settings/install-mode", json={"enabled": True})
-    assert r.json() == {"enabled": True}
+    assert r.json()["enabled"] is True
 
     after = (await client.get("/api/settings/install-mode")).json()
     assert after["enabled"] is True

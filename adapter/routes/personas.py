@@ -1,4 +1,5 @@
 
+import asyncio
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -10,6 +11,21 @@ from pwm.db import get_connection
 from pwm.merge import write_config
 
 router = APIRouter(prefix="/api/personas", tags=["personas"])
+
+
+async def _apply_effective_state(aes_key: bytes) -> dict:
+    """Aplica cripto/visibilidade após mudança de enable/assign (Fase 6)."""
+    from pwm.effective import apply_state
+
+    report = await asyncio.to_thread(apply_state, None, aes_key, False)
+    return {
+        "locked": report.locked,
+        "unlocked": report.unlocked,
+        "hidden": report.hidden,
+        "shown": report.shown,
+        "pending": report.pending,
+        "failed": report.failed,
+    }
 
 
 class PersonaOut(BaseModel):
@@ -113,7 +129,7 @@ async def delete_persona(persona_id: str, _: bytes = Depends(get_aes_key)):
 
 
 @router.post("/{persona_id}/sites")
-async def set_persona_sites(persona_id: str, body: SetSitesIn, _: bytes = Depends(get_aes_key)):
+async def set_persona_sites(persona_id: str, body: SetSitesIn, aes_key: bytes = Depends(get_aes_key)):
     """Substitui os sites atribuídos a uma persona."""
     if persona_id == "all":
         raise HTTPException(400, "A persona 'All' é administrada automaticamente com todos os sites")
@@ -130,12 +146,13 @@ async def set_persona_sites(persona_id: str, body: SetSitesIn, _: bytes = Depend
                 (persona_id, app_id),
             )
     write_config(DATA_DIR / "config.complete.json", DATA_DIR / "config.last_valid.json")
-    return {"status": "saved", "id": persona_id, "count": len(body.site_ids)}
+    result = await _apply_effective_state(aes_key)
+    return {"status": "saved", "id": persona_id, "count": len(body.site_ids), **result}
 
 
 @router.post("/{persona_id}/toggle")
-async def toggle_persona(persona_id: str, _: bytes = Depends(get_aes_key)):
-    """Toggle enabled/disabled. Idempotente. Re-gera config derivado."""
+async def toggle_persona(persona_id: str, aes_key: bytes = Depends(get_aes_key)):
+    """Toggle enabled/disabled. Idempotente. Re-gera config e aplica estado."""
     with get_connection() as conn:
         cur = conn.execute(
             "UPDATE personas SET enabled = NOT enabled,"
@@ -147,4 +164,5 @@ async def toggle_persona(persona_id: str, _: bytes = Depends(get_aes_key)):
 
     write_config(DATA_DIR / "config.complete.json", DATA_DIR / "config.last_valid.json")
 
-    return {"status": "toggled", "id": persona_id}
+    result = await _apply_effective_state(aes_key)
+    return {"status": "toggled", "id": persona_id, **result}

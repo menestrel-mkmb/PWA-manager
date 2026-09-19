@@ -118,3 +118,84 @@ async def test_api_restore_empty_request_400(client):
     await _auth(client)
     resp = await client.post("/api/actions/restore", json={})
     assert resp.status_code == 400
+
+
+# ------------------------------------------------------------------ pending/retry
+
+
+def _pending_setup(app_env):
+    from db_helpers import add_site, assign
+
+    from pwm import profiles_io
+
+    init_db()
+    add_persona("p", enabled=False)
+    add_site("app.one")
+    from pwm.db import get_connection
+    with get_connection() as conn:
+        conn.execute("UPDATE sites SET profile_id = 'P1'")
+    assign("p", "app.one")
+    d = profiles_io.profile_path("P1")
+    d.mkdir(parents=True)
+    (d / "user.js").write_text("x")
+    (d / ".parentlock").write_text("")
+    from pwm.desktop import APPS_DIR
+    (APPS_DIR / "app.one.desktop").write_text("[Desktop Entry]\n")
+    return d
+
+
+def test_cli_pending_lists_items(app_env):
+    from pwm.effective import apply_state
+    from pwm.vault import derive_vault_key
+
+    _pending_setup(app_env)
+    apply_state(vault_key=derive_vault_key(b"master"))
+
+    result = runner.invoke(app, ["pending"])
+
+    assert result.exit_code == 0, result.output
+    assert "P1" in result.output
+    assert "in_use" in result.output
+
+
+def test_cli_pending_empty(app_env):
+    init_db()
+    result = runner.invoke(app, ["pending"])
+    assert result.exit_code == 0
+    assert "Nenhuma pend" in result.output
+
+
+def test_cli_retry_resolves_after_close(app_env):
+    from pwm.effective import apply_state, get_pending
+    from pwm.vault import derive_vault_key
+
+    d = _pending_setup(app_env)
+    apply_state(vault_key=derive_vault_key(b"master"))
+    assert get_pending()
+    (d / ".parentlock").unlink()
+
+    result = runner.invoke(app, ["retry"], input="master\n")
+
+    assert result.exit_code == 0, result.output
+    assert get_pending() == []
+    assert (app_env / "profiles").exists()
+
+
+async def test_api_pending_and_retry(client, api_env):
+    from pwm.effective import apply_state
+
+    d = _pending_setup(api_env)
+    # Sessão API usa b"\x02"*32; cria pending com essa chave
+    apply_state(vault_key=b"\x02" * 32)
+    await _auth(client)
+
+    listing = await client.get("/api/actions/pending")
+    assert listing.status_code == 200
+    assert listing.json()["items"][0]["id"] == "P1"
+
+    (d / ".parentlock").unlink()
+    resp = await client.post("/api/actions/retry")
+
+    assert resp.status_code == 200, resp.text
+    assert "P1" in resp.json()["locked"]
+    assert (await client.get("/api/actions/pending")).json()["items"] == []

@@ -39,6 +39,33 @@ async def restore_profiles_route(
     return await asyncio.to_thread(restore_profiles, ids, aes_key)
 
 
+@router.get("/pending")
+async def list_pending(_: bytes = Depends(get_aes_key)):
+    """Locks adiados por app em uso (Fase 6, decisão D4)."""
+    from pwm.effective import get_pending
+
+    return {"items": get_pending()}
+
+
+@router.post("/retry")
+async def retry_locks(
+    aes_key: bytes = Depends(get_aes_key),
+    force: bool = False,
+):
+    """Reaplica o estado efetivo nas pendências após fechar os apps."""
+    from pwm.effective import retry_pending
+
+    report = await asyncio.to_thread(retry_pending, aes_key, force)
+    return {
+        "locked": report.locked,
+        "unlocked": report.unlocked,
+        "hidden": report.hidden,
+        "shown": report.shown,
+        "pending": report.pending,
+        "failed": report.failed,
+    }
+
+
 @router.post("/lock")
 async def secure_lock_sse(
     aes_key: bytes = Depends(get_aes_key),

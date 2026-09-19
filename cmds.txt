@@ -124,6 +124,14 @@ pwm vault import rescue.tar.gz      # restaura o bundle em data/
 #   3) pwm restore --all  (mesma master password) -> pwm sync
 #   data/vault.json e' NAO-secreto (salt/KDF); a senha nunca e' salva.
 
+# Fase 6 (Estado efetivo + pendencias):
+#   Regra: site ativo se QUALQUER persona habilitada o contem (persona 'all'
+#   nao conta). Cripto e' por profile real do firefoxpwa; so cai quando todos
+#   os sites daquele profile caem. App em uso -> pendencia visivel + retry.
+pwm pending                         # lista locks adiados (app em uso)
+pwm retry                           # reaplica apos fechar o app (exit 2 se ainda aberto)
+#   API: GET /api/actions/pending | POST /api/actions/retry
+
 # Docs da fase 5:
 #   docs/troubleshooting.md   - fluxos de recuperacao validados
 #   docs/poc-validation.md    - criterios PoC com status/evidencias

@@ -4,7 +4,7 @@ from pathlib import Path
 import bcrypt
 import pytest
 
-from pwm import cli, config, db, desktop, profiles, recovery, session, sync
+from pwm import cli, config, db, desktop, profiles, profiles_io, recovery, session, sync
 from pwm.config import get_settings
 
 
@@ -44,6 +44,11 @@ def app_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(sync, "BACKUP_DIR", data_dir / "backups")
     monkeypatch.setattr(desktop, "APPS_DIR", fake_apps_dir)
 
+    # Profiles reais do firefoxpwa em sandbox (Fase 6)
+    real_profiles = tmp_path / "firefoxpwa-profiles"
+    real_profiles.mkdir()
+    monkeypatch.setattr(profiles_io, "REAL_PROFILES_DIR", real_profiles)
+
     # Ambiente sem segredo pré-existente (o .env real já foi carregado no import)
     monkeypatch.delenv("ADMIN_PASSWORD_HASH", raising=False)
 
@@ -66,9 +71,12 @@ def api_env(app_env):
     get_settings.cache_clear()
 
     from adapter.dependencies import _session_store
+    from adapter.routes import system as _system
 
     _session_store.wipe()
+    _system._stop_watcher()
     yield app_env
+    _system._stop_watcher()
     _session_store.wipe()
     get_settings.cache_clear()
 

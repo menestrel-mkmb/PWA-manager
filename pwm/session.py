@@ -3,6 +3,7 @@ import shutil
 import tarfile
 import time
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from pathlib import Path
 
 from pwm import vault
@@ -15,6 +16,24 @@ from pwm.profiles import clean_cache
 log = get_logger("session")
 
 ProgressCallback = Callable[[int, int, str], None]  # current, total, message
+
+# Marcadores de profile em uso: `.parentlock` (Firefox real) + legados
+LOCK_MARKERS = (".parentlock", "lock", ".lock")
+
+
+def _has_lock_marker(profile_dir: Path) -> bool:
+    for marker in LOCK_MARKERS:
+        p = profile_dir / marker
+        if p.exists() or p.is_symlink():
+            return True
+    return False
+
+
+@dataclass
+class ProfileActionResult:
+    status: str  # "locked" | "unlocked" | "pending" | "noop"
+    profile_id: str
+    reason: str = ""
 
 
 def _pack_profile(profile_dir: Path) -> bytes:
@@ -116,6 +135,63 @@ def get_session_salt() -> bytes:
     return vault.get_vault_salt()
 
 
+# ------------------------------------------------------------------
+# Fase 6: lock/unlock de profiles REAIS do firefoxpwa (decisão D2)
+# ------------------------------------------------------------------
+
+
+def lock_profile(profile_id: str, vault_key: bytes, force: bool = False) -> ProfileActionResult:
+    """Criptografa o profile real e remove o diretório.
+
+    Se o profile estiver em uso e `force=False`, NÃO criptografa: retorna
+    status `pending` para entrar na lista de retry (decisão D4).
+    """
+    from pwm import profiles_io
+
+    src = profiles_io.profile_path(profile_id)
+    if not src.is_dir():
+        return ProfileActionResult("noop", profile_id, "sem diretório")
+
+    if not force and profiles_io.is_profile_in_use(profile_id):
+        log.warning("Lock adiado (em uso): %s", profile_id)
+        return ProfileActionResult("pending", profile_id, "in_use")
+
+    aes_path = profiles_io.archive_path(profile_id)
+    data = _pack_profile(src)
+    encrypt_profile(data, vault_key, aes_path)
+    shutil.rmtree(src)
+    log.info("Profile real criptografado: %s", profile_id)
+    return ProfileActionResult("locked", profile_id)
+
+
+def unlock_profile(profile_id: str, vault_key: bytes) -> ProfileActionResult:
+    """Descriptografa o profile real de volta ao diretório."""
+    from pwm import profiles_io
+
+    aes_path = profiles_io.archive_path(profile_id)
+    if not aes_path.exists():
+        return ProfileActionResult("noop", profile_id, "sem arquivo .aes")
+
+    dest = profiles_io.profile_path(profile_id)
+    if dest.exists():
+        return ProfileActionResult("noop", profile_id, "destino já existe")
+
+    blob = decrypt_profile(aes_path, vault_key)
+    tmp = profiles_io.REAL_PROFILES_DIR / f".restore-{profile_id}"
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    try:
+        _unpack_profile(blob, tmp)
+        tmp.replace(dest)
+    except Exception:
+        if tmp.exists():
+            shutil.rmtree(tmp)
+        raise
+    aes_path.unlink()
+    log.info("Profile real descriptografado: %s", profile_id)
+    return ProfileActionResult("unlocked", profile_id)
+
+
 def secure_lock(
     master_password: bytes,
     progress_cb: ProgressCallback | None = None,
@@ -158,12 +234,11 @@ def secure_lock(
             progress_cb(i, total, msg)
 
         try:
-            # Verifica se perfil está em uso (lock file)
-            lock_file = profile_dir / ".lock"
-            if lock_file.exists() and not force:
+            # Verifica se perfil está em uso (parentlock/lock reais do Firefox)
+            if not force and _has_lock_marker(profile_dir):
                 results["skipped"].append({
                     "id": profile_id,
-                    "reason": "Perfil em uso (.lock presente)",
+                    "reason": "Perfil em uso (lock presente)",
                 })
                 continue
 
