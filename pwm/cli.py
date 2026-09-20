@@ -137,8 +137,35 @@ def db_rebuild_from_snapshot(snapshot: Path = typer.Argument(...)):
 
 profile_app = typer.Typer(help="Operações sobre perfis")
 desktop_app = typer.Typer(help="Integração com Desktop Environment")
+catalog_app = typer.Typer(help="Catálogo do firefoxpwa (catalog lock reversível)")
 app.add_typer(profile_app, name="profile")
 app.add_typer(desktop_app, name="desktop")
+app.add_typer(catalog_app, name="catalog")
+
+
+@catalog_app.command("status")
+def catalog_status():
+    """Mostra o caminho do catálogo e se há backup de suspensão."""
+    from pwm import catalog
+
+    path = catalog.catalog_path()
+    bak = catalog.backup_path(path)
+    console.print_json(data={
+        "config": str(path) if path else None,
+        "backup": str(bak) if bak and bak.exists() else None,
+        "exists": bool(path and path.exists()),
+    })
+
+
+@catalog_app.command("restore")
+def catalog_restore():
+    """Restaura o catálogo integral do backup (config.json.pwm.bak)."""
+    from pwm import catalog
+
+    if catalog.restore_catalog():
+        console.print("[green]✅ Catálogo restaurado do backup.[/]")
+    else:
+        console.print("[yellow]Nada a restaurar (sem backup).[/]")
 
 
 @app.command()
@@ -307,12 +334,15 @@ def resolve(
         elif anomaly_type == "real_pending_decrypt" and action == "discard":
             path = sync_mod.resolve_real_pending_discard(entity_id)
             result_msg = f"dir descartado; mantido {path}"
+        elif anomaly_type == "catalog_drift" and action == "reapply":
+            result = sync_mod.resolve_catalog_reapply()
+            result_msg = f"catálogo reaplicado -> {result.get('suspended', [])}"
         else:
             console.print(f"[red]Combinação não suportada: {anomaly_type}/{action}[/]")
             raise typer.Exit(1)
 
         console.print(f"[green]✅ {result_msg}[/]")
-    except (FileNotFoundError, FileExistsError) as e:
+    except (FileNotFoundError, FileExistsError, PermissionError) as e:
         console.print(f"[red]{e}[/]")
         raise typer.Exit(1)
 
@@ -403,8 +433,9 @@ def pending():
     console.print(f"[yellow]⚠️  {len(items)} pendência(s) — feche os apps e rode 'pwm retry':[/]")
     for it in items:
         label = it.get("label") or it["id"]
+        status = "em uso" if it.get("in_use") else "obsoleto"
         console.print(
-            f"  • [{it['kind']}] {label} — {it['reason']} (desde {it['since']})"
+            f"  • [{it['kind']}] {label} — {it['reason']} ({status}, desde {it['since']})"
         )
 
 
@@ -435,6 +466,42 @@ def retry(
 
     if report.pending:
         raise typer.Exit(2)
+
+
+@app.command()
+def kill(
+    target: str = typer.Argument(..., help="app_id ou profile_id"),
+    force: bool = typer.Option(False, "--force", help="SIGKILL se não fechar"),
+):
+    """Encerra o PWA (SIGTERM; --force = SIGKILL) e reaplica o lock (F9-D6)."""
+    from pwm import profiles_io
+    from pwm.db import get_connection
+    from pwm.effective import get_pending, retry_pending
+    from pwm.vault import derive_vault_key
+
+    profile_id = target
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT profile_id FROM sites WHERE app_id = ?", (target,)
+        ).fetchone()
+    if row and row["profile_id"]:
+        profile_id = row["profile_id"]
+
+    result = profiles_io.terminate_profile(profile_id, force=force)
+    if not result["pids"]:
+        console.print("[yellow]Nenhum processo encontrado para esse PWA.[/]")
+    else:
+        acao = "Forçado" if result["forced"] else "Encerrado"
+        console.print(f"[green]✅ {acao}: pids {result['pids']}[/]")
+
+    if get_pending():
+        pwd = typer.prompt("Master Password", hide_input=True).encode()
+        report = retry_pending(derive_vault_key(pwd), force=force)
+        for p in report.pending:
+            label = p.get("label") or p["id"]
+            console.print(f"[yellow]⏸️  ainda em uso: {label}[/]")
+        if report.locked:
+            console.print(f"[green]✅ {len(report.locked)} criptografado(s).[/]")
 
 
 if __name__ == "__main__":

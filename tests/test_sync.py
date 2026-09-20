@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from db_helpers import add_persona, init_db, make_profile
+from db_helpers import InUse, add_persona, init_db, make_profile
 
 from pwm.sync import AnomalyType, SyncReport, run_sync
 
@@ -243,4 +243,26 @@ def test_resolve_real_pending_discard_keeps_archive(app_env):
     resolve_real_pending_discard("P1")
 
     assert not d.exists()
+    assert aes.exists()
+
+
+def test_real_pending_discard_refuses_when_in_use(app_env):
+    """F9-D4: nunca descarta o dir de um profile em uso."""
+    import pytest
+
+    from pwm import profiles_io
+    from pwm.sync import resolve_real_pending_discard
+
+    init_db()
+    _site_with_profile("app1", "P1")
+    d = profiles_io.profile_path("P1")
+    d.mkdir(parents=True)
+    aes = profiles_io.archive_path("P1")
+    aes.parent.mkdir(parents=True, exist_ok=True)
+    aes.write_bytes(b"PWM2\x01" + b"\x00" * 48)
+
+    with InUse(d), pytest.raises(PermissionError):
+        resolve_real_pending_discard("P1")
+
+    assert d.exists()
     assert aes.exists()

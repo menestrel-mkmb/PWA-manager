@@ -232,3 +232,84 @@ def test_lock_all_force_locks_in_use(app_env):
 
     assert "P1" in results["encrypted"]
     assert not d.exists()
+
+
+# ------------------------------------------------------------------ Fase 9: F1
+
+
+def test_get_pending_backfills_human_label_for_legacy_item(app_env):
+    """F9-D5: item legado (sem label/apps) resolve o nome humano do DB."""
+    from pwm.db import set_runtime_state
+
+    _setup(app_env, enabled=False)
+    set_runtime_state("pending_lock", {"items": [
+        {"kind": "profile", "id": "P1", "app_id": None, "reason": "in_use",
+         "since": "2026-01-01T00:00:00+00:00"},
+    ]})
+
+    pending = get_pending()
+
+    assert pending[0]["label"] == "App Um"
+    assert pending[0]["apps"] == [{"app_id": "app.one", "name": "App Um"}]
+    assert pending[0]["profile_id"] == "P1"
+    assert pending[0]["in_use"] is False
+
+
+def test_get_pending_annotates_in_use(app_env):
+    """F9-D5: `in_use` é sempre recalculado (em uso -> obsoleto)."""
+    d = _setup(app_env, enabled=False)
+    key = derive_vault_key(b"pw")
+
+    with InUse(d):
+        apply_state(vault_key=key)
+        assert get_pending()[0]["in_use"] is True
+
+    assert get_pending()[0]["in_use"] is False
+
+
+# ------------------------------------------------------------------ Fase 9: F4
+
+
+async def test_close_endpoint_terminates_and_retries(client, api_env, monkeypatch):
+    """F9-D6: /actions/close encerra o PWA e reaplica o lock."""
+    import base64
+
+    from pwm import profiles_io
+
+    init_db()
+    add_persona("p", enabled=False)
+    add_site("app.one", name="App Um")
+    assign("p", "app.one")
+    with get_connection() as conn:
+        conn.execute("UPDATE sites SET profile_id = 'P1' WHERE app_id = 'app.one'")
+    d = profiles_io.profile_path("P1")
+    d.mkdir(parents=True)
+    (d / "user.js").write_text('pref("x", 1);\n')
+
+    key = b"\x02" * 32
+    with InUse(d):
+        apply_state(vault_key=key)
+    assert get_pending()
+
+    await client.post("/api/auth/login", json={"password": "testpw"})
+    await client.post(
+        "/api/auth/unlock",
+        json={"aes_key_b64": base64.b64encode(key).decode()},
+    )
+
+    called = {}
+
+    def fake_terminate(pid, force=False, timeout=3.0):
+        called["pid"] = pid
+        called["force"] = force
+        return {"pids": [999], "closed": True, "forced": False}
+
+    monkeypatch.setattr(profiles_io, "terminate_profile", fake_terminate)
+
+    resp = await client.post("/api/actions/close", json={"app_id": "app.one"})
+    body = resp.json()
+
+    assert resp.status_code == 200, resp.text
+    assert called == {"pid": "P1", "force": False}
+    assert "P1" in body["locked"]
+    assert not d.exists()

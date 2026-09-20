@@ -50,6 +50,10 @@ def app_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     real_profiles.mkdir()
     monkeypatch.setattr(profiles_io, "REAL_PROFILES_DIR", real_profiles)
 
+    # Catálogo do firefoxpwa em sandbox (Fase 9): sem o arquivo, catalog no-op.
+    # Evita que apply_state/lock_all escrevam no config.json real do HOME.
+    monkeypatch.setenv("PWM_FIREFOX_CONFIG", str(tmp_path / "firefoxpwa-config.json"))
+
     # Ambiente sem segredo pré-existente (o .env real já foi carregado no import)
     monkeypatch.delenv("ADMIN_PASSWORD_HASH", raising=False)
 

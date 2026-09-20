@@ -62,11 +62,16 @@ def _read_args(raw: bytes) -> list[str]:
 
 def _scan_running_profile_dirs() -> frozenset[Path]:
     """Coleta os diretórios passados como `--profile <dir>` em processos vivos."""
-    found: set[Path] = set()
+    return frozenset(_scan_running_profiles().keys())
+
+
+def _scan_running_profiles() -> dict[Path, list[int]]:
+    """Mapa dir resolvido -> PIDs que o passaram como `--profile <dir>`."""
+    found: dict[Path, list[int]] = {}
     try:
         procs = list(Path("/proc").glob("[0-9]*"))
     except OSError:
-        return frozenset()
+        return found
     for p in procs:
         try:
             raw = (p / "cmdline").read_bytes()
@@ -74,15 +79,16 @@ def _scan_running_profile_dirs() -> frozenset[Path]:
             continue
         args = _read_args(raw)
         for i, arg in enumerate(args):
+            target: str | None = None
             if arg == "--profile" and i + 1 < len(args):
-                d = Path(args[i + 1])
-                if d.is_dir():
-                    found.add(d.resolve())
+                target = args[i + 1]
             elif arg.startswith("--profile="):
-                d = Path(arg.partition("=")[2])
+                target = arg.partition("=")[2]
+            if target:
+                d = Path(target)
                 if d.is_dir():
-                    found.add(d.resolve())
-    return frozenset(found)
+                    found.setdefault(d.resolve(), []).append(int(p.name))
+    return found
 
 
 def running_profile_dirs() -> frozenset[Path]:
@@ -157,3 +163,57 @@ def is_profile_in_use(profile_id: str, use_lsof: bool = False) -> bool:
         return True
 
     return bool(use_lsof and _in_use_via_lsof(d))
+
+
+# ------------------------------------------------------------------
+# Encerrar PWA (Fase 9, F9-D6)
+# ------------------------------------------------------------------
+
+
+def profile_processes(profile_id: str) -> list[int]:
+    """PIDs com `--profile <dir>` do profile (scan de /proc, sem cache)."""
+    d = profile_path(profile_id)
+    if not d.is_dir():
+        return []
+    try:
+        resolved = d.resolve()
+    except OSError:
+        resolved = d.absolute()
+    return sorted(_scan_running_profiles().get(resolved, []))
+
+
+def terminate_profile(
+    profile_id: str, force: bool = False, timeout: float = 3.0
+) -> dict:
+    """Encerra o PWA do profile: SIGTERM e, se `force`, SIGKILL.
+
+    Retorna `{pids, closed, forced}`. `closed=True` quando não há mais
+    processo com `--profile <dir>` após o encerramento.
+    """
+    import signal
+
+    pids = profile_processes(profile_id)
+    if not pids:
+        return {"pids": [], "closed": True, "forced": False}
+
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not profile_processes(profile_id):
+            return {"pids": pids, "closed": True, "forced": False}
+        time.sleep(0.1)
+
+    if not force:
+        return {"pids": pids, "closed": False, "forced": False}
+
+    for pid in profile_processes(profile_id):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    return {"pids": pids, "closed": not profile_processes(profile_id), "forced": True}

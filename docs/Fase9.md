@@ -241,3 +241,21 @@ Cada commit: guardas **antes** do fix, suíte verde + `ruff` + `mypy`.
 | `SIGKILL` perder estado do perfil | exigir segundo clique explícito; preferir SIGTERM + retry |
 | Backup do catálogo divergir do real | sempre backup antes da 1ª escrita; drift detecta divergência |
 | Pendências órfãs após remoção de site | `retry_pending`/`apply_state` limpam por profile |
+
+---
+
+## 10. Status de implementação
+
+| Item | Status | Guardas |
+| :-- | :-- | :--- |
+| F1 nome humano + `in_use` | ✅ | `tests/test_pending.py::test_get_pending_backfills_human_label_for_legacy_item`, `::test_get_pending_annotates_in_use` |
+| F2 catalog lock | ✅ | `tests/test_catalog.py` (suspend/restore/idempotência/Default/atômico/drift/integração) |
+| F2 anomalia + resolução | ✅ | `pwm/sync.py::AnomalyType.CATALOG_DRIFT`, `resolve_catalog_reapply`; `adapter/routes/recovery.py`; `pwm/cli.py resolve` |
+| F3 guarda do discard | ✅ | `tests/test_sync.py::test_real_pending_discard_refuses_when_in_use` |
+| F4 encerrar PWA | ✅ | `tests/test_profiles_io.py::test_terminate_*`, `tests/test_pending.py::test_close_endpoint_terminates_and_retries` |
+| F5 UI acionável | ✅ | `scripts/validate_phase4.sh` (sintaxe/serving) + `ui/components/PendingPanel.js` |
+| Isolamento de testes | ✅ | `tests/conftest.py` exporta `PWM_FIREFOX_CONFIG` (nunca toca o config real do HOME) |
+| Docs | ✅ | este documento + `cmds.txt` + `poc-validation-final.md` |
+
+**Verificação final:** suíte completa verde, `ruff`/`mypy` limpos, cobertura
+total 87% (`pwm/catalog.py` 94%).

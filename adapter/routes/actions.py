@@ -63,6 +63,46 @@ async def retry_locks(
     }
 
 
+class CloseRequest(BaseModel):
+    app_id: str | None = None
+    profile_id: str | None = None
+    force: bool = False
+
+
+@router.post("/close")
+async def close_pwa(body: CloseRequest, aes_key: bytes = Depends(get_aes_key)):
+    """Encerra o PWA (SIGTERM; `force` = SIGKILL) e reaplica o lock (F9-D6)."""
+    from pwm import profiles_io
+    from pwm.db import get_connection
+    from pwm.effective import get_pending, retry_pending
+
+    profile_id = body.profile_id
+    if not profile_id and body.app_id:
+        with get_connection() as conn:
+            row = conn.execute(
+                "SELECT profile_id FROM sites WHERE app_id = ?", (body.app_id,)
+            ).fetchone()
+        if row and row["profile_id"]:
+            profile_id = row["profile_id"]
+    if not profile_id:
+        raise HTTPException(404, "app_id/profile_id não encontrado")
+
+    result = await asyncio.to_thread(
+        profiles_io.terminate_profile, profile_id, body.force
+    )
+    report = await asyncio.to_thread(retry_pending, aes_key, body.force)
+    return {
+        "profile_id": profile_id,
+        "pids": result["pids"],
+        "closed": result["closed"],
+        "forced": result["forced"],
+        "locked": report.locked,
+        "hidden": report.hidden,
+        "pending": get_pending(),
+        "failed": report.failed,
+    }
+
+
 @router.post("/lock")
 async def secure_lock_sse(
     aes_key: bytes = Depends(get_aes_key),

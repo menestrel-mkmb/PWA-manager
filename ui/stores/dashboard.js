@@ -238,12 +238,35 @@ export const useDashboardStore = defineStore("dashboard", () => {
         }
     }
 
+    // F9-D6: encerra o PWA (SIGTERM) e reaplica o lock; `force` usa SIGKILL.
+    async function closePending(item, force = false) {
+        const nome = item.label || item.id;
+        try {
+            const r = await Api.post("/actions/close", {
+                app_id: item.app_id || undefined,
+                profile_id: item.profile_id || item.id,
+                force,
+            });
+            const n = (r.locked?.length || 0) + (r.hidden?.length || 0);
+            const estado = r.closed ? "encerrado" : "ainda aberto";
+            addLog(
+                `${force ? "Forçar fechar" : "Fechar"} '${nome}': ${estado}` +
+                (n ? `, ${n} ação(ões) aplicada(s).` : ".")
+            );
+            pending.value = r.pending || [];
+            return r;
+        } catch (e) {
+            addLog(`Falha ao fechar '${nome}': ${e.message}`);
+            return null;
+        }
+    }
+
     return {
         personas, sites, activePersonaId, installMode, loaded, error, log, pending,
         currentMode, editingPersonaId,
         sortedPersonas, activePersona, editingPersona, sitesForActivePersona, sortedSitesForEdit,
         load, addLog, togglePersona, createPersona, renamePersona, deletePersona,
         enterEditMode, exitEditMode, savePersonaSites,
-        setInstallMode, selectPersona, retryPending,
+        setInstallMode, selectPersona, retryPending, closePending,
     };
 });

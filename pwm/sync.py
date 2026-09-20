@@ -21,6 +21,7 @@ class AnomalyType(str, Enum):
     DESKTOP_VISIBILITY_DRIFT = "desktop_visibility_drift"  # .desktop recriado
     REAL_PENDING_DECRYPT = "real_pending_decrypt"  # profile real: dir + .aes
     REAL_MISSING_PROFILE = "real_missing_profile"  # profile real ausente
+    CATALOG_DRIFT = "catalog_drift"  # site suspenso reapareceu no catálogo
 
 
 @dataclass
@@ -106,13 +107,16 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
         _ = db_sites  # external_installs: detecção completa na Fase 3 (adapter)
 
         # 3b. Detecta sites stale (no DB mas não no config.json do firefoxpwa)
+        from pwm import catalog
         from pwm.firefoxpwa import find_config_path, read_sites
 
         fw_config_path = find_config_path()
         if fw_config_path:
             try:
                 fw_site_ids = set(read_sites(fw_config_path).keys())
-                stale = db_sites - fw_site_ids
+                # Sites suspensos pelo catalog lock saíram de propósito: não
+                # são stale (Fase 9). Só é stale o que sumiu externamente.
+                stale = db_sites - fw_site_ids - catalog.suspended_sites()
                 for site_id in sorted(stale):
                     row = conn.execute(
                         "SELECT name, url FROM sites WHERE app_id = ?", (site_id,)
@@ -150,6 +154,19 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
         report.add_anomaly(
             AnomalyType.DESKTOP_VISIBILITY_DRIFT, app_id,
             {"hint": "rode 'pwm resolve --type desktop_visibility_drift "
+                     f"--id {app_id} --action reapply'"},
+        )
+
+    # 5b. Catálogo do firefoxpwa: entrada suspensa recriada externamente
+    #     (firefoxpwa site update/install). Fase 9/F9-D8.
+    from pwm import catalog
+    from pwm.effective import compute_effective_state
+
+    inactive = compute_effective_state().inactive_sites
+    for app_id in catalog.catalog_drift(inactive):
+        report.add_anomaly(
+            AnomalyType.CATALOG_DRIFT, app_id,
+            {"hint": "rode 'pwm resolve --type catalog_drift "
                      f"--id {app_id} --action reapply'"},
         )
 
@@ -312,12 +329,20 @@ def resolve_real_pending_complete(profile_id: str) -> Path:
 
 
 def resolve_real_pending_discard(profile_id: str) -> Path:
-    """Descarta o dir parcial e mantém o `.aes` (fonte confiável)."""
+    """Descarta o dir parcial e mantém o `.aes` (fonte confiável).
+
+    Fase 9 (F9-D4): recusa se o profile estiver em uso — nunca faz rmtree de
+    um diretório que o Firefox está usando.
+    """
     from pwm import profiles_io
 
     d = profiles_io.profile_path(profile_id)
     if not d.is_dir():
         raise FileNotFoundError(f"Diretório {d} não encontrado")
+    if profiles_io.is_profile_in_use(profile_id):
+        raise PermissionError(
+            f"Profile {profile_id} em uso: feche o app antes de descartar"
+        )
     import shutil as _shutil
 
     _shutil.rmtree(d)
@@ -354,6 +379,15 @@ def resolve_real_missing_forget(profile_id: str) -> int:
             conn.execute("DELETE FROM personas WHERE id = ?", (profile_id,))
     publish_config()
     return len(app_ids)
+
+
+def resolve_catalog_reapply() -> dict:
+    """Reaplica o catalog lock (suspende de novo entradas recriadas)."""
+    from pwm import catalog
+    from pwm.effective import compute_effective_state
+
+    inactive = compute_effective_state().inactive_sites
+    return catalog.apply_catalog(inactive)
 
 
 def rebuild_db_from_snapshot(snapshot_path: Path) -> int:

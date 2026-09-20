@@ -133,9 +133,37 @@ class ApplyReport:
     failed: list[dict] = field(default_factory=list)
 
 
-def get_pending() -> list[dict]:
+def _get_raw_pending() -> list[dict]:
+    """Itens persistidos, sem enriquecimento (uso interno de mutação)."""
     state = get_runtime_state(PENDING_KEY)
     return list(state.get("items", [])) if state else []
+
+
+def get_pending() -> list[dict]:
+    """Pendências com nome humano e estado de uso atualizados (F9-D5).
+
+    Itens legados (gravados antes do Fase 8) não têm `label`/`apps`; aqui
+    fazemos backfill a partir do DB para o UI/CLI nunca exibir o ULID da
+    pasta. `in_use` é sempre recalculado (estado volátil).
+    """
+    from pwm import profiles_io
+
+    items = _get_raw_pending()
+    if not items:
+        return []
+
+    state = compute_effective_state()
+    enriched: list[dict] = []
+    for raw in items:
+        item = dict(raw)
+        if not item.get("apps") or not item.get("label"):
+            meta = _profile_meta(state, item["id"])
+            item.setdefault("profile_id", item["id"])
+            item["apps"] = meta["apps"]
+            item["label"] = meta["label"]
+        item["in_use"] = profiles_io.is_profile_in_use(item["id"])
+        enriched.append(item)
+    return enriched
 
 
 def _set_pending(items: list[dict]) -> None:
@@ -154,7 +182,8 @@ def _add_pending(
     import datetime as _dt
 
     items = [
-        i for i in get_pending() if not (i["kind"] == kind and i["id"] == entity_id)
+        i for i in _get_raw_pending()
+        if not (i["kind"] == kind and i["id"] == entity_id)
     ]
     item = {
         "kind": kind,
@@ -170,7 +199,7 @@ def _add_pending(
 
 
 def _remove_pending(entity_id: str) -> None:
-    _set_pending([i for i in get_pending() if i["id"] != entity_id])
+    _set_pending([i for i in _get_raw_pending() if i["id"] != entity_id])
 
 
 def clear_pending() -> None:
@@ -272,6 +301,16 @@ def apply_state(
         except Exception as e:  # noqa: BLE001
             report.failed.append({"id": app_id, "error": str(e)})
 
+    # 3. Catalog lock (F9-D1): reflete inativos no catálogo do firefoxpwa,
+    #    fazendo a lista do Firefox PWA/CLI convergir e impedindo que um PWA
+    #    suspenso recrie uma pasta vazia ao ser lançado.
+    try:
+        from pwm import catalog
+
+        catalog.apply_catalog(state.inactive_sites)
+    except Exception as e:  # noqa: BLE001 — catálogo é best-effort
+        report.failed.append({"id": "catalog", "error": str(e)})
+
     log.info(
         "apply_state: %d locked, %d unlocked, %d hidden, %d shown, %d pending",
         len(report.locked), len(report.unlocked),
@@ -282,7 +321,7 @@ def apply_state(
 
 def retry_pending(vault_key: bytes | None = None, force: bool = False) -> ApplyReport:
     """Reavalia pendências após o usuário fechar o app."""
-    if not get_pending():
+    if not _get_raw_pending():
         return ApplyReport()
     return apply_state(compute_effective_state(), vault_key, force=force)
 
@@ -342,6 +381,14 @@ def lock_all(
             toggle_visibility(app_id, hide=True)
         except Exception as e:  # noqa: BLE001
             results["failed"].append({"id": app_id, "error": str(e)})
+
+    # Catalog lock total (F9-D1): todos os sites saem do catálogo do firefoxpwa
+    try:
+        from pwm import catalog
+
+        catalog.apply_catalog(state.site_profiles.keys())
+    except Exception as e:  # noqa: BLE001 — catálogo é best-effort
+        results["failed"].append({"id": "catalog", "error": str(e)})
 
     log.info(
         "lock_all: %d criptografados, %d falhas, %d pulados",

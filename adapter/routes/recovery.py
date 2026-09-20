@@ -121,12 +121,19 @@ async def resolve_anomaly(
             removed = resolve_real_missing_forget(body.entity_id)
             return {"status": "forgotten", "id": body.entity_id, "sites_removed": removed}
 
+        elif body.type == "catalog_drift" and body.action == "reapply":
+            from pwm.sync import resolve_catalog_reapply
+
+            return {"status": "reapplied", "catalog": resolve_catalog_reapply()}
+
         raise HTTPException(
             400,
             f"Resolução não suportada nesta fase: {body.type}/{body.action}",
         )
     except FileNotFoundError as e:
         raise HTTPException(404, str(e))
+    except PermissionError as e:
+        raise HTTPException(409, str(e))
 
 
 @router.post("/finalize")

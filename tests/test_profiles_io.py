@@ -105,3 +105,56 @@ def test_clear_scanner_cache_rescans(app_env, monkeypatch):
 def test_archive_and_profile_paths(app_env):
     assert profiles_io.profile_path("P1").name == "P1"
     assert profiles_io.archive_path("P1").name == "P1.aes"
+
+
+# ------------------------------------------------------------------ Fase 9: F4
+
+
+def test_profile_processes_uses_scan(app_env, monkeypatch):
+    d = _make_profile()
+    monkeypatch.setattr(
+        profiles_io, "_scan_running_profiles", lambda: {d.resolve(): [11, 22]}
+    )
+    assert profiles_io.profile_processes("P1") == [11, 22]
+
+
+def test_profile_processes_absent_profile(app_env):
+    assert profiles_io.profile_processes("nao-existe") == []
+
+
+def test_terminate_no_process_is_closed(app_env):
+    assert profiles_io.terminate_profile("nao-existe") == {
+        "pids": [], "closed": True, "forced": False,
+    }
+
+
+def test_terminate_sigterm_then_sigkill(app_env, monkeypatch):
+    import signal
+
+    calls = []
+    monkeypatch.setattr(profiles_io, "profile_processes", lambda pid: [4242])
+    monkeypatch.setattr(
+        profiles_io.os, "kill", lambda pid, sig: calls.append((pid, sig))
+    )
+
+    result = profiles_io.terminate_profile("P1", force=True, timeout=0.05)
+
+    assert (4242, signal.SIGTERM) in calls
+    assert (4242, signal.SIGKILL) in calls
+    assert result["forced"] is True
+
+
+def test_terminate_closed_after_sigterm(app_env, monkeypatch):
+    state = {"n": 0}
+
+    def fake_procs(pid):
+        state["n"] += 1
+        return [4242] if state["n"] == 1 else []
+
+    monkeypatch.setattr(profiles_io, "profile_processes", fake_procs)
+    monkeypatch.setattr(profiles_io.os, "kill", lambda pid, sig: None)
+
+    result = profiles_io.terminate_profile("P1", force=False, timeout=0.5)
+
+    assert result["closed"] is True
+    assert result["forced"] is False

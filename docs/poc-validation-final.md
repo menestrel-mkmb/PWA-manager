@@ -1,4 +1,4 @@
-# PoC Validation — Final (Fase 6 + correções da Fase 7)
+# PoC Validation — Final (Fase 6 + correções da Fase 7 + Fase 9)
 
 > Relatório de encerramento, mapeando os objetivos macro aos guardas
 > automatizados. Suíte completa verde; `ruff`/`mypy` limpos; cobertura total
@@ -10,6 +10,11 @@
 > o layout real do firefoxpwa é `FFPWA-<app_id>.desktop` e que os profiles
 > reais vivem em `~/.local/share/firefoxpwa/profiles/`. As correções F1–F5
 > (ver `docs/Fase7.md`) tornaram os objetivos realmente válidos.
+>
+> ⚠️ **Complemento (Fase 9):** o catálogo do firefoxpwa
+> (`config.json`: `sites`/`profiles`) passou a ser controlado de forma
+> reversível (catalog lock), a lista de pendências virou acionável e o
+> fallback de perfil recriado ganhou resolução segura. Ver `docs/Fase9.md`.
 
 ## Objetivo 1 — Ocultar apps corporativos fora do horário
 
@@ -28,6 +33,12 @@
   `desktop_visibility_drift`, resolvido por `reapply`
   (`tests/test_desktop.py::test_drift_detected_with_ffpwa_prefix`,
   `tests/test_phase4_api.py::test_resolve_desktop_visibility_drift_reapply`).
+- **Catálogo real (Fase 9):** sites inativos saem também do `config.json` do
+  firefoxpwa (catalog lock reversível), então a lista dentro do Firefox PWA e
+  o `firefoxpwa profile list` convergem. Backup integral + escrita atômica +
+  `catalog_drift`/`reapply`
+  (`tests/test_catalog.py::test_apply_catalog_suspends_site_and_removes_empty_profile`,
+  `::test_catalog_drift_detects_recreated_site`, `::test_restore_catalog_is_idempotent`).
 
 ## Objetivo 2 — Criptografar dados sensíveis em repouso
 
@@ -64,14 +75,34 @@
 
 ## Resiliência a apps abertos (decisão D4)
 
-- App em uso → status `pending`, **não** criptografa nem oculta, e registra
-  aviso persistente + lista de retry.
-- **Evidências:** `tests/test_pending.py::test_in_use_profile_becomes_pending_and_keeps_desktop`,
-  `::test_retry_after_app_closed_locks_and_hides`,
+- App em uso → status `pending`, **não** criptografa, e registra aviso
+  persistente + lista de retry. O menu é ocultado imediatamente (F8-D2).
+- **Evidências:** `tests/test_pending.py::test_in_use_profile_pending_but_menu_hidden`,
+  `::test_retry_after_app_closed_locks`,
   `tests/test_phase6_cli.py::test_cli_retry_resolves_after_close`,
   `::test_api_pending_and_retry`.
 - **Detecção correta de uso:** `.parentlock`/`lock` (+ lsof), não `.lock`
   (`tests/test_profiles_io.py`).
+
+## Pendências acionáveis (Fase 9)
+
+- Nome humano garantido em pendências legadas + estado `in_use` recalculado
+  (`tests/test_pending.py::test_get_pending_backfills_human_label_for_legacy_item`,
+  `::test_get_pending_annotates_in_use`).
+- `POST /api/actions/close` + `pwm kill` encerram o PWA em segundo plano
+  (SIGTERM; `--force`/botão "Forçar fechar" = SIGKILL) e reaplicam o lock
+  (`tests/test_profiles_io.py::test_terminate_sigterm_then_sigkill`,
+  `tests/test_pending.py::test_close_endpoint_terminates_and_retries`).
+- UI: banner com altura limitada + modal com "Fechar" (cooldown de 3s) e
+  "Forçar fechar".
+
+## Fallback de perfil recriado (Fase 9)
+
+- PWA arquivado lançado recria a MESMA pasta (`profile_id` do catálogo),
+  vazia → anomalia `real_pending_decrypt`.
+- Resolução segura: descartar a pasta nova e manter o `.aes`; recusa se o
+  profile estiver em uso (F9-D4)
+  (`tests/test_sync.py::test_real_pending_discard_refuses_when_in_use`).
 
 ## Integração firefoxpwa (D1/D2)
 
@@ -98,7 +129,8 @@
 
 - Cópia de `user.js` do manager (`data/profiles/`) e profiles reais coexistem
   como namespaces separados; unificação futura opcional.
-- `firefoxpwa profile list` é usado como complemento; `config.json` continua
-  sendo a fonte primária.
+- O catálogo do firefoxpwa agora é controlado reversivelmente (Fase 9); a
+  extensão pode cachear a lista em memória e exigir reinício para refletir a
+  suspensão.
 - Wipe de memória é best-effort (limitação de Python).
 - Tag `v1.0.0-stable` pendente de aprovação.

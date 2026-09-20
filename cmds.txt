@@ -151,6 +151,24 @@ pwm resolve --type real_pending_decrypt --id <profile_id> --action complete|disc
 #   docs/troubleshooting.md   - fluxos de recuperacao validados
 #   docs/poc-validation.md    - criterios PoC com status/evidencias
 
+# Fase 9 (catalogo real + pendencias acionaveis + fallback):
+#   - Catalog lock reversivel: sites inativos saem do config.json do firefoxpwa
+#     (backup integral config.json.pwm.bak + escrita atomica), fazendo a lista
+#     dentro do Firefox PWA e o 'firefoxpwa profile list' convergirem.
+pwm catalog status                  # mostra config/backup do catalogo
+pwm catalog restore                 # restaura o catalogo do backup (rollback)
+pwm resolve --type catalog_drift --id <app_id> --action reapply
+                                    # firefoxpwa site update recriou entrada suspensa
+#   - Pendencias legiveis e acionaveis (nome humano + in_use):
+pwm pending                         # mostra 'em uso' vs 'obsoleto'
+pwm kill <app_id|profile_id>        # SIGTERM no PWA + retry do lock
+pwm kill <id> --force               # SIGKILL se nao fechar (risco de estado)
+#   API: POST /api/actions/close {app_id|profile_id, force}
+#   UI: banner limitado + modal com "Fechar" (cooldown 3s) e "Forcar fechar".
+#   - Fallback de perfil recriado (real_pending_decrypt): descartar a pasta nova
+#     e manter o .aes; recusa se o profile estiver em uso:
+pwm resolve --type real_pending_decrypt --id <profile_id> --action discard
+
 # Reset completo do estado local (volta ao zero e reinicializa):
 rm -rf data .env && pwm init
 
