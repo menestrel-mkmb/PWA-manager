@@ -2,7 +2,8 @@ import json
 
 from db_helpers import add_persona, add_site, assign, init_db
 
-from pwm.merge import generate_config, write_config
+from pwm import config
+from pwm.merge import generate_config, publish_config, write_config
 
 
 def test_empty_db_returns_consistent_shape(app_env):
@@ -97,3 +98,47 @@ def test_generate_config_never_writes_to_disk(app_env):
     before = sorted(p.name for p in app_env.rglob("*"))
     generate_config()
     assert before == sorted(p.name for p in app_env.rglob("*"))
+
+
+# ------------------------------------------------------------------ Fase 8: publish_config
+
+
+def test_publish_config_writes_snapshot_and_live(app_env):
+    """F8-D5: config vivo deriva do DB; snapshot e live ficam idênticos."""
+    init_db()
+    add_persona("p", "P", enabled=True)
+    add_site("s", name="S")
+    assign("p", "s")
+    (app_env / "config.complete.json").write_text('{"previous": true}\n')
+
+    out = publish_config()
+
+    assert out == app_env / "config.complete.json"
+    assert (app_env / "config.last_valid.json").exists()
+    assert config.LIVE_CONFIG_PATH.read_text() == out.read_text()
+    assert json.loads(config.LIVE_CONFIG_PATH.read_text()) == generate_config()
+
+
+def test_publish_config_custom_live_path(app_env):
+    init_db()
+    live = app_env.parent / "outro" / "live-config.json"
+
+    publish_config(live_path=live)
+
+    assert live.exists()
+    assert json.loads(live.read_text()) == generate_config()
+
+
+def test_publish_config_overwrites_stale_live(app_env):
+    """Um live antigo (ex.: pós-boot com toggles) é sobrescrito sem drift."""
+    init_db()
+    add_persona("p", "P", enabled=True)
+    add_site("s", name="S")
+    assign("p", "s")
+    config.LIVE_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    config.LIVE_CONFIG_PATH.write_text('{"stale": true}\n')
+
+    publish_config()
+
+    assert json.loads(config.LIVE_CONFIG_PATH.read_text()) == generate_config()
+    assert "stale" not in config.LIVE_CONFIG_PATH.read_text()

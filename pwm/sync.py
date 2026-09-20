@@ -7,7 +7,7 @@ from typing import Any
 
 from pwm.config import BACKUP_DIR, LIVE_CONFIG_PATH, PROFILES_DIR
 from pwm.db import get_connection
-from pwm.merge import generate_config, write_config
+from pwm.merge import generate_config
 
 
 class AnomalyType(str, Enum):
@@ -215,12 +215,14 @@ def resolve_missing_forget(persona_id: str) -> None:
 
 
 def regenerate_config() -> Path:
-    """Resolve config_drift regenerando o derivado a partir do DB."""
-    from pwm.config import DATA_DIR
+    """Resolve config_drift regenerando o derivado a partir do DB.
 
-    out = DATA_DIR / "config.complete.json"
-    write_config(out, DATA_DIR / "config.last_valid.json")
-    return out
+    Fase 8 (F8-D5): passa a publicar o config VIVO junto do snapshot —
+    antes escrevia só data/config.complete.json e o drift persistia.
+    """
+    from pwm.merge import publish_config
+
+    return publish_config()
 
 
 def restore_snapshot() -> Path:
@@ -320,6 +322,38 @@ def resolve_real_pending_discard(profile_id: str) -> Path:
 
     _shutil.rmtree(d)
     return profiles_io.archive_path(profile_id)
+
+
+def resolve_real_missing_forget(profile_id: str) -> int:
+    """Profile real ausente (sem dir e sem .aes): remove referências do DB.
+
+    Fase 8: sem resolução, a anomalia `real_missing_profile` prendia a UI na
+    RecoveryView (todo `finalize` re-detectar e exigia novo sync). Remove os
+    sites que apontavam para o profile e a persona auto-criada (se ficar
+    vazia). Retorna quantos sites foram removidos.
+    """
+    from pwm.merge import publish_config
+
+    with get_connection() as conn:
+        app_ids = [
+            r["app_id"]
+            for r in conn.execute(
+                "SELECT app_id FROM sites WHERE profile_id = ?", (profile_id,)
+            ).fetchall()
+        ]
+        for app_id in app_ids:
+            conn.execute(
+                "DELETE FROM persona_sites WHERE app_id = ?", (app_id,)
+            )
+            conn.execute("DELETE FROM sites WHERE app_id = ?", (app_id,))
+        has_sites_left = conn.execute(
+            "SELECT 1 FROM persona_sites WHERE persona_id = ? LIMIT 1",
+            (profile_id,),
+        ).fetchone()
+        if not has_sites_left:
+            conn.execute("DELETE FROM personas WHERE id = ?", (profile_id,))
+    publish_config()
+    return len(app_ids)
 
 
 def rebuild_db_from_snapshot(snapshot_path: Path) -> int:

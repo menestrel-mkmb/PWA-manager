@@ -402,7 +402,10 @@ def pending():
         return
     console.print(f"[yellow]⚠️  {len(items)} pendência(s) — feche os apps e rode 'pwm retry':[/]")
     for it in items:
-        console.print(f"  • [{it['kind']}] {it['id']} — {it['reason']} (desde {it['since']})")
+        label = it.get("label") or it["id"]
+        console.print(
+            f"  • [{it['kind']}] {label} — {it['reason']} (desde {it['since']})"
+        )
 
 
 @app.command()
@@ -425,7 +428,8 @@ def retry(
     for app_id in report.hidden:
         console.print(f"[green]✅ oculto no menu: {app_id}[/]")
     for it in report.pending:
-        console.print(f"[yellow]⏸️  ainda em uso: {it['id']}[/]")
+        label = it.get("label") or it["id"]
+        console.print(f"[yellow]⏸️  ainda em uso: {label}[/]")
     for f in report.failed:
         console.print(f"[red]❌ {f['id']}: {f['error']}[/]")
 

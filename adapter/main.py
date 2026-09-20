@@ -59,6 +59,9 @@ async def lifespan(app: FastAPI):
     # Shutdown: lock de emergência com a chave EM RAM. "pwm lock no ExecStop"
     # (doc original) é inviável — systemd não tem TTY nem deveria ter segredos;
     # lock_all usa a CHAVE da sessão (Fase 7: cobre os profiles REAIS).
+    #
+    # Fase 8 (F8-D4): force=False — apps AINDA ABERTOS ficam pending. Nunca
+    # faz rmtree do diretório de um app rodando (corrompia/perdia dados).
     store = get_session_store()
     key = store.any_key()
     if key is not None:
@@ -66,7 +69,7 @@ async def lifespan(app: FastAPI):
         try:
             from pwm.effective import lock_all
 
-            results = lock_all(key, force=True, deadline_seconds=25)
+            results = lock_all(key, force=False, deadline_seconds=25)
             print(f"   {len(results['encrypted'])} perfis, "
                   f"{len(results['failed'])} falhas, "
                   f"{len(results['skipped'])} pendentes")

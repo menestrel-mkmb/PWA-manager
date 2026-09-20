@@ -88,6 +88,25 @@ def test_absent_live_config_means_no_drift(app_env):
     assert AnomalyType.CONFIG_DRIFT.value not in _types(report)
 
 
+def test_regenerate_config_clears_drift(app_env):
+    """F8-D5: 'Regenerar do DB' dessincroniza o config vivo, sem drift no login."""
+    from db_helpers import add_persona, add_site, assign
+
+    from pwm.sync import regenerate_config
+
+    init_db()
+    add_persona("p", enabled=True)
+    add_site("s")
+    assign("p", "s")
+    live = app_env.parent / "live-config.json"
+    live.write_text('{"stale": true}\n')
+
+    regenerate_config()
+
+    report = run_sync(live_config_path=live)
+    assert AnomalyType.CONFIG_DRIFT.value not in _types(report)
+
+
 def test_sync_is_strictly_read_only(app_env):
     """Contrato central do módulo: diagnosticar NUNCA é modificar."""
     init_db()

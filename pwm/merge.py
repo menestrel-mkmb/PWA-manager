@@ -99,3 +99,26 @@ def write_config(output_path: Path, backup_path: Path | None = None) -> None:
     tmp.replace(output_path)
     log.info("Config escrito: %s (%d personas)",
              output_path.name, len(config.get("personas", {})))
+
+
+def publish_config(live_path: Path | None = None) -> Path:
+    """Gera a config a partir do DB e a publica nos DOIS destinos (Fase 8/F8-D5).
+
+    1. Snapshot/rescue: `data/config.complete.json` (+ backup `last_valid`);
+    2. Config vivo consumido/validado pelo sync: `LIVE_CONFIG_PATH`.
+
+    Toda mutação de persona deve passar por aqui — assim o config vivo nunca
+    diverge do DB e o `config_drift` pós-login deixa de existir. Também faz
+    a resolução "Regenerar do DB" limpar o drift de fato (antes escrevia só
+    o snapshot e o live ficava velho).
+    """
+    from pwm import config as _config
+
+    out = _config.DATA_DIR / "config.complete.json"
+    write_config(out, _config.DATA_DIR / "config.last_valid.json")
+
+    live = live_path or _config.LIVE_CONFIG_PATH
+    live.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(out, live)
+    log.info("Config vivo publicado: %s", live)
+    return out

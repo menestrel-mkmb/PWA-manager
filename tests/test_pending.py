@@ -1,6 +1,7 @@
-"""Guardas de pendências (decisão D4): app em uso adia cripto E ocultação,
-avisa de forma persistente e é retomável via retry."""
-from db_helpers import add_persona, add_site, assign, init_db
+"""Guardas de pendências (decisão D4, Fase 8/F8-D2): app em uso adia SÓ a
+criptografia; o menu é ocultado imediatamente. Pendências levam nome humano
+(F8-D3) e são retomáveis via retry."""
+from db_helpers import InUse, add_persona, add_site, assign, init_db
 
 from pwm import profiles_io
 from pwm.db import get_connection
@@ -16,7 +17,7 @@ from pwm.vault import derive_vault_key
 def _setup(app_env, pid="P1", enabled=False, app_id="app.one"):
     init_db()
     add_persona("p", enabled=enabled)
-    add_site(app_id)
+    add_site(app_id, name="App Um")
     with get_connection() as conn:
         conn.execute("UPDATE sites SET profile_id = ? WHERE app_id = ?", (pid, app_id))
     assign("p", app_id)
@@ -52,42 +53,55 @@ def test_apply_state_unlocks_reactivated_profile(app_env):
     assert profiles_io.profile_path("P1").is_dir()
 
 
-def test_in_use_profile_becomes_pending_and_keeps_desktop(app_env):
+def test_in_use_profile_pending_but_menu_hidden(app_env):
     d = _setup(app_env, enabled=False)
-    (d / ".parentlock").write_text("")  # app aberto
     from pwm.desktop import APPS_DIR
     (APPS_DIR / "app.one.desktop").write_text("[Desktop Entry]\n")
     key = derive_vault_key(b"pw")
 
-    report = apply_state(vault_key=key)
+    with InUse(d):
+        report = apply_state(vault_key=key)
 
-    assert report.locked == []
-    assert [p["id"] for p in report.pending] == ["P1"]
-    assert d.exists()  # não criptografou
-    # Decisão D4: ocultação também adiada
-    assert report.hidden == []
-    assert (APPS_DIR / "app.one.desktop").exists()
+        assert report.locked == []
+        assert [p["id"] for p in report.pending] == ["P1"]
+        assert d.exists()  # não criptografou
+        # Decisão D4 (F8-D2): oculta o menu MESMO com app aberto
+        assert report.hidden == ["app.one"]
+        assert not (APPS_DIR / "app.one.desktop").exists()
+        assert (APPS_DIR / "app.one.deskcrypt").exists()
+        pending = get_pending()
+        assert pending[0]["id"] == "P1"
+        assert pending[0]["reason"] == "in_use"
+
+
+def test_pending_carries_human_label(app_env):
+    """F8-D3: pendência expõe nome do PWA, não o ULID da pasta."""
+    d = _setup(app_env, enabled=False)
+    key = derive_vault_key(b"pw")
+
+    with InUse(d):
+        apply_state(vault_key=key)
+
     pending = get_pending()
-    assert pending[0]["id"] == "P1"
-    assert pending[0]["reason"] == "in_use"
+    assert pending[0]["label"] == "App Um"
+    assert pending[0]["apps"] == [{"app_id": "app.one", "name": "App Um"}]
+    assert pending[0]["profile_id"] == "P1"
 
 
-def test_retry_after_app_closed_locks_and_hides(app_env):
+def test_retry_after_app_closed_locks(app_env):
     d = _setup(app_env, enabled=False)
-    (d / ".parentlock").write_text("")
     from pwm.desktop import APPS_DIR
     (APPS_DIR / "app.one.desktop").write_text("[Desktop Entry]\n")
     key = derive_vault_key(b"pw")
 
-    apply_state(vault_key=key)  # vira pending
-    assert get_pending()
+    with InUse(d):
+        report = apply_state(vault_key=key)  # vira pending; menu já oculto
+        assert report.pending and report.hidden == ["app.one"]
+        assert get_pending()
 
-    (d / ".parentlock").unlink()  # usuário fechou o app
-
-    report = retry_pending(key)
+    report = retry_pending(key)  # usuário fechou o app
 
     assert "P1" in report.locked
-    assert "app.one" in report.hidden
     assert get_pending() == []
     assert (APPS_DIR / "app.one.deskcrypt").exists()
     assert not (APPS_DIR / "app.one.desktop").exists()
@@ -95,12 +109,12 @@ def test_retry_after_app_closed_locks_and_hides(app_env):
 
 def test_pending_persists_across_calls(app_env):
     d = _setup(app_env, enabled=False)
-    (d / ".parentlock").write_text("")
     key = derive_vault_key(b"pw")
 
-    apply_state(vault_key=key)
-    first = get_pending()
-    second = get_pending()
+    with InUse(d):
+        apply_state(vault_key=key)
+        first = get_pending()
+        second = get_pending()
 
     assert first == second
     assert len(first) == 1
@@ -108,10 +122,10 @@ def test_pending_persists_across_calls(app_env):
 
 def test_force_locks_even_in_use(app_env):
     d = _setup(app_env, enabled=False)
-    (d / ".parentlock").write_text("")
     key = derive_vault_key(b"pw")
 
-    report = apply_state(vault_key=key, force=True)
+    with InUse(d):
+        report = apply_state(vault_key=key, force=True)
 
     assert "P1" in report.locked
     assert not d.exists()
@@ -120,8 +134,8 @@ def test_force_locks_even_in_use(app_env):
 
 def test_clear_pending(app_env):
     d = _setup(app_env, enabled=False)
-    (d / ".parentlock").write_text("")
-    apply_state(vault_key=derive_vault_key(b"pw"))
+    with InUse(d):
+        apply_state(vault_key=derive_vault_key(b"pw"))
     assert get_pending()
 
     clear_pending()
@@ -161,26 +175,60 @@ def test_lock_all_encrypts_real_profiles_and_hides_menu(app_env):
     assert not (APPS_DIR / "FFPWA-01ABC.desktop").exists()
 
 
-def test_lock_all_marks_in_use_as_skipped_and_pending(app_env):
+def test_lock_all_marks_in_use_as_skipped_pending_and_hides_menu(app_env):
+    from pwm.desktop import APPS_DIR
     from pwm.effective import get_pending, lock_all
 
     d = _setup(app_env, enabled=True, app_id="01ABC")
-    (d / ".parentlock").write_text("")
+    (APPS_DIR / "FFPWA-01ABC.desktop").write_text("[Desktop Entry]\n")
 
-    results = lock_all(derive_vault_key(b"pw"))
+    with InUse(d):
+        results = lock_all(derive_vault_key(b"pw"))
 
     assert results["encrypted"] == []
     assert results["skipped"][0]["reason"] == "in_use"
-    assert get_pending()[0]["id"] == "P1"
+    pending = get_pending()
+    assert pending[0]["id"] == "P1"
+    assert pending[0]["label"] == "App Um"
+    # D4: menu oculto mesmo com app aberto
+    assert not (APPS_DIR / "FFPWA-01ABC.desktop").exists()
+    assert (APPS_DIR / "FFPWA-01ABC.deskcrypt").exists()
+
+
+async def test_toggle_persona_republica_live_config(client, api_env):
+    """F8-D5: toggle pela UI publica o config vivo → sem config_drift no login."""
+    import base64
+    import json
+
+    from pwm import config
+    from pwm.merge import generate_config
+
+    init_db()
+    add_persona("p", enabled=True)
+    add_site("app.one", name="App Um")
+    assign("p", "app.one")
+    config.LIVE_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    config.LIVE_CONFIG_PATH.write_text('{"stale": true}\n')
+
+    await client.post("/api/auth/login", json={"password": "testpw"})
+    await client.post(
+        "/api/auth/unlock",
+        json={"aes_key_b64": base64.b64encode(b"\x02" * 32).decode()},
+    )
+
+    resp = await client.post("/api/personas/p/toggle")
+    assert resp.status_code == 200, resp.text
+
+    assert json.loads(config.LIVE_CONFIG_PATH.read_text()) == generate_config()
 
 
 def test_lock_all_force_locks_in_use(app_env):
     from pwm.effective import lock_all
 
     d = _setup(app_env, enabled=True, app_id="01ABC")
-    (d / ".parentlock").write_text("")
 
-    results = lock_all(derive_vault_key(b"pw"), force=True)
+    with InUse(d):
+        results = lock_all(derive_vault_key(b"pw"), force=True)
 
     assert "P1" in results["encrypted"]
     assert not d.exists()

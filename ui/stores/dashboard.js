@@ -34,6 +34,22 @@ export const useDashboardStore = defineStore("dashboard", () => {
         if (log.value.length > 50) log.value.pop();
     }
 
+    // Resumo legível do relatório de apply_state (Fase 8/F8-D3)
+    function reportSummary(report, prefix) {
+        const bits = [];
+        if (report.locked?.length) bits.push(`${report.locked.length} criptografado(s)`);
+        if (report.unlocked?.length) bits.push(`${report.unlocked.length} restaurado(s)`);
+        if (report.hidden?.length) bits.push(`${report.hidden.length} oculto(s) do menu`);
+        if (report.shown?.length) bits.push(`${report.shown.length} exibido(s)`);
+        if (report.pending?.length) {
+            const nomes = report.pending.map(p => p.label || p.id).join(", ");
+            bits.push(`${report.pending.length} pendente(s) — feche: ${nomes}`);
+        }
+        if (report.failed?.length) bits.push(`${report.failed.length} falha(s)`);
+        const tail = bits.length ? " [" + bits.join("; ") + "]" : " [nada a fazer]";
+        return prefix + tail;
+    }
+
     // Computed
     const sortedPersonas = computed(() =>
         [...personas.value].sort((a, b) => a.name.localeCompare(b.name))
@@ -104,9 +120,10 @@ export const useDashboardStore = defineStore("dashboard", () => {
         if (!p) return;
         const prev = p.enabled;
         try {
-            await Api.post(`/personas/${personaId}/toggle`);
+            const resp = await Api.post(`/personas/${personaId}/toggle`);
             p.enabled = !prev;
-            addLog(`Persona '${p.name}' ${p.enabled ? "ATIVADA" : "DESATIVADA"}.`);
+            pending.value = resp.pending || [];
+            addLog(reportSummary(resp, `Persona '${p.name}' ${p.enabled ? "ATIVADA" : "DESATIVADA"}.`));
         } catch (e) {
             p.enabled = prev;
             addLog(`Falha ao alternar persona: ${e.message}`);
@@ -179,10 +196,11 @@ export const useDashboardStore = defineStore("dashboard", () => {
 
     async function savePersonaSites(personaId, siteIds) {
         try {
-            await Api.post(`/personas/${personaId}/sites`, { site_ids: siteIds });
+            const resp = await Api.post(`/personas/${personaId}/sites`, { site_ids: siteIds });
             const p = personas.value.find(x => x.id === personaId);
             if (p) p.site_ids = siteIds;
-            addLog(`${siteIds.length} sites salvos na persona.`);
+            pending.value = resp.pending || [];
+            addLog(reportSummary(resp, `${siteIds.length} sites salvos na persona.`));
             await exitEditMode();
         } catch (e) {
             addLog(`Falha ao salvar sites: ${e.message}`);

@@ -130,7 +130,7 @@ def _pending_setup(app_env):
 
     init_db()
     add_persona("p", enabled=False)
-    add_site("app.one")
+    add_site("app.one", name="App Um")
     from pwm.db import get_connection
     with get_connection() as conn:
         conn.execute("UPDATE sites SET profile_id = 'P1'")
@@ -138,23 +138,25 @@ def _pending_setup(app_env):
     d = profiles_io.profile_path("P1")
     d.mkdir(parents=True)
     (d / "user.js").write_text("x")
-    (d / ".parentlock").write_text("")
     from pwm.desktop import APPS_DIR
     (APPS_DIR / "app.one.desktop").write_text("[Desktop Entry]\n")
     return d
 
 
-def test_cli_pending_lists_items(app_env):
+def test_cli_pending_lists_human_label(app_env):
+    from db_helpers import InUse
+
     from pwm.effective import apply_state
     from pwm.vault import derive_vault_key
 
-    _pending_setup(app_env)
-    apply_state(vault_key=derive_vault_key(b"master"))
+    d = _pending_setup(app_env)
+    with InUse(d):
+        apply_state(vault_key=derive_vault_key(b"master"))
 
     result = runner.invoke(app, ["pending"])
 
     assert result.exit_code == 0, result.output
-    assert "P1" in result.output
+    assert "App Um" in result.output  # nome humano, não o ULID da pasta
     assert "in_use" in result.output
 
 
@@ -166,13 +168,15 @@ def test_cli_pending_empty(app_env):
 
 
 def test_cli_retry_resolves_after_close(app_env):
+    from db_helpers import InUse
+
     from pwm.effective import apply_state, get_pending
     from pwm.vault import derive_vault_key
 
     d = _pending_setup(app_env)
-    apply_state(vault_key=derive_vault_key(b"master"))
+    with InUse(d):
+        apply_state(vault_key=derive_vault_key(b"master"))
     assert get_pending()
-    (d / ".parentlock").unlink()
 
     result = runner.invoke(app, ["retry"], input="master\n")
 
@@ -182,18 +186,21 @@ def test_cli_retry_resolves_after_close(app_env):
 
 
 async def test_api_pending_and_retry(client, api_env):
+    from db_helpers import InUse
+
     from pwm.effective import apply_state
 
     d = _pending_setup(api_env)
     # Sessão API usa b"\x02"*32; cria pending com essa chave
-    apply_state(vault_key=b"\x02" * 32)
+    with InUse(d):
+        apply_state(vault_key=b"\x02" * 32)
     await _auth(client)
 
     listing = await client.get("/api/actions/pending")
     assert listing.status_code == 200
     assert listing.json()["items"][0]["id"] == "P1"
+    assert listing.json()["items"][0]["label"] == "App Um"
 
-    (d / ".parentlock").unlink()
     resp = await client.post("/api/actions/retry")
 
     assert resp.status_code == 200, resp.text

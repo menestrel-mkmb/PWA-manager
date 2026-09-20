@@ -200,6 +200,33 @@ async def test_resolve_404_when_entity_missing(client, api_env):
     assert resp.status_code == 404
 
 
+async def test_resolve_real_missing_forget(client, api_env):
+    """F8: profile real ausente (sem dir e sem .aes) sai do DB e não prende a RecoveryView."""
+    from db_helpers import assign as helper_assign
+
+    init_db()
+    add_persona("P1")
+    add_site("site-a")
+    helper_assign("P1", "site-a")
+    from pwm.db import get_connection
+    with get_connection() as conn:
+        conn.execute("UPDATE sites SET profile_id = 'P1'")
+    # Simula profile ausente: nem dir, nem .aes
+
+    await _auth(client)
+    resp = await client.post("/api/recovery/resolve", json={
+        "type": "real_missing_profile", "entity_id": "P1", "action": "forget",
+    })
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["sites_removed"] == 1
+    personas = (await client.get("/api/personas")).json()
+    assert all(p["id"] != "P1" for p in personas)
+    # Sem mais referências → sync não volta a sinalizar
+    import json
+    assert "P1" not in json.dumps((await client.get("/api/recovery/manifest")).json())
+
+
 # ------------------------------------------------------------------ finalize
 
 

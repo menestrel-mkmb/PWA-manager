@@ -115,6 +115,12 @@ async def resolve_anomaly(
                 path = resolve_real_pending_discard(body.entity_id)
                 return {"status": "discarded", "kept": str(path)}
 
+        elif body.type == "real_missing_profile" and body.action == "forget":
+            from pwm.sync import resolve_real_missing_forget
+
+            removed = resolve_real_missing_forget(body.entity_id)
+            return {"status": "forgotten", "id": body.entity_id, "sites_removed": removed}
+
         raise HTTPException(
             400,
             f"Resolução não suportada nesta fase: {body.type}/{body.action}",

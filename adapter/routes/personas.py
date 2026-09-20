@@ -6,9 +6,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from adapter.dependencies import get_aes_key
-from pwm.config import DATA_DIR
 from pwm.db import get_connection
-from pwm.merge import write_config
+from pwm.merge import publish_config
 
 router = APIRouter(prefix="/api/personas", tags=["personas"])
 
@@ -91,7 +90,7 @@ async def create_persona(body: CreatePersonaIn, _: bytes = Depends(get_aes_key))
             "SELECT id, name, enabled, sort_order FROM personas WHERE id = ?",
             (persona_id,),
         ).fetchone()
-    write_config(DATA_DIR / "config.complete.json", DATA_DIR / "config.last_valid.json")
+    publish_config()
     d = dict(row)
     d["site_ids"] = []
     return d
@@ -124,7 +123,7 @@ async def delete_persona(persona_id: str, _: bytes = Depends(get_aes_key)):
         cur = conn.execute("DELETE FROM personas WHERE id = ?", (persona_id,))
         if cur.rowcount == 0:
             raise HTTPException(404, f"Persona {persona_id} não encontrada")
-    write_config(DATA_DIR / "config.complete.json", DATA_DIR / "config.last_valid.json")
+    publish_config()
     return {"status": "deleted", "id": persona_id}
 
 
@@ -145,7 +144,7 @@ async def set_persona_sites(persona_id: str, body: SetSitesIn, aes_key: bytes = 
                 "INSERT OR IGNORE INTO persona_sites (persona_id, app_id) VALUES (?, ?)",
                 (persona_id, app_id),
             )
-    write_config(DATA_DIR / "config.complete.json", DATA_DIR / "config.last_valid.json")
+    publish_config()
     result = await _apply_effective_state(aes_key)
     return {"status": "saved", "id": persona_id, "count": len(body.site_ids), **result}
 
@@ -162,7 +161,7 @@ async def toggle_persona(persona_id: str, aes_key: bytes = Depends(get_aes_key))
         if cur.rowcount == 0:
             raise HTTPException(404, f"Persona {persona_id} não encontrada")
 
-    write_config(DATA_DIR / "config.complete.json", DATA_DIR / "config.last_valid.json")
+    publish_config()
 
     result = await _apply_effective_state(aes_key)
     return {"status": "toggled", "id": persona_id, **result}

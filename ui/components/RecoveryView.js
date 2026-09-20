@@ -12,6 +12,9 @@ const TYPE_LABELS = {
     config_drift: "Configuração dessincronizada",
     pending_decrypt: "Ciclo interrompido (dir + .aes)",
     stale_site: "Site removido do Firefox PWA",
+    desktop_visibility_drift: "Entrada de menu recriada externamente",
+    real_pending_decrypt: "Profile real com dir + .aes (ciclo interrompido)",
+    real_missing_profile: "Profile real ausente (sem dir e sem .aes)",
 };
 
 export default {
@@ -32,8 +35,17 @@ export default {
         onMounted(loadManifest);
 
         const hasUnresolved = computed(() =>
-            manifest.value.anomalies.some(a => !resolvedIds.value.has(a.entity_id))
+            manifest.value.anomalies.some(a => !resolvedIds.value.has(keyOf(a)))
         );
+
+        // F8: anomalias do MESMO entity_id em tipos diferentes não colidem
+        function keyOf(anomaly) {
+            return anomaly.type + ":" + anomaly.entity_id;
+        }
+
+        function isResolved(anomaly) {
+            return resolvedIds.value.has(keyOf(anomaly));
+        }
 
         function actionsFor(anomaly) {
             switch (anomaly.type) {
@@ -66,6 +78,19 @@ export default {
                     return [
                         { action: "forget", label: "Remover do DB", cls: "outline-danger" },
                     ];
+                case "desktop_visibility_drift":
+                    return [
+                        { action: "reapply", label: "Reaplicar visibilidade", cls: "primary" },
+                    ];
+                case "real_pending_decrypt":
+                    return [
+                        { action: "complete", label: "Concluir restauração", cls: "primary" },
+                        { action: "discard", label: "Descartar dir parcial", cls: "outline-danger" },
+                    ];
+                case "real_missing_profile":
+                    return [
+                        { action: "forget", label: "Remover do DB", cls: "outline-danger" },
+                    ];
                 default:
                     return [];
             }
@@ -75,7 +100,7 @@ export default {
             busyId.value = payload.entity_id;
             try {
                 await Api.post("/recovery/resolve", payload);
-                resolvedIds.value.add(payload.entity_id);
+                resolvedIds.value.add(payload.type + ":" + payload.entity_id);
                 return true;
             } catch (e) {
                 alert(`Falha ao resolver: ${e.message}`);
@@ -120,7 +145,7 @@ export default {
 
         return {
             auth, manifest, resolvedIds, busyId, loadError,
-            hasUnresolved, actionsFor, resolve, finishRecovery, globalRestoreSnapshot,
+            hasUnresolved, isResolved, actionsFor, resolve, finishRecovery, globalRestoreSnapshot,
             typeLabel: t => TYPE_LABELS[t] || t,
         };
     },
@@ -139,14 +164,14 @@ export default {
             <div v-if="loadError" class="alert alert-danger py-2">{{ loadError }}</div>
 
             <div v-for="a in manifest.anomalies" :key="a.type + a.entity_id"
-                 class="card mb-3" :class="resolvedIds.has(a.entity_id) ? 'border-success' : 'border-warning'">
+                 class="card mb-3" :class="isResolved(a) ? 'border-success' : 'border-warning'">
               <div class="card-body py-2 px-3">
                 <h6 class="card-title mb-1">{{ typeLabel(a.type) }}</h6>
                 <p class="mb-1"><small class="text-secondary">Entidade:</small> {{ a.entity_id }}</p>
                 <pre class="small bg-dark text-light p-2 rounded mb-2"
                      style="white-space:pre-wrap; word-break:break-all; font-size:0.72rem;">{{ JSON.stringify(a.details) }}</pre>
 
-                <div v-if="!resolvedIds.has(a.entity_id)" class="d-flex flex-wrap gap-2">
+                <div v-if="!isResolved(a)" class="d-flex flex-wrap gap-2">
                   <button v-for="act in actionsFor(a)" :key="act.action"
                           class="btn btn-sm" :class="'btn-' + act.cls"
                           :disabled="busyId === a.entity_id"

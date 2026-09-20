@@ -29,6 +29,7 @@ class EffectiveState:
     inactive_profiles: frozenset[str]
     install_mode: bool
     site_profiles: dict[str, str] = field(default_factory=dict)
+    site_names: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -44,11 +45,12 @@ def compute_effective_state() -> EffectiveState:
 
     with get_connection() as conn:
         site_rows = conn.execute(
-            "SELECT app_id, profile_id FROM sites"
+            "SELECT app_id, profile_id, name FROM sites"
         ).fetchall()
         site_profiles = {
             r["app_id"]: (r["profile_id"] or "") for r in site_rows
         }
+        site_names = {r["app_id"]: r["name"] for r in site_rows}
         all_sites = set(site_profiles)
 
         if install_mode:
@@ -79,6 +81,7 @@ def compute_effective_state() -> EffectiveState:
         inactive_profiles=frozenset(inactive_profiles),
         install_mode=install_mode,
         site_profiles=site_profiles,
+        site_names=site_names,
     )
 
 
@@ -141,17 +144,28 @@ def _set_pending(items: list[dict]) -> None:
     set_runtime_state(PENDING_KEY, {"items": items})
 
 
-def _add_pending(kind: str, entity_id: str, app_id: str | None, reason: str) -> None:
+def _add_pending(
+    kind: str,
+    entity_id: str,
+    app_id: str | None,
+    reason: str,
+    extra: dict | None = None,
+) -> None:
     import datetime as _dt
 
-    items = [i for i in get_pending() if i["id"] != entity_id]
-    items.append({
+    items = [
+        i for i in get_pending() if not (i["kind"] == kind and i["id"] == entity_id)
+    ]
+    item = {
         "kind": kind,
         "id": entity_id,
         "app_id": app_id,
         "reason": reason,
         "since": _dt.datetime.now(_dt.UTC).isoformat(),
-    })
+    }
+    if extra:
+        item.update(extra)
+    items.append(item)
     _set_pending(items)
 
 
@@ -169,6 +183,24 @@ def _sites_for_profile(state: EffectiveState, profile_id: str) -> list[str]:
     ]
 
 
+def _profile_meta(state: EffectiveState, profile_id: str) -> dict:
+    """Metadados legíveis de um profile pendente (Fase 8, decisão F8-D3).
+
+    Carrega `label` (nomes humanos dos PWAs) + `apps` para a UI exibir o que
+    o usuário precisa fechar, sem expor o ULID da pasta.
+    """
+    apps = _sites_for_profile(state, profile_id)
+    entries = [
+        {"app_id": a, "name": state.site_names.get(a, a) or a} for a in apps
+    ]
+    names = [e["name"] for e in entries]
+    return {
+        "profile_id": profile_id,
+        "apps": entries,
+        "label": ", ".join(names) if names else profile_id,
+    }
+
+
 def apply_state(
     state: EffectiveState | None = None,
     vault_key: bytes | None = None,
@@ -176,8 +208,9 @@ def apply_state(
 ) -> ApplyReport:
     """Executa o plano efetivo: cripto dos profiles reais + visibilidade .desktop.
 
-    Apps em uso viram `pending` (avisados na UI) e adiam TAMBÉM a ocultação
-    do .desktop, conforme decisão D4; `pwm retry` reaplica depois.
+    Decisão D4 (Fase 8, F8-D2): app em uso adia SOMENTE a criptografia; a
+    entrada de menu é ocultada imediatamente. Pendências carregam nome
+    humano (F8-D3) e `pwm retry`/botão da UI reaplicam depois.
     """
     from pwm import profiles_io
     from pwm.desktop import toggle_visibility
@@ -189,7 +222,6 @@ def apply_state(
     # o plano naturalmente só descriptografa/exibe tudo (sem early-return).
 
     # 1. Criptografa profiles inativos (com pendência se em uso)
-    pending_profiles: set[str] = set()
     if vault_key is not None:
         from pwm.session import lock_profile
 
@@ -205,9 +237,9 @@ def apply_state(
                 report.locked.append(pid)
                 _remove_pending(pid)
             elif res.status == "pending":
-                pending_profiles.add(pid)
-                _add_pending("profile", pid, None, res.reason)
-                report.pending.append({"id": pid, "reason": res.reason})
+                meta = _profile_meta(state, pid)
+                _add_pending("profile", pid, None, res.reason, extra=meta)
+                report.pending.append({"id": pid, "reason": res.reason, **meta})
 
         for pid in state.active_profiles:
             try:
@@ -220,11 +252,8 @@ def apply_state(
             except Exception as e:  # noqa: BLE001
                 report.failed.append({"id": pid, "error": str(e)})
 
-    # 2. Visibilidade .desktop (adia se algum site depende de profile pendente)
+    # 2. Visibilidade .desktop (oculta SEMPRE — decisão D4: mesmo em uso)
     for app_id in state.inactive_sites:
-        pid = state.site_profiles.get(app_id, "")
-        if pid in pending_profiles:
-            continue  # decisão D4: pendência adia cripto E ocultação
         try:
             result = toggle_visibility(app_id, hide=True)
             report.hidden.append(app_id)
@@ -282,7 +311,6 @@ def lock_all(
     ids = sorted(managed_profile_ids())
     total = len(ids)
     start = time.monotonic()
-    pending_profiles: set[str] = set()
 
     for i, pid in enumerate(ids):
         if deadline_seconds is not None and time.monotonic() - start > deadline_seconds:
@@ -302,14 +330,11 @@ def lock_all(
         if res.status == "locked":
             results["encrypted"].append(pid)
         elif res.status == "pending":
-            pending_profiles.add(pid)
             results["skipped"].append({"id": pid, "reason": "in_use"})
-            _add_pending("profile", pid, None, res.reason)
+            _add_pending("profile", pid, None, res.reason, extra=_profile_meta(state, pid))
 
-    # Oculta todas as entradas de menu (adia as de profiles pendentes)
+    # Oculta TODAS as entradas de menu (decisão D4: mesmo as de profiles em uso)
     for app_id, pid in state.site_profiles.items():
-        if pid in pending_profiles:
-            continue
         found = find_desktop(app_id)
         if found is None or found.suffix != SUFFIX_VISIBLE:
             continue
