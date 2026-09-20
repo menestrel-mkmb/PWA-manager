@@ -9,6 +9,12 @@ from pwm.db import get_connection
 # Constante de módulo: permite redirecionar em testes (sandbox)
 APPS_DIR = Path.home() / ".local/share/applications"
 
+# Fase 7: o firefoxpwa cria entradas como `FFPWA-<app_id>.desktop`. O prefixo
+# é configurável e há fallback para o nome sem prefixo (DEs customizados).
+DESKTOP_PREFIX = "FFPWA-"
+SUFFIX_VISIBLE = ".desktop"
+SUFFIX_HIDDEN = ".deskcrypt"
+
 
 class DesktopEnv(str, Enum):
     KDE = "kde"
@@ -29,20 +35,43 @@ def detect_de() -> DesktopEnv:
     return DesktopEnv.UNKNOWN
 
 
-def _get_desktop_path(app_id: str) -> Path:
-    """Retorna caminho atual do .desktop ou .deskcrypt."""
-    for ext in (".desktop", ".deskcrypt"):
-        candidate = APPS_DIR / f"{app_id}{ext}"
+def _candidates(app_id: str) -> list[Path]:
+    """Caminhos possíveis, na ordem real: FFPWA-<id> e depois <id>."""
+    names = [f"{DESKTOP_PREFIX}{app_id}", app_id]
+    return [
+        APPS_DIR / f"{name}{suffix}"
+        for name in names
+        for suffix in (SUFFIX_VISIBLE, SUFFIX_HIDDEN)
+    ]
+
+
+def find_desktop(app_id: str) -> Path | None:
+    """Primeiro arquivo existente (.desktop ou .deskcrypt); None se ausente."""
+    for candidate in _candidates(app_id):
         if candidate.exists():
             return candidate
-    raise FileNotFoundError(f"Nenhum arquivo encontrado para {app_id}")
+    return None
+
+
+def desktop_path(app_id: str, hidden: bool) -> Path:
+    """Caminho canônico desejado (prefixo FFPWA-)."""
+    suffix = SUFFIX_HIDDEN if hidden else SUFFIX_VISIBLE
+    return APPS_DIR / f"{DESKTOP_PREFIX}{app_id}{suffix}"
+
+
+def _get_desktop_path(app_id: str) -> Path:
+    """Retorna caminho atual do .desktop ou .deskcrypt."""
+    found = find_desktop(app_id)
+    if found is None:
+        raise FileNotFoundError(f"Nenhum arquivo encontrado para {app_id}")
+    return found
 
 
 def toggle_visibility(app_id: str, hide: bool) -> Path:
     """Renomeia .desktop <-> .deskcrypt idempotentemente.
     Registra estado no DB para reconciliação futura."""
     current_path = _get_desktop_path(app_id)
-    target_ext = ".deskcrypt" if hide else ".desktop"
+    target_ext = SUFFIX_HIDDEN if hide else SUFFIX_VISIBLE
 
     # Já está no estado desejado? (idempotência crítica)
     if current_path.suffix == target_ext:
@@ -61,7 +90,7 @@ def toggle_visibility(app_id: str, hide: bool) -> Path:
             ON CONFLICT(app_id) DO UPDATE SET
                 is_hidden = excluded.is_hidden,
                 updated_at = CURRENT_TIMESTAMP
-        """, (app_id, new_path.stem + ".desktop", hide))
+        """, (app_id, new_path.stem + SUFFIX_VISIBLE, hide))
 
     # Reload DE menu (best-effort, nunca bloqueia).
     # `update-desktop-database` é o comando correto para o cache de menu em
@@ -85,8 +114,6 @@ def detect_visibility_drift() -> list[str]:
     Caso típico: `firefoxpwa site update` recria o `.desktop` de um app que
     o manager havia ocultado. Retorna os app_ids divergentes (read-only).
     """
-    from pwm.db import get_connection
-
     drift: list[str] = []
     with get_connection() as conn:
         rows = conn.execute(
@@ -96,16 +123,11 @@ def detect_visibility_drift() -> list[str]:
     for r in rows:
         app_id = r["app_id"]
         is_hidden = bool(r["is_hidden"])
-        desktop_exists = (APPS_DIR / f"{app_id}.desktop").exists()
-        deskcrypt_exists = (APPS_DIR / f"{app_id}.deskcrypt").exists()
-
-        # Esperado oculto mas .desktop presente, ou esperado visível mas só
-        # há .deskcrypt -> drift (ex.: firefoxpwa recriou o .desktop)
-        drifted = (
-            (is_hidden and desktop_exists)
-            or (not is_hidden and deskcrypt_exists and not desktop_exists)
-        )
-        if drifted:
+        found = find_desktop(app_id)
+        if found is None:
+            continue  # arquivo sumiu: não é drift recuperável por reapply
+        actual_hidden = found.suffix == SUFFIX_HIDDEN
+        if actual_hidden != is_hidden:
             drift.append(app_id)
 
     return sorted(drift)
@@ -113,8 +135,6 @@ def detect_visibility_drift() -> list[str]:
 
 def reapply_visibility(app_id: str) -> Path:
     """Reaplica a visibilidade desejada (do DB) sobre o filesystem."""
-    from pwm.db import get_connection
-
     with get_connection() as conn:
         row = conn.execute(
             "SELECT is_hidden FROM desktop_files WHERE app_id = ?", (app_id,)

@@ -102,6 +102,19 @@ async def resolve_anomaly(
             path = reapply_visibility(body.entity_id)
             return {"status": "reapplied", "path": str(path)}
 
+        elif body.type == "real_pending_decrypt":
+            from pwm.sync import (
+                resolve_real_pending_complete,
+                resolve_real_pending_discard,
+            )
+
+            if body.action == "complete":
+                path = resolve_real_pending_complete(body.entity_id)
+                return {"status": "completed", "path": str(path)}
+            if body.action == "discard":
+                path = resolve_real_pending_discard(body.entity_id)
+                return {"status": "discarded", "kept": str(path)}
+
         raise HTTPException(
             400,
             f"Resolução não suportada nesta fase: {body.type}/{body.action}",

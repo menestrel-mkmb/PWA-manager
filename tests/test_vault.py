@@ -86,6 +86,20 @@ def test_export_import_roundtrip(app_env, tmp_path):
     assert (dest / "README.txt").exists()
 
 
+def test_export_includes_real_profiles(app_env, tmp_path):
+    """Fase 7/F2: os .aes dos profiles reais entram no bundle de rescue."""
+    init_db()
+    real = app_env / "real-profiles"
+    real.mkdir(parents=True, exist_ok=True)
+    (real / "REAL1.aes").write_bytes(b"PWM2\x01" + b"\x00" * 48)
+
+    bundle = vault.export_bundle(tmp_path / "rescue.tar.gz")
+
+    dest = tmp_path / "restored"
+    vault.import_bundle(bundle, dest_dir=dest)
+    assert (dest / "real-profiles" / "REAL1.aes").exists()
+
+
 def test_import_rejects_path_traversal(app_env, tmp_path):
     evil = tmp_path / "evil.tar.gz"
     with tarfile.open(evil, "w:gz") as tar:

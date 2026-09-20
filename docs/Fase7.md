@@ -253,3 +253,23 @@ Cada commit: guardas antes, suíte verde + `ruff` + `mypy`.
 | `lock_all` no shutdown estourar o timeout do systemd | `deadline_seconds` + `TimeoutStopSec=120` (Fase 5) |
 | Renomear `FFPWA-*` afetar o firefoxpwa | Só remove a entrada do menu; launch continua via `firefoxpwa site launch` |
 | Divergência de prefixo em DEs futuros | Constante configurável + fallback sem prefixo |
+
+---
+
+## 12. Status de implementação
+
+| Item | Status | Guardas |
+| :-- | :--- | :--- |
+| F1 resolvedor `FFPWA-` | ✅ | `tests/test_desktop.py` (`test_toggle_uses_ffpwa_prefix`, `test_drift_detected_with_ffpwa_prefix`, `test_reapply_with_ffpwa_prefix`, `test_fallback_without_prefix`); `tests/test_effective.py::test_plan_actions_hides_ffpwa_named_desktop` |
+| F2 archive portátil + rescue | ✅ | `tests/test_vault.py::test_export_includes_real_profiles`; `tests/test_rescue.py::test_rescue_real_profile_after_format` |
+| F3 lock global real | ✅ | `tests/test_pending.py::test_lock_all_*`; `tests/test_auth_flow.py`; `tests/test_cli.py::test_lock_cli_encrypts_profiles`; `tests/test_phase5_resolutions.py::test_lifespan_shutdown_applies_emergency_lock` |
+| F4 iterações do vault | ✅ | `tests/test_phase4_api.py::test_crypto_params_iterations_match_vault` |
+| F5 reconciliação do store real | ✅ | `tests/test_sync.py::test_real_pending_decrypt_detected`, `::test_real_missing_profile_detected`, `::test_resolve_real_pending_*`; `tests/test_phase4_api.py::test_resolve_real_pending_decrypt_complete` |
+| F6 docs | ✅ | este documento + `poc-validation-final.md` + `cmds.txt` |
+
+**Isolamento de testes:** o sandbox de caos (`tests/chaos`) passou a exportar
+`PWM_REAL_PROFILES_DIR`/`PWM_REAL_ARCHIVE_DIR`, evitando que subprocessos
+leiam o store real do usuário.
+
+**Verificação final:** suíte verde, `ruff`/`mypy` limpos, cobertura ≥ 85% nos
+módulos core.

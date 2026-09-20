@@ -119,10 +119,12 @@ pwm vault export rescue.tar.gz      # bundle: profiles/ + vault.json + README
 pwm vault import rescue.tar.gz      # restaura o bundle em data/
 
 # Resgate pos-formatacao (objetivo macro #3):
-#   1) guarde o bundle (ou profiles/ + data/vault.json) em local seguro
+#   1) guarde o bundle (ou profiles/ + real-profiles/ + data/vault.json)
 #   2) apos formatar/reinstalar: pwm init; pwm vault import rescue.tar.gz
 #   3) pwm restore --all  (mesma master password) -> pwm sync
 #   data/vault.json e' NAO-secreto (salt/KDF); a senha nunca e' salva.
+#   Fase 7: data/real-profiles/<profile_id>.aes guarda os profiles REAIS;
+#   o bundle inclui esse diretorio.
 
 # Fase 6 (Estado efetivo + pendencias):
 #   Regra: site ativo se QUALQUER persona habilitada o contem (persona 'all'
@@ -136,6 +138,14 @@ pwm retry                           # reaplica apos fechar o app (exit 2 se aind
 #   Se 'firefoxpwa site update' recriar um .desktop oculto, o sync reporta
 #   'desktop_visibility_drift' e a resolucao e' reapply:
 pwm resolve --type desktop_visibility_drift --id <app_id> --action reapply
+
+# Fase 7 (integracao real com o firefoxpwa):
+#   - Entradas de menu reais sao FFPWA-<app_id>.desktop (resolvido automatico).
+#   - pwm lock / "Encerrar sessao" criptografam os profiles REAIS e ocultam
+#     todos os PWAs do menu (apps em uso -> pendencia + 'pwm retry').
+#   - Store real reconciliado no boot:
+pwm resolve --type real_pending_decrypt --id <profile_id> --action complete|discard
+#   (real_missing_profile e' reportado; recupere via 'pwm restore --all')
 
 # Docs da fase 5:
 #   docs/troubleshooting.md   - fluxos de recuperacao validados

@@ -5,6 +5,7 @@ persona habilitada o contém. A persona `all` é uma view auto-gerenciada e
 NÃO entra no cálculo (senão nada nunca desativaria). A criptografia é por
 profile real, então um profile só cai quando todos os seus sites caem.
 """
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from pwm.db import get_connection, get_runtime_state
@@ -84,7 +85,7 @@ def compute_effective_state() -> EffectiveState:
 def plan_actions(state: EffectiveState) -> ActionPlan:
     """Compara o estado desejado com o filesystem (idempotente, read-only)."""
     from pwm import profiles_io
-    from pwm.desktop import APPS_DIR
+    from pwm.desktop import SUFFIX_HIDDEN, SUFFIX_VISIBLE, find_desktop
 
     plan = ActionPlan()
 
@@ -98,12 +99,15 @@ def plan_actions(state: EffectiveState) -> ActionPlan:
         if aes.exists():
             plan.decrypt_profiles.append(pid)
 
+    # `find_desktop` resolve o prefixo real FFPWA-<app_id>
     for app_id in sorted(state.inactive_sites):
-        if (APPS_DIR / f"{app_id}.desktop").exists():
+        found = find_desktop(app_id)
+        if found is not None and found.suffix == SUFFIX_VISIBLE:
             plan.hide_sites.append(app_id)
 
     for app_id in sorted(state.active_sites):
-        if (APPS_DIR / f"{app_id}.deskcrypt").exists():
+        found = find_desktop(app_id)
+        if found is not None and found.suffix == SUFFIX_HIDDEN:
             plan.show_sites.append(app_id)
 
     return plan
@@ -252,3 +256,70 @@ def retry_pending(vault_key: bytes | None = None, force: bool = False) -> ApplyR
     if not get_pending():
         return ApplyReport()
     return apply_state(compute_effective_state(), vault_key, force=force)
+
+
+def lock_all(
+    vault_key: bytes,
+    force: bool = False,
+    progress_cb: Callable[[int, int, str], None] | None = None,
+    deadline_seconds: float | None = None,
+) -> dict:
+    """Encerramento de sessão: criptografa TODOS os profiles reais e oculta o menu.
+
+    Compatível com o payload do SSE (`encrypted`/`failed`/`skipped`). Apps em
+    uso viram `skipped` (motivo `in_use`) e entram em `pending_lock`.
+    """
+    import time
+
+    from pwm.db import managed_profile_ids
+    from pwm.desktop import SUFFIX_VISIBLE, find_desktop, toggle_visibility
+    from pwm.session import lock_profile
+
+    results: dict[str, list] = {"encrypted": [], "failed": [], "skipped": []}
+    state = compute_effective_state()
+    clear_pending()
+
+    ids = sorted(managed_profile_ids())
+    total = len(ids)
+    start = time.monotonic()
+    pending_profiles: set[str] = set()
+
+    for i, pid in enumerate(ids):
+        if deadline_seconds is not None and time.monotonic() - start > deadline_seconds:
+            results["skipped"].append({"id": pid, "reason": "deadline"})
+            if progress_cb:
+                progress_cb(i, total, f"Deadline atingido — pulando {pid}")
+            continue
+
+        if progress_cb:
+            progress_cb(i, total, f"Criptografando {pid}...")
+        try:
+            res = lock_profile(pid, vault_key, force=force)
+        except Exception as e:  # noqa: BLE001 — batch: reporta por perfil
+            results["failed"].append({"id": pid, "error": str(e)})
+            continue
+
+        if res.status == "locked":
+            results["encrypted"].append(pid)
+        elif res.status == "pending":
+            pending_profiles.add(pid)
+            results["skipped"].append({"id": pid, "reason": "in_use"})
+            _add_pending("profile", pid, None, res.reason)
+
+    # Oculta todas as entradas de menu (adia as de profiles pendentes)
+    for app_id, pid in state.site_profiles.items():
+        if pid in pending_profiles:
+            continue
+        found = find_desktop(app_id)
+        if found is None or found.suffix != SUFFIX_VISIBLE:
+            continue
+        try:
+            toggle_visibility(app_id, hide=True)
+        except Exception as e:  # noqa: BLE001
+            results["failed"].append({"id": app_id, "error": str(e)})
+
+    log.info(
+        "lock_all: %d criptografados, %d falhas, %d pulados",
+        len(results["encrypted"]), len(results["failed"]), len(results["skipped"]),
+    )
+    return results

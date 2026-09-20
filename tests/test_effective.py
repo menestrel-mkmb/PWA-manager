@@ -160,3 +160,18 @@ def test_plan_actions_hides_desktop_for_inactive_site(app_env):
     plan = plan_actions(_state())
 
     assert "app.one" in plan.hide_sites
+
+
+def test_plan_actions_hides_ffpwa_named_desktop(app_env):
+    """Caso real: a entrada do firefoxpwa é FFPWA-<app_id>.desktop."""
+    init_db()
+    add_persona("off", enabled=False)
+    add_site("01ABC")
+    assign("off", "01ABC")
+
+    from pwm.desktop import APPS_DIR
+    (APPS_DIR / "FFPWA-01ABC.desktop").write_text("[Desktop Entry]\n")
+
+    plan = plan_actions(_state())
+
+    assert "01ABC" in plan.hide_sites

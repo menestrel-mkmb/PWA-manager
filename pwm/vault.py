@@ -26,8 +26,9 @@ _README = """PWA Manager — bundle de recuperação
 ====================================
 
 Este arquivo contém:
-  profiles/*.aes   -> perfis criptografados (AES-256-GCM)
-  vault.json       -> descritor de derivação (salt/KDF, NÃO é segredo)
+  profiles/*.aes        -> cópias do manager (persona)
+  real-profiles/*.aes   -> profiles REAIS do firefoxpwa (cifrados)
+  vault.json            -> descritor de derivação (salt/KDF, NÃO é segredo)
 
 Para restaurar em outra máquina (ou após formatar):
   1. Instale o PWA Manager e rode `pwm init` (define a senha de admin).
@@ -140,9 +141,14 @@ def derive_vault_key(master_password: bytes) -> bytes:
 # ------------------------------------------------------------------
 
 
-def export_bundle(dest: Path, profiles_dir: Path | None = None) -> Path:
-    """Empacota profiles/ + vault.json + README em um .tar.gz portátil."""
+def export_bundle(
+    dest: Path,
+    profiles_dir: Path | None = None,
+    real_archive_dir: Path | None = None,
+) -> Path:
+    """Empacota cópias do manager + profiles reais + vault.json + README."""
     profiles = profiles_dir or config.PROFILES_DIR
+    real_archives = real_archive_dir or config.REAL_ARCHIVE_DIR
     vault_path = _vault_path()
     load_or_create_vault()  # garante que o vault.json existe
 
@@ -150,11 +156,16 @@ def export_bundle(dest: Path, profiles_dir: Path | None = None) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".tmp")
 
+    def _add_tree(tar: tarfile.TarFile, base: Path, arcroot: str) -> None:
+        if not base.exists():
+            return
+        for f in sorted(base.rglob("*")):
+            if f.is_file():
+                tar.add(f, arcname=str(Path(arcroot) / f.relative_to(base)))
+
     with tarfile.open(tmp, "w:gz") as tar:
-        if profiles.exists():
-            for f in sorted(profiles.rglob("*")):
-                if f.is_file():
-                    tar.add(f, arcname=str(Path("profiles") / f.relative_to(profiles)))
+        _add_tree(tar, profiles, "profiles")
+        _add_tree(tar, real_archives, "real-profiles")
         if vault_path.exists():
             tar.add(vault_path, arcname="vault.json")
         readme = io.BytesIO(_README.encode())

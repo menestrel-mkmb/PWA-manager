@@ -166,6 +166,31 @@ async def test_resolve_desktop_visibility_drift_reapply(client, api_env):
     assert not (APPS_DIR / "app.one.desktop").exists()
 
 
+async def test_resolve_real_pending_decrypt_complete(client, api_env):
+    from pwm import profiles_io
+
+    init_db()
+    add_site("app1")
+    from pwm.db import get_connection
+    with get_connection() as conn:
+        conn.execute("UPDATE sites SET profile_id = 'P1'")
+    d = profiles_io.profile_path("P1")
+    d.mkdir(parents=True)
+    aes = profiles_io.archive_path("P1")
+    aes.parent.mkdir(parents=True, exist_ok=True)
+    aes.write_bytes(b"PWM2\x01" + b"\x00" * 48)
+
+    await _auth(client)
+    resp = await client.post("/api/recovery/resolve", json={
+        "type": "real_pending_decrypt", "entity_id": "P1", "action": "complete",
+    })
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "completed"
+    assert d.exists()
+    assert not aes.exists()
+
+
 async def test_resolve_404_when_entity_missing(client, api_env):
     init_db()
     await _auth(client)
@@ -248,6 +273,18 @@ async def test_crypto_params_accessible_with_login_only(client):
 async def test_crypto_params_requires_login(client):
     resp = await client.get("/api/config/crypto-params")
     assert resp.status_code == 401
+
+
+async def test_crypto_params_iterations_match_vault(client):
+    """Fase 7/F4: iterações do browser devem bater com o vault (rescue)."""
+    from pwm.vault import get_vault_iterations
+
+    init_db()
+    await _login_only(client)
+
+    params = (await client.get("/api/config/crypto-params")).json()
+
+    assert params["iterations"] == get_vault_iterations()
 
 
 async def test_install_mode_roundtrip_persisted(client):

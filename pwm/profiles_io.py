@@ -8,6 +8,7 @@ import os
 import subprocess
 from pathlib import Path
 
+from pwm import config
 from pwm.logging_config import get_logger
 
 log = get_logger("profiles_io")
@@ -30,7 +31,12 @@ def profile_path(profile_id: str) -> Path:
 
 
 def archive_path(profile_id: str) -> Path:
-    return REAL_PROFILES_DIR / f"{profile_id}.aes"
+    """Arquivo `.aes` do profile real, sob `data/real-profiles/` (Fase 7).
+
+    Mantido dentro de `data/` para entrar no bundle de rescue; o plaintext
+    continua em REAL_PROFILES_DIR (store real do firefoxpwa).
+    """
+    return config.REAL_ARCHIVE_DIR / f"{profile_id}.aes"
 
 
 def is_profile_in_use(profile_id: str, use_lsof: bool = True) -> bool:

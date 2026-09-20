@@ -68,3 +68,42 @@ def test_rescue_wrong_password_fails_cleanly(app_env):
     # Nenhum diretório parcial deixado para trás
     assert not (app_env / "profiles" / "p1").exists()
     assert not (app_env / "profiles" / ".restore-p1").exists()
+
+
+def test_rescue_real_profile_after_format(app_env, tmp_path):
+    """Fase 7/F2: resgate do profile REAL (não a cópia do manager).
+
+    lock_profile -> data/real-profiles/<id>.aes -> export -> "formata" ->
+    import -> unlock_profile com a mesma senha.
+    """
+    from pwm import profiles_io
+    from pwm.session import lock_profile, unlock_profile
+
+    init_db()
+    d = profiles_io.profile_path("REAL1")
+    d.mkdir(parents=True)
+    (d / "user.js").write_text('pref("empresa", true);\n')
+    (d / "binary.bin").write_bytes(b"\x89PNG\x00\x00data")
+
+    master = b"minha-master-password"
+    key = vault.derive_vault_key(master)
+    lock_profile("REAL1", key)
+
+    assert profiles_io.archive_path("REAL1").exists()  # data/real-profiles/
+    assert not d.exists()
+
+    bundle = vault.export_bundle(tmp_path / "rescue.tar.gz")
+
+    # "Formata": apaga real-profiles, vault e DB; mantém só o bundle
+    shutil.rmtree(app_env / "real-profiles")
+    (app_env / "vault.json").unlink(missing_ok=True)
+    (app_env / "persona_manager.db").unlink(missing_ok=True)
+
+    vault.import_bundle(bundle)  # restaura real-profiles/ + vault.json
+
+    key2 = vault.derive_vault_key(master)
+    assert key2 == key
+    unlock_profile("REAL1", key2)
+
+    assert (d / "user.js").read_text() == 'pref("empresa", true);\n'
+    assert (d / "binary.bin").read_bytes() == b"\x89PNG\x00\x00data"

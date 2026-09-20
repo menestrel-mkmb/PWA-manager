@@ -181,8 +181,8 @@ def lock(
         None, "--timeout", help="Deadline global em segundos (perfis restantes = skipped)"
     ),
 ):
-    """Encerra sessão segura: criptografa perfis e limpa estado."""
-    from pwm.session import secure_lock
+    """Encerra sessão segura: criptografa profiles reais e limpa estado."""
+    from pwm.effective import lock_all
     from pwm.vault import derive_vault_key
 
     pwd = typer.prompt("Master Password", hide_input=True).encode()
@@ -191,7 +191,7 @@ def lock(
     def progress(current: int, total: int, msg: str) -> None:
         console.print(f"[{current + 1}/{total}] {msg}")
 
-    results = secure_lock(key, progress_cb=progress, force=force, deadline_seconds=timeout)
+    results = lock_all(key, progress_cb=progress, force=force, deadline_seconds=timeout)
 
     if results["failed"]:
         console.print(f"[red]❌ {len(results['failed'])} perfis falharam[/]")
@@ -202,6 +202,11 @@ def lock(
         f"[green]✅ {len(results['encrypted'])} perfis criptografados. "
         f"Sessão encerrada.[/]"
     )
+    if results["skipped"]:
+        console.print(
+            f"[yellow]⏸️  {len(results['skipped'])} pendente(s) (em uso/deadline). "
+            "Rode 'pwm retry' após fechar os apps.[/]"
+        )
 
 
 @profile_app.command("edit")
@@ -296,6 +301,12 @@ def resolve(
 
             path = reapply_visibility(entity_id)
             result_msg = f"visibilidade reaplicada -> {path}"
+        elif anomaly_type == "real_pending_decrypt" and action == "complete":
+            path = sync_mod.resolve_real_pending_complete(entity_id)
+            result_msg = f"ciclo concluído (dir mantido) -> {path}"
+        elif anomaly_type == "real_pending_decrypt" and action == "discard":
+            path = sync_mod.resolve_real_pending_discard(entity_id)
+            result_msg = f"dir descartado; mantido {path}"
         else:
             console.print(f"[red]Combinação não suportada: {anomaly_type}/{action}[/]")
             raise typer.Exit(1)
@@ -317,27 +328,33 @@ app.add_typer(vault_app, name="vault")
 @app.command()
 def restore(
     profile_id: str = typer.Argument(None, help="ID do perfil (.aes) a restaurar"),
-    restore_all: bool = typer.Option(False, "--all", help="Restaura todos os .aes"),
+    restore_all_flag: bool = typer.Option(False, "--all", help="Restaura todos os .aes"),
 ):
-    """Descriptografa .aes de volta para diretórios utilizáveis."""
-    from pwm.config import PROFILES_DIR
-    from pwm.session import restore_profiles
+    """Descriptografa .aes de volta para diretórios utilizáveis.
+
+    Considera os profiles reais (data/real-profiles/) e as cópias do manager
+    (data/profiles/). `--all` restaura ambos os namespaces.
+    """
+    from pwm.session import restore_all, restore_one
     from pwm.vault import derive_vault_key
 
-    if restore_all:
-        ids = sorted(p.stem for p in PROFILES_DIR.glob("*.aes"))
-    elif profile_id:
-        ids = [profile_id]
-    else:
+    if not restore_all_flag and not profile_id:
         console.print("[red]Informe um <profile_id> ou use --all[/]")
         raise typer.Exit(1)
 
-    if not ids:
-        console.print("[yellow]Nenhum .aes encontrado.[/]")
-        return
-
     pwd = typer.prompt("Master Password", hide_input=True).encode()
-    results = restore_profiles(ids, derive_vault_key(pwd))
+    key = derive_vault_key(pwd)
+
+    if restore_all_flag:
+        results = restore_all(key)
+    else:
+        try:
+            origin = restore_one(profile_id, key)
+            console.print(f"[green]✅ restaurado ({origin}): {profile_id}[/]")
+            return
+        except Exception as e:  # noqa: BLE001 — CLI reporta e sai
+            console.print(f"[red]❌ {profile_id}: {e}[/]")
+            raise typer.Exit(1)
 
     for pid in results["restored"]:
         console.print(f"[green]✅ restaurado: {pid}[/]")

@@ -156,11 +156,20 @@ def test_store_any_key_returns_first_alive():
 
 
 async def test_lifespan_shutdown_applies_emergency_lock(client, api_env):
-    """SIGTERM com sessão aberta => perfis criptografados com a chave em RAM."""
+    """SIGTERM com sessão aberta => profiles REAIS criptografados (Fase 7)."""
+    from db_helpers import add_site
     from httpx import ASGITransport, AsyncClient
 
+    from pwm import profiles_io
+    from pwm.db import get_connection
+
     init_db()
-    make_profile(api_env / "profiles", "shutdown-me")
+    d = profiles_io.profile_path("shutdown-me")
+    d.mkdir(parents=True)
+    (d / "user.js").write_text("x")
+    add_site("shutdown-me")
+    with get_connection() as conn:
+        conn.execute("UPDATE sites SET profile_id = app_id")
 
     from adapter.dependencies import get_session_store
     from adapter.main import app, lifespan
@@ -175,8 +184,8 @@ async def test_lifespan_shutdown_applies_emergency_lock(client, api_env):
             pass
 
     assert get_session_store()._store == {}
-    assert (api_env / "profiles" / "shutdown-me.aes").exists()
-    assert not (api_env / "profiles" / "shutdown-me").exists()
+    assert (api_env / "real-profiles" / "shutdown-me.aes").exists()
+    assert not profiles_io.profile_path("shutdown-me").exists()
 
     # Sessão pós-shutdown é revogada
     resp = await client.get("/api/personas")

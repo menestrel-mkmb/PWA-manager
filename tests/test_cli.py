@@ -116,15 +116,25 @@ def test_profile_edit_cli_set_pref(app_env):
 
 
 def test_lock_cli_encrypts_profiles(app_env):
+    from db_helpers import add_site
+
+    from pwm import profiles_io
+    from pwm.db import get_connection
+
     init_db()
-    profiles_dir = app_env / "profiles"
-    make_profile(profiles_dir, "p1")
-    make_profile(profiles_dir, "p2")
+    # Fase 7: lock global opera nos profiles reais
+    for pid in ("p1", "p2"):
+        d = profiles_io.profile_path(pid)
+        d.mkdir(parents=True)
+        (d / "user.js").write_text(f'pref("{pid}", 1);\n')
+        add_site(pid)
+    with get_connection() as conn:
+        conn.execute("UPDATE sites SET profile_id = app_id")
 
     result = runner.invoke(app, ["lock"], input="pw123\n")
 
     assert result.exit_code == 0, result.output
-    assert (profiles_dir / "p1.aes").exists()
-    assert (profiles_dir / "p2.aes").exists()
-    assert not (profiles_dir / "p1").exists()
+    assert (app_env / "real-profiles" / "p1.aes").exists()
+    assert (app_env / "real-profiles" / "p2.aes").exists()
+    assert not profiles_io.profile_path("p1").exists()
     assert "criptografados" in result.output

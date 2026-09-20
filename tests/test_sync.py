@@ -152,3 +152,76 @@ def test_stale_site_detected_via_firefoxpwa_config(app_env, monkeypatch):
     assert AnomalyType.STALE_SITE.value in _types(report)
     stale = next(a for a in report.anomalies if a["type"] == "stale_site")
     assert stale["entity_id"] == "removido"
+
+
+def _site_with_profile(app_id: str, profile_id: str) -> None:
+    from db_helpers import add_site
+
+    from pwm.db import get_connection
+
+    add_site(app_id)
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE sites SET profile_id = ? WHERE app_id = ?", (profile_id, app_id)
+        )
+
+
+def test_real_pending_decrypt_detected(app_env):
+    """Profile real com dir + .aes coexistindo (crash no unlock)."""
+    from pwm import profiles_io
+
+    init_db()
+    _site_with_profile("app1", "P1")
+    profiles_io.profile_path("P1").mkdir(parents=True)
+    profiles_io.archive_path("P1").parent.mkdir(parents=True, exist_ok=True)
+    profiles_io.archive_path("P1").write_bytes(b"PWM2\x01" + b"\x00" * 48)
+
+    report = run_sync()
+
+    assert AnomalyType.REAL_PENDING_DECRYPT.value in _types(report)
+
+
+def test_real_missing_profile_detected(app_env):
+    init_db()
+    _site_with_profile("app1", "P1")
+
+    report = run_sync()
+
+    assert AnomalyType.REAL_MISSING_PROFILE.value in _types(report)
+
+
+def test_resolve_real_pending_complete_keeps_dir(app_env):
+    from pwm import profiles_io
+    from pwm.sync import resolve_real_pending_complete
+
+    init_db()
+    _site_with_profile("app1", "P1")
+    d = profiles_io.profile_path("P1")
+    d.mkdir(parents=True)
+    (d / "user.js").write_text("x")
+    aes = profiles_io.archive_path("P1")
+    aes.parent.mkdir(parents=True, exist_ok=True)
+    aes.write_bytes(b"PWM2\x01" + b"\x00" * 48)
+
+    resolve_real_pending_complete("P1")
+
+    assert d.exists()
+    assert not aes.exists()
+
+
+def test_resolve_real_pending_discard_keeps_archive(app_env):
+    from pwm import profiles_io
+    from pwm.sync import resolve_real_pending_discard
+
+    init_db()
+    _site_with_profile("app1", "P1")
+    d = profiles_io.profile_path("P1")
+    d.mkdir(parents=True)
+    aes = profiles_io.archive_path("P1")
+    aes.parent.mkdir(parents=True, exist_ok=True)
+    aes.write_bytes(b"PWM2\x01" + b"\x00" * 48)
+
+    resolve_real_pending_discard("P1")
+
+    assert not d.exists()
+    assert aes.exists()

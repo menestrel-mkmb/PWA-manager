@@ -19,6 +19,8 @@ class AnomalyType(str, Enum):
     PENDING_DECRYPT = "pending_decrypt"  # dir + .aes coexistindo (ciclo interrompido)
     STALE_SITE = "stale_site"  # site no DB mas não no config.json do firefoxpwa
     DESKTOP_VISIBILITY_DRIFT = "desktop_visibility_drift"  # .desktop recriado
+    REAL_PENDING_DECRYPT = "real_pending_decrypt"  # profile real: dir + .aes
+    REAL_MISSING_PROFILE = "real_missing_profile"  # profile real ausente
 
 
 @dataclass
@@ -34,7 +36,8 @@ class SyncReport:
             "entity_id": entity_id,
             "details": details,
         })
-        if type_ in (AnomalyType.MISSING_PROFILE, AnomalyType.ORPHAN_ARCHIVE):
+        if type_ in (AnomalyType.MISSING_PROFILE, AnomalyType.ORPHAN_ARCHIVE,
+                     AnomalyType.REAL_MISSING_PROFILE):
             self.fs_consistent = False
         if type_ == AnomalyType.CONFIG_DRIFT:
             self.config_valid = False
@@ -149,6 +152,25 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
             {"hint": "rode 'pwm resolve --type desktop_visibility_drift "
                      f"--id {app_id} --action reapply'"},
         )
+
+    # 6. Store real do firefoxpwa: dir + .aes coexistem ou profile sumiu
+    from pwm import profiles_io
+    from pwm.db import managed_profile_ids
+
+    for pid in sorted(managed_profile_ids()):
+        has_dir = profiles_io.profile_path(pid).is_dir()
+        has_aes = profiles_io.archive_path(pid).exists()
+        if has_dir and has_aes:
+            report.add_anomaly(
+                AnomalyType.REAL_PENDING_DECRYPT, pid,
+                {"dir": str(profiles_io.profile_path(pid)),
+                 "archive": str(profiles_io.archive_path(pid))},
+            )
+        elif not has_dir and not has_aes:
+            report.add_anomaly(
+                AnomalyType.REAL_MISSING_PROFILE, pid,
+                {"hint": "profile real ausente: restaure de um bundle (.aes)"},
+            )
 
     return report
 
@@ -274,6 +296,30 @@ def resolve_stale_forget(site_id: str) -> None:
         cur = conn.execute("DELETE FROM sites WHERE app_id = ?", (site_id,))
         if cur.rowcount == 0:
             raise FileNotFoundError(f"Site {site_id} não encontrado no DB")
+
+
+def resolve_real_pending_complete(profile_id: str) -> Path:
+    """Conclui um ciclo interrompido: mantém o dir e remove o `.aes`."""
+    from pwm import profiles_io
+
+    aes = profiles_io.archive_path(profile_id)
+    if not aes.exists():
+        raise FileNotFoundError(f"Arquivo {aes} não encontrado")
+    aes.unlink()
+    return profiles_io.profile_path(profile_id)
+
+
+def resolve_real_pending_discard(profile_id: str) -> Path:
+    """Descarta o dir parcial e mantém o `.aes` (fonte confiável)."""
+    from pwm import profiles_io
+
+    d = profiles_io.profile_path(profile_id)
+    if not d.is_dir():
+        raise FileNotFoundError(f"Diretório {d} não encontrado")
+    import shutil as _shutil
+
+    _shutil.rmtree(d)
+    return profiles_io.archive_path(profile_id)
 
 
 def rebuild_db_from_snapshot(snapshot_path: Path) -> int:

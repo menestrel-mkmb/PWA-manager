@@ -26,11 +26,14 @@ def _run(env, args, input=None, timeout=120):
 def chaos(tmp_path):
     data = tmp_path / "data"
     live = tmp_path / "live-config.json"
+    real_profiles = tmp_path / "real-profiles"
 
     env = os.environ.copy()
     env.update({
         "PWM_DATA_DIR": str(data),
         "PWM_LIVE_CONFIG": str(live),
+        "PWM_REAL_PROFILES_DIR": str(real_profiles),
+        "PWM_REAL_ARCHIVE_DIR": str(data / "real-profiles"),
         "PWM_LOG_LEVEL": "ERROR",
         "PYTHONPATH": str(REPO),
     })
@@ -41,6 +44,7 @@ def chaos(tmp_path):
         "env": env,
         "data": data,
         "profiles": data / "profiles",
+        "real_profiles": real_profiles,
         "backups": data / "backups",
         "db": data / "persona_manager.db",
         "live": live,
@@ -176,6 +180,9 @@ def test_resolve_offline_pending_complete(chaos):
     )
     conn.commit()
     conn.close()
+
+    # Profile real correspondente existe (senão o scan acusaria real_missing)
+    (chaos["real_profiles"] / "stuck").mkdir(parents=True, exist_ok=True)
 
 
     # 2. Resolução offline do ciclo interrompido

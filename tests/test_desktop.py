@@ -149,3 +149,87 @@ def test_reapply_unknown_app_raises(desktop_ready):
 
     with pytest.raises(FileNotFoundError):
         reapply_visibility("nao.registrado")
+
+
+# ------------------------------------------------------------------ Fase 7: FFPWA-
+
+
+def test_find_desktop_prefers_ffpwa_prefix(app_env):
+    from db_helpers import add_site
+
+    from pwm.desktop import find_desktop
+
+    init_db()
+    add_site("01ABC")
+    (desktop.APPS_DIR / "FFPWA-01ABC.desktop").write_text("[Desktop Entry]\n")
+
+    found = find_desktop("01ABC")
+
+    assert found is not None
+    assert found.name == "FFPWA-01ABC.desktop"
+
+
+def test_toggle_uses_ffpwa_prefix(app_env):
+    from db_helpers import add_site
+
+    init_db()
+    add_site("01ABC")
+    (desktop.APPS_DIR / "FFPWA-01ABC.desktop").write_text("[Desktop Entry]\n")
+
+    result = toggle_visibility("01ABC", hide=True)
+
+    assert result.name == "FFPWA-01ABC.deskcrypt"
+    assert not (desktop.APPS_DIR / "FFPWA-01ABC.desktop").exists()
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT original_name, is_hidden FROM desktop_files WHERE app_id = ?",
+            ("01ABC",),
+        ).fetchone()
+    assert row["original_name"] == "FFPWA-01ABC.desktop"
+    assert row["is_hidden"] == 1
+
+
+def test_toggle_fallback_without_prefix(app_env):
+    from db_helpers import add_site
+
+    init_db()
+    add_site("plain")
+    (desktop.APPS_DIR / "plain.desktop").write_text("[Desktop Entry]\n")
+
+    result = toggle_visibility("plain", hide=True)
+
+    assert result.name == "plain.deskcrypt"
+
+
+def test_drift_detected_with_ffpwa_prefix(app_env):
+    from db_helpers import add_site
+
+    from pwm.desktop import detect_visibility_drift
+
+    init_db()
+    add_site("01ABC")
+    (desktop.APPS_DIR / "FFPWA-01ABC.desktop").write_text("[Desktop Entry]\n")
+    toggle_visibility("01ABC", hide=True)
+    assert detect_visibility_drift() == []
+
+    # firefoxpwa recria a entrada visível
+    (desktop.APPS_DIR / "FFPWA-01ABC.desktop").write_text("[Desktop Entry]\n")
+
+    assert detect_visibility_drift() == ["01ABC"]
+
+
+def test_reapply_with_ffpwa_prefix(app_env):
+    from db_helpers import add_site
+
+    from pwm.desktop import detect_visibility_drift, reapply_visibility
+
+    init_db()
+    add_site("01ABC")
+    (desktop.APPS_DIR / "FFPWA-01ABC.desktop").write_text("[Desktop Entry]\n")
+    toggle_visibility("01ABC", hide=True)
+    (desktop.APPS_DIR / "FFPWA-01ABC.desktop").write_text("[Desktop Entry]\n")
+
+    reapply_visibility("01ABC")
+
+    assert detect_visibility_drift() == []
+    assert (desktop.APPS_DIR / "FFPWA-01ABC.deskcrypt").exists()

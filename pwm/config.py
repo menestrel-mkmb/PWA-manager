@@ -16,6 +16,11 @@ ENV_FILE = Path(os.environ.get("PWM_ENV_FILE", str(BASE_DIR / ".env")))
 # Descritor NÃO-secreto do cofre (salt/KDF). Co-locado aos profiles para
 # permitir recuperação em outra máquina apenas com senha + arquivos. Fase 6.
 VAULT_PATH = Path(os.environ.get("PWM_VAULT_PATH", str(DATA_DIR / "vault.json")))
+# Fase 7: arquivos (.aes) dos profiles REAIS do firefoxpwa, mantidos sob
+# data/ para entrarem no bundle de rescue (desacoplados do firefoxpwa).
+REAL_ARCHIVE_DIR = Path(
+    os.environ.get("PWM_REAL_ARCHIVE_DIR", str(DATA_DIR / "real-profiles"))
+)
 
 # Config viva do FFPWA, comparada pelo sync. Override via env para
 # testes e validação sem tocar no HOME real
@@ -50,6 +55,6 @@ def get_settings() -> Settings:
 
 def ensure_directories():
     """Cria estrutura de dados idempotente. Chamado no init."""
-    for d in [DATA_DIR, PROFILES_DIR, BACKUP_DIR]:
+    for d in [DATA_DIR, PROFILES_DIR, BACKUP_DIR, REAL_ARCHIVE_DIR]:
         d.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(d, 0o700)  # Endurece pastas pré-existentes com permissão frouxa

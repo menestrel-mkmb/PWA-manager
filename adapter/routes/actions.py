@@ -7,7 +7,7 @@ from pydantic import BaseModel
 
 from adapter.dependencies import get_aes_key, get_current_session, get_session_store
 from adapter.session_store import SecureSessionStore
-from pwm.session import restore_profiles, secure_lock
+from pwm.session import restore_all, restore_many
 
 router = APIRouter(prefix="/api/actions", tags=["actions"])
 
@@ -24,19 +24,16 @@ async def restore_profiles_route(
     body: RestoreRequest,
     aes_key: bytes = Depends(get_aes_key),
 ):
-    """Descriptografa .aes -> diretório (Fase 6, caminho de restore)."""
-    from pwm.config import PROFILES_DIR
-
+    """Descriptografa .aes -> diretório (Fase 6/7, restore unificado)."""
     if body.all:
-        ids = sorted(p.stem for p in PROFILES_DIR.glob("*.aes"))
-    else:
-        ids = body.profile_ids or []
+        return await asyncio.to_thread(restore_all, aes_key)
 
+    ids = body.profile_ids or []
     if not ids:
         raise HTTPException(400, "Informe profile_ids ou all=true")
 
     # CPU/IO-bound: não bloquear o event loop
-    return await asyncio.to_thread(restore_profiles, ids, aes_key)
+    return await asyncio.to_thread(restore_many, ids, aes_key)
 
 
 @router.get("/pending")
@@ -87,11 +84,14 @@ async def secure_lock_sse(
                 {"current": current, "total": total, "message": msg},
             ))
 
-        # CPU-bound: executor para não bloquear o event loop
+        # CPU-bound: executor para não bloquear o event loop.
+        # Fase 7/F3: lock global cobre os profiles REAIS + oculta o menu.
+        from pwm.effective import lock_all
+
         loop = asyncio.get_running_loop()
         task = loop.run_in_executor(
             None,
-            lambda: secure_lock(aes_key, progress_cb=sync_progress),
+            lambda: lock_all(aes_key, progress_cb=sync_progress),
         )
 
         # Stream até task concluir, drenando eventos pendentes (sem perder nada)

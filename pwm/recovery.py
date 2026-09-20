@@ -31,6 +31,8 @@ def run_full_scan(strict: bool = False) -> dict:
             "external_installs": [],
             "pending_decrypt": [],
             "config_drift": [],
+            "real_pending_decrypt": [],
+            "real_missing_profiles": [],
         },
         "integrity": {"db_ok": False, "config_ok": False},
     }
@@ -100,6 +102,21 @@ def run_full_scan(strict: bool = False) -> dict:
             for entity in items:
                 if isinstance(entity, str):
                     log.warning("Anomalia detectada: %s → %s", cat, entity)
+
+    # 3c. Store real do firefoxpwa (Fase 7/F5)
+    if db_ok:
+        from pwm import profiles_io
+        from pwm.db import managed_profile_ids
+
+        for pid in sorted(managed_profile_ids()):
+            has_dir = profiles_io.profile_path(pid).is_dir()
+            has_aes = profiles_io.archive_path(pid).exists()
+            if has_dir and has_aes:
+                manifest["anomalies"]["real_pending_decrypt"].append(pid)
+                log.warning("Anomalia detectada: real_pending_decrypt → %s", pid)
+            elif not has_dir and not has_aes:
+                manifest["anomalies"]["real_missing_profiles"].append(pid)
+                log.warning("Anomalia detectada: real_missing_profile → %s", pid)
 
     # 4. Se há anomalias críticas, exige auth
     has_critical = any(v for v in manifest["anomalies"].values())

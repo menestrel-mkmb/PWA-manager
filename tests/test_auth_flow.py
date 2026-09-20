@@ -134,10 +134,23 @@ async def test_cors_preflight_blocked_for_unknown_origin(client):
 
 async def test_full_flow_login_unlock_lock_wipes_and_revokes(client, api_env):
     """O fluxo inteiro do diagrama §1.2, ponta a ponta."""
+    from db_helpers import add_site
+
+    from pwm import profiles_io
+    from pwm.db import get_connection
+
     init_db()
-    profiles_dir = api_env / "profiles"
-    make_profile(profiles_dir, "pa")
-    make_profile(profiles_dir, "pb")
+    # Fase 7: o lock global criptografa os profiles REAIS (não as cópias)
+    for pid in ("pa", "pb"):
+        d = profiles_io.profile_path(pid)
+        d.mkdir(parents=True)
+        (d / "user.js").write_text(f'pref("{pid}", 1);\n')
+        add_site(pid)
+    with get_connection() as conn:
+        conn.execute("UPDATE sites SET profile_id = app_id")
+    from pwm.desktop import APPS_DIR
+    (APPS_DIR / "FFPWA-pa.desktop").write_text("[Desktop Entry]\n")
+    (APPS_DIR / "FFPWA-pb.desktop").write_text("[Desktop Entry]\n")
 
     # 1. Login -> cookie JWT
     assert (await _login(client)).status_code == 200
@@ -176,9 +189,12 @@ async def test_full_flow_login_unlock_lock_wipes_and_revokes(client, api_env):
     # 6. Cookie invalidado no stream + acesso negado
     assert (await client.get("/api/personas")).status_code == 401
 
-    # 7. Artefatos do core: aes criados, dirs removidos
-    assert (profiles_dir / "pa.aes").exists()
-    assert not (profiles_dir / "pa").exists()
+    # 7. Artefatos do core: .aes dos profiles reais + menu oculto
+    assert (api_env / "real-profiles" / "pa.aes").exists()
+    assert (api_env / "real-profiles" / "pb.aes").exists()
+    assert not profiles_io.profile_path("pa").exists()
+    assert (APPS_DIR / "FFPWA-pa.deskcrypt").exists()
+    assert not (APPS_DIR / "FFPWA-pa.desktop").exists()
 
 
 async def test_sync_endpoint_reports_via_core(client, api_env):

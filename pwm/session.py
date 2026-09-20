@@ -110,6 +110,68 @@ def restore_profiles(profile_ids: Iterable[str], vault_key: bytes) -> dict:
     return results
 
 
+def restore_one(profile_id: str, vault_key: bytes) -> str:
+    """Restaura um profile: real (Fase 7) com prioridade, senão cópia do manager.
+
+    Retorna "real" ou "manager" para o chamador reportar a origem.
+    """
+    from pwm import profiles_io
+
+    if profiles_io.archive_path(profile_id).exists():
+        res = unlock_profile(profile_id, vault_key)
+        if res.status == "unlocked":
+            return "real"
+        return "real"  # já restaurado/existente
+
+    restore_profile(profile_id, vault_key)
+    return "manager"
+
+
+def restore_all(vault_key: bytes) -> dict:
+    """Restaura TODOS os arquivos dos dois namespaces (rescue pós-formatação).
+
+    - `data/real-profiles/*.aes`  -> profiles reais (unlock_profile)
+    - `data/profiles/*.aes`       -> cópias do manager (restore_profile)
+    """
+    from pwm import config
+
+    results: dict[str, list] = {"restored": [], "failed": []}
+
+    real_ids: list[str] = []
+    if config.REAL_ARCHIVE_DIR.exists():
+        real_ids = sorted(p.stem for p in config.REAL_ARCHIVE_DIR.glob("*.aes"))
+    for pid in real_ids:
+        try:
+            unlock_profile(pid, vault_key)
+            results["restored"].append(pid)
+        except Exception as e:  # noqa: BLE001
+            results["failed"].append({"id": pid, "error": str(e)})
+
+    manager_ids: list[str] = []
+    if PROFILES_DIR.exists():
+        manager_ids = sorted(p.stem for p in PROFILES_DIR.glob("*.aes"))
+    for pid in manager_ids:
+        try:
+            restore_profile(pid, vault_key)
+            results["restored"].append(pid)
+        except Exception as e:  # noqa: BLE001
+            results["failed"].append({"id": pid, "error": str(e)})
+
+    return results
+
+
+def restore_many(profile_ids: Iterable[str], vault_key: bytes) -> dict:
+    """Restaura uma lista, resolvendo cada id no namespace correto."""
+    results: dict[str, list] = {"restored": [], "failed": []}
+    for pid in profile_ids:
+        try:
+            restore_one(pid, vault_key)
+            results["restored"].append(pid)
+        except Exception as e:  # noqa: BLE001
+            results["failed"].append({"id": pid, "error": str(e)})
+    return results
+
+
 def archive_profile(profile_id: str, master_password: bytes) -> Path | None:
     """Criptografa UM perfil descriptografado específico e remove o dir.
 
@@ -157,6 +219,7 @@ def lock_profile(profile_id: str, vault_key: bytes, force: bool = False) -> Prof
         return ProfileActionResult("pending", profile_id, "in_use")
 
     aes_path = profiles_io.archive_path(profile_id)
+    aes_path.parent.mkdir(parents=True, exist_ok=True)
     data = _pack_profile(src)
     encrypt_profile(data, vault_key, aes_path)
     shutil.rmtree(src)

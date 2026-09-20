@@ -139,3 +139,48 @@ def test_install_mode_does_not_lock(app_env):
         assert profiles_io.profile_path("P1").is_dir()
     finally:
         set_runtime_state("install_mode", {"enabled": False})
+
+
+# ------------------------------------------------------------------ Fase 7: lock_all
+
+
+def test_lock_all_encrypts_real_profiles_and_hides_menu(app_env):
+    """Encerrar sessão: todos os profiles reais viram .aes e o menu é oculto."""
+    from pwm.desktop import APPS_DIR
+    from pwm.effective import lock_all
+
+    _setup(app_env, enabled=True, app_id="01ABC")
+    (APPS_DIR / "FFPWA-01ABC.desktop").write_text("[Desktop Entry]\n")
+
+    results = lock_all(derive_vault_key(b"pw"))
+
+    assert "P1" in results["encrypted"]
+    assert profiles_io.archive_path("P1").exists()
+    assert not profiles_io.profile_path("P1").exists()
+    assert (APPS_DIR / "FFPWA-01ABC.deskcrypt").exists()
+    assert not (APPS_DIR / "FFPWA-01ABC.desktop").exists()
+
+
+def test_lock_all_marks_in_use_as_skipped_and_pending(app_env):
+    from pwm.effective import get_pending, lock_all
+
+    d = _setup(app_env, enabled=True, app_id="01ABC")
+    (d / ".parentlock").write_text("")
+
+    results = lock_all(derive_vault_key(b"pw"))
+
+    assert results["encrypted"] == []
+    assert results["skipped"][0]["reason"] == "in_use"
+    assert get_pending()[0]["id"] == "P1"
+
+
+def test_lock_all_force_locks_in_use(app_env):
+    from pwm.effective import lock_all
+
+    d = _setup(app_env, enabled=True, app_id="01ABC")
+    (d / ".parentlock").write_text("")
+
+    results = lock_all(derive_vault_key(b"pw"), force=True)
+
+    assert "P1" in results["encrypted"]
+    assert not d.exists()

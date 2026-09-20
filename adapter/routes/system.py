@@ -38,13 +38,15 @@ async def crypto_params(_: str = Depends(get_session_id)):
 
     ⚠️ Exige APENAS login (JWT) — nunca get_aes_key: estes parâmetros são
     o PRIMEIRO passo do unlock; exigir a chave aqui recria o deadlock.
-    O salt é o da SESSÃO (persistido em runtime_state): garante que a
-    chave derivada no browser seja estável entre boots.
+    Salt e iterações vêm do `vault.json` (Fase 7): garante que a chave do
+    browser seja idêntica à de `derive_vault_key` (mesmo após rescue).
     """
+    from pwm.vault import get_vault_iterations
+
     settings = get_settings()
     salt = get_session_salt()
     return {
-        "iterations": settings.pbkdf2_iterations,
+        "iterations": get_vault_iterations(),
         "hash": "SHA-256",
         "key_size": settings.aes_key_size,
         "salt_b64": base64.b64encode(salt).decode(),
