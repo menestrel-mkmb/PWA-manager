@@ -104,6 +104,22 @@
   profile estiver em uso (F9-D4)
   (`tests/test_sync.py::test_real_pending_discard_refuses_when_in_use`).
 
+## Reconciliação e proteção contra sobrescrita (Fase 10)
+
+- **Guarda anti-overwrite:** `lock_profile` nunca sobrescreve `.aes` existente
+  com dir presente (`conflict`), evitando perda de dados
+  (`tests/test_pending.py::test_lock_refuses_to_overwrite_existing_archive`).
+- **Pendências:** perfis ativos nunca viram pendência
+  (`::test_get_pending_drops_active_profiles`).
+- **Reconciliação:** `/sites/sync` e `/actions/apply` (SSE) aplicam o estado;
+  boot sinaliza `reconcile_pending` e a UI reconcilia no unlock
+  (`tests/test_phase4_api.py::test_sites_sync_applies_state`,
+  `::test_apply_sse_streams_progress_and_complete`,
+  `::test_has_encrypted_active_profiles`).
+- **Progresso visível:** spinner `X/total` na sidebar, toaster global e log de
+  atividade; `catalog_drift` agregado e resolvível pela UI
+  (`tests/test_catalog.py::test_catalog_drift_aggregated`).
+
 ## Integração firefoxpwa (D1/D2)
 
 - `pwm/firefoxpwa.py` centraliza a leitura do config (removeu-se a inversão

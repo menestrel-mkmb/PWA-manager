@@ -12,6 +12,48 @@ export const useDashboardStore = defineStore("dashboard", () => {
     const error = ref("");
     const pending = ref([]);
 
+    // Fase 10: atividade (lock/apply) + toasts + reconciliação pendente
+    const activity = ref({ running: false, phase: "", current: 0, total: 0, message: "" });
+    const toasts = ref([]);
+    const reconcilePending = ref(false);
+    let lastProgressAt = 0;
+
+    function setActivity(patch) {
+        activity.value = { ...activity.value, ...patch };
+    }
+
+    function pushToast(message, type = "info", ttl = 6000) {
+        const id = `${Date.now()}-${Math.random()}`;
+        toasts.value.push({ id, message, type });
+        setTimeout(() => {
+            toasts.value = toasts.value.filter(t => t.id !== id);
+        }, ttl);
+    }
+
+    // F10-D7: progresso no indicador (sidebar/toaster) e no log (throttled)
+    function handleProgress(data) {
+        setActivity({ current: data.current, total: data.total, message: data.message });
+        const now = Date.now();
+        if (now - lastProgressAt > 1000) {
+            lastProgressAt = now;
+            const n = data.total ? Math.min(data.current + 1, data.total) : "";
+            addLog(`${data.message}${n ? ` (${n}/${data.total})` : ""}`);
+        }
+    }
+
+    function applySummary(data, prefix) {
+        const bits = [];
+        const enc = data.encrypted || data.locked;
+        if (enc?.length) bits.push(`${enc.length} criptografado(s)`);
+        if (data.unlocked?.length) bits.push(`${data.unlocked.length} restaurado(s)`);
+        if (data.hidden?.length) bits.push(`${data.hidden.length} oculto(s) do menu`);
+        if (data.shown?.length) bits.push(`${data.shown.length} exibido(s)`);
+        const pend = data.pending || data.skipped;
+        if (pend?.length) bits.push(`${pend.length} pendente(s)`);
+        if (data.failed?.length) bits.push(`${data.failed.length} falha(s)`);
+        return `${prefix}: ${bits.length ? bits.join("; ") : "nada a fazer"}`;
+    }
+
     // 3-mode state machine: runtime | edit | install
     const currentMode = ref("runtime");
     const editingPersonaId = ref(null);
@@ -85,16 +127,18 @@ export const useDashboardStore = defineStore("dashboard", () => {
     async function load() {
         error.value = "";
         try {
-            const [p, s, im, pend] = await Promise.all([
+            const [p, s, im, pend, st] = await Promise.all([
                 Api.get("/personas"),
                 Api.get("/sites"),
                 Api.get("/settings/install-mode"),
                 Api.get("/actions/pending").catch(() => ({ items: [] })),
+                Api.get("/status").catch(() => ({ reconcile_pending: false })),
             ]);
             personas.value = p;
             sites.value = s;
             installMode.value = im.enabled;
             pending.value = pend.items || [];
+            reconcilePending.value = !!st.reconcile_pending;
             if (im.enabled) {
                 currentMode.value = "install";
             } else if (currentMode.value === "install") {
@@ -261,12 +305,97 @@ export const useDashboardStore = defineStore("dashboard", () => {
         }
     }
 
+    // F10-D2/D7: reconcilia estado (descriptografa ativos / criptografa inativos)
+    async function runApply() {
+        if (activity.value.running) return;
+        setActivity({
+            running: true, phase: "apply", current: 0, total: 0,
+            message: "Reconciliando estado...",
+        });
+        addLog("Reconciliação iniciada...");
+        let ok = true;
+        try {
+            await Api.streamSSE("/actions/apply", {}, {
+                progress: handleProgress,
+                complete: data => {
+                    const msg = applySummary(data, "Reconciliação");
+                    addLog(msg);
+                    pushToast(msg, data.failed?.length ? "warning" : "success");
+                },
+                error: data => {
+                    ok = false;
+                    addLog(`Falha na reconciliação: ${data.error}`);
+                    pushToast(`Falha na reconciliação: ${data.error}`, "danger");
+                },
+            });
+        } catch (e) {
+            ok = false;
+            addLog(`Falha na reconciliação: ${e.message}`);
+            pushToast(`Falha na reconciliação: ${e.message}`, "danger");
+        } finally {
+            setActivity({ running: false, current: 0, total: 0, message: "" });
+            if (ok) reconcilePending.value = false;
+            await load();
+        }
+    }
+
+    // F10-D7: "Encerrar sessão" com progresso no indicador/toaster/log
+    async function runLock() {
+        if (activity.value.running) return null;
+        setActivity({
+            running: true, phase: "lock", current: 0, total: 0,
+            message: "Iniciando criptografia...",
+        });
+        addLog("Encerrando sessão: criptografando perfis...");
+        let result = null;
+        try {
+            await Api.streamSSE("/actions/lock", {}, {
+                progress: handleProgress,
+                complete: data => {
+                    result = data;
+                    const msg = applySummary(data, "Sessão encerrada");
+                    addLog(msg);
+                    pushToast(msg, data.failed?.length ? "warning" : "success");
+                },
+                error: data => {
+                    addLog(`Erro no lock: ${data.error}`);
+                    pushToast(`Erro no lock: ${data.error}`, "danger");
+                },
+                wiped: () => addLog("Chave removida da RAM."),
+            });
+        } catch (e) {
+            addLog(`Erro no lock: ${e.message}`);
+            pushToast(`Erro no lock: ${e.message}`, "danger");
+        } finally {
+            setActivity({ running: false, current: 0, total: 0, message: "" });
+        }
+        return result;
+    }
+
+    // F10-D3: importa sites e reconcilia (progresso via runApply/SSE)
+    async function syncSites() {
+        try {
+            const result = await Api.post("/sites/sync?reconcile=false");
+            addLog(
+                `Sync: ${result.imported} novos, ${result.updated} atualizados, ` +
+                `${result.total_in_config ?? 0} total`
+            );
+        } catch (e) {
+            addLog(`Sync falhou: ${e.message}`);
+            pushToast(`Sync falhou: ${e.message}`, "danger");
+            return;
+        }
+        await runApply();
+    }
+
     return {
         personas, sites, activePersonaId, installMode, loaded, error, log, pending,
         currentMode, editingPersonaId,
+        activity, toasts, reconcilePending,
         sortedPersonas, activePersona, editingPersona, sitesForActivePersona, sortedSitesForEdit,
         load, addLog, togglePersona, createPersona, renamePersona, deletePersona,
         enterEditMode, exitEditMode, savePersonaSites,
         setInstallMode, selectPersona, retryPending, closePending,
+        runApply, runLock, syncSites, pushToast,
     };
 });

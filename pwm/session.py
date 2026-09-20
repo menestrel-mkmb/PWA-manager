@@ -31,7 +31,7 @@ def _has_lock_marker(profile_dir: Path) -> bool:
 
 @dataclass
 class ProfileActionResult:
-    status: str  # "locked" | "unlocked" | "pending" | "noop"
+    status: str  # "locked" | "unlocked" | "pending" | "noop" | "conflict"
     profile_id: str
     reason: str = ""
 
@@ -207,6 +207,10 @@ def lock_profile(profile_id: str, vault_key: bytes, force: bool = False) -> Prof
 
     Se o profile estiver em uso e `force=False`, NÃO criptografa: retorna
     status `pending` para entrar na lista de retry (decisão D4).
+
+    Fase 10 (F10-D1): se já existir `.aes` (dir + `.aes` = `real_pending_decrypt`),
+    NÃO sobrescreve — retorna `conflict` para resolução explícita. Sem isso, uma
+    pasta-fantasma do fallback podia apagar o archive real (perda de dados).
     """
     from pwm import profiles_io
 
@@ -219,6 +223,10 @@ def lock_profile(profile_id: str, vault_key: bytes, force: bool = False) -> Prof
         return ProfileActionResult("pending", profile_id, "in_use")
 
     aes_path = profiles_io.archive_path(profile_id)
+    if aes_path.exists() and not force:
+        log.warning("Lock recusado (archive existente): %s", profile_id)
+        return ProfileActionResult("conflict", profile_id, "archive_exists")
+
     aes_path.parent.mkdir(parents=True, exist_ok=True)
     data = _pack_profile(src)
     encrypt_profile(data, vault_key, aes_path)

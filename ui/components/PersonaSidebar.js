@@ -1,9 +1,11 @@
 // Sidebar de personas com CRUD completo: criar, renomear (inline), toggle, excluir
 import { ref } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
+import ActivityIndicator from "./ActivityIndicator.js";
 
 export default {
     name: "PersonaSidebar",
+    components: { ActivityIndicator },
     setup() {
         const store = useDashboardStore();
         const newName = ref("");
@@ -93,6 +95,9 @@ export default {
             <small>Nenhuma persona. Crie uma acima.</small>
           </div>
         </div>
+
+        <!-- F10-D7: progresso de criptografia/descriptografia -->
+        <ActivityIndicator />
       </div>
     `,
 };

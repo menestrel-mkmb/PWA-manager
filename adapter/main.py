@@ -37,6 +37,17 @@ async def lifespan(app: FastAPI):
     except Exception as e:  # noqa: BLE001 — sincronização nunca deve derrubar o boot
         print(f"⚠️  Sincronização de config falhou: {e}")
 
+    # Fase 10 (F10-D4): sem chave não dá para descriptografar; sinaliza que há
+    # perfis ativos criptografados para a UI reconciliar no unlock.
+    try:
+        from pwm.effective import has_encrypted_active_profiles, set_reconcile_pending
+        pending = has_encrypted_active_profiles()
+        set_reconcile_pending(pending)
+        if pending:
+            print("🔐 Perfis ativos criptografados: reconciliação pendente no unlock")
+    except Exception as e:  # noqa: BLE001 — nunca bloquear o boot
+        print(f"⚠️  Checagem de reconciliação falhou: {e}")
+
     # Inicia watcher se modo instalação estava ativo no último boot
     try:
         from adapter.routes.system import _read_install_mode, _start_watcher

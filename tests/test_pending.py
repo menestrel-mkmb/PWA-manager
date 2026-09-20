@@ -6,6 +6,7 @@ from db_helpers import InUse, add_persona, add_site, assign, init_db
 from pwm import profiles_io
 from pwm.db import get_connection
 from pwm.effective import (
+    _get_raw_pending,
     apply_state,
     clear_pending,
     get_pending,
@@ -187,9 +188,11 @@ def test_lock_all_marks_in_use_as_skipped_pending_and_hides_menu(app_env):
 
     assert results["encrypted"] == []
     assert results["skipped"][0]["reason"] == "in_use"
-    pending = get_pending()
-    assert pending[0]["id"] == "P1"
-    assert pending[0]["label"] == "App Um"
+    # F10-D6: perfil ATIVO não vira pendência visível (será descriptografado no
+    # próximo unlock); o adiamento ainda é registrado no estado bruto.
+    assert [i["id"] for i in _get_raw_pending()] == ["P1"]
+    assert get_pending() == []  # leitura poda o perfil ativo
+    assert _get_raw_pending() == []
     # D4: menu oculto mesmo com app aberto
     assert not (APPS_DIR / "FFPWA-01ABC.desktop").exists()
     assert (APPS_DIR / "FFPWA-01ABC.deskcrypt").exists()
@@ -313,3 +316,66 @@ async def test_close_endpoint_terminates_and_retries(client, api_env, monkeypatc
     assert called == {"pid": "P1", "force": False}
     assert "P1" in body["locked"]
     assert not d.exists()
+
+
+# ------------------------------------------------------------------ Fase 10
+
+
+def test_lock_refuses_to_overwrite_existing_archive(app_env):
+    """F10-D1: dir + .aes coexistindo -> conflict, nunca sobrescreve."""
+    d = _setup(app_env, enabled=False)
+    aes = profiles_io.archive_path("P1")
+    aes.parent.mkdir(parents=True, exist_ok=True)
+    aes.write_bytes(b"ORIGINAL")
+
+    report = apply_state(vault_key=derive_vault_key(b"pw"))
+
+    assert report.locked == []
+    assert aes.read_bytes() == b"ORIGINAL"
+    assert d.exists()
+    assert any(p["id"] == "P1" and p["reason"] == "archive_exists"
+               for p in report.pending)
+
+
+def test_lock_force_overwrites_existing_archive(app_env):
+    d = _setup(app_env, enabled=False)
+    aes = profiles_io.archive_path("P1")
+    aes.parent.mkdir(parents=True, exist_ok=True)
+    aes.write_bytes(b"ORIGINAL")
+
+    report = apply_state(vault_key=derive_vault_key(b"pw"), force=True)
+
+    assert "P1" in report.locked
+    assert aes.read_bytes() != b"ORIGINAL"
+    assert not d.exists()
+
+
+def test_get_pending_drops_active_profiles(app_env):
+    """F10-D6: perfil ativo nunca é pendência; some do estado persistido."""
+    d = _setup(app_env, enabled=False)
+    key = derive_vault_key(b"pw")
+
+    with InUse(d):
+        apply_state(vault_key=key)
+    assert get_pending()  # P1 inativo -> pendência legítima
+
+    with get_connection() as conn:
+        conn.execute("UPDATE personas SET enabled = 1 WHERE id = 'p'")
+
+    assert get_pending() == []
+    assert _get_raw_pending() == []
+
+
+def test_apply_state_progress_callback(app_env):
+    """F10-D7: progresso monotônico com total correto."""
+    _setup(app_env, enabled=False)
+    events: list[tuple[int, int, str]] = []
+
+    apply_state(
+        vault_key=derive_vault_key(b"pw"),
+        progress_cb=lambda done, total, msg: events.append((done, total, msg)),
+    )
+
+    assert events
+    assert [e[0] for e in events] == list(range(len(events)))
+    assert all(total == len(events) for _, total, _ in events)

@@ -326,3 +326,92 @@ async def test_install_mode_roundtrip_persisted(client):
 
     after = (await client.get("/api/settings/install-mode")).json()
     assert after["enabled"] is True
+
+
+# ------------------------------------------------------------------ Fase 10
+
+
+async def test_sites_sync_applies_state(client, api_env):
+    """F10-D3: /sites/sync importa E reconcilia (descriptografa ativo)."""
+    from pwm import profiles_io
+    from pwm.db import get_connection
+    from pwm.session import lock_profile
+
+    init_db()
+    add_persona("p", enabled=True)
+    add_site("app.one", name="App Um")
+    assign("p", "app.one")
+    with get_connection() as conn:
+        conn.execute("UPDATE sites SET profile_id = 'P1' WHERE app_id = 'app.one'")
+    d = profiles_io.profile_path("P1")
+    d.mkdir(parents=True)
+    (d / "user.js").write_text("x")
+    lock_profile("P1", b"\x02" * 32, force=True)  # perfil ATIVO criptografado
+    assert profiles_io.archive_path("P1").exists()
+
+    await _auth(client)
+    resp = await client.post("/api/sites/sync")
+
+    body = resp.json()
+    assert resp.status_code == 200, resp.text
+    assert "P1" in body["unlocked"]
+    assert profiles_io.profile_path("P1").is_dir()
+
+
+async def test_apply_sse_streams_progress_and_complete(client, api_env):
+    """F10-D7: /actions/apply emite progress e complete e criptografa inativo."""
+    from pwm import profiles_io
+    from pwm.db import get_connection
+
+    init_db()
+    add_persona("p", enabled=False)
+    add_site("app.one", name="App Um")
+    assign("p", "app.one")
+    with get_connection() as conn:
+        conn.execute("UPDATE sites SET profile_id = 'P1' WHERE app_id = 'app.one'")
+    d = profiles_io.profile_path("P1")
+    d.mkdir(parents=True)
+    (d / "user.js").write_text("x")
+
+    await _auth(client)
+    resp = await client.post("/api/actions/apply")
+
+    assert resp.status_code == 200, resp.text
+    assert "event: progress" in resp.text
+    assert "event: complete" in resp.text
+    assert profiles_io.archive_path("P1").exists()
+    assert not d.exists()
+
+
+async def test_status_reports_reconcile_pending(client, api_env):
+    from pwm.effective import set_reconcile_pending
+
+    init_db()
+    await _auth(client)
+    set_reconcile_pending(True)
+    try:
+        resp = await client.get("/api/status")
+        assert resp.json()["reconcile_pending"] is True
+    finally:
+        set_reconcile_pending(False)
+
+
+def test_has_encrypted_active_profiles(app_env):
+    """F10-D4: boot detecta perfil ativo criptografado sem a chave."""
+    from pwm import profiles_io
+    from pwm.db import get_connection
+    from pwm.effective import has_encrypted_active_profiles
+    from pwm.session import lock_profile
+
+    init_db()
+    add_persona("p", enabled=True)
+    add_site("app.one", name="App Um")
+    assign("p", "app.one")
+    with get_connection() as conn:
+        conn.execute("UPDATE sites SET profile_id = 'P1' WHERE app_id = 'app.one'")
+    d = profiles_io.profile_path("P1")
+    d.mkdir(parents=True)
+    (d / "user.js").write_text("x")
+    lock_profile("P1", b"\x02" * 32, force=True)
+
+    assert has_encrypted_active_profiles() is True

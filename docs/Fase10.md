@@ -127,19 +127,16 @@ def apply_state(state=None, vault_key=None, force=False,
   `active_profiles`) e grava `runtime_state.reconcile_pending=true`.
 - Limpa a flag quando um `apply` bem-sucedido roda.
 
-**`adapter/routes/auth.py`**
-- `/auth/unlock`: após `store.set_key`, dispara reconciliação (via o mesmo
-  caminho do `/actions/apply`, em background/SSE).
-
-**`adapter/routes/system.py`**
-- `GET /settings/install-mode` (ou novo `/status`) passa a expor
-  `reconcile_pending` para a UI.
+**`ui/components/Dashboard.js`**
+- No mount: `load()` → consulta `GET /api/status`; se `reconcile_pending`,
+  dispara `runApply()` (SSE). Assim o unlock efetivamente reconcilia sem
+  bloquear a rota `/auth/unlock` (que continua só guardando a chave).
 
 **Guardas:** `tests/test_phase4_api.py`
 - `test_sites_sync_applies_state`;
 - `test_apply_sse_streams_progress_and_complete`;
-- `test_startup_sets_reconcile_pending`;
-- `test_unlock_triggers_apply`.
+- `test_status_reports_reconcile_pending`;
+- `test_has_encrypted_active_profiles`.
 
 ---
 
@@ -270,3 +267,25 @@ Cada commit: guardas **antes** do fix, suíte verde + `ruff` + `mypy`.
 | Detecção de "ativo criptografado" no boot custosa | varrer só `active_profiles` (17) |
 | `apply` concorrente (unlock + sync) | guardar `activity.running` e serializar no backend |
 | Flag `reconcile_pending` presa | limpar após `apply` bem-sucedido |
+
+---
+
+## 13. Status de implementação
+
+| Item | Status | Guardas |
+| :-- | :-- | :--- |
+| F1 guarda anti-overwrite | ✅ | `tests/test_pending.py::test_lock_refuses_to_overwrite_existing_archive`, `::test_lock_force_overwrites_existing_archive` |
+| F2 poda de pendências ativas | ✅ | `tests/test_pending.py::test_get_pending_drops_active_profiles` |
+| F3 `progress_cb` | ✅ | `tests/test_pending.py::test_apply_state_progress_callback` |
+| F4 reconcile nas portas de entrada | ✅ | `tests/test_phase4_api.py::test_sites_sync_applies_state`, `::test_apply_sse_streams_progress_and_complete`, `::test_status_reports_reconcile_pending`, `::test_has_encrypted_active_profiles` |
+| F5 UI de atividade | ✅ | `ui/components/ActivityIndicator.js`, `ui/components/Toaster.js`, `ui/stores/dashboard.js`; `scripts/validate_phase4.sh` |
+| F6 `catalog_drift` agregado + UI | ✅ | `tests/test_catalog.py::test_catalog_drift_aggregated`; `ui/components/RecoveryView.js` |
+| Boot sinaliza reconciliação | ✅ | `adapter/main.py` + `pwm/effective.py::has_encrypted_active_profiles` |
+| Docs | ✅ | este documento + `cmds.txt` |
+
+**Verificação final:** suíte completa verde, `ruff`/`mypy` limpos,
+`scripts/validate_phase4.sh` OK (sintaxe/serving).
+
+> **Nota sobre a sobrescrita:** a guarda F1 impede a recorrência; os dados já
+> perdidos (Notion Pessoal / IndieGala) dependem de backup externo. O
+> procedimento de carving (§8) fica apenas documentado.

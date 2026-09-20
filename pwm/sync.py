@@ -163,11 +163,17 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
     from pwm.effective import compute_effective_state
 
     inactive = compute_effective_state().inactive_sites
-    for app_id in catalog.catalog_drift(inactive):
+    drifts = catalog.catalog_drift(inactive)
+    if drifts:
+        # F10-D8: agregado num único item (a resolução é global), evita N cards
         report.add_anomaly(
-            AnomalyType.CATALOG_DRIFT, app_id,
-            {"hint": "rode 'pwm resolve --type catalog_drift "
-                     f"--id {app_id} --action reapply'"},
+            AnomalyType.CATALOG_DRIFT, "*",
+            {
+                "count": len(drifts),
+                "sites": drifts[:20],
+                "hint": "rode 'pwm resolve --type catalog_drift --id * "
+                        "--action reapply'",
+            },
         )
 
     # 6. Store real do firefoxpwa: dir + .aes coexistem ou profile sumiu

@@ -169,6 +169,19 @@ pwm kill <id> --force               # SIGKILL se nao fechar (risco de estado)
 #     e manter o .aes; recusa se o profile estiver em uso:
 pwm resolve --type real_pending_decrypt --id <profile_id> --action discard
 
+# Fase 10 (reconciliacao, atividade visivel, guarda anti-overwrite):
+#   - NUNCA sobrescreve .aes existente (dir + .aes = real_pending_decrypt):
+#     lock_profile retorna 'conflict' e vira pendencia (salvo force).
+#   - 'Encerrar sessao' e 'Sync Sites' reconciliam o estado:
+#     POST /api/sites/sync            # importa + apply_state (default)
+#     POST /api/sites/sync?reconcile=false  # so importa (UI usa SSE depois)
+#     POST /api/actions/apply         # SSE: progress -> complete
+#     GET  /api/status                # {reconcile_pending, pending}
+#   - Boot sem chave marca reconcile_pending; a UI reconcilia no unlock.
+#   - Progresso X/total na sidebar (ActivityIndicator), toaster global e log.
+#   - catalog_drift agora e agregado (entity_id='*'):
+pwm resolve --type catalog_drift --id '*' --action reapply
+
 # Reset completo do estado local (volta ao zero e reinicializa):
 rm -rf data .env && pwm init
 

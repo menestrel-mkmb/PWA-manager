@@ -289,13 +289,46 @@ def _import_sites_from_config() -> dict:
 
 
 @router.post("/sites/sync")
-async def sync_sites(_: bytes = Depends(get_aes_key)):
-    """Importa sites do config.json do firefoxpwa para o DB e sincroniza config vivo."""
-    result = _import_sites_from_config()
+async def sync_sites(
+    reconcile: bool = True,
+    aes_key: bytes = Depends(get_aes_key),
+):
+    """Importa sites do firefoxpwa e (por padrão) reconcilia o estado efetivo.
+
+    Fase 10 (F10-D3): além do import + config vivo, aplica `apply_state` para
+    descriptografar ativos / criptografar inativos. A UI usa `reconcile=false`
+    e chama `/actions/apply` (SSE) para ter progresso.
+    """
+    result = await asyncio.to_thread(_import_sites_from_config)
     try:
         _sync_live_config()
         result["config_synced"] = True
     except Exception:  # noqa: BLE001, S110
         # falha na sincronização de config não deve afetar o resultado do import
         pass
+
+    if reconcile:
+        from pwm.effective import apply_state, set_reconcile_pending
+
+        report = await asyncio.to_thread(apply_state, None, aes_key, False)
+        set_reconcile_pending(False)
+        result.update({
+            "locked": report.locked,
+            "unlocked": report.unlocked,
+            "hidden": report.hidden,
+            "shown": report.shown,
+            "pending": report.pending,
+            "failed": report.failed,
+        })
     return result
+
+
+@router.get("/status")
+async def get_status(_: bytes = Depends(get_aes_key)):
+    """Estado resumido para a UI: reconciliação pendente + nº de pendências."""
+    from pwm.effective import get_pending, reconcile_pending
+
+    return {
+        "reconcile_pending": reconcile_pending(),
+        "pending": len(get_pending()),
+    }

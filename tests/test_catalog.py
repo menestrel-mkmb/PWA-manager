@@ -184,3 +184,26 @@ def test_suspended_sites_not_reported_as_stale(app_env, monkeypatch, tmp_path):
     assert catalog.suspended_sites() == {"APP1"}
     report = run_sync()
     assert "stale_site" not in {a["type"] for a in report.anomalies}
+
+
+def test_catalog_drift_aggregated(app_env, monkeypatch, tmp_path):
+    """F10-D8: catalog_drift vira um único item agregado (entity_id='*')."""
+    from db_helpers import add_persona, add_site, assign, init_db
+
+    from pwm.db import get_connection
+    from pwm.sync import run_sync
+
+    _cfg(tmp_path, monkeypatch)
+    init_db()
+    add_persona("p", enabled=False)
+    add_site("APP1", name="App 1")
+    assign("p", "APP1")
+    with get_connection() as conn:
+        conn.execute("UPDATE sites SET profile_id = 'P1' WHERE app_id = 'APP1'")
+
+    report = run_sync()
+    drifts = [a for a in report.anomalies if a["type"] == "catalog_drift"]
+
+    assert len(drifts) == 1
+    assert drifts[0]["entity_id"] == "*"
+    assert drifts[0]["details"]["count"] == 1

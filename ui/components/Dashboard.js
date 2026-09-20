@@ -2,35 +2,40 @@
 import { onMounted, ref } from "vue";
 import { useAuthStore } from "../stores/auth.js";
 import { useDashboardStore } from "../stores/dashboard.js";
-import { Api } from "../lib/api.js";
 import PersonaSidebar from "./PersonaSidebar.js";
 import AppChecklist from "./AppChecklist.js";
 import ActionLog from "./ActionLog.js";
 import SecureLockBtn from "./SecureLockBtn.js";
 import InstallModeToggle from "./InstallModeToggle.js";
 import PendingPanel from "./PendingPanel.js";
+import Toaster from "./Toaster.js";
 
 export default {
     name: "Dashboard",
-    components: { PersonaSidebar, AppChecklist, ActionLog, SecureLockBtn, InstallModeToggle, PendingPanel },
+    components: {
+        PersonaSidebar, AppChecklist, ActionLog, SecureLockBtn,
+        InstallModeToggle, PendingPanel, Toaster,
+    },
     setup() {
         const auth = useAuthStore();
         const store = useDashboardStore();
         const sidebarOpen = ref(true);
         const syncing = ref(false);
 
-        onMounted(() => store.load());
+        onMounted(async () => {
+            await store.load();
+            // F10-D2/D4: após o unlock, reconcilia se havia perfis ativos
+            // criptografados (ex.: lock de shutdown do backend).
+            if (store.reconcilePending) store.runApply();
+        });
 
         async function syncSites() {
             syncing.value = true;
             try {
-                const result = await Api.post("/sites/sync");
-                store.addLog(`Sync: ${result.imported} novos, ${result.updated} atualizados, ${result.total_in_config} total`);
-                await store.load();
-            } catch (e) {
-                store.addLog(`Sync falhou: ${e.message}`);
+                await store.syncSites();
+            } finally {
+                syncing.value = false;
             }
-            syncing.value = false;
         }
 
         return { auth, store, sidebarOpen, syncing, syncSites };
@@ -67,6 +72,14 @@ export default {
         <!-- Aviso persistente de locks pendentes (Fase 6) -->
         <PendingPanel />
 
+        <!-- F10-D4: sessão bloqueada aguardando reconciliação -->
+        <div v-if="store.reconcilePending && !store.activity.running"
+             class="alert alert-info rounded-0 mb-0 py-2 px-3 d-flex align-items-center gap-2">
+          <i class="bi bi-shield-lock-fill"></i>
+          <span class="flex-grow-1">Sessão bloqueada — há perfis criptografados para reconciliar.</span>
+          <button class="btn btn-sm btn-info" @click="store.runApply()">Reconciliar agora</button>
+        </div>
+
         <!-- Body -->
         <div class="body">
           <!-- Sidebar -->
@@ -84,6 +97,9 @@ export default {
             </div>
           </div>
         </div>
+
+        <!-- F10-D7: progresso/notificações globais (visível com sidebar oculta) -->
+        <Toaster />
       </div>
     `,
 };

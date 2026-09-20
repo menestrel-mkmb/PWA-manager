@@ -14,11 +14,36 @@ from pwm.logging_config import get_logger
 log = get_logger("effective")
 
 INSTALL_MODE_KEY = "install_mode"
+RECONCILE_KEY = "reconcile_pending"
 
 
 def install_mode_active() -> bool:
     state = get_runtime_state(INSTALL_MODE_KEY)
     return bool(state and state.get("enabled"))
+
+
+def set_reconcile_pending(pending: bool) -> None:
+    """Sinaliza que o estado efetivo precisa ser reconciliado (F10-D4)."""
+    from pwm.db import set_runtime_state
+
+    set_runtime_state(RECONCILE_KEY, {"pending": pending})
+
+
+def reconcile_pending() -> bool:
+    state = get_runtime_state(RECONCILE_KEY)
+    return bool(state and state.get("pending"))
+
+
+def has_encrypted_active_profiles() -> bool:
+    """True se algum perfil ATIVO está criptografado (boot sem chave)."""
+    from pwm import profiles_io
+
+    state = compute_effective_state()
+    return any(
+        profiles_io.archive_path(p).exists()
+        and not profiles_io.profile_path(p).is_dir()
+        for p in state.active_profiles
+    )
 
 
 @dataclass(frozen=True)
@@ -153,8 +178,15 @@ def get_pending() -> list[dict]:
         return []
 
     state = compute_effective_state()
+
+    # F10-D6: perfil ATIVO não é pendência (não precisa ser criptografado).
+    # Podar aqui evita pendências obsoletas após um lock total de shutdown.
+    kept = [raw for raw in items if raw["id"] not in state.active_profiles]
+    if len(kept) != len(items):
+        _set_pending(kept)
+
     enriched: list[dict] = []
-    for raw in items:
+    for raw in kept:
         item = dict(raw)
         if not item.get("apps") or not item.get("label"):
             meta = _profile_meta(state, item["id"])
@@ -234,18 +266,33 @@ def apply_state(
     state: EffectiveState | None = None,
     vault_key: bytes | None = None,
     force: bool = False,
+    progress_cb: Callable[[int, int, str], None] | None = None,
 ) -> ApplyReport:
     """Executa o plano efetivo: cripto dos profiles reais + visibilidade .desktop.
 
     Decisão D4 (Fase 8, F8-D2): app em uso adia SOMENTE a criptografia; a
     entrada de menu é ocultada imediatamente. Pendências carregam nome
     humano (F8-D3) e `pwm retry`/botão da UI reaplicam depois.
+
+    Fase 10 (F10-D7): `progress_cb(done, total, msg)` reporta o avanço de
+    descriptografia/criptografia para o SSE da UI.
     """
     from pwm import profiles_io
     from pwm.desktop import toggle_visibility
 
     state = state or compute_effective_state()
     report = ApplyReport()
+
+    inactive_ids = sorted(state.inactive_profiles)
+    active_ids = sorted(state.active_profiles)
+    total = len(inactive_ids) + len(active_ids)
+    done = 0
+
+    def _progress(message: str) -> None:
+        nonlocal done
+        if progress_cb:
+            progress_cb(done, total, message)
+        done += 1
 
     # Em modo instalação inactive_profiles/inactive_sites são vazios, então
     # o plano naturalmente só descriptografa/exibe tudo (sem early-return).
@@ -254,7 +301,8 @@ def apply_state(
     if vault_key is not None:
         from pwm.session import lock_profile
 
-        for pid in state.inactive_profiles:
+        for pid in inactive_ids:
+            _progress(f"Criptografando {pid}...")
             if not profiles_io.profile_path(pid).is_dir():
                 continue
             try:
@@ -265,12 +313,13 @@ def apply_state(
             if res.status == "locked":
                 report.locked.append(pid)
                 _remove_pending(pid)
-            elif res.status == "pending":
+            elif res.status in ("pending", "conflict"):
                 meta = _profile_meta(state, pid)
                 _add_pending("profile", pid, None, res.reason, extra=meta)
                 report.pending.append({"id": pid, "reason": res.reason, **meta})
 
-        for pid in state.active_profiles:
+        for pid in active_ids:
+            _progress(f"Descriptografando {pid}...")
             try:
                 from pwm.session import unlock_profile
 
@@ -370,6 +419,9 @@ def lock_all(
             results["encrypted"].append(pid)
         elif res.status == "pending":
             results["skipped"].append({"id": pid, "reason": "in_use"})
+            _add_pending("profile", pid, None, res.reason, extra=_profile_meta(state, pid))
+        elif res.status == "conflict":
+            results["skipped"].append({"id": pid, "reason": "archive_exists"})
             _add_pending("profile", pid, None, res.reason, extra=_profile_meta(state, pid))
 
     # Oculta TODAS as entradas de menu (decisão D4: mesmo as de profiles em uso)

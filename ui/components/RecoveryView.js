@@ -15,6 +15,7 @@ const TYPE_LABELS = {
     desktop_visibility_drift: "Entrada de menu recriada externamente",
     real_pending_decrypt: "Profile real com dir + .aes (ciclo interrompido)",
     real_missing_profile: "Profile real ausente (sem dir e sem .aes)",
+    catalog_drift: "Catálogo do Firefox PWA dessincronizado",
 };
 
 export default {
@@ -90,6 +91,10 @@ export default {
                 case "real_missing_profile":
                     return [
                         { action: "forget", label: "Remover do DB", cls: "outline-danger" },
+                    ];
+                case "catalog_drift":
+                    return [
+                        { action: "reapply", label: "Reaplicar catálogo", cls: "primary" },
                     ];
                 default:
                     return [];

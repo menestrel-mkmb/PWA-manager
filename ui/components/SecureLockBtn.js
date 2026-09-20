@@ -1,46 +1,34 @@
-// Secure lock com progresso SSE
-import { onUnmounted, ref } from "vue";
-import { Api } from "../lib/api.js";
+// Secure lock com progresso (Fase 10/F10-D7): usa o activity compartilhado.
+import { computed, onUnmounted, ref } from "vue";
 import { useAuthStore } from "../stores/auth.js";
+import { useDashboardStore } from "../stores/dashboard.js";
 
 export default {
     name: "SecureLockBtn",
     setup() {
         const auth = useAuthStore();
+        const store = useDashboardStore();
         const isLocking = ref(false);
-        const progress = ref(0);
-        const message = ref("");
         let cancelled = false;
+
+        const pct = computed(() => {
+            const a = store.activity;
+            if (!a.total) return 0;
+            return Math.min(((a.current + 1) / a.total) * 100, 100);
+        });
+        const counter = computed(() => {
+            const a = store.activity;
+            if (!a.total) return "";
+            return `${Math.min(a.current + 1, a.total)}/${a.total}`;
+        });
 
         async function startLock() {
             if (isLocking.value) return;
             isLocking.value = true;
             auth.enterLockingMode();
-            progress.value = 0;
-            message.value = "Iniciando criptografia...";
-
             try {
-                await Api.streamSSE("/actions/lock", {}, {
-                    progress: data => {
-                        progress.value = data.total ? ((data.current + 1) / data.total) * 100 : 100;
-                        message.value = data.message;
-                    },
-                    complete: data => {
-                        const n = data.encrypted?.length ?? 0;
-                        const f = data.failed?.length ?? 0;
-                        const s = data.skipped?.length ?? 0;
-                        progress.value = 100;
-                        message.value = `${n} perfis criptografados`
-                            + (f ? ` · ${f} falharam` : "")
-                            + (s ? ` · ${s} pulados` : "");
-                    },
-                    error: data => { message.value = `Erro: ${data.error}`; },
-                    wiped: () => { message.value = "Chave removida da RAM."; },
-                });
-            } catch (e) {
-                message.value = `Erro: ${e.message}`;
-            }
-
+                await store.runLock();
+            } catch { /* erro já logado no store */ }
             setTimeout(() => {
                 if (!cancelled) auth.onLockComplete();
                 isLocking.value = false;
@@ -49,7 +37,7 @@ export default {
 
         onUnmounted(() => { cancelled = true; });
 
-        return { isLocking, progress, message, startLock };
+        return { store, isLocking, pct, counter, startLock };
     },
     template: `
       <div>
@@ -59,11 +47,14 @@ export default {
           <i class="bi me-1" :class="isLocking ? 'bi-hourglass-split' : 'bi-lock'"></i>
           {{ isLocking ? 'Criptografando...' : 'Encerrar sessão' }}
         </button>
-        <div v-if="isLocking" class="mt-2" style="width:200px;">
+        <div v-if="store.activity.running && store.activity.phase === 'lock'"
+             class="mt-2" style="width:200px;">
           <div class="progress" style="height:4px;">
-            <div class="progress-bar bg-danger" :style="{ width: progress + '%' }"></div>
+            <div class="progress-bar bg-danger" :style="{ width: pct + '%' }"></div>
           </div>
-          <small class="text-secondary">{{ message }}</small>
+          <small class="text-secondary">
+            {{ store.activity.message }} <span v-if="counter">{{ counter }}</span>
+          </small>
         </div>
       </div>
     `,

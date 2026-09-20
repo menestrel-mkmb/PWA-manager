@@ -103,6 +103,72 @@ async def close_pwa(body: CloseRequest, aes_key: bytes = Depends(get_aes_key)):
     }
 
 
+@router.post("/apply")
+async def apply_effective_sse(aes_key: bytes = Depends(get_aes_key)):
+    """Reconcilia o estado efetivo via SSE: progress -> complete (F10-D2/D3/D7).
+
+    Descriptografa perfis ativos, criptografa inativos, aplica visibilidade e
+    catalog lock. Usado no unlock e no "Sync Sites".
+    """
+
+    async def event_generator():
+        queue: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
+
+        def sync_progress(current: int, total: int, msg: str) -> None:
+            queue.put_nowait((
+                "progress",
+                {"current": current, "total": total, "message": msg},
+            ))
+
+        from pwm.effective import apply_state, set_reconcile_pending
+
+        loop = asyncio.get_running_loop()
+        task = loop.run_in_executor(
+            None,
+            lambda: apply_state(None, aes_key, False, sync_progress),
+        )
+
+        while True:
+            try:
+                event_type, data = await asyncio.wait_for(queue.get(), timeout=0.5)
+                yield f"event: {event_type}\ndata: {json.dumps(data)}\n\n"
+            except TimeoutError:
+                if task.done():
+                    break
+                yield ": heartbeat\n\n"
+
+        while not queue.empty():
+            event_type, data = queue.get_nowait()
+            yield f"event: {event_type}\ndata: {json.dumps(data)}\n\n"
+
+        try:
+            result = task.result()
+        except Exception as e:  # noqa: BLE001 — falha vira evento, não conexão morta
+            yield f"event: error\ndata: {json.dumps({'error': str(e)})}\n\n"
+            return
+
+        set_reconcile_pending(False)
+        payload = {
+            "locked": result.locked,
+            "unlocked": result.unlocked,
+            "hidden": result.hidden,
+            "shown": result.shown,
+            "pending": result.pending,
+            "failed": result.failed,
+        }
+        yield f"event: complete\ndata: {json.dumps(payload)}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @router.post("/lock")
 async def secure_lock_sse(
     aes_key: bytes = Depends(get_aes_key),
