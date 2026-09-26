@@ -76,16 +76,29 @@ async def lifespan(app: FastAPI):
     store = get_session_store()
     key = store.any_key()
     if key is not None:
-        print("🔒 Shutdown com sessão aberta: lock global de emergência (25s)...")
+        # Fase 11 (F11-E1): "criptografar tudo ao encerrar" é opcional.
+        # Sem estado gravado (ou se a leitura falhar) -> criptografa (padrão).
         try:
-            from pwm.effective import lock_all
+            from adapter.routes.system import _read_lock_on_logout
 
-            results = lock_all(key, force=False, deadline_seconds=25)
-            print(f"   {len(results['encrypted'])} perfis, "
-                  f"{len(results['failed'])} falhas, "
-                  f"{len(results['skipped'])} pendentes")
-        except Exception as e:  # noqa: BLE001 — nunca segurar o shutdown da máquina
-            print(f"⚠️  Lock de emergência falhou: {e}")
+            encrypt_on_logout = _read_lock_on_logout()
+        except Exception as e:  # noqa: BLE001 — default seguro = cifrar
+            print(f"⚠️  lock_on_logout ilegível ({e}): criptografando por padrão")
+            encrypt_on_logout = True
+
+        if not encrypt_on_logout:
+            print("🔓 lock_on_logout desligado: profiles mantidos em disco em claro")
+        else:
+            print("🔒 Shutdown com sessão aberta: lock global de emergência (25s)...")
+            try:
+                from pwm.effective import lock_all
+
+                results = lock_all(key, force=False, deadline_seconds=25)
+                print(f"   {len(results['encrypted'])} perfis, "
+                      f"{len(results['failed'])} falhas, "
+                      f"{len(results['skipped'])} pendentes")
+            except Exception as e:  # noqa: BLE001 — nunca segurar o shutdown da máquina
+                print(f"⚠️  Lock de emergência falhou: {e}")
 
     wiped = store.wipe()
     print(f"🧹 Shutdown: {wiped} sessões wiped da RAM")

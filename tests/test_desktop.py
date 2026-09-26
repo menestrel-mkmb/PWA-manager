@@ -233,3 +233,12 @@ def test_reapply_with_ffpwa_prefix(app_env):
 
     assert detect_visibility_drift() == []
     assert (desktop.APPS_DIR / "FFPWA-01ABC.deskcrypt").exists()
+
+
+def test_hidden_launcher_is_owner_only(desktop_ready):
+    """Fase 11 (F11-E3): `~/.local/share/applications` é 0755 — o launcher
+    oculto continua lá com `Name=<site>`, então só o dono pode lê-lo."""
+    result = toggle_visibility("app.one", hide=True)
+
+    assert result.suffix == ".deskcrypt"
+    assert result.stat().st_mode & 0o777 == 0o600

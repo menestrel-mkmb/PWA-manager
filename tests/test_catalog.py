@@ -207,3 +207,51 @@ def test_catalog_drift_aggregated(app_env, monkeypatch, tmp_path):
     assert len(drifts) == 1
     assert drifts[0]["entity_id"] == "*"
     assert drifts[0]["details"]["count"] == 1
+
+
+def test_backup_is_owner_only(app_env, monkeypatch, tmp_path):
+    """Fase 11 (F11-E3): o `.pwm.bak` guarda TODOS os sites (inclusive os
+    suspensos), então não pode ficar legível para outros usuários."""
+    cfg = _cfg(tmp_path, monkeypatch)
+    os.chmod(cfg, 0o644)  # permissão comum do config.json antes da 1ª escrita
+
+    bak = catalog.backup_catalog()
+
+    assert bak is not None and bak.exists()
+    assert bak.stat().st_mode & 0o777 == 0o600
+    assert cfg.exists()
+
+
+def test_existing_backup_is_hardened(app_env, monkeypatch, tmp_path):
+    """Backup antigo com permissão frouxa endurece na próxima chamada."""
+    _cfg(tmp_path, monkeypatch)
+    bak = catalog.backup_catalog()
+    os.chmod(bak, 0o644)
+
+    catalog.backup_catalog()
+
+    assert bak.stat().st_mode & 0o777 == 0o600
+
+
+def test_backup_picks_up_sites_installed_after_first_snapshot(
+    app_env, monkeypatch, tmp_path
+):
+    """Fase 11 (F11-D6): site instalado DEPOIS do `.pwm.bak` não pode ser
+    perdido quando for suspenso e reativado (o backup é a fonte de reativação)."""
+    cfg = _cfg(tmp_path, monkeypatch)
+    catalog.backup_catalog()  # snapshot inicial, criado na 1ª escrita
+
+    # Instalação externa realizada depois do snapshot
+    data = json.loads(cfg.read_text())
+    data["sites"]["APP3"] = {"ulid": "APP3", "profile": "P3", "config": {"name": "App 3"}}
+    data["profiles"]["P3"] = {"ulid": "P3", "name": "App 3", "sites": ["APP3"]}
+    cfg.write_text(json.dumps(data, indent=2))
+    os.chmod(cfg, 0o600)
+
+    catalog.apply_catalog(set())  # nada suspenso -> snapshot regenerado
+
+    catalog.apply_catalog({"APP3"})
+    assert "APP3" not in json.loads(cfg.read_text())["sites"]
+
+    catalog.apply_catalog(set())  # reativação
+    assert "APP3" in json.loads(cfg.read_text())["sites"]

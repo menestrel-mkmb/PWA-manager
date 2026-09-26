@@ -7,6 +7,7 @@ import AppChecklist from "./AppChecklist.js";
 import ActionLog from "./ActionLog.js";
 import SecureLockBtn from "./SecureLockBtn.js";
 import InstallModeToggle from "./InstallModeToggle.js";
+import LockOnLogoutToggle from "./LockOnLogoutToggle.js";
 import PendingPanel from "./PendingPanel.js";
 import Toaster from "./Toaster.js";
 
@@ -14,7 +15,7 @@ export default {
     name: "Dashboard",
     components: {
         PersonaSidebar, AppChecklist, ActionLog, SecureLockBtn,
-        InstallModeToggle, PendingPanel, Toaster,
+        InstallModeToggle, LockOnLogoutToggle, PendingPanel, Toaster,
     },
     setup() {
         const auth = useAuthStore();
@@ -65,6 +66,7 @@ export default {
               {{ syncing ? 'Sincronizando...' : 'Sync Sites' }}
             </button>
             <InstallModeToggle />
+            <LockOnLogoutToggle />
             <SecureLockBtn />
           </div>
         </nav>

@@ -276,89 +276,95 @@ def apply_state(
 
     Fase 10 (F10-D7): `progress_cb(done, total, msg)` reporta o avanço de
     descriptografia/criptografia para o SSE da UI.
+
+    Fase 11 (F11-D1): a operação inteira roda sob `profile_ops()` — toggle,
+    SSE /actions/apply, retry e shutdown não podem empacotar/apagar o mesmo
+    profile em paralelo (era a causa da perda de cookies/logins).
     """
     from pwm import profiles_io
     from pwm.desktop import toggle_visibility
+    from pwm.oplock import profile_ops
 
     state = state or compute_effective_state()
     report = ApplyReport()
 
-    inactive_ids = sorted(state.inactive_profiles)
-    active_ids = sorted(state.active_profiles)
-    total = len(inactive_ids) + len(active_ids)
-    done = 0
+    with profile_ops():
+        inactive_ids = sorted(state.inactive_profiles)
+        active_ids = sorted(state.active_profiles)
+        total = len(inactive_ids) + len(active_ids)
+        done = 0
 
-    def _progress(message: str) -> None:
-        nonlocal done
-        if progress_cb:
-            progress_cb(done, total, message)
-        done += 1
+        def _progress(message: str) -> None:
+            nonlocal done
+            if progress_cb:
+                progress_cb(done, total, message)
+            done += 1
 
-    # Em modo instalação inactive_profiles/inactive_sites são vazios, então
-    # o plano naturalmente só descriptografa/exibe tudo (sem early-return).
+        # Em modo instalação inactive_profiles/inactive_sites são vazios, então
+        # o plano naturalmente só descriptografa/exibe tudo (sem early-return).
 
-    # 1. Criptografa profiles inativos (com pendência se em uso)
-    if vault_key is not None:
-        from pwm.session import lock_profile
+        # 1. Criptografa profiles inativos (com pendência se em uso)
+        if vault_key is not None:
+            from pwm.session import lock_profile
 
-        for pid in inactive_ids:
-            _progress(f"Criptografando {pid}...")
-            if not profiles_io.profile_path(pid).is_dir():
-                continue
+            for pid in inactive_ids:
+                _progress(f"Criptografando {pid}...")
+                if not profiles_io.profile_path(pid).is_dir():
+                    continue
+                try:
+                    res = lock_profile(pid, vault_key, force=force)
+                except Exception as e:  # noqa: BLE001 — reporta por perfil
+                    report.failed.append({"id": pid, "error": str(e)})
+                    continue
+                if res.status == "locked":
+                    report.locked.append(pid)
+                    _remove_pending(pid)
+                elif res.status in ("pending", "conflict"):
+                    meta = _profile_meta(state, pid)
+                    _add_pending("profile", pid, None, res.reason, extra=meta)
+                    report.pending.append({"id": pid, "reason": res.reason, **meta})
+
+            for pid in active_ids:
+                _progress(f"Descriptografando {pid}...")
+                try:
+                    from pwm.session import unlock_profile
+
+                    res = unlock_profile(pid, vault_key)
+                    if res.status == "unlocked":
+                        report.unlocked.append(pid)
+                    _remove_pending(pid)
+                except Exception as e:  # noqa: BLE001
+                    report.failed.append({"id": pid, "error": str(e)})
+
+        # 2. Visibilidade .desktop (oculta SEMPRE — decisão D4: mesmo em uso)
+        for app_id in state.inactive_sites:
             try:
-                res = lock_profile(pid, vault_key, force=force)
-            except Exception as e:  # noqa: BLE001 — reporta por perfil
-                report.failed.append({"id": pid, "error": str(e)})
-                continue
-            if res.status == "locked":
-                report.locked.append(pid)
-                _remove_pending(pid)
-            elif res.status in ("pending", "conflict"):
-                meta = _profile_meta(state, pid)
-                _add_pending("profile", pid, None, res.reason, extra=meta)
-                report.pending.append({"id": pid, "reason": res.reason, **meta})
-
-        for pid in active_ids:
-            _progress(f"Descriptografando {pid}...")
-            try:
-                from pwm.session import unlock_profile
-
-                res = unlock_profile(pid, vault_key)
-                if res.status == "unlocked":
-                    report.unlocked.append(pid)
-                _remove_pending(pid)
+                result = toggle_visibility(app_id, hide=True)
+                report.hidden.append(app_id)
+                _ = result
+            except FileNotFoundError:
+                pass  # site sem .desktop instalado: nada a ocultar
             except Exception as e:  # noqa: BLE001
-                report.failed.append({"id": pid, "error": str(e)})
+                report.failed.append({"id": app_id, "error": str(e)})
 
-    # 2. Visibilidade .desktop (oculta SEMPRE — decisão D4: mesmo em uso)
-    for app_id in state.inactive_sites:
+        for app_id in state.active_sites:
+            try:
+                toggle_visibility(app_id, hide=False)
+                report.shown.append(app_id)
+            except FileNotFoundError:
+                pass
+            except Exception as e:  # noqa: BLE001
+                report.failed.append({"id": app_id, "error": str(e)})
+
+        # 3. Catalog lock (F9-D1): reflete inativos no catálogo do firefoxpwa,
+        #    fazendo a lista do Firefox PWA/CLI convergir e impedindo que um PWA
+        #    suspenso recrie uma pasta vazia ao ser lançado.
         try:
-            result = toggle_visibility(app_id, hide=True)
-            report.hidden.append(app_id)
-            _ = result
-        except FileNotFoundError:
-            pass  # site sem .desktop instalado: nada a ocultar
-        except Exception as e:  # noqa: BLE001
-            report.failed.append({"id": app_id, "error": str(e)})
+            from pwm import catalog
 
-    for app_id in state.active_sites:
-        try:
-            toggle_visibility(app_id, hide=False)
-            report.shown.append(app_id)
-        except FileNotFoundError:
-            pass
-        except Exception as e:  # noqa: BLE001
-            report.failed.append({"id": app_id, "error": str(e)})
-
-    # 3. Catalog lock (F9-D1): reflete inativos no catálogo do firefoxpwa,
-    #    fazendo a lista do Firefox PWA/CLI convergir e impedindo que um PWA
-    #    suspenso recrie uma pasta vazia ao ser lançado.
-    try:
-        from pwm import catalog
-
-        catalog.apply_catalog(state.inactive_sites)
-    except Exception as e:  # noqa: BLE001 — catálogo é best-effort
-        report.failed.append({"id": "catalog", "error": str(e)})
+            catalog.apply_catalog(state.inactive_sites)
+        except Exception as e:  # noqa: BLE001 — catálogo é best-effort
+            report.failed.append({"id": "catalog", "error": str(e)})
 
     log.info(
         "apply_state: %d locked, %d unlocked, %d hidden, %d shown, %d pending",
@@ -366,6 +372,7 @@ def apply_state(
         len(report.hidden), len(report.shown), len(report.pending),
     )
     return report
+
 
 
 def retry_pending(vault_key: bytes | None = None, force: bool = False) -> ApplyReport:
@@ -382,6 +389,23 @@ def lock_all(
     deadline_seconds: float | None = None,
 ) -> dict:
     """Encerramento de sessão: criptografa TODOS os profiles reais e oculta o menu.
+
+    Fase 11 (F11-D1): delega para `_lock_all_locked` sob `profile_ops()` — não
+    pode rodar junto com um `apply_state`/toggle sobre os mesmos profiles.
+    """
+    from pwm.oplock import profile_ops
+
+    with profile_ops():
+        return _lock_all_locked(vault_key, force, progress_cb, deadline_seconds)
+
+
+def _lock_all_locked(
+    vault_key: bytes,
+    force: bool = False,
+    progress_cb: Callable[[int, int, str], None] | None = None,
+    deadline_seconds: float | None = None,
+) -> dict:
+    """Corpo do lock global (caller segura `profile_ops()`).
 
     Compatível com o payload do SSE (`encrypted`/`failed`/`skipped`). Apps em
     uso viram `skipped` (motivo `in_use`) e entram em `pending_lock`.

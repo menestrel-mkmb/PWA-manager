@@ -11,6 +11,7 @@ from pwm.config import PROFILES_DIR
 from pwm.crypto import decrypt_profile, encrypt_profile
 from pwm.db import set_runtime_state
 from pwm.logging_config import get_logger
+from pwm.oplock import profile_ops
 from pwm.profiles import clean_cache
 
 log = get_logger("session")
@@ -19,6 +20,10 @@ ProgressCallback = Callable[[int, int, str], None]  # current, total, message
 
 # Marcadores de profile em uso: `.parentlock` (Firefox real) + legados
 LOCK_MARKERS = (".parentlock", "lock", ".lock")
+
+
+class ProfileIntegrityError(RuntimeError):
+    """Pack/unpack não bate com o disco: perda de dados evitada a tempo."""
 
 
 def _has_lock_marker(profile_dir: Path) -> bool:
@@ -74,8 +79,70 @@ def _unpack_profile_legacy(blob: bytes, dest_dir: Path) -> None:
     )
 
 
+# ------------------------------------------------------------------
+# Fase 11 (F11-D2): verificação de integridade pack/manifesto
+# ------------------------------------------------------------------
+
+
+def _dir_manifest(profile_dir: Path) -> tuple[int, int]:
+    """`(nº de entradas empacotáveis, bytes de arquivos regulares)` no disco.
+
+    Espelha exatamente o critério de `_pack_profile` (arquivos + symlinks;
+    symlinks contam como 1 entrada e 0 bytes, como no TAR).
+    """
+    count = 0
+    size = 0
+    for f in profile_dir.rglob("*"):
+        if f.is_symlink():
+            count += 1
+        elif f.is_file():
+            count += 1
+            size += f.stat().st_size
+    return count, size
+
+
+def _tar_manifest(blob: bytes) -> tuple[int, int]:
+    """Mesmo par `(entradas, bytes)` lido a partir do blob TAR."""
+    with tarfile.open(fileobj=io.BytesIO(blob), mode="r") as tar:
+        members = tar.getmembers()
+    return len(members), sum(m.size for m in members if m.isreg())
+
+
+def _verify_pack(blob: bytes, expected: tuple[int, int], profile_id: str) -> None:
+    got = _tar_manifest(blob)
+    if got != expected:
+        raise ProfileIntegrityError(
+            f"Pack de {profile_id} incompleto ou inconsistente: "
+            f"disco={expected} pack={got}"
+        )
+
+
+def _snapshot_dir(profile_dir: Path) -> tuple[tuple[int, int], int]:
+    """`(manifesto, carimbo de mtime)` da árvore: detecta mutação em qualquer
+    arquivo durante a criptografia (conteúdo alterado muda o mtime do arquivo,
+    mesmo com o mesmo tamanho e sem mudar a raiz)."""
+    count = 0
+    size = 0
+    stamp = 0
+    for f in profile_dir.rglob("*"):
+        st = f.lstat()
+        if f.is_symlink():
+            count += 1
+            stamp = (stamp + st.st_mtime_ns) % (1 << 63)
+        elif f.is_file():
+            count += 1
+            size += st.st_size
+            stamp = (stamp + st.st_mtime_ns) % (1 << 63)
+    return (count, size), stamp
+
+
+
 def restore_profile(profile_id: str, vault_key: bytes) -> Path:
-    """Descriptografa `<id>.aes` e reconstrói o diretório do perfil."""
+    """Descriptografa `<id>.aes` e reconstrói o diretório do perfil.
+
+    Fase 11 (F11-D3): extração conferida contra o manifesto do blob antes de
+    promover o diretório temporário; o archive só é lido, nunca apagado aqui.
+    """
     aes_path = PROFILES_DIR / f"{profile_id}.aes"
     if not aes_path.exists():
         raise FileNotFoundError(f"Arquivo {aes_path} não encontrado")
@@ -83,19 +150,27 @@ def restore_profile(profile_id: str, vault_key: bytes) -> Path:
     if dest.exists():
         raise FileExistsError(f"Destino {dest} já existe")
 
-    blob = decrypt_profile(aes_path, vault_key)
-    tmp = PROFILES_DIR / f".restore-{profile_id}"
-    if tmp.exists():
-        shutil.rmtree(tmp)
-    try:
-        _unpack_profile(blob, tmp)
-        tmp.replace(dest)  # rename atômico de diretório inteiro
-    except Exception:
+    with profile_ops():
+        blob = decrypt_profile(aes_path, vault_key)
+        tmp = PROFILES_DIR / f".restore-{profile_id}"
         if tmp.exists():
             shutil.rmtree(tmp)
-        raise
+        try:
+            _unpack_profile(blob, tmp)
+            expected = _tar_manifest(blob)
+            got = _dir_manifest(tmp)
+            if got != expected:
+                raise ProfileIntegrityError(
+                    f"Restore de {profile_id} incompleto: archive={expected} disco={got}"
+                )
+            tmp.replace(dest)  # rename atômico de diretório inteiro
+        except Exception:
+            if tmp.exists():
+                shutil.rmtree(tmp)
+            raise
     log.info("Perfil restaurado: %s", dest)
     return dest
+
 
 
 def restore_profiles(profile_ids: Iterable[str], vault_key: bytes) -> dict:
@@ -183,9 +258,23 @@ def archive_profile(profile_id: str, master_password: bytes) -> Path | None:
         return None
 
     aes_path = PROFILES_DIR / f"{profile_id}.aes"
-    encrypt_profile(_pack_profile(profile_dir), master_password, aes_path)
-    shutil.rmtree(profile_dir)
+    with profile_ops():
+        before = _snapshot_dir(profile_dir)
+        data = _pack_profile(profile_dir)
+        if before != _snapshot_dir(profile_dir):
+            raise ProfileIntegrityError(
+                f"Profile {profile_id} mudou durante o pack (em uso?)"
+            )
+        _verify_pack(data, before[0], profile_id)
+        encrypt_profile(data, master_password, aes_path)
+        if _snapshot_dir(profile_dir) != before:
+            aes_path.unlink(missing_ok=True)
+            raise ProfileIntegrityError(
+                f"Profile {profile_id} mudou após a criptografia; archive descartado"
+            )
+        shutil.rmtree(profile_dir)
     return aes_path
+
 
 
 def get_session_salt() -> bytes:
@@ -211,56 +300,102 @@ def lock_profile(profile_id: str, vault_key: bytes, force: bool = False) -> Prof
     Fase 10 (F10-D1): se já existir `.aes` (dir + `.aes` = `real_pending_decrypt`),
     NÃO sobrescreve — retorna `conflict` para resolução explícita. Sem isso, uma
     pasta-fantasma do fallback podia apagar o archive real (perda de dados).
+
+    Fase 11 (F11-D1/D2): toda a operação roda sob `profile_ops()` (nada mais
+    mexe no mesmo profile) e o plaintext só é apagado DEPOIS de o `.aes` ter
+    sido escrito e conferido contra o manifesto do disco. `force=True` pula a
+    conferência (profile vivo muda durante o pack) e é explicitamente best-effort.
     """
     from pwm import profiles_io
 
-    src = profiles_io.profile_path(profile_id)
-    if not src.is_dir():
-        return ProfileActionResult("noop", profile_id, "sem diretório")
+    with profile_ops():
+        src = profiles_io.profile_path(profile_id)
+        if not src.is_dir():
+            return ProfileActionResult("noop", profile_id, "sem diretório")
 
-    if not force and profiles_io.is_profile_in_use(profile_id):
-        log.warning("Lock adiado (em uso): %s", profile_id)
-        return ProfileActionResult("pending", profile_id, "in_use")
+        if not force and profiles_io.is_profile_in_use(profile_id):
+            log.warning("Lock adiado (em uso): %s", profile_id)
+            return ProfileActionResult("pending", profile_id, "in_use")
 
-    aes_path = profiles_io.archive_path(profile_id)
-    if aes_path.exists() and not force:
-        log.warning("Lock recusado (archive existente): %s", profile_id)
-        return ProfileActionResult("conflict", profile_id, "archive_exists")
+        aes_path = profiles_io.archive_path(profile_id)
+        if aes_path.exists() and not force:
+            log.warning("Lock recusado (archive existente): %s", profile_id)
+            return ProfileActionResult("conflict", profile_id, "archive_exists")
 
-    aes_path.parent.mkdir(parents=True, exist_ok=True)
-    data = _pack_profile(src)
-    encrypt_profile(data, vault_key, aes_path)
-    shutil.rmtree(src)
-    log.info("Profile real criptografado: %s", profile_id)
-    return ProfileActionResult("locked", profile_id)
+        aes_path.parent.mkdir(parents=True, exist_ok=True)
+
+        before = _snapshot_dir(src)
+        data = _pack_profile(src)
+        after = _snapshot_dir(src)
+        if not force:
+            if before != after:
+                raise ProfileIntegrityError(
+                    f"Profile {profile_id} mudou durante o pack (em uso?)"
+                )
+            _verify_pack(data, before[0], profile_id)
+
+        encrypt_profile(data, vault_key, aes_path)
+
+        # Última chance: se o Firefox abriu o perfil no meio da criptografia,
+        # o archive está defasado — descarta-o e preserva o plaintext.
+        if not force and _snapshot_dir(src) != before:
+            aes_path.unlink(missing_ok=True)
+            raise ProfileIntegrityError(
+                f"Profile {profile_id} mudou após a criptografia; archive descartado"
+            )
+
+        try:
+            shutil.rmtree(src)
+        except OSError as e:
+            # Archive completo e conferido existe; sobra só a limpeza.
+            # Vira `conflict` para resolução explícita (F10-D1).
+            log.error("Falha ao remover plaintext de %s: %s", profile_id, e)
+            return ProfileActionResult("conflict", profile_id, "cleanup_failed")
+
+        log.info("Profile real criptografado: %s", profile_id)
+        return ProfileActionResult("locked", profile_id)
 
 
 def unlock_profile(profile_id: str, vault_key: bytes) -> ProfileActionResult:
-    """Descriptografa o profile real de volta ao diretório."""
+    """Descriptografa o profile real de volta ao diretório.
+
+    Fase 11 (F11-D3): a extração acontece num diretório temporário e só é
+    promovida a diretório final se o conteúdo extraído bater com o manifesto do
+    blob; o `.aes` só é apagado depois disso. Extração incompleta nunca custa o
+    único archive.
+    """
     from pwm import profiles_io
 
-    aes_path = profiles_io.archive_path(profile_id)
-    if not aes_path.exists():
-        return ProfileActionResult("noop", profile_id, "sem arquivo .aes")
+    with profile_ops():
+        aes_path = profiles_io.archive_path(profile_id)
+        if not aes_path.exists():
+            return ProfileActionResult("noop", profile_id, "sem arquivo .aes")
 
-    dest = profiles_io.profile_path(profile_id)
-    if dest.exists():
-        return ProfileActionResult("noop", profile_id, "destino já existe")
+        dest = profiles_io.profile_path(profile_id)
+        if dest.exists():
+            return ProfileActionResult("noop", profile_id, "destino já existe")
 
-    blob = decrypt_profile(aes_path, vault_key)
-    tmp = profiles_io.REAL_PROFILES_DIR / f".restore-{profile_id}"
-    if tmp.exists():
-        shutil.rmtree(tmp)
-    try:
-        _unpack_profile(blob, tmp)
-        tmp.replace(dest)
-    except Exception:
+        blob = decrypt_profile(aes_path, vault_key)
+        tmp = profiles_io.REAL_PROFILES_DIR / f".restore-{profile_id}"
         if tmp.exists():
             shutil.rmtree(tmp)
-        raise
-    aes_path.unlink()
-    log.info("Profile real descriptografado: %s", profile_id)
-    return ProfileActionResult("unlocked", profile_id)
+        try:
+            _unpack_profile(blob, tmp)
+            expected = _tar_manifest(blob)
+            got = _dir_manifest(tmp)
+            if got != expected:
+                raise ProfileIntegrityError(
+                    f"Restore de {profile_id} incompleto: archive={expected} disco={got}"
+                )
+            tmp.replace(dest)
+        except Exception:
+            if tmp.exists():
+                shutil.rmtree(tmp)
+            raise  # .aes permanece intacto: única cópia preservada
+        aes_path.unlink()
+        log.info("Profile real descriptografado: %s", profile_id)
+        return ProfileActionResult("unlocked", profile_id)
+
 
 
 def secure_lock(
@@ -288,47 +423,63 @@ def secure_lock(
 
     total = len(decrypted_dirs)
     log.info("Secure lock iniciado: %d perfis a criptografar", total)
-    for i, profile_dir in enumerate(decrypted_dirs):
-        profile_id = profile_dir.name
+    with profile_ops():
+        for i, profile_dir in enumerate(decrypted_dirs):
+            profile_id = profile_dir.name
 
-        if deadline_seconds is not None and time.monotonic() - start > deadline_seconds:
-            if progress_cb:
-                progress_cb(i, total, f"Deadline atingido — pulando {profile_id}")
-            results["skipped"].append({
-                "id": profile_id,
-                "reason": "deadline",
-            })
-            continue
-
-        msg = f"Criptografando {profile_id}..."
-        if progress_cb:
-            progress_cb(i, total, msg)
-
-        try:
-            # Verifica se perfil está em uso (parentlock/lock reais do Firefox)
-            if not force and _has_lock_marker(profile_dir):
+            if deadline_seconds is not None and time.monotonic() - start > deadline_seconds:
+                if progress_cb:
+                    progress_cb(i, total, f"Deadline atingido — pulando {profile_id}")
                 results["skipped"].append({
                     "id": profile_id,
-                    "reason": "Perfil em uso (lock presente)",
+                    "reason": "deadline",
                 })
                 continue
 
-            # Empacota dados do perfil em blob determinístico
-            profile_data = _pack_profile(profile_dir)
+            msg = f"Criptografando {profile_id}..."
+            if progress_cb:
+                progress_cb(i, total, msg)
 
-            # Criptografa atomicamente (garantia da Fase 1)
-            aes_path = PROFILES_DIR / f"{profile_id}.aes"
-            encrypt_profile(profile_data, master_password, aes_path)
+            try:
+                # Verifica se perfil está em uso (parentlock/lock reais do Firefox)
+                if not force and _has_lock_marker(profile_dir):
+                    results["skipped"].append({
+                        "id": profile_id,
+                        "reason": "Perfil em uso (lock presente)",
+                    })
+                    continue
 
-            # Limpa cache e remove dir descriptografado
-            clean_cache(profile_id)
-            shutil.rmtree(profile_dir)
+                # Fase 11 (F11-D2): pack conferido contra o disco antes de cifrar
+                before = _snapshot_dir(profile_dir)
+                profile_data = _pack_profile(profile_dir)
+                if not force:
+                    if before != _snapshot_dir(profile_dir):
+                        raise ProfileIntegrityError(
+                            f"Profile {profile_id} mudou durante o pack (em uso?)"
+                        )
+                    _verify_pack(profile_data, before[0], profile_id)
 
-            log.debug("Locked %s (%d/%d)", profile_id, i + 1, total)
-            results["encrypted"].append(profile_id)
+                # Criptografa atomicamente (garantia da Fase 1)
+                aes_path = PROFILES_DIR / f"{profile_id}.aes"
+                encrypt_profile(profile_data, master_password, aes_path)
 
-        except Exception as e:  # noqa: BLE001 — batch: um perfil falho não derruba os demais
-            results["failed"].append({"id": profile_id, "error": str(e)})
+                if not force and _snapshot_dir(profile_dir) != before:
+                    aes_path.unlink(missing_ok=True)
+                    raise ProfileIntegrityError(
+                        f"Profile {profile_id} mudou após a criptografia; "
+                        "archive descartado"
+                    )
+
+                # Limpa cache e remove dir descriptografado
+                clean_cache(profile_id)
+                shutil.rmtree(profile_dir)
+
+                log.debug("Locked %s (%d/%d)", profile_id, i + 1, total)
+                results["encrypted"].append(profile_id)
+
+            except Exception as e:  # noqa: BLE001 — batch: um perfil falho não derruba os demais
+                results["failed"].append({"id": profile_id, "error": str(e)})
+
 
     # Runtime state honesto: só locked se nada falhou E nada ficou pendente
     log.info(

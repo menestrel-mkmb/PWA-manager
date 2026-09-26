@@ -72,6 +72,9 @@ def backup_catalog(path: Path | None = None) -> Path | None:
     if not bak.exists():
         shutil.copy2(path, bak)
         log.info("Catálogo do firefoxpwa salvo em %s", bak)
+    # Fase 11 (F11-E3): o backup guarda TODOS os sites — inclusive os que a
+    # suspensão tirou do catálogo. Restringe ao dono (o config vivo já é 0600).
+    os.chmod(bak, 0o600)
     return bak
 
 
@@ -98,8 +101,9 @@ def apply_catalog(inactive_sites) -> dict:
     if not current:
         # catálogo ausente/ilegível: não sobrescrever às cegas
         return {"suspended": [], "profiles_removed": [], "changed": False}
-    full = load_catalog(backup_path(path)) or current
     inactive = set(inactive_sites)
+    bak = backup_path(path)
+    full = load_catalog(bak) or current
 
     sites = dict(current.get("sites", {}))
     full_sites = full.get("sites", {})
@@ -148,6 +152,19 @@ def apply_catalog(inactive_sites) -> dict:
     desired = dict(current)
     desired["sites"] = sites
     desired["profiles"] = new_profiles
+
+    # F11-D6: o backup é criado UMA vez (byte-a-byte da 1ª escrita), então sites
+    # instalados depois dele nunca entram nele — e o backup é a ÚNICA fonte de
+    # reativação de um site suspenso. Com nada suspenso, `desired` é o catálogo
+    # completo (reativado) e vira o novo snapshot: instalações novas entram no
+    # backup ANTES de qualquer suspensão. Com algo suspenso o backup não é
+    # tocado — é ele quem guarda os suspensos.
+    if not inactive and bak is not None and load_catalog(bak) != desired:
+        save_catalog(desired, bak)
+        log.info(
+            "Catálogo backup regenerado (%d sites) — nada suspenso",
+            len(desired.get("sites", {})),
+        )
 
     changed = desired != current
     if changed:

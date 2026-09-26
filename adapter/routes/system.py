@@ -53,7 +53,7 @@ async def crypto_params(_: str = Depends(get_session_id)):
     }
 
 
-class InstallModeBody(BaseModel):
+class EnabledBody(BaseModel):
     enabled: bool
 
 
@@ -138,7 +138,7 @@ async def get_install_mode(_: bytes = Depends(get_aes_key)):
 
 
 @router.post("/settings/install-mode")
-async def set_install_mode(body: InstallModeBody, aes_key: bytes = Depends(get_aes_key)):
+async def set_install_mode(body: EnabledBody, aes_key: bytes = Depends(get_aes_key)):
     set_runtime_state(INSTALL_MODE_KEY, {"enabled": body.enabled})
     if body.enabled:
         _start_watcher()
@@ -163,6 +163,37 @@ async def set_install_mode(body: InstallModeBody, aes_key: bytes = Depends(get_a
         "shown": report.shown,
         "pending": report.pending,
     }
+
+
+# ------------------------------------------------------------------
+# Lock no logout (Fase 11 / F11-E1)
+# ------------------------------------------------------------------
+LOCK_ON_LOGOUT_KEY = "lock_on_logout"
+
+
+def _read_lock_on_logout() -> bool:
+    """`True` por padrão: sem estado gravado, o logout cifra todos os profiles.
+
+    `False` desliga SÓ o "criptografar tudo ao encerrar" (logout + shutdown).
+    A criptografia dos profiles inativos (personas desativadas) no apply/toggle
+    continua sendo feita — ela é o anti-hijack enquanto o PC está ligado.
+    """
+    state = get_runtime_state(LOCK_ON_LOGOUT_KEY)
+    if state is None or "enabled" not in state:
+        return True
+    return bool(state["enabled"])
+
+
+@router.get("/settings/lock-on-logout")
+async def get_lock_on_logout(_: bytes = Depends(get_aes_key)):
+    return {"enabled": _read_lock_on_logout()}
+
+
+@router.post("/settings/lock-on-logout")
+async def set_lock_on_logout(body: EnabledBody, _: bytes = Depends(get_aes_key)):
+    set_runtime_state(LOCK_ON_LOGOUT_KEY, {"enabled": body.enabled})
+    log.info("lock_on_logout = %s", body.enabled)
+    return {"enabled": body.enabled}
 
 
 # ------------------------------------------------------------------

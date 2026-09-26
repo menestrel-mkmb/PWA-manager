@@ -1,0 +1,312 @@
+"""Fase 11 (F11-D1..D3): consistência de cookies/logins no ciclo
+desativar → criptografar → reativar.
+
+Regressão direta do incidente de 2026-09-20: `apply_state`/`lock_all`
+concorrentes empacotavam o mesmo profile ao mesmo tempo, o último `encrypt_profile`
+sobrescrevia o `.aes` completo com um pacote parcial (feito durante o `rmtree`
+do outro) e o unlock seguinte restaurava o perfil SEM `cookies.sqlite`.
+"""
+import io
+import tarfile
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from db_helpers import add_persona, add_site, assign, init_db
+
+from pwm import profiles_io, session
+from pwm.config import get_settings
+from pwm.db import get_connection
+from pwm.effective import apply_state
+from pwm.session import (
+    ProfileIntegrityError,
+    _dir_manifest,
+    lock_profile,
+    unlock_profile,
+)
+from pwm.vault import derive_vault_key
+
+COOKIES = b"SQLite format 3\x00" + b"cookie-payload-" * 512
+LOGINS = '{"logins":[{"hostname":"https://exemplo.com","encryptedPassword":"x"}]}'
+
+
+@pytest.fixture
+def fast_kdf(monkeypatch: pytest.MonkeyPatch):
+    """PBKDF2 barato só nestes testes (round-trips são repetidos)."""
+    monkeypatch.setenv("PBKDF2_ITERATIONS", "1000")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+def _make_profile(pid: str = "P1") -> Path:
+    d = profiles_io.profile_path(pid)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "cookies.sqlite").write_bytes(COOKIES)
+    (d / "logins.json").write_text(LOGINS)
+    (d / "prefs.js").write_text('user_pref("a", 1);\n')
+    (d / "sessionstore.jsonlz4").write_bytes(b"session" * 100)
+    (d / "storage").mkdir()
+    (d / "storage" / "default").mkdir()
+    (d / "storage" / "default" / "https+++exemplo.com").mkdir(exist_ok=True)
+    (d / "cache2").mkdir()
+    (d / "cache2" / "entries").mkdir(exist_ok=True)
+    # Resquícios reais do firefoxpwa: `.parentlock` (arquivo) + `link` quebrado
+    (d / ".parentlock").write_bytes(b"")
+    (d / "lock").symlink_to("127.0.0.1:+60000")
+    return d
+
+
+def _key() -> bytes:
+    return derive_vault_key(b"pw")
+
+
+# ------------------------------------------------------------------
+# F11-D2: pack/restore verificados
+# ------------------------------------------------------------------
+
+
+def test_lock_unlock_roundtrip_preserves_cookies_and_logins(app_env, fast_kdf):
+    key = _key()
+    d = _make_profile()
+    before = _dir_manifest(d)
+
+    res = lock_profile("P1", key)
+    assert res.status == "locked"
+    assert not d.exists()
+
+    aes = profiles_io.archive_path("P1")
+    assert aes.exists()
+    assert (aes.stat().st_mode & 0o777) == 0o600
+
+    res = unlock_profile("P1", key)
+    assert res.status == "unlocked"
+
+    assert (d / "cookies.sqlite").read_bytes() == COOKIES
+    assert (d / "logins.json").read_text() == LOGINS
+    assert (d / "lock").is_symlink()
+    assert _dir_manifest(d) == before
+
+
+def test_lock_aborts_when_pack_drops_cookies(app_env, fast_kdf, monkeypatch):
+    """Pack incompleto NUNCA destrói o plaintext (nem deixa `.aes` para trás)."""
+    key = _key()
+    d = _make_profile()
+    original = session._pack_profile
+
+    def lossy_pack(profile_dir: Path) -> bytes:
+        blob = original(profile_dir)
+        out = io.BytesIO()
+        with (
+            tarfile.open(fileobj=out, mode="w", format=tarfile.PAX_FORMAT) as dst,
+            tarfile.open(fileobj=io.BytesIO(blob), mode="r") as src,
+        ):
+            for member in src.getmembers():
+                if member.name == "cookies.sqlite":
+                    continue
+                payload = src.extractfile(member) if member.isreg() else None
+                dst.addfile(member, payload)
+        return out.getvalue()
+
+    monkeypatch.setattr(session, "_pack_profile", lossy_pack)
+
+    with pytest.raises(ProfileIntegrityError):
+        lock_profile("P1", key)
+
+    assert d.is_dir()
+    assert (d / "cookies.sqlite").read_bytes() == COOKIES
+    assert not profiles_io.archive_path("P1").exists()
+
+
+def test_lock_discards_archive_when_profile_changes_during_encrypt(
+    app_env, fast_kdf, monkeypatch
+):
+    """Firefox abrindo o profile no meio da cifra -> archive descartado."""
+    key = _key()
+    d = _make_profile()
+    real_encrypt = session.encrypt_profile
+
+    def churning_encrypt(data: bytes, password: bytes, dest: Path) -> None:
+        (d / "prefs.js").write_text('user_pref("a", 2);\n')  # escrita concorrente
+        real_encrypt(data, password, dest)
+
+    monkeypatch.setattr(session, "encrypt_profile", churning_encrypt)
+
+    with pytest.raises(ProfileIntegrityError):
+        lock_profile("P1", key)
+
+    assert d.is_dir()
+    assert (d / "cookies.sqlite").read_bytes() == COOKIES
+    assert not profiles_io.archive_path("P1").exists()
+
+
+def test_unlock_keeps_archive_when_extraction_is_incomplete(
+    app_env, fast_kdf, monkeypatch
+):
+    """Extração parcial: o `.aes` (única cópia) permanece intacto."""
+    key = _key()
+    _make_profile()
+    assert lock_profile("P1", key).status == "locked"
+
+    real_unpack = session._unpack_profile
+
+    def partial_unpack(blob: bytes, dest_dir: Path) -> None:
+        real_unpack(blob, dest_dir)
+        (dest_dir / "cookies.sqlite").unlink()
+
+    monkeypatch.setattr(session, "_unpack_profile", partial_unpack)
+
+    with pytest.raises(ProfileIntegrityError):
+        unlock_profile("P1", key)
+
+    aes = profiles_io.archive_path("P1")
+    assert aes.exists()
+    assert not profiles_io.profile_path("P1").exists()
+    session.decrypt_profile(aes, key)  # segue legível
+
+
+def test_restored_files_keep_owner_access(app_env, fast_kdf):
+    """Resposta ao chute do chmod: extração nunca tira acesso do dono."""
+    key = _key()
+    d = _make_profile()
+    lock_profile("P1", key)
+    unlock_profile("P1", key)
+
+    for entry in d.rglob("*"):
+        mode = entry.lstat().st_mode & 0o777
+        if entry.is_symlink():
+            continue
+        if entry.is_dir():
+            assert mode & 0o700 == 0o700, f"{entry}: dono sem rwx ({oct(mode)})"
+        else:
+            assert mode & 0o600 == 0o600, f"{entry}: dono sem rw ({oct(mode)})"
+
+
+# ------------------------------------------------------------------
+# F11-D1: serialização (a causa raiz do incidente)
+# ------------------------------------------------------------------
+
+
+def test_concurrent_lock_unlock_never_loses_files(app_env, fast_kdf, monkeypatch):
+    key = _key()
+    d = _make_profile()
+    before = _dir_manifest(d)
+
+    real_pack = session._pack_profile
+
+    def slow_pack(profile_dir: Path) -> bytes:
+        # Amplia a janela de corrida: sem `profile_ops()`, o pack de outra
+        # thread cairia no meio do rmtree e geraria um `.aes` parcial.
+        time.sleep(0.05)
+        return real_pack(profile_dir)
+
+    monkeypatch.setattr(session, "_pack_profile", slow_pack)
+
+    threads = 4
+    barrier = threading.Barrier(threads)
+    errors: list[Exception] = []
+
+    def worker() -> None:
+        try:
+            barrier.wait(timeout=30)
+            for _ in range(3):
+                lock_profile("P1", key)    # pode dar noop: outro thread já lockou
+                unlock_profile("P1", key)  # pode dar noop: outro já restaurou
+        except Exception as e:  # noqa: BLE001 — coleta para o assert final
+            errors.append(e)
+
+    pool = [threading.Thread(target=worker) for _ in range(threads)]
+    for t in pool:
+        t.start()
+    for t in pool:
+        t.join(timeout=60)
+    assert not any(t.is_alive() for t in pool), "deadlock em profile_ops()"
+    assert errors == []
+
+    if profiles_io.archive_path("P1").exists():
+        unlock_profile("P1", key)
+
+    d = profiles_io.profile_path("P1")
+    assert d.is_dir(), "profile sumiu após o ciclo concorrente"
+    assert _dir_manifest(d) == before
+    assert (d / "cookies.sqlite").read_bytes() == COOKIES
+    assert not list(profiles_io.REAL_PROFILES_DIR.glob(".restore-*"))
+
+
+def _setup_persona(app_env) -> Path:
+    init_db()
+    add_persona("freela", enabled=False)
+    add_site("notion", name="Notion Atlassian")
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE sites SET profile_id = 'P1' WHERE app_id = 'notion'"
+        )
+    assign("freela", "notion")
+    return _make_profile("P1")
+
+
+def test_disable_enable_persona_keeps_cookies(app_env, fast_kdf):
+    """Cenário do usuário: desativar a persona e reativar mantém os logins."""
+    key = _key()
+    _setup_persona(app_env)
+
+    report = apply_state(vault_key=key)
+    assert "P1" in report.locked
+    assert profiles_io.archive_path("P1").exists()
+    assert not profiles_io.profile_path("P1").exists()
+
+    with get_connection() as conn:
+        conn.execute("UPDATE personas SET enabled = 1 WHERE id = 'freela'")
+
+    report = apply_state(vault_key=key)
+    assert "P1" in report.unlocked
+
+    d = profiles_io.profile_path("P1")
+    assert (d / "cookies.sqlite").read_bytes() == COOKIES
+    assert (d / "logins.json").read_text() == LOGINS
+
+
+def test_concurrent_apply_state_keeps_archive_complete(app_env, fast_kdf, monkeypatch):
+    """Toggle + SSE /actions/apply ao mesmo tempo (o gatilho do incidente)."""
+    key = _key()
+    _setup_persona(app_env)
+    before = _dir_manifest(profiles_io.profile_path("P1"))
+
+    real_pack = session._pack_profile
+
+    def slow_pack(profile_dir: Path) -> bytes:
+        time.sleep(0.05)
+        return real_pack(profile_dir)
+
+    monkeypatch.setattr(session, "_pack_profile", slow_pack)
+
+    barrier = threading.Barrier(3)
+    errors: list[Exception] = []
+
+    def worker() -> None:
+        try:
+            barrier.wait(timeout=30)
+            apply_state(vault_key=key)
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    pool = [threading.Thread(target=worker) for _ in range(3)]
+    for t in pool:
+        t.start()
+    for t in pool:
+        t.join(timeout=60)
+    assert not any(t.is_alive() for t in pool), "deadlock em profile_ops()"
+    assert errors == []
+
+    aes = profiles_io.archive_path("P1")
+    assert aes.exists()
+    # o archive tem que bater com o manifesto original do profile
+    assert session._tar_manifest(
+        session.decrypt_profile(aes, key)
+    ) == before
+
+    assert unlock_profile("P1", key).status == "unlocked"
+    d = profiles_io.profile_path("P1")
+    assert _dir_manifest(d) == before
+    assert (d / "cookies.sqlite").read_bytes() == COOKIES

@@ -8,6 +8,8 @@ export const useDashboardStore = defineStore("dashboard", () => {
     const sites = ref([]);
     const activePersonaId = ref(null);
     const installMode = ref(false);
+    // Fase 11 (F11-E1): cifrar todos os perfis ao encerrar sessão (default sim)
+    const lockOnLogout = ref(true);
     const loaded = ref(false);
     const error = ref("");
     const pending = ref([]);
@@ -127,16 +129,18 @@ export const useDashboardStore = defineStore("dashboard", () => {
     async function load() {
         error.value = "";
         try {
-            const [p, s, im, pend, st] = await Promise.all([
+            const [p, s, im, lol, pend, st] = await Promise.all([
                 Api.get("/personas"),
                 Api.get("/sites"),
                 Api.get("/settings/install-mode"),
+                Api.get("/settings/lock-on-logout").catch(() => ({ enabled: true })),
                 Api.get("/actions/pending").catch(() => ({ items: [] })),
                 Api.get("/status").catch(() => ({ reconcile_pending: false })),
             ]);
             personas.value = p;
             sites.value = s;
             installMode.value = im.enabled;
+            lockOnLogout.value = lol.enabled !== false;
             pending.value = pend.items || [];
             reconcilePending.value = !!st.reconcile_pending;
             if (im.enabled) {
@@ -269,6 +273,15 @@ export const useDashboardStore = defineStore("dashboard", () => {
         activePersonaId.value = id;
     }
 
+    // Fase 11 (F11-E1): opcional "criptografar tudo ao encerrar"
+    async function setLockOnLogout(enabled) {
+        const resp = await Api.post("/settings/lock-on-logout", { enabled });
+        lockOnLogout.value = resp.enabled;
+        addLog(resp.enabled
+            ? "Lock no logout ATIVADO: perfis cifrados ao encerrar sessão."
+            : "Lock no logout DESLIGADO: perfis permanecem em claro ao encerrar sessão.");
+    }
+
     async function retryPending() {
         try {
             const r = await Api.post("/actions/retry");
@@ -342,18 +355,23 @@ export const useDashboardStore = defineStore("dashboard", () => {
     // F10-D7: "Encerrar sessão" com progresso no indicador/toaster/log
     async function runLock() {
         if (activity.value.running) return null;
+        const vaiCifrar = lockOnLogout.value;
         setActivity({
             running: true, phase: "lock", current: 0, total: 0,
-            message: "Iniciando criptografia...",
+            message: vaiCifrar ? "Iniciando criptografia..." : "Encerrando sessão...",
         });
-        addLog("Encerrando sessão: criptografando perfis...");
+        addLog(vaiCifrar
+            ? "Encerrando sessão: criptografando perfis..."
+            : "Encerrando sessão: cifra no logout desligada, perfis intactos.");
         let result = null;
         try {
             await Api.streamSSE("/actions/lock", {}, {
                 progress: handleProgress,
                 complete: data => {
                     result = data;
-                    const msg = applySummary(data, "Sessão encerrada");
+                    const msg = data.disabled
+                        ? "Sessão encerrada sem cifrar perfis (lock no logout desligado)."
+                        : applySummary(data, "Sessão encerrada");
                     addLog(msg);
                     pushToast(msg, data.failed?.length ? "warning" : "success");
                 },
@@ -389,13 +407,14 @@ export const useDashboardStore = defineStore("dashboard", () => {
     }
 
     return {
-        personas, sites, activePersonaId, installMode, loaded, error, log, pending,
+        personas, sites, activePersonaId, installMode, lockOnLogout,
+        loaded, error, log, pending,
         currentMode, editingPersonaId,
         activity, toasts, reconcilePending,
         sortedPersonas, activePersona, editingPersona, sitesForActivePersona, sortedSitesForEdit,
         load, addLog, togglePersona, createPersona, renamePersona, deletePersona,
         enterEditMode, exitEditMode, savePersonaSites,
-        setInstallMode, selectPersona, retryPending, closePending,
+        setInstallMode, setLockOnLogout, selectPersona, retryPending, closePending,
         runApply, runLock, syncSites, pushToast,
     };
 });

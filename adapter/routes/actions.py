@@ -178,7 +178,13 @@ async def secure_lock_sse(
     """Secure lock via SSE: progress -> complete -> wiped.
 
     Ao final, a chave AES é wiped do store e o cookie de sessão é invalidado.
+
+    Fase 11 (F11-E1): com `lock_on_logout` desligado a sessão ainda termina
+    (chave sai da RAM, cookie invalidado), mas os profiles NÃO são cifrados.
     """
+    from adapter.routes.system import _read_lock_on_logout
+
+    encrypt_on_logout = _read_lock_on_logout()
 
     async def event_generator():
         queue: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
@@ -192,13 +198,24 @@ async def secure_lock_sse(
 
         # CPU-bound: executor para não bloquear o event loop.
         # Fase 7/F3: lock global cobre os profiles REAIS + oculta o menu.
-        from pwm.effective import lock_all
-
         loop = asyncio.get_running_loop()
-        task = loop.run_in_executor(
-            None,
-            lambda: lock_all(aes_key, progress_cb=sync_progress),
-        )
+        if encrypt_on_logout:
+            from pwm.effective import lock_all
+
+            task: asyncio.Future = loop.run_in_executor(
+                None,
+                lambda: lock_all(aes_key, progress_cb=sync_progress),
+            )
+        else:
+            async def _logout_only() -> dict:
+                return {
+                    "encrypted": [],
+                    "failed": [],
+                    "skipped": [],
+                    "disabled": True,
+                }
+
+            task = asyncio.ensure_future(_logout_only())
 
         # Stream até task concluir, drenando eventos pendentes (sem perder nada)
         while True:

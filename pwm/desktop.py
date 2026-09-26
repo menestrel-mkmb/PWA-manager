@@ -82,6 +82,12 @@ def toggle_visibility(app_id: str, hide: bool) -> Path:
     # Atomic rename
     current_path.replace(new_path)
 
+    # Fase 11 (F11-E3): o launcher oculto sai do menu, mas o arquivo continua em
+    # `~/.local/share/applications` (0755). Restringe ao dono para que o
+    # `Name=` (o site) não fique legível para outros usuários.
+    if hide:
+        os.chmod(new_path, 0o600)
+
     # Atualiza DB (upsert idempotente)
     with get_connection() as conn:
         conn.execute("""
