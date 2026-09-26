@@ -4,6 +4,14 @@ Este é o **Plano de Implementação Completo e Atualizado para a Tentativa 2** 
 
 # 🏗️ Plano de Implementação: PWA Manager v2 (Tentativa 2)
 
+> **Status (2026-09-24) — documento histórico.** As Fases 1–5 abaixo foram
+> implementadas; as Fases 6–11 (perfis reais, auth dedicada, catálogo,
+> PoC/desenvolvimento de personas, hardening de sessão e consistência) estão em
+> `docs/Fase6.md` … `docs/Fase11.md`. Estado atual da suíte: **302 testes
+> verdes**, `ruff`/`mypy` limpos, **87% de cobertura em `pwm`**. Onde a
+> implementação divergiu deste plano, o ponto divergente está marcado com
+> *⚠️ divergente* e aponta para o doc autoritativo.
+
 ## 1. Visão Geral da Arquitetura
 O sistema adota uma abordagem **"CLI-First, Web-Second"**. A lógica de negócio reside inteiramente em uma CLI Python modular (`pwm`). O backend FastAPI atua apenas como um adaptador HTTP fino para a UI Vue.js. O Systemd garante supervisão e hooks de ciclo de vida.
 
@@ -130,9 +138,12 @@ CREATE TABLE desktop_files (
 ### 4.2 Boot Hook com Reconciliação Proativa
 ```ini
 # pwa-manager.service
-ExecStartPre=/usr/bin/python -m pwm.cli recovery --full-scan
-ExecStart=/usr/bin/python -m uvicorn adapter.main:app --host 127.0.0.1 --port 8765
-ExecStop=/usr/bin/python -m pwm.cli lock --force  # Secure lock no shutdown gracioso
+ExecStartPre=/usr/bin/python -m pwm.cli recovery --full-scan --strict
+ExecStart=/usr/bin/python -m uvicorn adapter.main:app --host 127.0.0.1 --port 8765 --workers 1
+# ⚠️ divergente: NÃO há ExecStop=pwm lock — o systemd não tem TTY para a
+# master password. O lock de emergência acontece no lifespan shutdown do
+# adapter (chave AES já em RAM, deadline 25s). Unit real: systemd/pwa-manager.service
+# e a decisão está em docs/Fase5.md §1.
 ```
 
 **`pwm recovery --full-scan` executa:**
@@ -160,6 +171,15 @@ ExecStop=/usr/bin/python -m pwm.cli lock --force  # Secure lock no shutdown grac
     -   Atualiza `runtime_state`: todos perfis marcados `encrypted`.
     -   Move `.desktop` ativos → `.deskcrypt` + reload DE menu.
 5.  **Feedback:** UI confirma "Todos os perfis criptografados. Sessão encerrada." → redireciona para login.
+
+> ⚠️ **divergente (Fase 7/Fase 11):** a implementação de `pwm lock` /
+> `POST /api/actions/lock` cifra **todos os profiles gerenciados** (não só os
+> ativos), **oculta todos os launchers** e **suspende o catálogo do firefoxpwa**
+> (`pwm/effective.py::lock_all`); a invalidação é o wipe da session store +
+> `Set-Cookie` expirado (não "invalidar JWT" por revogação). Não existe
+> `runtime_state` marcando perfis como `encrypted` — o estado vive em
+> `pending_lock`. **Novo em F11-E1:** cifrar tudo no logout é *opcional*
+> (`lock_on_logout`, ver `docs/Fase11.md`).
 
 ### 4.4 Reconciliação Pós-Auth (Anomaly Resolution)
 Após usuário autenticar na tela de recuperação:
@@ -216,44 +236,45 @@ def edit_user_js(path: Path, operations: list[dict]):
 ## 6. Milestones de Implementação
 
 ### Fase 1: Foundation (Semana 1-2)
--   [ ] Setup `pyproject.toml`, venv, estrutura de diretórios
--   [ ] Módulo `pwm/db.py` com schema e migrações
--   [ ] Módulo `pwm/crypto.py` com AES-GCM + PBKDF2 verify + atomic write
--   [ ] CLI básica (`pwm init`, `pwm recovery --full-scan`)
--   [ ] `.env` com hash bcrypt + utilitário de geração
+-   [x] Setup `pyproject.toml`, venv, estrutura de diretórios
+-   [x] Módulo `pwm/db.py` com schema e migrações
+-   [x] Módulo `pwm/crypto.py` com AES-GCM + PBKDF2 verify + atomic write
+-   [x] CLI básica (`pwm init`, `pwm recovery --full-scan`)
+-   [x] `.env` com hash bcrypt + utilitário de geração
 
 ### Fase 2: Core Logic (Semana 3-4)
--   [ ] Módulo `pwm/merge.py` com ordenação e deduplicação
--   [ ] Módulo `pwm/sync.py` com reconciliação tripartite + unmanaged detection
--   [ ] Módulo `pwm/profiles.py` com edição bottom-up e cache clean
--   [ ] Módulo `pwm/desktop.py` com detecção DE e rename idempotente
--   [ ] Módulo `pwm/session.py` com secure lock e key wiping
--   [ ] Testes unitários para cada módulo (mock filesystem)
+-   [x] Módulo `pwm/merge.py` com ordenação e deduplicação
+-   [x] Módulo `pwm/sync.py` com reconciliação tripartite + unmanaged detection
+-   [x] Módulo `pwm/profiles.py` com edição bottom-up e cache clean
+-   [x] Módulo `pwm/desktop.py` com detecção DE e rename idempotente
+-   [x] Módulo `pwm/session.py` com secure lock e key wiping
+-   [x] Testes unitários para cada módulo (mock filesystem)
 
 ### Fase 3: Adapter + Auth (Semana 5)
--   [ ] FastAPI thin adapter com rotas mapeadas para CLI
--   [ ] Auth JWT + session_store com TTL e wipe
--   [ ] Endpoint `/api/auth/unlock` aceitando chave derivada
--   [ ] Endpoint `/api/auth/lock` com progresso SSE
--   [ ] Endpoints `/api/recovery/*` para anomaly resolution
+-   [x] FastAPI thin adapter com rotas mapeadas para CLI
+-   [x] Auth JWT + session_store com TTL e wipe
+-   [x] Endpoint `/api/auth/unlock` aceitando chave derivada
+-   [x] Endpoint `/api/auth/lock` com progresso SSE
+-   [x] Endpoints `/api/recovery/*` para anomaly resolution
 
 ### Fase 4: UI Flux-Based (Semana 6-7)
--   [ ] Vue.js 3 setup (CDN ou Vite simples)
--   [ ] Web Crypto derivation em `crypto.js`
--   [ ] Dashboard único com PersonaList, SiteList
--   [ ] RecoveryView completa com manifesto de anomalias
--   [ ] SecureLockBtn com barra de progresso
--   [ ] ActionLog em tempo real via SSE
--   [ ] InstallModeToggle com feedback visual
+-   [x] Vue.js 3 setup (CDN ou Vite simples)
+-   [x] Web Crypto derivation em `crypto.js`
+-   [x] Dashboard único com PersonaList, SiteList
+-   [x] RecoveryView completa com manifesto de anomalias
+-   [x] SecureLockBtn com barra de progresso
+-   [x] ActionLog em tempo real via SSE
+-   [x] InstallModeToggle com feedback visual
 
 ### Fase 5: Resilience + Polish (Semana 8)
--   [ ] Systemd service com ExecStartPre recovery + ExecStop lock
--   [ ] Teste de queda de energia simulada
--   [ ] Teste de restauração pós-formatação
--   [ ] Teste de unmanaged profile detection
--   [ ] Teste de secure lock completo
--   [ ] Documentação de uso e troubleshooting
--   [ ] Validação final dos fluxos críticos
+-   [x] Systemd service com ExecStartPre recovery (⚠️ sem `ExecStop lock`: vira
+      lock no shutdown do adapter — ver §4.2 e `docs/Fase5.md`)
+-   [x] Teste de queda de energia simulada
+-   [x] Teste de restauração pós-formatação
+-   [x] Teste de unmanaged profile detection
+-   [x] Teste de secure lock completo
+-   [x] Documentação de uso e troubleshooting
+-   [x] Validação final dos fluxos críticos
 
 ---
 
@@ -286,4 +307,7 @@ def edit_user_js(path: Path, operations: list[dict]):
 
 ---
 
-Este plano está completo e pronto para execução. Deseja que eu detalhe a implementação de algum módulo específico (ex: `crypto.py`, `sync.py`, `recovery.py`) ou podemos prosseguir para a Fase 1?
+Plano executado: Fases 1–5 implementadas (milestones acima) e Fases 6–11
+documentadas em `docs/Fase6.md` … `docs/Fase11.md`. A Fase 11 fecha as lacunas
+avaliadas na PoC (serialização de lock, verificação de manifesto, `lock_on_logout`
+e ocultação de presença).

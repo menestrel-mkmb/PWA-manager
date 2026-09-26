@@ -196,12 +196,16 @@ async def login(body: LoginRequest, response: Response):
     store = get_session_store()
     session_id = store.create_session()
     
-    # JWT simples; exp usa timezone-aware (utcnow() é deprecated)
+    # Fase 6: segredo dedicado (aleatório, em runtime_state) em vez do hash admin
+    from pwm.security import get_jwt_secret
+
     token = jwt.encode(
-        {"sub": session_id,
-         "exp": datetime.now(timezone.utc) + timedelta(minutes=15)},
-        settings.admin_password_hash,  # signing key PoC (doc §10.2)
-        algorithm="HS256"
+        {
+            "sub": session_id,
+            "exp": datetime.now(UTC) + timedelta(minutes=JWT_TTL_MINUTES),
+        },
+        get_jwt_secret(),
+        algorithm="HS256",
     )
     
     response.set_cookie(
@@ -252,16 +256,31 @@ def get_session_id(token: str = Depends(cookie_scheme)) -> str:
     Corrige deadlock do fluxo original: /unlock roda ANTES de qualquer
     chave existir — se depender de get_current_session (que exige chave),
     o unlock seria impossível (chicken-and-egg).
+
+    Fase 6 (contrato atualizado): assina com segredo DEDICADO
+    (`pwm.security.get_jwt_secret`, gravado em runtime_state.jwt_secret).
+    O hash do admin só é candidato de compat para tokens pré-migração.
     """
     if not token:
         raise HTTPException(401, "Não autenticado")
 
-    try:
-        settings = get_settings()
-        payload = jwt.decode(token, settings.admin_password_hash, algorithms=["HS256"])
-    except jwt.ExpiredSignatureError:
-        raise HTTPException(401, "Sessão expirada")
-    except jwt.InvalidTokenError:
+    from pwm.security import get_jwt_secret
+
+    settings = get_settings()
+    candidates = [get_jwt_secret()]
+    if settings.admin_password_hash:  # compat: tokens emitidos antes da migração
+        candidates.append(settings.admin_password_hash)
+
+    payload = None
+    for secret in candidates:
+        try:
+            payload = jwt.decode(token, secret, algorithms=["HS256"])
+            break
+        except jwt.ExpiredSignatureError:
+            raise HTTPException(401, "Sessão expirada")
+        except jwt.InvalidTokenError:
+            continue
+    if payload is None:
         raise HTTPException(401, "Token inválido")
 
     session_id = payload.get("sub")
@@ -582,7 +601,7 @@ echo "✅ Fase 3 VALIDADA!"
 ## 10. Armadilhas Comuns na Fase 3 (Evite!)
 
 1.  **Lógica de negócio no adapter:** Se você está escrevendo `if/else` complexo em routes, pare. Mova para `pwm/*`. Adapter é cola.
-2.  **JWT com segredo fraco:** Usar `admin_password_hash` como signing key é aceitável para PoC localhost-only. Em produção, gere secret dedicada com `secrets.token_bytes(32)`.
+2.  **JWT com segredo fraco:** ~~Usar `admin_password_hash` como signing key é aceitável para PoC localhost-only.~~ **Resolvido na Fase 6:** `pwm.security.get_jwt_secret()` gera segredo dedicado (32 bytes, `runtime_state.jwt_secret`); o hash admin continua só como compat de tokens antigos (`docs/Fase6.md` §7).
 3.  **Session store global mutável sem lock:** Python GIL não protege contra race conditions em dicts compartilhados. Use `threading.RLock` sempre.
 4.  **SSE sem heartbeat:** Proxies e browsers fecham conexões idle. Envie `: heartbeat\n\n` a cada 30s.
 5.  **Chave AES como string:** Sempre `bytes`. Base64 só na fronteira HTTP. Internamente, bytes puros.

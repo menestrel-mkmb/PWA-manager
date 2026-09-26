@@ -12,7 +12,10 @@ Ao final desta fase, você deve ser capaz de:
 2.  `pwm sync` → Detecta perfis órfãos, sites externos e inconsistências DB↔FS.
 3.  `pwm profile edit <id> --set key=value` → Edita `user.js` bottom-up com backup automático.
 4.  `pwm desktop toggle <app_id>` → Renomeia `.desktop` ↔ `.deskcrypt` idempotentemente.
-5.  `pwm lock` → Criptografa todos os perfis ativos, limpa cache e invalida sessão.
+5.  `pwm lock` → Cifra **todos os profiles gerenciados** (Fase 7: cobre os
+    profiles reais, oculta todos os launchers e suspende o catálogo do
+    firefoxpwa). Via API/shutdown a chave também sai da RAM
+    (`session_store.wipe()`) — no CLI não há sessão para invalidar.
 6.  Cobertura de testes unitários >80% para todos os módulos novos (mock FS obrigatório).
 
 ---

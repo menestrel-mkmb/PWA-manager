@@ -19,7 +19,8 @@ Esta fase não adiciona features novas. Ela **valida e endurece** o sistema cont
 
 ## 0. Checklist de Entregáveis da Fase 5
 Ao final desta fase, você deve ter:
-1.  Systemd unit file com `ExecStartPre=recovery` e `ExecStop=lock` funcionais.
+1.  Systemd unit file com `ExecStartPre=recovery` funcional (⚠️ `ExecStop=lock`
+    **não** existe: o lock de emergência vive no lifespan shutdown do adapter, §1).
 2.  Suite de testes de caos automatizados (power loss, crash, corruption).
 3.  Documentação de troubleshooting com fluxos de recuperação validados.
 4.  Validação empírica de todos os critérios de sucesso da PoC.
@@ -448,16 +449,20 @@ echo "🎉 Smoke test PASSED"
 
 | Critério | Método de Validação | Status |
 | :--- | :--- | :--- |
-| Systemd hooks funcionais | `systemctl stop/start` + journalctl | ☐ |
-| Power loss recovery | `test_power_loss_decrypt.py` | ☐ |
-| Corruption handling | `test_crypto_corruption.py` | ☐ |
-| Unmanaged detection | `test_unmanaged_detection.py` | ☐ |
-| 75+ perfis batch edit | `benchmark_userjs_edit.py` | ☐ |
-| Lock <30s para 75 perfis | `time pwm lock` | ☐ |
-| Zero password leaks | Manual inspection + grep logs | ☐ |
-| Docs troubleshooting validadas | Executar cada fluxo | ☐ |
-| Smoke test passa | `scripts/smoke-test.sh` | ☐ |
-| Coverage >85% core modules | `pytest --cov` | ☐ |
+| Systemd hooks funcionais | `systemctl stop/start` + journalctl | ☐ manual (exige serviço instalado) |
+| Power loss recovery | `tests/chaos/test_chaos.py::test_power_loss_pending_decrypt_detected` | ✅ |
+| Corruption handling | `tests/chaos/test_chaos.py::test_corrupt_header_reported_not_crashed` | ✅ |
+| Unmanaged detection | `tests/chaos/test_chaos.py::test_unmanaged_detected_lowercase` | ✅ |
+| 75+ perfis batch edit | `scripts/benchmark_phase5.py` | ☐ manual (benchmark) |
+| Lock <30s para 75 perfis | `time pwm lock` | ☐ manual (benchmark) |
+| Zero password leaks | `grep -iE "password\|senha\|master\|aes_key" data/pwm.log` | ✅ 0 ocorrências (1524 linhas) |
+| Docs troubleshooting validadas | Executar cada fluxo | ✅ declarado em `docs/troubleshooting.md` |
+| Smoke test passa | `scripts/smoke-test.sh` | ☐ manual (requer HTTP em :8765) |
+| Coverage >85% core modules | `pytest --cov=pwm` | ✅ **87% total** (crypto 98%, db 99%, session 88%, effective 89%) |
+
+> Re-verificado em 2026-09-24 junto com a Fase 11: **302 testes verdes**,
+> `ruff` e `mypy` limpos. As linhas ☐ exigem máquina/serviço reais e não são
+> executadas pela suíte — não marque sem rodar.
 
 ---
 

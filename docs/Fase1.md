@@ -865,10 +865,12 @@ echo "✅ Fase 1 VALIDADA!"
 
 ## Próximo Passo Pós-Fase 1
 
-Quando todos os critérios da seção 8 e os guardas da seção 7 passarem consistentemente:
-1.  Rode `pytest --cov=pwm` e confirme cobertura ≥ 85% nos módulos da fundação
-2.  Faça commit taggeado como `v0.1.0-foundation`
-3.  Revise este doc e marque checkboxes concluídos
-4.  Inicie **Fase 2: Core Logic** começando por `merge.py` (depende diretamente do DB e crypto validados aqui)
+Este doc **não** tem checkboxes de acompanhamento — o status vive em cada
+`docs/FaseN.md` e na suíte. Situação verificada em 2026-09-24:
+
+1.  `pytest --cov=pwm` = **87%** (≥ 85% exigido; crypto 98%, db 99%, vault 95%) ✅
+2.  As tags `v0.1.0-foundation` / `v1.0.0-stable` **nunca foram criadas** (o
+    repositório está sem tags; versionamento é por commit) ⏳
+3.  Fase 2 (`merge.py` …) concluída → `docs/Fase2.md` ✅
 
 Esta fundação é deliberadamente minimalista mas robusta. Cada linha de código aqui será exercitada milhares de vezes nas fases subsequentes. **Não tenha pressa nesta fase.**
