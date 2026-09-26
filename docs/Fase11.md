@@ -123,6 +123,11 @@ algo suspenso o backup não é tocado — é ele quem guarda os suspensos.
 Guarda: `tests/test_catalog.py::test_backup_picks_up_sites_installed_after_first_snapshot`
 (falhava sem o fix: APP3 sumia após suspender/reativar).
 
+> **Fase 12 (F12-D4a)** completou a regra: mesmo com algo suspenso, cada
+> entrada **que vai ser removida** entra no backup antes da remoção
+> (`_extend_backup`), porque um site instalado depois do snapshot nunca esteve
+> nele e a suspensão o faria sumir sem deixar rastro (incidente 24/09).
+
 ---
 
 ## 6. F6 — Ocultação de presença (F11-D5, eixo E3)
