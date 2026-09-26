@@ -128,5 +128,18 @@ app.include_router(sites.router)
 
 # Serve UI estática (Fase 4 consome; mount por último para não sombrear /api)
 ui_dir = Path(__file__).parent.parent / "ui"
+
+
+class NoCacheStaticFiles(StaticFiles):
+    """Revalida a cada load: módulos ESM sem `Cache-Control` entram no cache
+    heurístico do navegador e a UI "para de atualizar" (tag de contagem,
+    badges etc.) mesmo com o arquivo novo no disco."""
+
+    def file_response(self, *args, **kwargs):
+        resp = super().file_response(*args, **kwargs)
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+
 if ui_dir.exists():
-    app.mount("/", StaticFiles(directory=str(ui_dir), html=True), name="ui")
+    app.mount("/", NoCacheStaticFiles(directory=str(ui_dir), html=True), name="ui")
