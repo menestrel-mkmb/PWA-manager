@@ -81,11 +81,29 @@ def compute_effective_state() -> EffectiveState:
         if install_mode:
             active_sites = set(all_sites)
         else:
+            # F12-D3: `all` continua fora do OU para sites com outras personas
+            # (Fase 6/D3: se contasse, nada jamais desativaria), mas vale como
+            # **balde de não atribuídos**: um site cuja ÚNICA persona é `all`
+            # está ativo enquanto a `all` estiver habilitada. É o destino dos
+            # sites instalados fora do manager (Fase 12) — sem essa regra eles
+            # nasceriam inativos: ocultos, cifrados e com o `config.json` do
+            # firefoxpwa suspenso.
             rows = conn.execute("""
                 SELECT DISTINCT ps.app_id
                 FROM persona_sites ps
                 JOIN personas p ON p.id = ps.persona_id
                 WHERE p.enabled = 1 AND p.id != 'all'
+                UNION
+                SELECT ps.app_id
+                FROM persona_sites ps
+                WHERE ps.persona_id = 'all'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM persona_sites o
+                      WHERE o.app_id = ps.app_id AND o.persona_id != 'all'
+                  )
+                  AND EXISTS (
+                      SELECT 1 FROM personas WHERE id = 'all' AND enabled = 1
+                  )
             """).fetchall()
             active_sites = {r["app_id"] for r in rows} & all_sites
 

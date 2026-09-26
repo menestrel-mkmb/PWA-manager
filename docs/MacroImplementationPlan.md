@@ -307,7 +307,8 @@ def edit_user_js(path: Path, operations: list[dict]):
 
 ---
 
-Plano executado: Fases 1–5 implementadas (milestones acima) e Fases 6–11
-documentadas em `docs/Fase6.md` … `docs/Fase11.md`. A Fase 11 fecha as lacunas
+Plano executado: Fases 1–5 implementadas (milestones acima) e Fases 6–12
+documentadas em `docs/Fase6.md` … `docs/Fase12.md`. A Fase 11 fecha as lacunas
 avaliadas na PoC (serialização de lock, verificação de manifesto, `lock_on_logout`
-e ocultação de presença).
+e ocultação de presença); a Fase 12 fecha a integração seamless de sites
+instalados pelo firefoxpwa com o manager desligado.

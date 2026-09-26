@@ -217,6 +217,11 @@ def _import_sites_from_config() -> dict:
     - data/profiles/{persona_id}/  (diretório vazio para personas novas)
     - persona_sites junction table
 
+    Fase 12: todo site órfão (sem persona) vai para a balde `all` — ou para
+    uma persona TEMP ativa quando a `all` estiver desabilitada — e o
+    config.complete.json é republicado na hora (integração seamless dos sites
+    instalados com o manager desligado).
+
     Returns dict com estatísticas da importação.
     """
     from pwm import firefoxpwa
@@ -272,24 +277,51 @@ def _import_sites_from_config() -> dict:
             else:
                 imported += 1
 
-        # Cria persona "All" se não existir e atribui todos os sites
+        # Cria persona "All" se não existir (balde de não atribuídos)
         conn.execute(
             "INSERT OR IGNORE INTO personas (id, name, enabled, sort_order)"
             " VALUES ('all', 'All', 1, 0)"
         )
-        all_persona_id = "all"
 
-        # Atribui todos os sites à persona "All" (se não tiver atribuições)
-        existing_assignments = conn.execute(
-            "SELECT COUNT(*) as n FROM persona_sites WHERE persona_id = ?",
-            (all_persona_id,),
-        ).fetchone()["n"]
-        if existing_assignments == 0:
-            all_site_ids = [r[0] for r in conn.execute("SELECT app_id FROM sites").fetchall()]
-            for sid in all_site_ids:
+        # F12-D1: sites sem NENHUMA persona entram no balde `all`. A regra
+        # antiga ("só se a `all` estiver vazia") era um tiro único: sites
+        # instalados pelo firefoxpwa com o manager desligado ficavam sem casa
+        # — fora do config.complete.json, inativos (ocultos/cifrados) e com a
+        # entrada suspensa no config.json do firefoxpwa, virando `stale_site`.
+        orphans = [
+            r["app_id"]
+            for r in conn.execute(
+                "SELECT s.app_id FROM sites s"
+                " WHERE NOT EXISTS (SELECT 1 FROM persona_sites ps"
+                "                   WHERE ps.app_id = s.app_id)"
+            ).fetchall()
+        ]
+        assigned = 0
+        for sid in orphans:
+            assigned += conn.execute(
+                "INSERT OR IGNORE INTO persona_sites (persona_id, app_id)"
+                " VALUES ('all', ?)",
+                (sid,),
+            ).rowcount
+
+        # F12-D2: se a `all` estiver desabilitada, ela é um balde OFF — os
+        # órfãos nasceriam inativos. Cria (ou reaproveita) uma persona TEMP
+        # ativa para os sites novos serem integrados, não "errados".
+        temp_persona: str | None = None
+        all_row = conn.execute(
+            "SELECT enabled FROM personas WHERE id = 'all'"
+        ).fetchone()
+        if orphans and all_row is not None and not all_row["enabled"]:
+            conn.execute(
+                "INSERT OR IGNORE INTO personas (id, name, enabled, sort_order)"
+                " VALUES ('temp-new', 'Novos sites', 1, 9999)"
+            )
+            temp_persona = "temp-new"
+            for sid in orphans:
                 conn.execute(
-                    "INSERT OR IGNORE INTO persona_sites (persona_id, app_id) VALUES (?, ?)",
-                    (all_persona_id, sid),
+                    "INSERT OR IGNORE INTO persona_sites (persona_id, app_id)"
+                    " VALUES (?, ?)",
+                    (temp_persona, sid),
                 )
 
     # Cria estrutura de perfis para todas as personas
@@ -311,11 +343,23 @@ def _import_sites_from_config() -> dict:
                 shutil.rmtree(persona_dir)
                 log.info("Removido diretório vazio conflitante: %s", persona_dir)
 
+    # F12-D1: publica snapshot + config vivo junto com o import, para o site
+    # recém-mapeado já nascer no config.complete.json (e não só no DB).
+    if imported or assigned:
+        try:
+            from pwm.merge import publish_config
+
+            publish_config()
+        except Exception as e:  # noqa: BLE001 — nunca derruba o import
+            log.warning("Falha ao publicar config.complete.json: %s", e)
+
     return {
         "imported": imported,
         "updated": skipped,
         "total_in_config": len(raw_sites),
         "profiles_created": profiles_created,
+        "assigned": assigned,
+        "temp_persona": temp_persona,
     }
 
 

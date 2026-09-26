@@ -11,10 +11,17 @@ nunca o escrevia; aqui passa a suspendê-lo de forma **reversível**:
   4. `restore_catalog()` devolve o backup byte-a-byte.
 
 Nunca toca o profile `Default` (`000...0`).
+
+Fase 12 (F12-D4): a suspensão é **sempre reversível** — a entrada que sai do
+catálogo entra no backup antes da remoção — e entradas de sites **ativos** que
+sumiram do catálogo sem terem sido desinstaladas (o launcher `.desktop`
+continua lá) são reconstruídas a partir do DB.
 """
+import base64
 import json
 import os
 import shutil
+import urllib.parse
 from pathlib import Path
 
 from pwm.logging_config import get_logger
@@ -85,6 +92,136 @@ def _profile_sites(profiles: dict) -> dict[str, list[str]]:
     }
 
 
+def restorable_sites(candidate_ids) -> set[str]:
+    """Sites ausentes do catálogo que ainda têm launcher no sistema.
+
+    Sinal de que a entrada saiu por suspensão do manager (que mexe só no
+    `config.json`, preservando `.desktop`/`.deskcrypt` e o profile) e não por
+    um `firefoxpwa site uninstall` (que apaga o launcher). São os que
+    `apply_catalog` reconstrói — logo, **não** são `stale_site`.
+    """
+    from pwm.desktop import find_desktop
+
+    return {a for a in candidate_ids if find_desktop(a) is not None}
+
+
+def rebuild_entry(app_id: str) -> tuple[dict, dict] | None:
+    """(entrada do site, entrada do profile) reconstruídas a partir do DB.
+
+    Usado quando uma entrada ativa sumiu do catálogo (perda anterior ao
+    F12-D4, backup apagado) e o site ainda tem launcher. O `manifest_url`
+    é um data URL com o manifest mínimo — mesmo formato que o firefoxpwa
+    grava ao instalar (`The document URL is required when the manifest URL
+    is a data URL`, por isso `document_url` vem junto).
+    """
+    from pwm.db import get_connection
+
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT app_id, profile_id, name, url, icon_url FROM sites"
+            " WHERE app_id = ?",
+            (app_id,),
+        ).fetchone()
+    if not row:
+        return None
+
+    url = (row["url"] or "").strip()
+    if not url.startswith(("http://", "https://")):
+        return None
+
+    name = row["name"] or url
+    icon = row["icon_url"] or None
+    profile_id = row["profile_id"] or app_id
+    parts = urllib.parse.urlsplit(url)
+    origin = f"{parts.scheme}://{parts.netloc}"
+
+    manifest = {
+        "start_url": url,
+        "scope": origin + "/",
+        "name": name,
+        "description": "",
+        "categories": [],
+        "keywords": [],
+        "dir": "auto",
+        "display": "standalone",
+        "orientation": "any",
+        "prefer_related_applications": False,
+        "related_applications": [],
+        "protocol_handlers": [],
+        "shortcuts": [],
+        "icons": [{"src": icon, "sizes": "any", "purpose": "any"}] if icon else [],
+        "screenshots": [],
+    }
+    raw = json.dumps(manifest, ensure_ascii=False, separators=(",", ":")).encode()
+    manifest_url = (
+        "data:application/manifest+json;base64," + base64.b64encode(raw).decode()
+    )
+
+    site: dict = {
+        "ulid": app_id,
+        "profile": profile_id,
+        "config": {
+            "name": name,
+            "description": None,
+            "start_url": None,
+            "icon_url": icon,
+            "document_url": url,
+            "manifest_url": manifest_url,
+            "categories": None,
+            "keywords": None,
+            "enabled_url_handlers": [],
+            "enabled_protocol_handlers": [],
+            "custom_protocol_handlers": [],
+            "launch_on_login": False,
+            "launch_on_browser": False,
+        },
+        "manifest": manifest,
+    }
+    profile: dict = {"ulid": profile_id, "name": name, "description": None, "sites": []}
+    return site, profile
+
+
+def _extend_backup(
+    path: Path, current: dict, inactive: set[str], bak: Path | None
+) -> dict:
+    """Garante que toda entrada que vai ser removida exista no backup.
+
+    Sem isso, um site instalado DEPOIS do snapshot único do backup (F11-D6)
+    que fosse suspenso sairia do catálogo sem deixar rastro: a reativação
+    não o encontrava e `suspended_sites()` não o conhecia → `stale_site`
+    falso (Fase 12, incidente 2026-09-24).
+    """
+    full = load_catalog(bak) if bak and bak.exists() else {}
+    if not full:
+        full = current
+
+    sites = dict(full.get("sites", {}))
+    profiles = dict(full.get("profiles", {}))
+    added = 0
+    for app_id in sorted(inactive):
+        entry = current.get("sites", {}).get(app_id)
+        if entry is None or app_id in sites:
+            continue
+        sites[app_id] = entry
+        pid = entry.get("profile")
+        if pid and pid not in profiles:
+            src = current.get("profiles", {}).get(pid, {})
+            meta = {k: v for k, v in src.items() if k != "sites"}
+            meta.setdefault("ulid", pid)
+            meta["sites"] = []
+            profiles[pid] = meta
+        added += 1
+
+    if added and bak is not None:
+        merged = dict(full)
+        merged["sites"] = sites
+        merged["profiles"] = profiles
+        save_catalog(merged, bak)
+        log.info("Catálogo backup ampliado: +%d entradas a suspender", added)
+        return merged
+    return full
+
+
 def apply_catalog(inactive_sites) -> dict:
     """Converge o catálogo: inativos fora, ativos de volta, vazios removidos.
 
@@ -94,16 +231,19 @@ def apply_catalog(inactive_sites) -> dict:
     """
     path = catalog_path()
     if not path or not path.exists():
-        return {"suspended": [], "profiles_removed": [], "changed": False}
+        return {"suspended": [], "profiles_removed": [], "restored": [],
+                "changed": False}
 
     backup_catalog(path)
     current = load_catalog(path)
     if not current:
         # catálogo ausente/ilegível: não sobrescrever às cegas
-        return {"suspended": [], "profiles_removed": [], "changed": False}
+        return {"suspended": [], "profiles_removed": [], "restored": [],
+                "changed": False}
     inactive = set(inactive_sites)
     bak = backup_path(path)
-    full = load_catalog(bak) or current
+    # F12-D4a: tudo que vai sair entra no backup ANTES da remoção
+    full = _extend_backup(path, current, inactive, bak)
 
     sites = dict(current.get("sites", {}))
     full_sites = full.get("sites", {})
@@ -121,9 +261,34 @@ def apply_catalog(inactive_sites) -> dict:
         if app_id not in sites:
             sites[app_id] = entry
 
+    # F12-D4b: sites ativos que sumiram do catálogo sem desinstalação
+    # (perda anterior ao backup ampliado) são reconstruídos do DB.
+    restored: list[str] = []
+    restored_profiles: dict[str, dict] = {}
+    try:
+        from pwm.db import get_connection
+
+        with get_connection() as conn:
+            db_site_ids = {
+                r["app_id"]
+                for r in conn.execute("SELECT app_id FROM sites").fetchall()
+            }
+        candidates = db_site_ids - inactive - set(sites)
+        for app_id in sorted(restorable_sites(candidates)):
+            rebuilt = rebuild_entry(app_id)
+            if not rebuilt:
+                continue
+            site_entry, profile_entry = rebuilt
+            sites[app_id] = site_entry
+            restored_profiles.setdefault(profile_entry["ulid"], profile_entry)
+            restored.append(app_id)
+    except Exception as e:  # noqa: BLE001 — restauração é best-effort
+        log.warning("Restauração de entradas falhou: %s", e)
+
     # Metadados de profiles: união de backup + atual (sem a lista de sites)
     new_profiles: dict[str, dict] = {}
-    for source in (full.get("profiles", {}), current.get("profiles", {})):
+    for source in (restored_profiles, full.get("profiles", {}),
+                   current.get("profiles", {})):
         for pid, prof in source.items():
             if pid not in new_profiles:
                 meta = {k: v for k, v in prof.items() if k != "sites"}
@@ -158,7 +323,8 @@ def apply_catalog(inactive_sites) -> dict:
     # reativação de um site suspenso. Com nada suspenso, `desired` é o catálogo
     # completo (reativado) e vira o novo snapshot: instalações novas entram no
     # backup ANTES de qualquer suspensão. Com algo suspenso o backup não é
-    # tocado — é ele quem guarda os suspensos.
+    # tocado no todo (F11-D6), mas o `_extend_backup` acima garante que cada
+    # entrada a remover esteja nele (F12-D4a).
     if not inactive and bak is not None and load_catalog(bak) != desired:
         save_catalog(desired, bak)
         log.info(
@@ -170,11 +336,13 @@ def apply_catalog(inactive_sites) -> dict:
     if changed:
         save_catalog(desired, path)
         log.info(
-            "Catálogo atualizado: %d suspensos, %d profiles removidos",
-            len(suspended), len(profiles_removed),
+            "Catálogo atualizado: %d suspensos, %d restaurados,"
+            " %d profiles removidos",
+            len(suspended), len(restored), len(profiles_removed),
         )
     return {
         "suspended": suspended,
+        "restored": restored,
         "profiles_removed": profiles_removed,
         "changed": changed,
     }

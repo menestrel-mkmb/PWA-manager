@@ -175,3 +175,26 @@ def test_plan_actions_hides_ffpwa_named_desktop(app_env):
     plan = plan_actions(_state())
 
     assert "01ABC" in plan.hide_sites
+
+
+def test_all_only_site_is_active_while_all_enabled(app_env):
+    """F12-D3: `all` é o balde de não atribuídos — site só nela fica ativo."""
+    init_db()
+    add_persona("all", name="All", enabled=True)
+    add_site("novo")
+    assign("all", "novo")
+
+    state = _state()
+
+    assert "novo" in state.active_sites
+    assert state.inactive_sites == frozenset()
+
+
+def test_all_only_site_is_inactive_when_all_disabled(app_env):
+    """F12-D2/D3: desligar `all` desliga o balde (master switch dos órfãos)."""
+    init_db()
+    add_persona("all", name="All", enabled=False)
+    add_site("novo")
+    assign("all", "novo")
+
+    assert "novo" in _state().inactive_sites

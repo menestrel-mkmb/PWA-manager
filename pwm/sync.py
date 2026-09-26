@@ -116,7 +116,12 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
                 fw_site_ids = set(read_sites(fw_config_path).keys())
                 # Sites suspensos pelo catalog lock saíram de propósito: não
                 # são stale (Fase 9). Só é stale o que sumiu externamente.
-                stale = db_sites - fw_site_ids - catalog.suspended_sites()
+                suspended = catalog.suspended_sites()
+                candidates = db_sites - fw_site_ids - suspended
+                # F12-D5: o que ainda tem launcher não desapareceu — o
+                # apply_catalog reconstrói a entrada (F12-D4b) e o site segue
+                # vivo. Stale é só o que não tem mais rastro nenhum.
+                stale = candidates - catalog.restorable_sites(candidates)
                 for site_id in sorted(stale):
                     row = conn.execute(
                         "SELECT name, url FROM sites WHERE app_id = ?", (site_id,)
