@@ -126,6 +126,9 @@ stale = candidates - catalog.restorable_sites(candidates)
   o badge "N personas" passou a ser `v-else-if`.
 - Os órfãos aparecem na sidebar em **All** (o `site_ids` da `all` é a lista
   completa de sites em `adapter/routes/personas.py`).
+- ⚠️ A condição `persona_count > 1` escondia a tag dos sites de **uma** única
+  persona real (69 dos 89) — sintoma reportado como "o count sumiu". Corrigido
+  na §12 (F12-D6.1), junto com a contagem reativa (F12-D6.2).
 
 ---
 
@@ -148,6 +151,8 @@ stale = candidates - catalog.restorable_sites(candidates)
 | `...::test_api_sites_flags_site_without_persona` | `unassigned`/`persona_count`/`persona_names` honestos. |
 | `tests/test_effective.py::test_all_only_site_is_active_while_all_enabled` | F12-D3 (positivo). |
 | `tests/test_effective.py::test_all_only_site_is_inactive_when_all_disabled` | `all` off = master-switch do balde. |
+| `tests/test_phase4_api.py::test_resolve_missing_forget_removes_persona` | "Esquecer persona" limpa `persona_sites` (F12-D7). |
+| `...::test_delete_persona_cleans_assignments` | `DELETE` de persona não deixa associação órfã; o site segue vivo (F12-D7). |
 
 ## 9. Critérios de aceite
 
@@ -157,7 +162,9 @@ stale = candidates - catalog.restorable_sites(candidates)
 - [x] Suspensão é sempre reversível (backup ampliado) e visível ao detector.
 - [x] Entrada perdida com launcher é reconstruída e aceita pelo firefoxpwa.
 - [x] Remoção real no firefoxpwa continua sendo reportada.
-- [x] `ruff` limpo · `mypy pwm adapter` limpo · **310 testes** · cobertura `pwm` **88%**.
+- [x] Tag de contagem sempre visível e reativa (`1 persona` / `N personas` /
+      `sem persona`) — F12-D6.1/D6.2.
+- [x] `ruff` limpo · `mypy pwm adapter` limpo · **311 testes** · cobertura `pwm` **87%**.
 
 ## 10. Riscos e mitigações
 
@@ -170,8 +177,55 @@ stale = candidates - catalog.restorable_sites(candidates)
 
 ## 11. Status de implementação
 
-**Concluída.** 310 testes verdes, `ruff`/`mypy` limpos, cobertura `pwm` 88%.
-Nada commitado. Pendência operacional: reiniciar o adapter para o código valer
-na máquina real (o serviço `uvicorn` em `127.0.0.1:8765` ainda roda o código
-anterior); no primeiro unlock o catálogo é reconciliado e as duas entradas
-perdidas voltam sozinhas.
+**Concluída e implantada.** Commit `549dcb1`; adapter reiniciado com o código
+novo e cura aplicada na máquina real: órfãos para `all`, `config.complete.json`
+republicado (17 personas), `config.json` e `.pwm.bak` com 89 sites (Mercado
+Livre e hanime restaurados) e `run_sync()` sem anomalias.
+
+**Pós-implantação:** a tag de contagem e a limpeza de associações foram
+corrigidas na §12 — 311 testes, `ruff`/`mypy` limpos, cobertura `pwm` 87%.
+
+---
+
+## 12. Correções pós-implantação (tag de contagem e associações)
+
+Sintomas reportados após a Fase 12: *"a tag de quantidade de personas não está
+atualizando — o hook dela sumiu"* e *"criptografei, perdi as informações de
+personas: os sites continuam na lista, mas o count sumiu"*.
+
+### F12-D6.1 — A tag passou a ser sempre visível
+
+`persona_count` deixou de contar o balde `all` (F12-D6), mas a condição do badge
+continuou `> 1` → todo site de **uma** única persona real ficou sem tag (69 dos
+89 sites). O tooltip (nomes das personas) sumiu junto, o que parecia perda de
+dados. Agora:
+
+| Contagem | Tag |
+| :--- | :--- |
+| `0` | `sem persona` (amarela, tooltip do balde All) |
+| `1` | `1 persona` |
+| `N>1` | `N personas` |
+
+### F12-D6.2 — Contagem reativa (o "hook" que faltava)
+
+A tag lia `site.persona_count` do snapshot de `GET /api/sites`, recarregado só
+por `load()` — criar/excluir persona não mexia nele, então a contagem ficava
+defasada. `AppChecklist` agora deriva `{count, names}` num `computed` a partir
+de `store.personas` (excluindo `all`), que **todos** os mutations já atualizam:
+`createPersona`, `deletePersona`, `savePersonaSites` (`p.site_ids = ...`) e
+`load()`. Sem refetch extra: a tag reage na mesma renderização.
+
+### F12-D7 — Associações órfãs de persona
+
+Dois caminhos apagavam a `personas` e deixavam as `persona_sites` para trás:
+`POST /personas/{id}/delete` e a resolução `missing_profile → forget`
+(`resolve_missing_forget`). A `persona` fantasma inflava `persona_count`
+(enquanto `persona_names`, que faz `JOIN personas`, vinha vazio → `unassigned`
+mentiroso). Ambos removem as associações no mesmo `with get_connection()`.
+
+### Guards
+
+- `tests/test_phase4_api.py::test_resolve_missing_forget_removes_persona`
+- `tests/test_phase4_api.py::test_delete_persona_cleans_assignments`
+- UI sem build: a correção vale no próximo reload da página; a alteração de
+  backend (`personas.py`/`sync.py`) exige reinício do adapter.
