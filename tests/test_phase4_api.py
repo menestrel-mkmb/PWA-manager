@@ -4,6 +4,7 @@ import base64
 from db_helpers import add_persona, add_site, assign, init_db
 
 from pwm.crypto import derive_key
+from pwm.db import get_connection
 
 KEY_B64 = base64.b64encode(b"\x02" * 32).decode()
 
@@ -106,6 +107,8 @@ async def test_resolve_orphan_moves_to_backup(client, api_env):
 async def test_resolve_missing_forget_removes_persona(client):
     init_db()
     add_persona("ghost")
+    add_site("site-ghost")
+    assign("ghost", "site-ghost")
 
     await _auth(client)
     resp = await client.post("/api/recovery/resolve", json={
@@ -115,6 +118,32 @@ async def test_resolve_missing_forget_removes_persona(client):
     assert resp.json()["status"] == "forgotten"
     personas = (await client.get("/api/personas")).json()
     assert all(p["id"] != "ghost" for p in personas)
+    # Sem limpeza, persona_sites órfã infla a tag de contagem sem nome
+    with get_connection() as conn:
+        left = conn.execute(
+            "SELECT 1 FROM persona_sites WHERE persona_id = 'ghost'"
+        ).fetchone()
+    assert left is None
+
+
+async def test_delete_persona_cleans_assignments(client):
+    init_db()
+    add_persona("p-ghost")
+    add_site("site-p")
+    assign("p-ghost", "site-p")
+
+    await _auth(client)
+    resp = await client.post("/api/personas/p-ghost/delete")
+
+    assert resp.status_code == 200
+    with get_connection() as conn:
+        assert conn.execute(
+            "SELECT 1 FROM persona_sites WHERE persona_id = 'p-ghost'"
+        ).fetchone() is None
+        # o site em si continua vivo (só perdeu a persona)
+        assert conn.execute(
+            "SELECT 1 FROM sites WHERE app_id = 'site-p'"
+        ).fetchone() is not None
 
 
 async def test_resolve_config_drift_regenerates(client, api_env):

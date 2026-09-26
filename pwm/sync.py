@@ -240,6 +240,9 @@ def resolve_missing_forget(persona_id: str) -> None:
         cur = conn.execute("DELETE FROM personas WHERE id = ?", (persona_id,))
         if cur.rowcount == 0:
             raise FileNotFoundError(f"Persona {persona_id} não encontrada")
+        # Limpa as associações: persona órfã continua contando na tag de
+        # persona_count enquanto o JOIN de nomes já não a devolve.
+        conn.execute("DELETE FROM persona_sites WHERE persona_id = ?", (persona_id,))
 
 
 def regenerate_config() -> Path:

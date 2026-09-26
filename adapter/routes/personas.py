@@ -123,6 +123,9 @@ async def delete_persona(persona_id: str, _: bytes = Depends(get_aes_key)):
         cur = conn.execute("DELETE FROM personas WHERE id = ?", (persona_id,))
         if cur.rowcount == 0:
             raise HTTPException(404, f"Persona {persona_id} não encontrada")
+        # Sem isto sobram persona_sites órfãs: a tag de contagem passaria a
+        # contar uma persona que já não existe (names vindo de JOIN = vazio).
+        conn.execute("DELETE FROM persona_sites WHERE persona_id = ?", (persona_id,))
     publish_config()
     return {"status": "deleted", "id": persona_id}
 

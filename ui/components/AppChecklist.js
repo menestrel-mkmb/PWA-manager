@@ -1,5 +1,5 @@
 // Checklist de apps: visualização (runtime) e edição (edit mode)
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
 
 function cleanUrl(url) {
@@ -12,6 +12,28 @@ export default {
     setup() {
         const store = useDashboardStore();
         const localSiteIds = ref([]);
+
+        // Índice REATIVO app_id -> {count, names} derivado de store.personas:
+        // a tag de contagem passa a acompanhar criar/excluir/salvar personas
+        // sem depender de um refetch de /api/sites (o hook que "sumiu").
+        // O balde `all` não conta — é bucket, não persona (Fase 12).
+        const siteIndex = computed(() => {
+            const idx = new Map();
+            for (const p of store.personas) {
+                if (p.id === "all") continue;
+                for (const id of p.site_ids || []) {
+                    const entry = idx.get(id) || { count: 0, names: [] };
+                    entry.count += 1;
+                    entry.names.push(p.name);
+                    idx.set(id, entry);
+                }
+            }
+            return idx;
+        });
+
+        function siteInfo(appId) {
+            return siteIndex.value.get(appId) || { count: 0, names: [] };
+        }
 
         watch(() => store.editingPersona, (p) => {
             if (p) localSiteIds.value = [...(p.site_ids || [])];
@@ -38,7 +60,7 @@ export default {
             return localSiteIds.value.includes(appId);
         }
 
-        return { store, localSiteIds, toggleSite, save, isSelected, cleanUrl };
+        return { store, localSiteIds, toggleSite, save, isSelected, cleanUrl, siteInfo };
     },
     template: `
       <div class="d-flex flex-column h-100">
@@ -82,16 +104,16 @@ export default {
               <i class="bi bi-check-circle-fill text-success"></i>
               <span class="app-name">{{ site.name || cleanUrl(site.url) }}</span>
               <span class="app-url">{{ cleanUrl(site.url) }}</span>
-                <span v-if="site.unassigned" class="badge bg-warning text-dark ms-auto"
+                <span v-if="!siteInfo(site.app_id).count" class="badge bg-warning text-dark ms-auto"
                       style="font-size:0.65rem; cursor:help;"
                       title="Ainda não vinculado a nenhuma persona (só no balde All)">
                   sem persona
                 </span>
-                <span v-else-if="site.persona_count > 1" class="badge bg-secondary ms-auto"
-                    style="font-size:0.65rem; cursor:help;"
-                    :title="site.persona_names?.join(', ') || ''">
-                {{ site.persona_count }} personas
-              </span>
+                <span v-else class="badge bg-secondary ms-auto"
+                      style="font-size:0.65rem; cursor:help;"
+                      :title="siteInfo(site.app_id).names.join(', ')">
+                  {{ siteInfo(site.app_id).count }} {{ siteInfo(site.app_id).count === 1 ? "persona" : "personas" }}
+                </span>
 
             </div>
           </template>
