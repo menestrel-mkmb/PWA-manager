@@ -306,13 +306,20 @@ Mantém `--uninstall`. Passos:
 Ordem: **F1 → F2 → F3 → F4 → F5** (F1 é pré-requisito: sem F1.1 a porta
 variável vaza para a instância errada; sem F1.2 o prefixo novo não tem UI).
 
-- [ ] F1.1 `ui/lib/api.js` same-origin + guard de regressão
-- [ ] F1.2 `pyproject.toml` (`adapter` + `ui` no wheel) + teste do wheel
-- [ ] F1.3 aviso sobre `.env` no `cmds.txt`
-- [ ] F2.1 placeholders (`PWM_*`, `@@PORT@@`, `WorkingDirectory`)
-- [ ] F2.2 `ReadWritePaths` com `%h` (corrige RP-6)
-- [ ] F3 installer interativo (porta/senha/paths/migração/linger/shim/pós-validação)
-- [ ] F3.6 migração de `data/` + `.env` (e symlink opt-in do dev)
-- [ ] F4 smoke-test com `PWM_PORT` + shim
-- [ ] F4 docs de produção
+- [x] F1.1 `ui/lib/api.js` same-origin + guard de regressão (`tests/test_ui_static.py`)
+- [x] F1.2 `pyproject.toml` (`adapter` + `ui` no wheel) + teste do wheel (`tests/test_packaging.py`)
+- [x] F1.3 aviso sobre `.env` no `cmds.txt` (§2.1 + RP-10)
+- [x] F2.1 placeholders (`PWM_*`, `@@PORT@@`, `WorkingDirectory`)
+- [x] F2.2 `ReadWritePaths` com `%h` (corrige RP-6)
+- [x] F2 extra: `StartLimit*` movido para `[Unit]` (verify limpo em systemd 255)
+- [x] F3 installer interativo (porta/senha/paths/migração/linger/shim/pós-validação)
+- [x] F3.6 migração de `data/` + `.env` (symlink opt-in via prompt; `scripts/dev.sh` sem symlink)
+- [x] F4 smoke-test com `PWM_PORT` + shim (herda porta/dados da unit via `systemctl show`)
+- [x] F4 docs de produção (`cmds.txt` §2.1 + `docs/troubleshooting.md`)
 - [ ] F5.1–F5.8 verificação completa
+      - [x] `ruff check .` · `mypy pwm/` · `pytest` (320) · `bash -n` · `systemd-analyze --user verify`
+      - [x] install real: servico **ATIVO** na 8765 · `Linger=yes` · smoke PASSED · 0 erro read-only
+      - [ ] apply end-to-end sob hardening (precisa da senha admin):
+        `PWM_TEST_PASSWORD='<senha>' ./scripts/smoke-test.sh` → login 200,
+        e `POST /api/actions/apply` com `failed == []` (bloco de
+        pos-validação do installer, sem re-instalar)

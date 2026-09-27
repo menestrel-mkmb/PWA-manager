@@ -43,7 +43,15 @@ plugins = ["pydantic.mypy"]
 "adapter/**/*.py" = ["B008"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["pwm"]
+# Runtime de produção (docs/runtime-production.md, F1.2): o wheel precisa
+# embutir o adapter (API) e a UI — senão `pip install .` fora do checkout
+# sobe servidor sem rotas e sem index.html.
+packages = ["pwm", "adapter"]
+
+[tool.hatch.build.targets.wheel.force-include]
+# `adapter/main.py` resolve a UI como Path(__file__).parent.parent / "ui":
+# no checkout isso é <repo>/ui, no wheel vira <site-packages>/ui.
+"ui" = "ui"
 
 [build-system]
 requires = ["hatchling"]

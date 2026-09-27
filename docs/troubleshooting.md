@@ -70,3 +70,51 @@ systemctl --user restart pwa-manager.service
 1. Baseline: `python scripts/benchmark_phase5.py` (75 perfis: lock ≈ 4-6s)
 2. PBKDF2 domina o custo (~0,06 s/perfil nesta máquina) — CPU-bound, não I/O
 3. Discos lentos afetam pouco; não há tuning esperado além de CPU
+
+## Serviço não sobe no reboot (runtime de produção)
+
+`systemd --user` só existe com sessão ativa **ou** `Linger=yes`
+(`docs/runtime-production.md`, F2).
+
+```bash
+loginctl show-user "$USER" -p Linger     # deve ser Linger=yes
+systemctl --user status pwa-manager -l   # ActiveState + mensagem
+journalctl --user -u pwa-manager -n 50
+```
+
+1. `Failed to start` + nada nos logs → linger ausente:
+   `loginctl enable-linger "$USER"` (para outro user só via `sudo`)
+2. Falha logo após o start → a primeira linha do log diz a causa real
+   (ver próximo tópico)
+
+## `extra fields not permitted` no boot (RP-10)
+
+O `Settings` tem `extra="forbid"` e o `load_dotenv` carrega **qualquer**
+chave do `.env`. Chave sobrando (ex.: `PWM_PORT` que você editou no `.env`)
+derruba o boot inteiro.
+
+```bash
+journalctl --user -u pwa-manager -n 20 | grep -i fora
+grep -n '=' ~/.config/pwa-manager/.env     # deve conter só ADMIN_PASSWORD_HASH
+```
+
+Correção: apague a chave do `.env` e ponha a variável na **unit**
+(`Environment=PWM_PORT=...`), que é onde porta/log/dados vivem.
+A porta do serviço é lida de `PWM_PORT` — não edite `--port` na unit.
+
+## `Read-only file system` na UI (ReadWritePaths)
+
+O `ProtectHome=read-only` da unit nega qualquer escrita fora dos furos:
+
+```bash
+journalctl --user -u pwa-manager -n 50 | grep -i 'somente para leitura\|read-only'
+grep '^ReadWritePaths=' ~/.config/systemd/user/pwa-manager.service
+```
+
+1. Conferindo por fora (sem systemd) o mesmo comando escreve? → o path
+   está faltando nos furos de `%h` da unit; acrescente e
+   `systemctl --user daemon-reload && systemctl --user restart pwa-manager`
+2. O caminho real é outro (DATA_DIR customizado)? → o furo `%h` não cobre;
+   use `%h` relativo ou acrescente o path absoluto escolhido no install
+3. Flatpak/`firefoxpwa` ainda parou? → furos `-.../flatpak` são opcionais
+   (o `-` prefixado ignora path inexistente)

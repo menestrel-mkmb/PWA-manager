@@ -1,9 +1,12 @@
 // API client + SSE-over-fetch (EventSource não suporta POST!)
 
-// Same-origin quando servido pelo próprio adapter (:8765);
-// fallback explícito para dev com servidor estático separado.
+// Sempre same-origin: o adapter serve API e UI no MESMO host:porta, então
+// qualquer porta de produção (PWM_PORT) funciona sem cair em outra instância.
+// Exceção única: Vite dev server (:5173), que é uma origem separada.
 const BASE_URL =
-    window.location.port === "8765" ? "/api" : "http://127.0.0.1:8765/api";
+    window.location.port === "5173"
+        ? "http://127.0.0.1:8765/api"
+        : "/api";
 
 // Barramento de log para o ActionLog (eventos observáveis do sistema)
 const logListeners = new Set();

@@ -187,6 +187,62 @@ rm -rf data .env && pwm init
 
 
 ================================================================
+2.1 PRODUCAO (systemd --user + linger)  [docs/runtime-production.md]
+================================================================
+
+# Instalacao (preflight -> porta -> senha admin -> venv fora do checkout
+#             -> unit -> linger -> shim -> smoke-test):
+./scripts/install-service.sh
+./scripts/install-service.sh --yes        # nao-interativo (defaults XDG)
+./scripts/install-service.sh --dev        # unit aponta pro .venv do checkout
+./scripts/install-service.sh --offline    # usa ./wheelhouse (sem rede)
+./scripts/install-service.sh --uninstall  # remove servico + shim (mantem dados)
+./scripts/install-service.sh --help
+
+# Prefixos (defaults XDG; o instalador aceita --data-dir= --env-file= --port=):
+#   codigo   ~/.local/lib/pwa-manager/venv
+#   dados    ~/.local/share/pwa-manager/       (PWM_DATA_DIR)
+#   env      ~/.config/pwa-manager/.env        (PWM_ENV_FILE, 0600)
+#   unit     ~/.config/systemd/user/pwa-manager.service
+#   shim     ~/.local/bin/pwm
+
+# Operacao diaria:
+systemctl --user status pwa-manager
+systemctl --user restart pwa-manager
+systemctl --user stop pwa-manager
+journalctl --user -u pwa-manager -f          # logs
+systemctl --user disable pwa-manager          # desliga o auto-start
+# SO ESCALA linger via `sudo loginctl enable-linger <outro-user>` (RP-D7):
+loginctl show-user "$USER" -p Linger
+loginctl enable-linger "$USER"               # feito pelo instalador
+
+# Porta/dados vivem na UNIT (Environment=), NAO no .env:
+#   PWM_PORT / PWM_DATA_DIR / PWM_ENV_FILE / PWM_LOG_LEVEL
+#   ExecStart termina em: --port $PWM_PORT   (nunca hardcode a porta)
+grep -E '^(Environment|ReadWritePaths)=' ~/.config/systemd/user/pwa-manager.service
+# ARMADILHA RP-10: chave extra em .env derruba o boot (extra='forbid').
+#   Diagnostico: journalctl --user -u pwa-manager -n 20 | grep -i fora
+#   Correcao: tire a chave do .env e ponha Environment= na unit
+systemd-analyze --user verify ~/.config/systemd/user/pwa-manager.service
+
+# CLI global (mesmo servico, mesma base de dados):
+~/.local/bin/pwm pending
+~/.local/bin/pwm db verify-integrity
+
+# Dev sem tocar no servico (mesmos dados de producao, porta alternativa):
+PWM_PORT=8770 ./scripts/dev.sh
+
+# Smoke test (herda porta/dados da unit instalada):
+./scripts/smoke-test.sh
+PWM_TEST_PASSWORD='<senha admin>' ./scripts/smoke-test.sh   # + login 200
+
+# Voltar pro fluxo de dev (producao -> checkout):
+#   REPO_DIR/data  <- ~/.local/share/pwa-manager
+#   REPO_DIR/.env  <- ~/.config/pwa-manager/.env
+#   ./scripts/install-service.sh --uninstall
+
+
+================================================================
 3. TESTES (GUARDAS DE IMPLEMENTACAO)
 ================================================================
 
