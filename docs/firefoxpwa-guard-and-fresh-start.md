@@ -1,16 +1,21 @@
-# Guard do runtime firefoxpwa + fresh-start para máquina/usuário novo
+# Guard do runtime firefoxpwa + fresh-start + modal de sessão expirada
 
-> Origem: pedido do usuário (2026-09-29), dois pedidos encadeados:
+> Origem: pedido do usuário (2026-09-29), três pedidos encadeados:
 > **(a)** existe alguma barreira que evite subir o manager quando o runtime
 > **firefoxpwa** (PWAsForFirefox) não está instalado? → resposta: **não**;
 > **(b)** lista de comandos de **fresh start** para instalar num usuário novo
-> e num computador novo.
+> e num computador novo;
+> **(c)** *addendum* do mesmo dia: **modal de expiração de sessão** — hoje a
+> falha 401 aparece só como linha vermelha no log e o usuário fica configurando
+> sem perceber; quer um modal **"Sua sessão expirou / Por favor, entre
+> novamente"** que, ao clicar em **OK**, volte para a tela de senha.
 >
 > Escopo fechado com o usuário (2026-09-29): guarda em **hard block**
 > (não sobe sem o binário) **+** aviso no preflight do installer **+**
 > campo na API + banner na UI **+** checagem no smoke-test; o gap do
 > `pwm init` é **corrigido no installer** (auto); a lista de fresh start vira
-> `docs/fresh-start.md`, **distribuição-agnóstica**.
+> `docs/fresh-start.md`, **distribuição-agnóstica**; e o **modal de sessão
+> expirada** (Parte C) puramente no frontend.
 >
 > Status: **plano — implementação não iniciada.**
 
@@ -53,6 +58,25 @@
 > `command -v firefoxpwa` → `/usr/bin/firefoxpwa`; `~/.local/share/firefoxpwa/`
 > tem `config.json`, `profiles/`, `runtime/`.
 
+### 0.4 Expiração de sessão: por que o usuário só percebe depois
+
+| ID | Achado | Evidência |
+| :-- | :--- | :--- |
+| FG-17 | **TTL curto e duplo**: JWT 15 min no login, key-store 15 min no unlock | `adapter/routes/auth.py:16-17` `JWT_TTL_MINUTES = 15` / `COOKIE_MAX_AGE_SECONDS = 900`; `pwm/config.py:44` `session_ttl_seconds: int = 900`; `adapter/dependencies.py:17`. Cookie: `httponly=True`, `samesite="strict"`, `max_age=900`, `secure=False` (`auth.py:72-80`) |
+| FG-18 | **401 é o único retorno** em 4 variantes de `detail` | `adapter/dependencies.py:30` `"Não autenticado"` (sem cookie) · `:46-47` `"Sessão expirada"` (JWT `exp` passou) · `:50-51`/`:54-55` `"Token inválido"` · `:62` `"Chave não derivada para esta sessão"`. **403** separado: `:70` `"Chave mestre não disponível. Faça unlock."` |
+| FG-19 | **`api.js` perde o status** — o chamador não distingue 401 de 500 | `ui/lib/api.js:33-36` `throw new Error(error.detail \|\| \`HTTP ${resp.status}\`)` — só a string viaja; não há `err.status` nem ramo de 401 |
+| FG-20 | **Não existe sinal de "não autorizado"** na UI | grep `401` em `ui/` → zero. `emitLog` (`api.js:38-46`) dispara no `finally` com `ok: status < 400`, mas só alimenta o ActionLog (`dashboard.js:65-68`) |
+| FG-21 | **`streamSSE` é um 2º caminho sem instrumentação** | `ui/lib/api.js:60-70` → `if (!resp.ok ...) throw new Error(\`HTTP ${resp.status}\`)`; descarta o body e **nem passa pelo `emitLog`** → `dashboard.js:380,386` mostra `Erro no lock: HTTP 401` |
+| FG-22 | **Nada reencaminha para o login** | `ui/stores/auth.js:8` `const state = ref("login")` — só `login()`/`unlock()`/`onLockComplete()` mudam `state`; nenhum handler de falha de auth. `ui/app.js:17-21` só troca por `<component :is="auth.currentView" />` |
+| FG-23 | **Sintoma exato do usuário**: linha vermelha crua no log | `ui/components/ActionLog.js:31-33` `:class="entry.ok ? 'text-info' : 'text-danger'"` → `GET /personas → 401`, sem explicação |
+| FG-24 | Pior: **`addLog` de erro sai VERDE** (hardcoded `ok: true`) | `ui/stores/dashboard.js:69-79` fixa `ok: true` (`:75`) → `addLog(\`Falha ao criar persona: ${e.message}\`)` (`:189`) renderiza `text-success` mesmo com payload `"Sessão expirada"` |
+| FG-25 | Vários 401 são **engolidos** e nem chegam ao log | `dashboard.js:136-138` três `.catch(() => …)`; `auth.js:48` `Api.get("/recovery/manifest").catch(() => null)`; `UnlockView.js:21` `.catch(() => {})` |
+| FG-26 | `store.error` é setado e **nunca exibido** | `dashboard.js:130,157-159` → grep `store.error` em `ui/` em templates = **zero**. No meio de sessão, `load()` (`Promise.all`, `:132-138`) rejeita e o Dashboard fica **stale em silêncio** |
+| FG-27 | Sem polling/keepalive → só descobre na **próxima ação** | único intervalo é o cooldown do `PendingPanel.js:39` e o TTL de toast do `dashboard.js:30`. Nada verifica o cookie proativamente |
+| FG-28 | A lacuna já está **documentada** como "fluxo normal" | `docs/troubleshooting.md:37-42` → `## UI mostra "Sessão expirada" repetidamente` → TTL 15 min, re-login esperado |
+| FG-29 | **Não há teste de JWT expirado** | `tests/` não constrói token com `exp` no passado; `tests/test_auth_flow.py:19-27` só fixa `max-age=900` no cookie |
+| FG-30 | Não há `/logout` nem endpoint de probe de sessão | rotas: `auth.py` tem só `/login` e `/unlock`; "logout" é `POST /api/actions/lock` (SSE, `actions.py:172`) que apaga o cookie (`actions.py:14,255`) |
+
 ---
 
 ## 1. Decisões (fechadas com o usuário, 2026-09-29)
@@ -65,6 +89,12 @@
 | FG-D4 | Gap do `pwm init` | **Auto no installer** — rodar `"$VENV_BIN/pwm" init` logo após o bloco de senha (`:285`); hash já existe → não interativo, `initialize_db()` idempotente. Instalação fresca vira **1 comando** |
 | FG-D5 | Doc de fresh start | `docs/fresh-start.md`, **distribuição-agnóstica** (só requisitos genéricos + link oficial do PWAsForFirefox) |
 | FG-D6 | Pré-requisito de código | **Push de `feat/runtime-production`** antes de qualquer teste em máquina nova (FG-14) |
+| FG-D7 | Gatilho do modal | **HTTP 401 em qualquer chamada**, exceto `POST /auth/login` (senha errada ≠ sessão expirada). Sem analisar a string do `detail` — as 4 variantes (`FG-18`) significam a mesma coisa para o usuário: cookie morto |
+| FG-D8 | **Não** abrir modal no 403 | `403 "Chave mestre não disponível"` (`dependencies.py:70`) = sessão viva, key ausente → caminho atual (unlock). Fora do escopo desta rodada |
+| FG-D9 | Quando o estado muda | Só **no OK do modal**. O `Dashboard` fica montado atrás do backdrop; ao clicar OK → `auth.state = "login"` (LoginView), `sessionExpired = false`, `errorMessage` limpo |
+| FG-D10 | Mount point | `ui/app.js` raiz (ao lado de `<component :is>`), **não** dentro de `Dashboard.js` — precisa sobreviver à troca de view e ficar acessível a partir de qualquer estado |
+| FG-D11 | Backend | **Zero mudança.** TTL, cookie e mensagens continuam como estão; só o frontend passa a reagir ao 401 |
+| FG-D12 | Idempotência | 3 requests do `load()` falham em paralelo → modal abre **uma vez** (`sessionExpired` já `true` → no-op) |
 
 ---
 
@@ -254,12 +284,160 @@ Conteúdo planejado (distribuição-agnóstica, `FG-D5`):
 | `cmds.txt:5-9` | requisitos += `firefoxpwa (PWAsForFirefox)` + linha de verificação |
 | `cmds.txt` §2.1 | linkar `docs/fresh-start.md`; acrescentar `pwm deps-check` e `PWM_SKIP_DEP_FIREFOXPWA` |
 | `docs/runtime-production.md:186-187` | preflight do passo 1 += firefoxpwa |
-| `docs/runtime-production.md` §10 | checklist += G1–G8 |
+| `docs/runtime-production.md` §10 | checklist += G1–G13 |
+| `docs/troubleshooting.md:37-42` | seção "Sessão expirada" → agora descreve o modal + `PWM_SKIP_DEP_FIREFOXPWA` fica no item de `deps-check` |
 | `docs/troubleshooting.md` | item "serviço não soba / `deps-check` falhou" com a URL |
 
 ---
 
-## 4. Testes e verificação
+## 4. Parte C — modal de expiração de sessão (G9–G13)
+
+Objetivo (pedido literal do usuário): quando a sessão expirar, um modal diz
+**"Sua sessão expirou" / "Por favor, entre novamente"**; ao clicar em **OK**,
+volta para a tela de senha. Nada de ficar configurando e só perceber depois
+(`FG-23`…`FG-26`).
+
+Ordem: **G9 → G10 → G11 → G12** (G9 é pré-requisito: sem o sinal, não há
+o que o modal ouça). G13 é opcional.
+
+### G9 · `ui/lib/api.js` — dar status ao erro + emitir sinal de sessão expirada
+
+Duas mudanças no mesmo arquivo.
+
+**1. Anexar o status ao erro lançado** (`:33-36`), para o `catch` de qualquer
+chamador distinguir 401 de 500:
+
+```js
+if (!resp.ok) {
+    const error = await resp.json().catch(() => ({ detail: resp.statusText }));
+    const err = new Error(error.detail || `HTTP ${resp.status}`);
+    err.status = resp.status;          // NOVO
+    err.detail = error.detail;         // NOVO
+    throw err;
+}
+```
+
+**2. Sinal dedicado de sessão expirada**, espelhando o barramento já existente
+de log (`:12-19`):
+
+```js
+const authListeners = new Set();
+function emitSessionExpired() { authListeners.forEach(fn => fn()); }
+export function onSessionExpired(cb) {
+    authListeners.add(cb);
+    return () => authListeners.delete(cb);
+}
+
+// dentro de request(), antes do throw, e igual em streamSSE():
+function maybeSessionExpired(path, status) {
+    // 401 = cookie morto. Exceção: senha errada no login NÃO é expiração.
+    if (status === 401 && !path.startsWith("/auth/login")) emitSessionExpired();
+}
+```
+
+- `request()` → chamar `maybeSessionExpired(path, resp.status)` no ramo `!resp.ok`.
+- `streamSSE()` (`:60-70`) → **também** (é o caminho que hoje nem passa pelo
+  `emitLog`, `FG-21`; é por ele que vêm `apply`/`lock`/`close`).
+- Excluir `/auth/login` (`FG-D7`).
+
+> ⚠️ **Restrição de teste**: `tests/test_ui_static.py:16-27` exige
+> **exatamente 1** ocorrência de `http://127.0.0.1:8765/api` e a presença do
+> ramo `=== "5173"`. Não mexer no topo do arquivo.
+
+### G10 · `ui/stores/auth.js` — estado + assinatura
+
+Novo ref + dois métodos, exportados (`:69-72`):
+
+```js
+const sessionExpired = ref(false);
+
+function onSessionExpiredSignal() {
+    if (state.value === "login") return;   // já está no login: nada a avisar
+    if (sessionExpired.value) return;      // idempotente (FG-D12)
+    sessionExpired.value = true;           // estado só muda no OK (FG-D9)
+}
+function ackSessionExpired() {
+    sessionExpired.value = false;
+    errorMessage.value = "";
+    state.value = "login";                 // volta para a tela de senha
+}
+
+onSessionExpired(onSessionExpiredSignal);  // assinatura no topo do store
+```
+
+- `auth.js` **já importa** `Api, onLog` de `../lib/api.js` (`:4`) → adicionar
+  `onSessionExpired` à mesma linha. Sem circular import (`api.js` não importa
+  store nenhum).
+- Não mexer em `login()`/`unlock()`/`currentView`.
+
+### G11 · `ui/components/SessionExpiredModal.js` (novo) + montagem
+
+Componente novo espelhando `ui/components/PendingPanel.js:98-141` (único modal
+real do projeto — Bootstrap **CSS only**, `ui/index.html:19-20`; não há
+`bootstrap.bundle`, por isso as classes `pwm-modal-*` são manuais).
+
+```js
+// SessionExpiredModal: avisa expiração e reencaminha pro login
+import { useAuthStore } from "../stores/auth.js";
+
+export default {
+    name: "SessionExpiredModal",
+    setup() {
+        const auth = useAuthStore();
+        return { auth };
+    },
+    template: `
+      <div v-if="auth.sessionExpired" class="pwm-modal-backdrop">
+        <div class="pwm-modal" style="width: min(420px, 92vw)">
+          <div class="pwm-modal-header">
+            <span><i class="bi bi-clock-history me-2"></i>Sessão expirada</span>
+          </div>
+          <div class="pwm-modal-body text-center py-4">
+            <p class="mb-1 fw-semibold">Sua sessão expirou</p>
+            <p class="mb-0 text-secondary">Por favor, entre novamente</p>
+          </div>
+          <div class="pwm-modal-footer justify-content-center">
+            <button class="btn btn-primary" @click="auth.ackSessionExpired()">OK</button>
+          </div>
+        </div>
+      </div>
+    `,
+};
+```
+
+Ponto-chave do fluxo: **só o `OK` troca de estado** (`FG-D9`) — enquanto isso
+o backdrop (`inset: 0`, `z-index: 1050`, `ui/index.html:73-75`) cobre a tela
+inteira e bloqueia cliques no Dashboard.
+
+Fiação:
+
+| Arquivo | Mudança |
+| :-- | :--- |
+| `ui/app.js:10` | `import SessionExpiredModal from "./components/SessionExpiredModal.js";` |
+| `ui/app.js:12` | adicionar `SessionExpiredModal` ao objeto `components` |
+| `ui/app.js:17-21` | `<SessionExpiredModal />` **depois** de `<component :is="auth.currentView" />` no template |
+| `ui/index.html:114-126` | acrescentar `<script type="module" src="./components/SessionExpiredModal.js"></script>` (padrão dos 12 já listados) |
+
+### G12 · Testes (entram na §5 como T13–T16)
+
+| # | O quê | Como |
+| :-- | :--- | :--- |
+| T13 | `api.js` tem sinal de 401 | extensão de `tests/test_ui_static.py` (ler `src`): asserta `onSessionExpired` + `err.status = resp.status` + que o ramo `5173` e a contagem `== 1` de `http://127.0.0.1:8765/api` continuam válidos |
+| T14 | **JWT expirado → 401 `"Sessão expirada"`** (hoje **não** testado, `FG-29`) | em `tests/test_auth_flow.py`: `jwt.encode({sub, exp: passado}, get_jwt_secret())` → cookie → `GET /api/personas` → `401` + `resp.json()["detail"] == "Sessão expirada"` (template: `tests/test_security.py:47-56`) |
+| T15 | Modal registrado na raiz | asserta estática de que `ui/app.js` importa e monta `SessionExpiredModal` (padrão `test_ui_static.py`) |
+| T16 | Texto pedido existe | asserta `"Sua sessão expirou"` e `"Por favor, entre novamente"` no componente + `ackSessionExpired` no store |
+
+### G13 · (opcional) `addLog` de erro em vermelho — fecha `FG-24`
+
+`ui/stores/dashboard.js:69-79` fixa `ok: true` (`:75`) → "Falha ao criar
+persona: Sessão expirada" sai **verde**. Corrigir para `ok: !isError` nos
+`catch` (`:189`, `:254`, `:385`, …). Independente do modal, mas é parte do
+mesmo sintoma ("só percebe depois"). Recomendado; se quiser escopo mínimo,
+fica de fora sem quebrar nada.
+
+---
+
+## 5. Testes e verificação
 
 | # | O quê | Como |
 | :-- | :--- | :--- |
@@ -276,9 +454,13 @@ Conteúdo planejado (distribuição-agnóstica, `FG-D5`):
 | T11 | smoke-test | `./scripts/smoke-test.sh` verde com runtime; vermelho sem |
 | T12 | fresh start ponta a ponta | usuário novo real: clone → installer → §4 de `docs/fresh-start.md` (valida G6 ao mesmo tempo) |
 
+**T13–T16 — modal de sessão expirada:** tabela completa no **§4, G12**
+(T13 sinal 401 no `api.js` · T14 JWT expirado → 401 `"Sessão expirada"` ·
+T15 modal registrado na raiz · T16 textos pedidos + `ackSessionExpired`).
+
 ---
 
-## 5. Riscos e notas
+## 6. Riscos e notas
 
 | Risco | Mitigação |
 | :-- | :-- |
@@ -289,10 +471,17 @@ Conteúdo planejado (distribuição-agnóstica, `FG-D5`):
 | `pwm init` no installer mexe em DB existente | `initialize_db()` idempotente e roda **depois** da migração; só cria se faltar |
 | Fresh start falha porque o código não está no remote | FG-14 → **push de `feat/runtime-production` é passo 0** do doc (FG-D6) |
 | Binário em path não-padrão (`~/.cargo/bin`, Flatpak) | `shutil.which` respeita o PATH da sessão do systemd; se não resolver, o escape hatch cobre. Path fixo via config = fora do escopo |
+| 3 requests do `load()` falham juntos → modal duplicado | `sessionExpired` idempotente (`FG-D12`); o sinal é emitido no `api.js` **antes** do throw, então funciona mesmo quando o chamador engole o erro (`.catch(() => …)` de `FG-25`) |
+| Senha errada no login abriria o modal por engano | `maybeSessionExpired` **exclui** paths `/auth/login` (`FG-D7`) |
+| Toaster (`z-index: 1080`) fica **acima** do backdrop (`1050`) | aceito — toasts somem sozinhos e o modal é modal de verdade (bloqueia cliques); se incomodar, subir `.pwm-modal-backdrop` para `1070` (`ui/index.html:73`) |
+| Usuário com `403 "Chave mestre não disponível"` continua sem caminho | decidido como fora do escopo (`FG-D8`); é o fluxo unlock atual, não expiração de cookie |
+| `api.js` editado quebra `test_ui_static.py` | T13 roda junto e fixa: contagem `== 1` de `http://127.0.0.1:8765/api` + ramo `5173` preservados |
+| Modal só aparece na **próxima ação** (sem polling) | é o comportamento pedido; cobre exatamente o caso relatado ("tô configurando e dá errado no log"). Keepalive proativo = fora do escopo |
+| `addLog` de erro continua verde se G13 for cortado | G13 marcado **opcional**; o modal resolve o problema principal sozinho |
 
 ---
 
-## 6. Fora do escopo (registrado)
+## 7. Fora do escopo (registrado)
 
 - **Instalar o firefoxpwa pelo installer** (baixar DEB/RPM/cargo) — o doc só
   **aponta** para a instalação oficial; empacotar terceiro é decisão nova.
@@ -302,23 +491,41 @@ Conteúdo planejado (distribuição-agnóstica, `FG-D5`):
 - **Hard block por `config.json` ausente** — decidido como warn (FG-D2).
 - **Criar/publishar branch** — o push de `feat/runtime-production` é ação do
   usuário, listada aqui como pré-requisito (FG-14), não como tarefa de código.
+- **Polling/keepalive de sessão** — o modal só dispara quando uma chamada
+  acontece (`FG-27`); checar o cookie proativamente seria feature nova.
+- **Modal para o 403 de unlock** (`dependencies.py:70`) — decidido em `FG-D8`;
+  hoje cai no fluxo `UnlockView` existente.
+- **Endpoint de logout / probe de sessão** (`FG-30`) — não é necessário para
+  o modal; `POST /api/actions/lock` continua sendo o "sair".
+- **Diferenciar as 4 strings de 401** (`FG-18`) no cliente — todas tratadas
+  igual (`FG-D7`).
+- **Mudança de backend** (TTL, cookie, mensagens) — `FG-D11`: zero.
 
 ---
 
-## 7. Ordem de execução e checklist
+## 8. Ordem de execução e checklist
 
-Ordem: **push (FG-14) → G1 → G2 → G3 → G4 → G5 → G6 → G7 → G8 → T1–T12**
+Ordem: **push (FG-14) → G1…G5 (Parte A) → G6…G8 (Parte B) → G9…G13
+(Parte C) → T1–T16**
 
 - [ ] Push de `feat/runtime-production` (FG-14, **bloqueia teste em máquina nova**)
-- [ ] G1 `pwm deps-check` (+ escape hatch `os.environ`)
-- [ ] G2 `ExecStartPre` primeiro na unit
-- [ ] G3 preflight warn + mensagem de falha com URL
-- [ ] G4 `/api/system/status.firefoxpwa_ok` + banner no Dashboard
-- [ ] G5 check no `smoke-test.sh`
-- [ ] G6 `pwm init` automático no installer (fecha FG-15)
-- [ ] G7 `docs/fresh-start.md`
-- [ ] G8 sincronia (`cmds.txt`, `runtime-production.md`, `troubleshooting.md`)
+- [ ] **Parte A** — G1 `pwm deps-check` (+ escape hatch `os.environ`)
+- [ ] **Parte A** — G2 `ExecStartPre` primeiro na unit
+- [ ] **Parte A** — G3 preflight warn + mensagem de falha com URL
+- [ ] **Parte A** — G4 `/api/system/status.firefoxpwa_ok` + banner no Dashboard
+- [ ] **Parte A** — G5 check no `smoke-test.sh`
+- [ ] **Parte B** — G6 `pwm init` automático no installer (fecha FG-15)
+- [ ] **Parte B** — G7 `docs/fresh-start.md`
+- [ ] **Parte B** — G8 sincronia (`cmds.txt`, `runtime-production.md`, `troubleshooting.md`)
+- [ ] **Parte C** — G9 `api.js`: `err.status` + `onSessionExpired` (+ `streamSSE`)
+- [ ] **Parte C** — G10 `auth.js`: `sessionExpired` + `ackSessionExpired` + assinatura
+- [ ] **Parte C** — G11 `SessionExpiredModal.js` + montagem em `app.js`/`index.html`
+- [ ] **Parte C** — G13 (opcional) `addLog` de erro em vermelho
 - [ ] T1–T9 `ruff` · `mypy pwm/` · `pytest` · `systemd-analyze --user verify`
 - [ ] T10 hard block real (start sem binário → falha legível no journal)
 - [ ] T11 smoke vermelho sem runtime / verde com
 - [ ] T12 fresh start ponta a ponta em usuário + máquina novos
+- [ ] T13–T16 modal de sessão (sinal 401 · JWT expirado → 401 · modal na raiz · textos)
+- [ ] **Manual:** login → esperar/passar o TTL de 15 min → clicar numa ação →
+      modal "Sua sessão expirou / Por favor, entre novamente" → **OK** →
+      LoginView (senha)
