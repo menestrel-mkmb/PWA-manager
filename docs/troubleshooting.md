@@ -24,6 +24,41 @@ mv data/persona_manager.db data/persona_manager.db.broken
 systemctl --user restart pwa-manager.service
 ```
 
+## Servidor não sobe: `deps-check` falhou
+
+O 1º `ExecStartPre` é `pwm deps-check` — ele **aborta o start** se o binário
+`firefoxpwa` (PWAsForFirefox) não estiver no PATH. Sem ele o manager subiria
+verde, mas Sync/Apply virariam no-op silencioso
+(`docs/firefoxpwa-guard-and-fresh-start.md`, Parte A).
+
+```bash
+# 1. Confirme o motivo exato no journal
+journalctl --user -u pwa-manager -n 50 | grep -i 'firefoxpwa'
+
+# 2. O runtime existe pro SEU usuário?
+command -v firefoxpwa || echo "AUSENTE"
+pwm deps-check                       # exit 1 = ausente
+
+# 3. Corrija: instale o PWAsForFirefox
+#    https://pwasforfirefox.filips.si/installation
+#    (binário + extensão no Firefox + wizard de runtime)
+
+# 4. Ou, deliberadamente, libere o start (dev / máquina sem Firefox):
+#    na unit, dentro de [Service]:
+#      Environment=PWM_SKIP_DEP_FIREFOXPWA=1
+systemctl --user daemon-reload && systemctl --user start pwa-manager
+```
+
+> `PWM_SKIP_DEP_FIREFOXPWA` é **env de processo**, só na unit. **Nunca** no
+> `.env` — `Settings` é `extra="forbid"` e derruba o boot (RP-10).
+
+Sintomas relacionados (mesma causa, caminhos diferentes):
+
+```bash
+./scripts/smoke-test.sh              # falha em "firefoxpwa ausente"
+grep -o 'firefoxpwa_ok[^,}]*' -r .   # UI: banner vermelho no Dashboard
+```
+
 > Payloads de perfis **nunca** estiveram no DB/snapshot — só em `.aes`.
 > Metadados perdidos são recuperáveis; payload só via backup do `.aes`.
 
@@ -36,10 +71,15 @@ systemctl --user restart pwa-manager.service
 
 ## UI mostra "Sessão expirada" repetidamente
 
+A UI agora intercepta o 401 e abre o modal **"Sua sessão expirou / Por favor,
+entre novamente"** — clique em **OK** e entre de novo
+(`docs/firefoxpwa-guard-and-fresh-start.md`, Parte C).
+
 1. TTL padrão: 15 min (`session_ttl_seconds` em `.env`) — re-login é o fluxo normal
 2. Clock do sistema adiantado/atrasado invalida JWT — verifique `timedatectl`
 3. `--workers 1` é obrigatório: múltiplos workers = session stores separados = chave "perdida"
-4. Reinicie: `systemctl --user restart pwa-manager.service`
+4. Modal **não** aparece? Confirme a assinatura: `grep -c onSessionExpired ui/lib/api.js`
+5. Reinicie: `systemctl --user restart pwa-manager.service`
 
 ## Recovery loop infinito
 

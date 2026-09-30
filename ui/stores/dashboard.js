@@ -18,6 +18,8 @@ export const useDashboardStore = defineStore("dashboard", () => {
     const activity = ref({ running: false, phase: "", current: 0, total: 0, message: "" });
     const toasts = ref([]);
     const reconcilePending = ref(false);
+    // Runtime do Firefox PWA ausente -> banner (docs/firefoxpwa-guard-and-fresh-start.md)
+    const firefoxpwaOk = ref(true);
     let lastProgressAt = 0;
 
     function setActivity(patch) {
@@ -66,13 +68,13 @@ export const useDashboardStore = defineStore("dashboard", () => {
         log.value.unshift(entry);
         if (log.value.length > 50) log.value.pop();
     });
-    function addLog(message) {
+    function addLog(message, ok = true) {
         log.value.unshift({
             time: new Date().toLocaleTimeString(),
             method: "SYS",
             path: "",
             status: "",
-            ok: true,
+            ok,
             message,
         });
         if (log.value.length > 50) log.value.pop();
@@ -135,7 +137,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
                 Api.get("/settings/install-mode"),
                 Api.get("/settings/lock-on-logout").catch(() => ({ enabled: true })),
                 Api.get("/actions/pending").catch(() => ({ items: [] })),
-                Api.get("/status").catch(() => ({ reconcile_pending: false })),
+                Api.get("/status").catch(() => ({ reconcile_pending: false, firefoxpwa_ok: true })),
             ]);
             personas.value = p;
             sites.value = s;
@@ -143,6 +145,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
             lockOnLogout.value = lol.enabled !== false;
             pending.value = pend.items || [];
             reconcilePending.value = !!st.reconcile_pending;
+            firefoxpwaOk.value = st.firefoxpwa_ok !== false;
             if (im.enabled) {
                 currentMode.value = "install";
             } else if (currentMode.value === "install") {
@@ -156,6 +159,8 @@ export const useDashboardStore = defineStore("dashboard", () => {
             addLog("Dados carregados com sucesso.");
         } catch (e) {
             error.value = e.message;
+            // store.error nunca é renderizado — manda pro log, em vermelho
+            addLog(`Falha ao carregar dados: ${e.message}`, false);
         }
     }
 
@@ -174,7 +179,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
             addLog(reportSummary(resp, `Persona '${p.name}' ${p.enabled ? "ATIVADA" : "DESATIVADA"}.`));
         } catch (e) {
             p.enabled = prev;
-            addLog(`Falha ao alternar persona: ${e.message}`);
+            addLog(`Falha ao alternar persona: ${e.message}`, false);
         }
     }
 
@@ -186,7 +191,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
             activePersonaId.value = newP.id;
             addLog(`Persona '${name.trim()}' criada.`);
         } catch (e) {
-            addLog(`Falha ao criar persona: ${e.message}`);
+            addLog(`Falha ao criar persona: ${e.message}`, false);
         }
     }
 
@@ -201,7 +206,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
                 addLog(`Persona renomeada para '${newName.trim()}'.`);
             }
         } catch (e) {
-            addLog(`Falha ao renomear: ${e.message}`);
+            addLog(`Falha ao renomear: ${e.message}`, false);
         }
     }
 
@@ -217,7 +222,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
             if (editingPersonaId.value === id) exitEditMode();
             addLog(`Persona '${p.name}' excluída.`);
         } catch (e) {
-            addLog(`Falha ao excluir: ${e.message}`);
+            addLog(`Falha ao excluir: ${e.message}`, false);
         }
     }
 
@@ -251,7 +256,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
             addLog(reportSummary(resp, `${siteIds.length} sites salvos na persona.`));
             await exitEditMode();
         } catch (e) {
-            addLog(`Falha ao salvar sites: ${e.message}`);
+            addLog(`Falha ao salvar sites: ${e.message}`, false);
         }
     }
 
@@ -291,7 +296,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
                 : "Retry: nada a fazer (ainda em uso?).");
             await load();
         } catch (e) {
-            addLog(`Falha no retry: ${e.message}`);
+            addLog(`Falha no retry: ${e.message}`, false);
         }
     }
 
@@ -313,7 +318,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
             pending.value = r.pending || [];
             return r;
         } catch (e) {
-            addLog(`Falha ao fechar '${nome}': ${e.message}`);
+            addLog(`Falha ao fechar '${nome}': ${e.message}`, false);
             return null;
         }
     }
@@ -337,13 +342,13 @@ export const useDashboardStore = defineStore("dashboard", () => {
                 },
                 error: data => {
                     ok = false;
-                    addLog(`Falha na reconciliação: ${data.error}`);
+                    addLog(`Falha na reconciliação: ${data.error}`, false);
                     pushToast(`Falha na reconciliação: ${data.error}`, "danger");
                 },
             });
         } catch (e) {
             ok = false;
-            addLog(`Falha na reconciliação: ${e.message}`);
+            addLog(`Falha na reconciliação: ${e.message}`, false);
             pushToast(`Falha na reconciliação: ${e.message}`, "danger");
         } finally {
             setActivity({ running: false, current: 0, total: 0, message: "" });
@@ -376,13 +381,13 @@ export const useDashboardStore = defineStore("dashboard", () => {
                     pushToast(msg, data.failed?.length ? "warning" : "success");
                 },
                 error: data => {
-                    addLog(`Erro no lock: ${data.error}`);
+                    addLog(`Erro no lock: ${data.error}`, false);
                     pushToast(`Erro no lock: ${data.error}`, "danger");
                 },
                 wiped: () => addLog("Chave removida da RAM."),
             });
         } catch (e) {
-            addLog(`Erro no lock: ${e.message}`);
+            addLog(`Erro no lock: ${e.message}`, false);
             pushToast(`Erro no lock: ${e.message}`, "danger");
         } finally {
             setActivity({ running: false, current: 0, total: 0, message: "" });
@@ -399,7 +404,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
                 `${result.total_in_config ?? 0} total`
             );
         } catch (e) {
-            addLog(`Sync falhou: ${e.message}`);
+            addLog(`Sync falhou: ${e.message}`, false);
             pushToast(`Sync falhou: ${e.message}`, "danger");
             return;
         }
@@ -410,7 +415,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
         personas, sites, activePersonaId, installMode, lockOnLogout,
         loaded, error, log, pending,
         currentMode, editingPersonaId,
-        activity, toasts, reconcilePending,
+        activity, toasts, reconcilePending, firefoxpwaOk,
         sortedPersonas, activePersona, editingPersona, sitesForActivePersona, sortedSitesForEdit,
         load, addLog, togglePersona, createPersona, renamePersona, deletePersona,
         enterEditMode, exitEditMode, savePersonaSites,

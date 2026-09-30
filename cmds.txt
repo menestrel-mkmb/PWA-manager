@@ -6,6 +6,12 @@
 REQUISITOS DE SISTEMA
 ---------------------
 - Linux com Python >= 3.11        (verifique: python3 --version)
+- firefoxpwa (PWAsForFirefox)      OBRIGATORIO: sem ele o servico NAO sobe
+                                   (ExecStartPre deps-check bloqueia o start)
+                                   verifique: command -v firefoxpwa
+                                   instalar:   https://pwasforfirefox.filips.si/installation
+                                   contorno:   Environment=PWM_SKIP_DEP_FIREFOXPWA=1 na unit
+                                   (NUNCA no .env — Settings e extra="forbid", RP-10)
 - jq (opcional, usado apenas pelo script de validacao)
 
 
@@ -188,16 +194,20 @@ rm -rf data .env && pwm init
 
 ================================================================
 2.1 PRODUCAO (systemd --user + linger)  [docs/runtime-production.md]
+        Guia passo a passo de maquina nova: [docs/fresh-start.md]
+        Guards + modal de sessao:           [docs/firefoxpwa-guard-and-fresh-start.md]
 ================================================================
 
 # Instalacao (preflight -> porta -> senha admin -> venv fora do checkout
-#             -> unit -> linger -> shim -> smoke-test):
+#             -> pwm init -> unit -> linger -> shim -> smoke-test):
 ./scripts/install-service.sh
 ./scripts/install-service.sh --yes        # nao-interativo (defaults XDG)
 ./scripts/install-service.sh --dev        # unit aponta pro .venv do checkout
 ./scripts/install-service.sh --offline    # usa ./wheelhouse (sem rede)
 ./scripts/install-service.sh --uninstall  # remove servico + shim (mantem dados)
 ./scripts/install-service.sh --help
+# O installer ja roda `pwm init` (idempotente): em maquina fresca o DB e
+# criado sozinho — sem ele o ExecStartPre --strict abortava o start.
 
 # Prefixos (defaults XDG; o instalador aceita --data-dir= --env-file= --port=):
 #   codigo   ~/.local/lib/pwa-manager/venv
@@ -228,6 +238,12 @@ systemd-analyze --user verify ~/.config/systemd/user/pwa-manager.service
 # CLI global (mesmo servico, mesma base de dados):
 ~/.local/bin/pwm pending
 ~/.local/bin/pwm db verify-integrity
+
+# Dependencias externas (ExecStartPre = deps-check; Parte A do plano):
+~/.local/bin/pwm deps-check             # exit 1 se `firefoxpwa` fora do PATH
+# Contorno pontual (env de PROCESSO, so na unit — nunca no .env):
+#   Environment=PWM_SKIP_DEP_FIREFOXPWA=1
+systemctl --user show pwa-manager -p ExecStartPre
 
 # Dev sem tocar no servico (mesmos dados de producao, porta alternativa):
 PWM_PORT=8770 ./scripts/dev.sh

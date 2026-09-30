@@ -6,6 +6,7 @@
 #   PWM_BIN        CLI a usar (default: ~/.local/bin/pwm, senão .venv do checkout)
 #   PWM_DATA_DIR   base de dados (default: a lida da unit instalada)
 #   PWM_TEST_PASSWORD  senha real → valida login 200 (bcrypt end-to-end)
+#   PWM_SKIP_DEP_FIREFOXPWA=1  pula a checagem do runtime firefoxpwa
 set -euo pipefail
 
 PORT="${PWM_PORT:-8765}"
@@ -52,6 +53,16 @@ if [ "$HAVE_SYSTEMD" = "1" ]; then
     && ok "service active" || fail "service inactive"
 else
   echo "  ℹ️  systemd ausente/serviço não instalado — checagem direta"
+fi
+
+# 1.5 Runtime firefoxpwa: dependência DURA (ExecStartPre deps-check bloqueia
+#     o start sem ele). Ver docs/firefoxpwa-guard-and-fresh-start.md.
+if [ "${PWM_SKIP_DEP_FIREFOXPWA:-0}" = "1" ]; then
+  echo "  ℹ️  firefoxpwa check pulado (PWM_SKIP_DEP_FIREFOXPWA)"
+elif command -v firefoxpwa >/dev/null; then
+  ok "firefoxpwa runtime presente ($(command -v firefoxpwa))"
+else
+  fail "firefoxpwa ausente — https://pwasforfirefox.filips.si/installation"
 fi
 
 # 2. API responde (login com senha ERRADA deve dar 401 = pipeline vivo)

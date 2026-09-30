@@ -7,9 +7,10 @@ import LoginView from "./components/LoginView.js";
 import UnlockView from "./components/UnlockView.js";
 import RecoveryView from "./components/RecoveryView.js";
 import Dashboard from "./components/Dashboard.js";
+import SessionExpiredModal from "./components/SessionExpiredModal.js";
 
 const AppRoot = {
-    components: { LoginView, UnlockView, RecoveryView, Dashboard },
+    components: { LoginView, UnlockView, RecoveryView, Dashboard, SessionExpiredModal },
     setup() {
         const auth = useAuthStore();
         return { auth };
@@ -17,6 +18,7 @@ const AppRoot = {
     template: `
       <main class="container flow-container">
         <component :is="auth.currentView" />
+        <SessionExpiredModal />
       </main>
     `,
 };

@@ -400,10 +400,16 @@ async def sync_sites(
 
 @router.get("/status")
 async def get_status(_: bytes = Depends(get_aes_key)):
-    """Estado resumido para a UI: reconciliação pendente + nº de pendências."""
+    """Estado resumido para a UI: reconciliação pendente + nº de pendências.
+
+    `firefoxpwa_ok` expõe a dependência dura do manager (binário no PATH):
+    sem ela Sync/Apply viram no-op silencioso. A UI usa para o banner.
+    """
     from pwm.effective import get_pending, reconcile_pending
+    from pwm.firefoxpwa import cli_path
 
     return {
         "reconcile_pending": reconcile_pending(),
         "pending": len(get_pending()),
+        "firefoxpwa_ok": cli_path() is not None,
     }

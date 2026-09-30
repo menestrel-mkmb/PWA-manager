@@ -71,6 +71,21 @@ export default {
           </div>
         </nav>
 
+        <!-- Runtime do Firefox PWA ausente (dependência dura do manager) -->
+        <div v-if="!store.firefoxpwaOk"
+             class="alert alert-danger rounded-0 mb-0 py-2 px-3 d-flex align-items-center gap-2">
+          <i class="bi bi-exclamation-triangle-fill"></i>
+          <span class="flex-grow-1">
+            Runtime do Firefox PWA (<code>firefoxpwa</code>) não encontrado —
+            Sync e Apply não funcionam.
+          </span>
+          <a class="btn btn-sm btn-outline-danger"
+             href="https://pwasforfirefox.filips.si/installation"
+             target="_blank" rel="noopener">
+            Instalar PWAsForFirefox
+          </a>
+        </div>
+
         <!-- Aviso persistente de locks pendentes (Fase 6) -->
         <PendingPanel />
 

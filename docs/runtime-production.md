@@ -131,7 +131,7 @@ derruba o boot (`RP-10`).
 Mantém: `Type=simple`, `--workers 1`, `TimeoutStopSec=120`,
 `Restart=on-failure` + limites, `NoNewPrivileges`, `ProtectSystem=strict`,
 `PrivateTmp`, `MemoryDenyWriteExecute`, `MemoryMax=512M`, `CPUQuota=80%`,
-`ExecStartPre` (recovery --strict + db verify-integrity).
+`ExecStartPre` (**deps-check** + recovery --strict + db verify-integrity).
 
 ### F2.1 — Placeholders novos
 
@@ -142,6 +142,9 @@ Environment=PWM_PORT=@@PORT@@
 Environment=PWM_LOG_LEVEL=INFO
 WorkingDirectory=%h/.local/share/pwa-manager   # criado ANTES do start (installer)
 
+# 1º ExecStartPre: aborta se o runtime `firefoxpwa` não estiver no PATH
+# (contorno: Environment=PWM_SKIP_DEP_FIREFOXPWA=1 — nunca no .env)
+ExecStartPre=@@VENV_BIN@@/pwm deps-check
 ExecStartPre=@@VENV_BIN@@/pwm recovery --full-scan --strict
 ExecStartPre=@@VENV_BIN@@/pwm db verify-integrity
 ExecStart=@@VENV_BIN@@/uvicorn adapter.main:app \
@@ -185,7 +188,9 @@ Mantém `--uninstall`. Passos:
 
 1. **Preflight**: `systemctl --user` disponível · `python3 ≥ 3.11` · rede
    (pypi) senão `--offline` (exige wheelhouse) · imprime o commit atual
-   (`git rev-parse --short HEAD`) e avisa se o checkout está sujo.
+   (`git rev-parse --short HEAD`) e avisa se o checkout está sujo ·
+   **`firefoxpwa` no PATH** (senão warn + URL; o `ExecStartPre deps-check`
+   impede o start — ver `docs/firefoxpwa-guard-and-fresh-start.md` Parte A).
 2. **Prefixo de código**: default `~/.local/lib/pwa-manager`
    (`--dev` = reaproveita `<checkout>/.venv`, sem `pip install`).
 3. **Prompt de porta**:
@@ -211,13 +216,17 @@ Mantém `--uninstall`. Passos:
    - valida depois: `pwm db verify-integrity` no destino.
 7. **Build**: `python -m venv <prefix>/venv` + `pip install .`
    (rede: `RP-13`); imprime versão/commit instalado. Com `--dev`, pula.
-8. **Renderiza a unit** (`sed` dos placeholders `@@REPO_DIR@@`/`@@VENV_BIN@@`/
+8. **Inicialização fresca**: `pwm init` (idempotente, não interativo porque o
+   hash de admin já existe no passo 4) → cria `DATA_DIR` + DB. **Sem ele** o
+   `ExecStartPre recovery --strict` aborta (`pwm/recovery.py:41,130`) e o
+   installer morria em "servico nao subiu" (`FG-15`).
+9. **Renderiza a unit** (`sed` dos placeholders `@@REPO_DIR@@`/`@@VENV_BIN@@`/
    `@@PORT@@`/paths) → `~/.config/systemd/user/pwa-manager.service` →
    `daemon-reload` → `enable --now`.
-9. **Linger**: `loginctl enable-linger $USER`; se o polkit negar → degrada
-   com instrução manual (o serviço ainda nasce no login; linger só acrescenta
-   boot-headless).
-10. **Shim PATH**: `~/.local/bin/pwm` (já no PATH do login, `RP-3`):
+10. **Linger**: `loginctl enable-linger $USER`; se o polkit negar → degrada
+    com instrução manual (o serviço ainda nasce no login; linger só acrescenta
+    boot-headless).
+11. **Shim PATH**: `~/.local/bin/pwm` (já no PATH do login, `RP-3`):
 
     ```sh
     #!/bin/sh
@@ -226,9 +235,9 @@ Mantém `--uninstall`. Passos:
     exec "$HOME/.local/lib/pwa-manager/venv/bin/pwm" "$@"
     ```
     (`PWM_PORT` não é necessária na CLI — só a unit/smoke-test usam.)
-11. **Pós-validação** (bloqueia sucesso/exit != 0):
+12. **Pós-validação** (bloqueia sucesso/exit != 0):
     - `systemctl --user is-active` + `curl` na porta escolhida;
-    - `scripts/smoke-test.sh` (F4);
+    - `scripts/smoke-test.sh` (F4) — inclui a checagem do runtime `firefoxpwa`;
     - se `PWM_TEST_PASSWORD` fornecida: login + `POST /api/actions/apply`
       com assert `failed == []` — **é a prova de que o `ReadWritePaths` do
       F2.2 está completo** (é exatamente a operação que a unit atual nega em
@@ -316,8 +325,24 @@ variável vaza para a instância errada; sem F1.2 o prefixo novo não tem UI).
 - [x] F3.6 migração de `data/` + `.env` (symlink opt-in via prompt; `scripts/dev.sh` sem symlink)
 - [x] F4 smoke-test com `PWM_PORT` + shim (herda porta/dados da unit via `systemctl show`)
 - [x] F4 docs de produção (`cmds.txt` §2.1 + `docs/troubleshooting.md`)
+- [ ] **Guard do runtime + fresh start + modal de sessão** — plano completo em
+      `docs/firefoxpwa-guard-and-fresh-start.md` (G1–G13, T1–T16):
+      - [x] G1 `pwm deps-check` (+ escape hatch `PWM_SKIP_DEP_FIREFOXPWA`)
+      - [x] G2 `ExecStartPre=…/pwm deps-check` como 1º da lista
+      - [x] G3 preflight do installer avisa com a URL + falha de start legível
+      - [x] G4 `/api/system/status.firefoxpwa_ok` + banner no Dashboard
+      - [x] G5 checagem no `scripts/smoke-test.sh`
+      - [x] G6 `pwm init` automático no installer (fecha FG-15)
+      - [x] G7 `docs/fresh-start.md`
+      - [x] G8 sincronia (`cmds.txt` · este doc · `troubleshooting.md`)
+      - [x] G9 `api.js`: `err.status` + `onSessionExpired` (em `request` e
+            `streamSSE`)
+      - [x] G10 `auth.js`: `sessionExpired` + `ackSessionExpired`
+      - [x] G11 `SessionExpiredModal.js` montado na raiz (`app.js`)
+      - [x] G12 testes T13–T16
+      - [x] G13 `addLog` de erro em vermelho
 - [ ] F5.1–F5.8 verificação completa
-      - [x] `ruff check .` · `mypy pwm/` · `pytest` (320) · `bash -n` · `systemd-analyze --user verify`
+      - [x] `ruff check .` · `mypy pwm adapter` · `pytest` (332) · `bash -n` · `systemd-analyze --user verify`
       - [x] install real: servico **ATIVO** na 8765 · `Linger=yes` · smoke PASSED · 0 erro read-only
       - [ ] apply end-to-end sob hardening (precisa da senha admin):
         `PWM_TEST_PASSWORD='<senha>' ./scripts/smoke-test.sh` → login 200,

@@ -32,8 +32,15 @@ Environment=PWM_PORT=@@PORT@@
 Environment=PWM_DATA_DIR=@@DATA_DIR@@
 Environment=PWM_ENV_FILE=@@ENV_FILE@@
 
-# Hook de recuperação pré-start:
-#  - --strict: aborta se a INTEGRIDADE do DB falhar (anomalias normais só warnam)
+# Hook de pré-start, NESTA ordem:
+#  1. deps-check: aborta se o runtime `firefoxpwa` não estiver no PATH —
+#     sem ele o manager subiria verde e Sync/Apply virariam no-op silencioso
+#     (docs/firefoxpwa-guard-and-fresh-start.md, Parte A). Contorno:
+#     Environment=PWM_SKIP_DEP_FIREFOXPWA=1  (NUNCA no .env — extra="forbid")
+#  2. recovery --strict: aborta se a INTEGRIDADE do DB falhar (anomalias
+#     normais só warnam)
+#  3. verify-integrity
+ExecStartPre=@@VENV_BIN@@/pwm deps-check
 ExecStartPre=@@VENV_BIN@@/pwm recovery --full-scan --strict
 ExecStartPre=@@VENV_BIN@@/pwm db verify-integrity
 

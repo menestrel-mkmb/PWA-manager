@@ -8,17 +8,18 @@
 #   ./scripts/install-service.sh --uninstall  # remove servico + shim (mantem dados)
 #
 # O que a instalacao faz:
-#   1. preflight (systemd --user, python, rede, git)
+#   1. preflight (systemd --user, python, rede, git, runtime firefoxpwa)
 #   2. prefixo de codigo      ~/.local/lib/pwa-manager      (fora do checkout)
 #   3. porta                  prompt, com sugestao de porta+1 se ocupada
 #   4. senha admin            prompt -> bcrypt -> ENV_FILE (0600)
 #   5. DATA_DIR / ENV_FILE    prompt com defaults XDG
 #   6. migracao               repo/data + repo/.env -> paths escolhidos
 #   7. build                  venv + pip install .  (commit impresso)
-#   8. unit systemd --user    renderiza + enable --now
-#   9. linger                 loginctl enable-linger (boot sem login)
-#  10. shim                   ~/.local/bin/pwm no PATH
-#  11. pos-validacao          smoke-test (+ apply com failed==[])
+#   8. DB fresco              pwm init (idempotente; sem ele o start aborta)
+#   9. unit systemd --user    renderiza + enable --now
+#  10. linger                 loginctl enable-linger (boot sem login)
+#  11. shim                   ~/.local/bin/pwm no PATH
+#  12. pos-validacao          smoke-test (+ apply com failed==[])
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -153,6 +154,19 @@ if [ "$FLAG_OFFLINE" -eq 0 ] && [ "$FLAG_DEV" -eq 0 ]; then
     || fail "sem rede com pypi (use --offline com ./wheelhouse ou --dev)"
 fi
 
+# Runtime firefoxpwa: e dependencia DURA do servico (ExecStartPre deps-check
+# aborta o start). Aqui so avisamos cedo, com a URL, para o usuario nao
+# instalar tudo e so descobrir no fim. Ver docs/firefoxpwa-guard-and-fresh-start.md
+FWPWA_URL="https://pwasforfirefox.filips.si/installation"
+if ! command -v firefoxpwa >/dev/null; then
+  warn "firefoxpwa (PWAsForFirefox) nao encontrado no PATH"
+  info "o servico NAO vai subir sem ele: $FWPWA_URL"
+  info "se preferir rodar sem, adicione na unit: Environment=PWM_SKIP_DEP_FIREFOXPWA=1"
+  FWPWA_MISSING=1
+else
+  FWPWA_MISSING=0
+fi
+
 # -------------------------------------------------------- porta interativa ---
 
 PORT="$OPT_PORT"
@@ -284,6 +298,16 @@ print(bcrypt.hashpw(sys.stdin.buffer.read(), bcrypt.gensalt()).decode())')"
   ok "hash gravado em $ENV_FILE (0600)"
 fi
 
+# ------------------------------------------------ inicializacao (fresca) ---
+#
+# Sem DB, o ExecStartPre `pwm recovery --strict` aborta (pwm/recovery.py:41
+# db_ok=DB_PATH.exists() + :130 SystemExit) e o installer morria em
+# "servico nao subiu". Rode ANTES do start e DEPOIS da migracao (acima),
+# que o initialize_db() e idempotente e preserva um repo/data migrado.
+# O hash de admin ja existe acima -> nao interativo.
+"$VENV_BIN/pwm" init || fail "pwm init falhou"
+ok "estrutura inicializada (DB + dirs)"
+
 # ------------------------------------------------------------ unit + start ---
 
 [ -f "$UNIT_SRC" ] || fail "unit fonte nao encontrada: $UNIT_SRC"
@@ -303,6 +327,9 @@ if systemctl --user is-active --quiet pwa-manager.service; then
   ok "servico ATIVO (http://127.0.0.1:$PORT)"
 else
   journalctl --user -u pwa-manager.service -n 30 --no-pager
+  if [ "$FWPWA_MISSING" -eq 1 ]; then
+    fail "servico nao subiu: runtime firefoxpwa ausente -> $FWPWA_URL"
+  fi
   fail "servico nao subiu"
 fi
 

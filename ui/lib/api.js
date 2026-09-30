@@ -18,6 +18,23 @@ export function onLog(cb) {
     return () => logListeners.delete(cb);
 }
 
+// Barramento de sessão expirada (docs/firefoxpwa-guard-and-fresh-start.md §4).
+// 401 = cookie morto (JWT vencido / removido): o modal de expiração ouve isto
+// e leva o usuário de volta pro login. Emitido AQUI, antes do throw, para
+// funcionar mesmo quando o chamador engole o erro (`.catch(() => …)`).
+const sessionListeners = new Set();
+function emitSessionExpired() {
+    sessionListeners.forEach(fn => fn());
+}
+export function onSessionExpired(cb) {
+    sessionListeners.add(cb);
+    return () => sessionListeners.delete(cb);
+}
+function maybeSessionExpired(path, status) {
+    // Senha errada no /auth/login também é 401, mas NÃO é expiração.
+    if (status === 401 && !path.startsWith("/auth/login")) emitSessionExpired();
+}
+
 export const Api = {
     async request(path, options = {}) {
         const method = options.method || "GET";
@@ -32,7 +49,11 @@ export const Api = {
 
             if (!resp.ok) {
                 const error = await resp.json().catch(() => ({ detail: resp.statusText }));
-                throw new Error(error.detail || `HTTP ${resp.status}`);
+                maybeSessionExpired(path, status);
+                const err = new Error(error.detail || `HTTP ${resp.status}`);
+                err.status = status;       // 401 vs 500 distinguível no catch
+                err.detail = error.detail;
+                throw err;
             }
             return resp.status === 204 ? null : resp.json();
         } finally {
@@ -66,7 +87,10 @@ export const Api = {
         });
 
         if (!resp.ok || !resp.body) {
-            throw new Error(`HTTP ${resp.status}`);
+            maybeSessionExpired(path, resp.status);
+            const err = new Error(`HTTP ${resp.status}`);
+            err.status = resp.status;
+            throw err;
         }
 
         const reader = resp.body.getReader();

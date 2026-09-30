@@ -46,6 +46,43 @@ async def test_login_unconfigured_hash_returns_500(app_env):
     assert "pwm init" in resp.json()["detail"]
 
 
+# ------------------------------------------------------- sessão expirada ---
+
+
+async def test_expired_jwt_returns_401_session_expired(client, api_env):
+    """T14: JWT vencido -> 401 "Sessão expirada".
+
+    É o sinal que o modal de expiração da UI usa (Parte C do plano).
+    Antes deste teste o caminho de expiração não era coberto nenhum.
+    """
+    from datetime import UTC, datetime, timedelta
+
+    import jwt as pyjwt
+
+    from pwm.security import get_jwt_secret
+
+    resp = await _login(client)
+    cookie = resp.cookies.get("pwm_session")
+    assert cookie
+
+    payload = pyjwt.decode(cookie, get_jwt_secret(), algorithms=["HS256"])
+    payload["exp"] = datetime.now(UTC) - timedelta(minutes=1)
+    expired = pyjwt.encode(payload, get_jwt_secret(), algorithm="HS256")
+
+    client.cookies.set("pwm_session", expired)
+    r = await client.get("/api/personas")
+
+    assert r.status_code == 401
+    assert r.json()["detail"] == "Sessão expirada"
+
+
+async def test_missing_cookie_returns_401_not_authenticated(client):
+    r = await client.get("/api/personas")
+
+    assert r.status_code == 401
+    assert r.json()["detail"] == "Não autenticado"
+
+
 # ------------------------------------------------------------------ unlock
 
 

@@ -17,7 +17,10 @@
 > `docs/fresh-start.md`, **distribuição-agnóstica**; e o **modal de sessão
 > expirada** (Parte C) puramente no frontend.
 >
-> Status: **plano — implementação não iniciada.**
+> Status: **executado (2026-09-29)** — G1–G13 implementados · T1–T16 verdes ·
+> `ruff` · `mypy pwm adapter` · `pytest` (332) · `bash -n` ·
+> `systemd-analyze --user verify` limpos. **Pendente:** push (FG-14) e os
+> testes manuais T10/T11/T12.
 
 ---
 
@@ -508,24 +511,26 @@ T15 modal registrado na raiz · T16 textos pedidos + `ackSessionExpired`).
 Ordem: **push (FG-14) → G1…G5 (Parte A) → G6…G8 (Parte B) → G9…G13
 (Parte C) → T1–T16**
 
-- [ ] Push de `feat/runtime-production` (FG-14, **bloqueia teste em máquina nova**)
-- [ ] **Parte A** — G1 `pwm deps-check` (+ escape hatch `os.environ`)
-- [ ] **Parte A** — G2 `ExecStartPre` primeiro na unit
-- [ ] **Parte A** — G3 preflight warn + mensagem de falha com URL
-- [ ] **Parte A** — G4 `/api/system/status.firefoxpwa_ok` + banner no Dashboard
-- [ ] **Parte A** — G5 check no `smoke-test.sh`
-- [ ] **Parte B** — G6 `pwm init` automático no installer (fecha FG-15)
-- [ ] **Parte B** — G7 `docs/fresh-start.md`
-- [ ] **Parte B** — G8 sincronia (`cmds.txt`, `runtime-production.md`, `troubleshooting.md`)
-- [ ] **Parte C** — G9 `api.js`: `err.status` + `onSessionExpired` (+ `streamSSE`)
-- [ ] **Parte C** — G10 `auth.js`: `sessionExpired` + `ackSessionExpired` + assinatura
-- [ ] **Parte C** — G11 `SessionExpiredModal.js` + montagem em `app.js`/`index.html`
-- [ ] **Parte C** — G13 (opcional) `addLog` de erro em vermelho
-- [ ] T1–T9 `ruff` · `mypy pwm/` · `pytest` · `systemd-analyze --user verify`
+- [ ] Push para o remote (FG-14) — código de produção já está em
+      `origin/feat/ffpwa-guard-n-fresh-start-docs`; **bloqueia T12** (máquina nova)
+- [x] **Parte A** — G1 `pwm deps-check` (+ escape hatch `os.environ`)
+- [x] **Parte A** — G2 `ExecStartPre` primeiro na unit
+- [x] **Parte A** — G3 preflight warn + mensagem de falha com URL
+- [x] **Parte A** — G4 `/api/system/status.firefoxpwa_ok` + banner no Dashboard
+- [x] **Parte A** — G5 check no `smoke-test.sh`
+- [x] **Parte B** — G6 `pwm init` automático no installer (fecha FG-15)
+- [x] **Parte B** — G7 `docs/fresh-start.md`
+- [x] **Parte B** — G8 sincronia (`cmds.txt`, `runtime-production.md`, `troubleshooting.md`)
+- [x] **Parte C** — G9 `api.js`: `err.status` + `onSessionExpired` (+ `streamSSE`)
+- [x] **Parte C** — G10 `auth.js`: `sessionExpired` + `ackSessionExpired` + assinatura
+- [x] **Parte C** — G11 `SessionExpiredModal.js` + montagem em `app.js`/`index.html`
+- [x] **Parte C** — G13 (opcional) `addLog` de erro em vermelho
+- [x] T1–T9 `ruff` · `mypy pwm adapter` · `pytest` (332) · `bash -n` ·
+      `systemd-analyze --user verify`
 - [ ] T10 hard block real (start sem binário → falha legível no journal)
 - [ ] T11 smoke vermelho sem runtime / verde com
 - [ ] T12 fresh start ponta a ponta em usuário + máquina novos
-- [ ] T13–T16 modal de sessão (sinal 401 · JWT expirado → 401 · modal na raiz · textos)
+- [x] T13–T16 modal de sessão (sinal 401 · JWT expirado → 401 · modal na raiz · textos)
 - [ ] **Manual:** login → esperar/passar o TTL de 15 min → clicar numa ação →
       modal "Sua sessão expirou / Por favor, entre novamente" → **OK** →
       LoginView (senha)

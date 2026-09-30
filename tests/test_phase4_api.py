@@ -425,6 +425,23 @@ async def test_status_reports_reconcile_pending(client, api_env):
         set_reconcile_pending(False)
 
 
+async def test_status_reports_firefoxpwa_dependency(client, api_env, monkeypatch):
+    """Parte A: a UI só pode avisar 'runtime ausente' se a /status expuser."""
+    from pwm import firefoxpwa
+
+    init_db()
+    await _auth(client)
+
+    monkeypatch.setattr(firefoxpwa, "cli_path", lambda: None)
+    resp = await client.get("/api/status")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["firefoxpwa_ok"] is False
+
+    monkeypatch.setattr(firefoxpwa, "cli_path", lambda: "/usr/bin/firefoxpwa")
+    resp = await client.get("/api/status")
+    assert resp.json()["firefoxpwa_ok"] is True
+
+
 def test_has_encrypted_active_profiles(app_env):
     """F10-D4: boot detecta perfil ativo criptografado sem a chave."""
     from pwm import profiles_io

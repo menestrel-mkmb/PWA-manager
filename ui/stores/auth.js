@@ -1,12 +1,14 @@
 // Máquina de estados: login -> unlock -> (recovery) -> dashboard -> locking
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
-import { Api, onLog } from "../lib/api.js";
+import { Api, onLog, onSessionExpired } from "../lib/api.js";
 import { CryptoUtil } from "../lib/crypto.js";
 
 export const useAuthStore = defineStore("auth", () => {
     const state = ref("login"); // login | unlock | recovery | locking | dashboard
     const errorMessage = ref("");
+    // Modal "Sua sessão expirou" (docs/firefoxpwa-guard-and-fresh-start.md §4)
+    const sessionExpired = ref(false);
 
     // 'locking' mantém o Dashboard montado: o SecureLockBtn conduz o fluxo
     const currentView = computed(() => {
@@ -66,8 +68,25 @@ export const useAuthStore = defineStore("auth", () => {
         errorMessage.value = "";
     }
 
+    // 401 em qualquer chamada (exceto /auth/login) = cookie morto.
+    // Abre o modal; o estado só vira "login" quando o usuário clica em OK.
+    function handleSessionExpired() {
+        if (state.value === "login") return;   // já está no login
+        if (sessionExpired.value) return;      // idempotente (N pedidos em paralelo)
+        errorMessage.value = "";
+        sessionExpired.value = true;
+    }
+
+    function ackSessionExpired() {
+        sessionExpired.value = false;
+        errorMessage.value = "";
+        state.value = "login";                 // volta para a tela de senha
+    }
+
+    onSessionExpired(handleSessionExpired);
+
     return {
-        state, errorMessage, currentView,
-        login, unlock, enterLockingMode, onLockComplete,
+        state, errorMessage, currentView, sessionExpired,
+        login, unlock, enterLockingMode, onLockComplete, ackSessionExpired,
     };
 });

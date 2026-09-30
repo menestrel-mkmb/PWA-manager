@@ -6,6 +6,7 @@ import typer
 from rich.console import Console
 from rich.panel import Panel
 
+from pwm import firefoxpwa
 from pwm.config import ENV_FILE, ensure_directories, get_settings
 from pwm.crypto import decrypt_profile, encrypt_profile
 from pwm.db import initialize_db
@@ -14,6 +15,12 @@ from pwm.recovery import run_full_scan
 
 app = typer.Typer(help="PWA Manager v2 CLI", no_args_is_help=True)
 console = Console()
+
+# Contorno documentado para caixas sem o runtime. VIVE só no ambiente do
+# processo (Environment= da unit) — NUNCA no .env: Settings é extra="forbid"
+# e qualquer chave desconhecida ali derruba o boot (RP-10 / docs).
+SKIP_DEP_ENV = "PWM_SKIP_DEP_FIREFOXPWA"
+FIREFOXPWA_INSTALL_URL = "https://pwasforfirefox.filips.si/installation"
 
 
 @app.callback()
@@ -69,6 +76,33 @@ def crypto_test():
     finally:
         if test_file.exists():
             test_file.unlink()
+
+
+@app.command(name="deps-check")
+def deps_check():
+    """Verifica dependências externas obrigatórias (runtime firefoxpwa).
+
+    Exit 1 se o binário `firefoxpwa` não estiver no PATH: sem ele o manager
+    sobe, mas Sync/Apply viram no-op silencioso. Contorno documentado:
+    `PWM_SKIP_DEP_FIREFOXPWA=1` na `Environment=` da unit (nunca no .env).
+    """
+    if os.environ.get(SKIP_DEP_ENV) == "1":
+        console.print(f"[yellow]⚠️  deps-check pulado ({SKIP_DEP_ENV}=1)[/]")
+        return
+
+    if firefoxpwa.cli_path() is None:
+        console.print("[red]✗ firefoxpwa não encontrado no PATH[/]")
+        console.print(f"  Instale o PWAsForFirefox: {FIREFOXPWA_INSTALL_URL}")
+        console.print(f"  Contorno: {SKIP_DEP_ENV}=1 na unit do systemd")
+        raise typer.Exit(1)
+
+    # config.json ausente NÃO bloqueia: é criado no 1º uso do firefoxpwa
+    if firefoxpwa.find_config_path() is None:
+        console.print(
+            "[yellow]⚠️  config.json do firefoxpwa ainda não existe "
+            "(esperado na 1ª execução)[/]"
+        )
+    console.print("[green]✓ firefoxpwa ok[/]")
 
 
 @app.command()
