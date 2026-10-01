@@ -209,3 +209,31 @@ def test_store_polls_status_and_loads_effective_state() -> None:
     assert "Modo instalação ATIVADO — descriptografando perfis" in store
     # marcador lido no load()
     assert "st.apply" in store
+
+
+# ------------- senha única: login + unlock em um passo (misc-one-pass) ------
+
+def test_auth_store_auto_unlock_one_password() -> None:
+    """docs/misc-one-pass-tp-rule-them-all.md: auto-unlock pós-login com a
+    mesma senha; falha (409/401) cai na tela de unlock dedicada."""
+    src = AUTH_JS.read_text(encoding="utf-8")
+
+    # login tenta o unlock automático com a MESMA senha (confirmed=false)
+    assert "postDerivedKey(password, false)" in src, "auto-unlock ausente"
+    # confirmação explícita da tela de unlock (única capaz de criar o sentinel)
+    assert "postDerivedKey(masterPassword, true)" in src, "unlock explícito ausente"
+    assert "confirmed," in src, "campo confirmed não vai no payload"
+    # sem sentinel / senha divergente → estado "unlock" com a msg do servidor
+    assert 'state.value = "unlock"' in src
+    # pós-unlock compartilhado (recovery ou dashboard)
+    assert "function finishUnlock()" in src
+    # "Voltar" limpa a mensagem da tentativa anterior (não vaza pro login)
+    assert "backToLogin" in src
+
+
+def test_unlock_view_renders_server_message_and_back() -> None:
+    """A mensagem de primeira execução (409) chega pelo errorMessage do store."""
+    src = UNLOCK_VIEW.read_text(encoding="utf-8")
+
+    assert "auth.errorMessage" in src, "mensagem do servidor não renderizada"
+    assert "auth.backToLogin()" in src, "Voltar não limpa o estado"

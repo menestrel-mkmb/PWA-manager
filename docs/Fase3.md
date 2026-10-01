@@ -55,6 +55,16 @@ Browser                          Adapter                         PWM Core
    |<-- Set-Cookie: JWT=; Max-Age=0 |                               |
 ```
 
+> **Senha única (2026-10-01, `docs/misc-one-pass-tp-rule-them-all.md`)**:
+> na prática o passo `POST /auth/unlock` roda **automático dentro do
+> login** com a mesma senha (só os 32 bytes derivados saem do browser).
+> O backend só aceita a chave depois de verificar o **sentinel**
+> (`data/key-sentinel.aes`, canário criptográfico sob a vault key):
+> sem sentinel → `409` com a mensagem de primeira execução (o usuário
+> confirma na tela de Unlock e o canário nasce); com sentinel → `204` se a
+> chave bater, `401` (sem gravar nada) se não bater. `confirmed=true` é o
+> caminho explícito da tela de Unlock, o único que cria o sentinel.
+
 ---
 
 ## 2. Session Store Seguro (`adapter/session_store.py`)

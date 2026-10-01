@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from pwm import config
-from pwm.crypto import derive_key
+from pwm.crypto import decrypt_profile, derive_key, encrypt_profile
 from pwm.logging_config import get_logger
 
 log = get_logger("vault")
@@ -137,6 +137,51 @@ def derive_vault_key(master_password: bytes) -> bytes:
 
 
 # ------------------------------------------------------------------
+# Sentinel da chave (canário de verificação do unlock — senha única)
+# docs/misc-one-pass-tp-rule-them-all.md §2.1
+# ------------------------------------------------------------------
+# Ciphertext minúsculo sob a vault key: permite VERIFICAR a chave derivada
+# sem nunca guardar a senha. Nasce apenas em confirmação explícita do
+# usuário (`confirmed=true` no /auth/unlock); `import_bundle` o invalida
+# porque a chave do cofre pode ter mudado junto com o vault.json.
+
+_SENTINEL_PLAINTEXT = b"pwm-sentinel-v1"
+
+
+def _sentinel_path() -> Path:
+    # Acesso dinâmico ao módulo config: respeita monkeypatch/env nos testes.
+    return config.SENTINEL_PATH
+
+
+def sentinel_exists() -> bool:
+    return _sentinel_path().exists()
+
+
+def create_sentinel(vault_key: bytes) -> None:
+    path = _sentinel_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    encrypt_profile(_SENTINEL_PLAINTEXT, vault_key, path)
+    log.info("sentinel da chave criado")
+
+
+def verify_sentinel(vault_key: bytes) -> bool:
+    path = _sentinel_path()
+    if not path.exists():
+        return False
+    try:
+        return decrypt_profile(path, vault_key) == _SENTINEL_PLAINTEXT
+    except Exception:  # noqa: BLE001 — chave errada/corrompido = não confia
+        return False
+
+
+def invalidate_sentinel() -> None:
+    try:
+        _sentinel_path().unlink(missing_ok=True)
+    except OSError as e:
+        log.warning("não foi possível remover o sentinel: %s", e)
+
+
+# ------------------------------------------------------------------
 # Export / import (rescue / troca de máquina)
 # ------------------------------------------------------------------
 
@@ -186,6 +231,10 @@ def import_bundle(src: Path, dest_dir: Path | None = None) -> None:
     src = Path(src)
     with tarfile.open(src, "r:gz") as tar:
         safe_extractall(tar, dest_dir)
+    # A chave do cofre pode ter mudado com o vault.json importado: o sentinel
+    # antigo não serve mais — volta ao fluxo de "primeira vez" (409 no
+    # unlock auto) para o usuário reconfirmar a senha mestre.
+    invalidate_sentinel()
     log.info("Bundle importado para %s", dest_dir)
 
 

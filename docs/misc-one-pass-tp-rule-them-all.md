@@ -1,6 +1,7 @@
 # Plano: senha única — login + unlock em um passo
 
-> **Status: PLANO — não executado.**
+> **Status: EXECUTADO (2026-10-01) — 398 testes, ruff/mypy/node verdes.**
+> **Pendente: deploy (`./scripts/install-service.sh`) — pelo usuário.**
 > Data: 2026-10-01 · Origem: pergunta do usuário — "ao logar aparecem 2
 > prompts de senha (env + sessão); por que a segunda é necessária? Não
 > seria mais fácil 1 senha?".
@@ -8,7 +9,11 @@
 > **(1) merge login+unlock em 1 campo** (não mexer em TTL/logout) ·
 > **(2) verificação por sentinel — sem chave gravada sem validação** ·
 > **(3) mensagem de primeira execução aprovada (§3.3, texto literal)**.
-> **NÃO EXECUTAR até liberação explícita.**
+> Execução: §2 (`config.SENTINEL_PATH`, helpers em `pwm/vault.py` +
+> invalidação em `import_bundle`, `/unlock` com `confirmed`), §3
+> (auto-unlock no `login()`, `backToLogin`), §4 (4 testes API + 2 de
+> vault + 2 de UI; `conftest` passa a isolar `SENTINEL_PATH`), §5 (deltas
+> Fase4/fresh-start/Fase3).
 
 ---
 

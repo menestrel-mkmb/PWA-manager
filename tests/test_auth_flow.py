@@ -249,3 +249,94 @@ async def test_sync_endpoint_reports_via_core(client, api_env):
     assert {"anomalies", "requires_resolution", "fs_consistent"} <= set(body.keys())
     assert body["requires_resolution"] is True
     assert any(a["type"] == "unmanaged_decrypted" for a in body["anomalies"])
+
+
+# ------------------------------------- senha única (sentinel) --------------
+# docs/misc-one-pass-tp-rule-them-all.md §2.2/§3.3: o unlock automático só
+# grava a chave depois de passar pelo sentinel; sem sentinel, exige confirmação.
+
+
+async def test_auto_unlock_without_sentinel_409_key_not_stored(client):
+    """Fluxo automático (confirmed=false) na primeira execução: 409 com a
+    mensagem aprovada e a chave NÃO gravada."""
+    await _login(client)
+
+    resp = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": KEY_B64, "confirmed": False}
+    )
+
+    assert resp.status_code == 409
+    assert "só será requisitada nessa primeira execução" in resp.json()["detail"]
+    assert (await client.get("/api/personas")).status_code == 403
+
+
+async def test_confirmed_unlock_creates_sentinel_then_auto_verifies(client):
+    """Confirmação explícita cria o sentinel; a partir daí o auto (mesma
+    chave) passa direto — o "1 prompt" do fluxo."""
+    from pwm.vault import sentinel_exists
+
+    await _login(client)
+    resp = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": KEY_B64, "confirmed": True}
+    )
+    assert resp.status_code == 204
+    assert sentinel_exists()
+
+    # nova sessão: auto-unlock com a mesma chave → verifica e aceita
+    await _login(client)
+    resp = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": KEY_B64, "confirmed": False}
+    )
+    assert resp.status_code == 204
+    assert (await client.get("/api/personas")).status_code == 200
+
+
+async def test_unlock_wrong_key_after_sentinel_401_key_not_stored(client):
+    """Chave divergente após o sentinel: 401 e nada fica na RAM (sem o
+    risco de operar/cifrar com a chave errada)."""
+    from pwm.vault import sentinel_exists
+
+    await _login(client)
+    r = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": KEY_B64, "confirmed": True}
+    )
+    assert r.status_code == 204
+
+    wrong = base64.b64encode(b"\x02" * 32).decode()
+    await _login(client)
+    r = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": wrong, "confirmed": True}
+    )
+    assert r.status_code == 401
+    assert "incorreta" in r.json()["detail"]
+    assert sentinel_exists()  # sentinel continua o original
+    assert (await client.get("/api/personas")).status_code == 403
+
+
+async def test_one_password_flow_login_derives_unlocks(client, api_env):
+    """Ciclo completo da UI: mesma senha no login e no unlock (derivação
+    igual à do browser, com salt/iterações do vault)."""
+    from pwm.vault import derive_vault_key
+
+    init_db()
+    assert (await _login(client, "testpw")).status_code == 200
+    key_b64 = base64.b64encode(derive_vault_key(b"testpw")).decode()
+
+    # 1ª sessão: auto → 409 (sem sentinel); confirmação explícita → 204
+    r = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": key_b64, "confirmed": False}
+    )
+    assert r.status_code == 409
+    r = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": key_b64, "confirmed": True}
+    )
+    assert r.status_code == 204
+
+    # sessão seguinte: auto-unlock com a MESMA senha → 204, acesso liberado
+    assert (await _login(client, "testpw")).status_code == 200
+    r = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": key_b64, "confirmed": False}
+    )
+    assert r.status_code == 204
+    assert (await client.get("/api/personas")).status_code == 200
+    assert (await client.get("/api/status")).status_code == 200

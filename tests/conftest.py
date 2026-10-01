@@ -35,6 +35,7 @@ def app_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(config, "ENV_FILE", fake_env)
     monkeypatch.setattr(config, "LIVE_CONFIG_PATH", fake_live_cfg)
     monkeypatch.setattr(config, "VAULT_PATH", data_dir / "vault.json")
+    monkeypatch.setattr(config, "SENTINEL_PATH", data_dir / "key-sentinel.aes")
     monkeypatch.setattr(config, "REAL_ARCHIVE_DIR", data_dir / "real-profiles")
 
     # Módulos que vincularam constantes no próprio namespace no import

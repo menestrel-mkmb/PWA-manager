@@ -123,3 +123,36 @@ def test_db_connection_still_works_after_vault(app_env):
     vault.get_vault_salt()
     with get_connection() as conn:
         assert conn.execute("SELECT 1").fetchone()[0] == 1
+
+
+# ------------------------------------- sentinel (senha única) --------------
+# docs/misc-one-pass-tp-rule-them-all.md §2.1: canário de verificação da
+# chave derivada — nasce só em confirmação explícita; import_bundle invalida.
+
+
+def test_sentinel_create_verify_and_invalidate(app_env):
+    key = b"\x07" * 32
+    assert not vault.sentinel_exists()
+
+    vault.create_sentinel(key)
+    assert vault.sentinel_exists()
+    assert vault.verify_sentinel(key)
+    assert not vault.verify_sentinel(b"\x08" * 32)  # chave divergente
+
+    vault.invalidate_sentinel()
+    assert not vault.sentinel_exists()
+    vault.invalidate_sentinel()  # idempotente (missing_ok)
+
+
+def test_import_bundle_invalidates_sentinel(app_env, tmp_path):
+    init_db()
+    vault.get_vault_salt()
+    vault.create_sentinel(b"\x07" * 32)
+    bundle = vault.export_bundle(tmp_path / "rescue.tar.gz")
+    assert vault.sentinel_exists()
+
+    vault.import_bundle(bundle, dest_dir=tmp_path / "restored")
+
+    assert not vault.sentinel_exists(), (
+        "sentinel antigo deve morrer junto com a troca do vault.json"
+    )

@@ -121,12 +121,16 @@ PWM_TEST_PASSWORD='<senha admin>' ./scripts/smoke-test.sh   # + login 200 + appl
 ~/.local/bin/pwm deps-check                            # runtime presente
 ```
 
-Depois: abra `http://127.0.0.1:<porta>/` → login com a senha de admin →
-**Unlock** com a master password.
+Depois: abra `http://127.0.0.1:<porta>/` e digite a senha de admin **uma
+única vez** (senha única — `docs/misc-one-pass-tp-rule-them-all.md`): o
+unlock roda automático com a mesma senha. Na **primeira** sessão o backend
+pede a confirmação na tela de Unlock (mensagem dizendo que é só naquela vez;
+é o que cria o sentinel `data/key-sentinel.aes`) — nas sessões seguintes é
+um prompt só.
 
 > Se a sessão expirar (TTL de 15 min) enquanto você usa a UI, aparece o modal
 > **"Sua sessão expirou / Por favor, entre novamente"** — clique em **OK** e
-> entre de novo. Não é bug, é o TTL.
+> entre de novo (agora com 1 prompt). Não é bug, é o TTL.
 
 ---
 

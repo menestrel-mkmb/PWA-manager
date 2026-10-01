@@ -64,7 +64,7 @@ export default {
                   {{ busy ? 'Derivando...' : 'Desbloquear' }}
                 </button>
                 <button type="button" class="btn btn-outline-secondary"
-                        @click="auth.state = 'login'" :disabled="busy">
+                        @click="auth.backToLogin()" :disabled="busy">
                   Voltar
                 </button>
               </div>

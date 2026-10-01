@@ -1,3 +1,4 @@
+import asyncio
 import base64
 from datetime import UTC, datetime, timedelta
 
@@ -16,6 +17,17 @@ SESSION_COOKIE = "pwm_session"
 JWT_TTL_MINUTES = 15
 COOKIE_MAX_AGE_SECONDS = JWT_TTL_MINUTES * 60
 
+# 409 do /unlock no fluxo automático (auto-unlock pós-login) quando ainda não
+# existe sentinel: o usuário confirma a senha mestre UMA vez na tela dedicada
+# e o canário nasce com a chave certa. Texto aprovado pelo usuário —
+# docs/misc-one-pass-tp-rule-them-all.md §3.3.
+FIRST_RUN_CONFIRM_MESSAGE = (
+    "Antes de criptografar os arquivos de configuração e seus dados de "
+    "navegação, preciso que você insira a senha certa para teste. OBS.: isso "
+    "garante que você não perca seus dados, e só será requisitada nessa "
+    "primeira execução."
+)
+
 
 class LoginRequest(BaseModel):
     password: str
@@ -23,6 +35,9 @@ class LoginRequest(BaseModel):
 
 class UnlockRequest(BaseModel):
     aes_key_b64: str
+    # false = fluxo automático pós-login (senha única); true = confirmação
+    # explícita na tela de unlock (é o que pode criar o sentinel).
+    confirmed: bool = True
 
     @field_validator("aes_key_b64")
     @classmethod
@@ -87,8 +102,25 @@ async def unlock(
     session_id: str = Depends(get_session_id),
     store: SecureSessionStore = Depends(get_session_store),
 ):
-    """Armazena chave AES derivada no browser. Usa get_session_id (JWT only):
-    neste ponto a chave AINDA não existe no store."""
+    """Armazena a chave AES derivada no browser (senha única — §2.2 do doc).
+
+    Usa get_session_id (JWT only): neste ponto a chave AINDA não existe no
+    store. A chave só é gravada após passar pelo sentinel:
+
+    - sentinel existe  → verify ok: grava/204; falha: 401 (não grava);
+    - sem sentinel     → confirmed: cria sentinel + grava/204;
+                         automático: 409 com a mensagem de primeira execução.
+    """
+    from pwm.vault import create_sentinel, sentinel_exists, verify_sentinel
+
     aes_key = base64.b64decode(body.aes_key_b64)
+    if await asyncio.to_thread(sentinel_exists):
+        if not await asyncio.to_thread(verify_sentinel, aes_key):
+            raise HTTPException(401, "Senha mestre incorreta.")
+    elif body.confirmed:
+        await asyncio.to_thread(create_sentinel, aes_key)
+    else:
+        raise HTTPException(409, FIRST_RUN_CONFIRM_MESSAGE)
+
     store.set_key(session_id, aes_key)
     return Response(status_code=204)

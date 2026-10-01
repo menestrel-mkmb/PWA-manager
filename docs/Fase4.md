@@ -48,6 +48,16 @@ Ao final desta fase, você deve ter:
                                                        └─────────┘
 ```
 
+> **Senha única (2026-10-01, `docs/misc-one-pass-tp-rule-them-all.md`)**:
+> no caminho feliz o login dispara o **auto-unlock** com a MESMA senha
+> (PBKDF2 no browser → `POST /auth/unlock` com `confirmed:false`) e o estado
+> vai **direto de LOGIN ao DASHBOARD** — a caixa UNLOCK é pulada. Ela só
+> aparece quando o backend responde **409** (primeira execução: confirme a
+> senha mestre uma vez — é o que cria o sentinel `data/key-sentinel.aes`,
+> canário que permite verificar a chave sem armazenar a senha) ou **401**
+> (master divergente da admin; fluxo de 2 prompts como sempre).
+> `pwm vault import` invalida o sentinel (volta à "primeira vez").
+
 > ⚠️ **Regra de Ouro:** A UI NUNCA armazena a master password. Apenas a chave AES derivada (em memória JS) e o JWT (cookie httponly). A chave é passada ao backend apenas no `/unlock`.
 
 ---

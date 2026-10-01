@@ -18,6 +18,12 @@ ENV_FILE = Path(os.environ.get("PWM_ENV_FILE", str(BASE_DIR / ".env")))
 # Descritor NÃO-secreto do cofre (salt/KDF). Co-locado aos profiles para
 # permitir recuperação em outra máquina apenas com senha + arquivos. Fase 6.
 VAULT_PATH = Path(os.environ.get("PWM_VAULT_PATH", str(DATA_DIR / "vault.json")))
+# Sentinel da chave (canário de verificação do unlock — senha única).
+# Ciphertext AES-GCM minúsculo sob a vault key: permite verificar a chave
+# derivada sem guardar a senha. docs/misc-one-pass-tp-rule-them-all.md §2.1.
+SENTINEL_PATH = Path(
+    os.environ.get("PWM_SENTINEL_PATH", str(DATA_DIR / "key-sentinel.aes"))
+)
 # Fase 7: arquivos (.aes) dos profiles REAIS do firefoxpwa, mantidos sob
 # data/ para entrarem no bundle de rescue (desacoplados do firefoxpwa).
 REAL_ARCHIVE_DIR = Path(
