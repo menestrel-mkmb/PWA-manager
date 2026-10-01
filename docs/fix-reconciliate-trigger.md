@@ -1,13 +1,19 @@
 # Plano: geração + retriger convergente do apply (estado estacionário)
 
-> **Status: PLANO — não executado.**
-> Data: 2026-10-01 · Origem: relato do usuário — ao desativar várias personas em
+> **Status: EXECUTADO (2026-10-01) — 390 testes, ruff e mypy verdes.**
+> **Pendente: deploy (`./scripts/install-service.sh`) — pelo usuário.**
+> Origem: relato do usuário — ao desativar várias personas em
 > rajada, a reconciliação "para na metade" e só termina ao clicar em
 > "Reconciliar agora". Causa verificada no código (seção 0).
 > Decisões fechadas com o usuário:
 > **(1) convergente no backend — loop dentro do SSE, sem debounce** ·
 > **(2) aborto cooperativo entre perfis** ·
 > **(3) relatório mesclado entre rodadas**.
+> Execução: §§2–3 (effective + rotas), §6 (`tests/test_converge.py`,
+> 5 testes), §8 (delta em `docs/uxui-enhance-loading-state.md`).
+> Ajuste sobre o texto: a estabilidade é avaliada **por rodada**
+> (`gen_start` relido no topo do loop) — `gen_0` fixo fora do loop
+> impediria o término após a primeira mutação.
 
 ---
 
@@ -132,14 +138,14 @@ if apply_generation() != gen_start:
 
 ```python
 def converge_state(vault_key=None, force=False, progress_cb=None) -> ApplyReport:
-    gen_0 = apply_generation()
     rounds, merged = 0, ApplyReport()
     while True:
+        gen_start = apply_generation()   # relido a cada rodada
         rounds += 1
         report = apply_state(None, vault_key, force, progress_cb)  # replan por rodada
         _merge_reports(merged, report)
-        if apply_generation() == gen_0:
-            break                      # estado estável
+        if apply_generation() == gen_start:
+            break                      # estado estável: mutação não houve DURANTE esta rodada
         progress_cb(0, 0, f"Mudanças detectadas — replanejando (rodada {rounds + 1})...",
                     {"action": "replan", "iter": rounds + 1})
     _write_last_apply(merged, ok=True) # last_apply = relatório mesclado

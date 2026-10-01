@@ -90,17 +90,26 @@ progress_cb(done, total, message, extra)
   (`tests/test_pending.py`); rotas SSE repassam `extra` no payload do evento
   `progress`. `lock_all`/`secure_lock` mantêm 3-arg (subsistema de logout).
 
-**b) Marcador durável (decisão 2)**
+**b) Marcador durável consciente de geração (decisão 2)**
 
 - `runtime_state["apply_progress"]`:
   - início (após adquirir `profile_ops()`): `{running: true, since, total, message}`;
   - a cada perfil: `{current, message}`;
-  - `finally`: `{running: false}` + grava **`runtime_state["last_apply"]`** =
-    `{ts, ok, locked, unlocked, pending, failed: [{id, label, error}]}`.
+  - `finally` (`_finish_apply_marker(report, ok, gen_start)`, `gen_start`
+    lido na entrada da rodada) — contrato conforme a tabela do
+    `docs/fix-reconciliate-trigger.md` §2.2:
+    - **geração estável**: `{running: false}` + `set_reconcile_pending(False)`;
+    - **geração alterada durante a rodada**: marcador **permanece
+      `running: true`** com mensagem "replanejando…" + bandeira `True`
+      (sem falso "concluído" para o polling de `/status`);
+    - **exceção**: `{running: false}` + bandeira `True` (banner de recuperação).
+  - em todos os casos grava **`runtime_state["last_apply"]`** =
+    `{ts, ok, locked, unlocked, pending, failed: [{id, label, error}], rounds}`.
 - Helpers `apply_progress()` (leitura para `/status`) e `last_apply()`.
-- `set_reconcile_pending(False)` ocorre no `finally` de sucesso do próprio
-  `apply_state` — independe da conexão SSE permanecer viva; em exceção,
-  força `set_reconcile_pending(True)` (banner de recuperação).
+- A mutação nunca é esquecida no `finally`: todo caminho de mutação passa por
+  `set_reconcile_pending(True)`, que faz **bump da geração durável**
+  (`runtime_state["apply_gen"]`, monotônico; `set_reconcile_pending(False)`
+  não bumpa).
 
 **c) `effective_view()`**
 
@@ -145,7 +154,8 @@ Payload:
 | **novo** `GET /api/effective/state` (`adapter/routes/effective.py`, registrado no `main.py:138`) | devolve `effective_view()`; auth `get_aes_key` |
 | `POST /settings/install-mode` (`system.py:144`) | flag + watcher + import/sync + `set_reconcile_pending(True)` → `{enabled, reconcile_pending: true}`; **não** executa `apply_state` (resposta imediata; contrato `enabled` preservado) |
 | `GET /status` (`system.py:403`) | `{reconcile_pending, pending, firefoxpwa_ok, apply, last_apply}` — `apply`/`last_apply` reacendem o indicador e mostram falhas após F5 |
-| `POST /actions/apply` SSE (`actions.py:107`) | evento `progress` inclui `profile_id`/`action`/`label`; `complete` carrega o relatório + `pending` |
+| `POST /sites/sync` (`system.py:367`) | import/sync **é mutação**: `set_reconcile_pending(True)` sempre (bump, mesmo com `reconcile=false` — a UI chama `runApply` em seguida); com `reconcile=true` executa `apply_state` (rodada única, finish gen-aware limpa a bandeira se estável) |
+| `POST /actions/apply` SSE (`actions.py:107`) | executor = `converge_state` (loop de replan até estado estável); evento `progress` inclui `profile_id`/`action`/`label` e pode trazer `action: "replan"`; **`complete` só em estado estável** e carrega relatório mesclado + `rounds` + `pending` |
 | `personas.py` `_request_reconcile` | `set_reconcile_pending(True)` → `{"reconcile_pending": true}`; `publish_config()` permanece inline (toggle `:167` e save `:149`) |
 
 ### 2.3 `adapter/main.py`
@@ -165,10 +175,13 @@ Payload:
   - `setActivity` com o título customizado (indicador + Toaster + Atividade);
   - `progress` → indicador + linha de log com a mensagem (contém o label
     humano) e atualização do Resultante quando `store.resultante` está
-    carregado;
-  - `complete` → **um `addLog` vermelho por falha** (label + erro),
+    carregado; eventos `action: "replan"` ("Mudanças detectadas —
+    replanejando…") são exatamente essa linha — **não** abrem uma nova
+    aplicação;
+  - `complete` → só dispara quando o backend **convergiu** (estado
+    estável); um `addLog` vermelho por falha (label + erro),
     `pushToast` com resumo, `pending.value = data.pending`, refresh do
-    Resultante.
+    Resultante. `data.rounds` informa quantas rodadas foram necessárias.
 - **`setInstallMode(enabled)`** (`:317`):
   1. guarda de reentrada + `addLog("Alternando modo instalação…")`;
   2. **POST rápido** → `installMode`/`currentMode`/badge atualizam na hora;

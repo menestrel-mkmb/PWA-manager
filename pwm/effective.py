@@ -17,6 +17,7 @@ INSTALL_MODE_KEY = "install_mode"
 RECONCILE_KEY = "reconcile_pending"
 APPLY_PROGRESS_KEY = "apply_progress"
 LAST_APPLY_KEY = "last_apply"
+APPLY_GEN_KEY = "apply_gen"
 
 
 def install_mode_active() -> bool:
@@ -24,10 +25,37 @@ def install_mode_active() -> bool:
     return bool(state and state.get("enabled"))
 
 
-def set_reconcile_pending(pending: bool) -> None:
-    """Sinaliza que o estado efetivo precisa ser reconciliado (F10-D4)."""
+def apply_generation() -> int:
+    """Geração monotônica das mutações (docs/fix-reconciliate-trigger.md §2.1)."""
+    state = get_runtime_state(APPLY_GEN_KEY)
+    return int((state or {}).get("gen") or 0)
+
+
+def bump_apply_generation() -> None:
+    """Registra que o estado desejado mudou.
+
+    O loop de convergência (`converge_state`) repete enquanto a geração
+    mudar durante uma rodada. Comparação sempre por `!=` (nunca
+    decrementa), então a corrida read-modify-write de duas mutações
+    simultâneas é inofensiva: basta a geração mudar em relação ao
+    `gen_start` da rodada.
+    """
     from pwm.db import set_runtime_state
 
+    set_runtime_state(APPLY_GEN_KEY, {"gen": apply_generation() + 1})
+
+
+def set_reconcile_pending(pending: bool) -> None:
+    """Sinaliza que o estado efetivo precisa de reconciliação (F10-D4).
+
+    Ponto único de bump da geração: todo endpoint de mutação (toggle,
+    salvar sites, install-mode, boot) já passa por aqui —
+    `docs/fix-reconciliate-trigger.md` §2.1. Limpar a bandeira não bumpa.
+    """
+    from pwm.db import set_runtime_state
+
+    if pending:
+        bump_apply_generation()
     set_runtime_state(RECONCILE_KEY, {"pending": pending})
 
 
@@ -78,18 +106,10 @@ def _tick_apply_marker(current: int, message: str) -> None:
     set_runtime_state(APPLY_PROGRESS_KEY, marker)
 
 
-def _finish_apply_marker(report: "ApplyReport", ok: bool) -> None:
-    """`finally` de `apply_state`: para o marcador e persiste o relatório.
-
-    Sucesso limpa `reconcile_pending` (convergiu); falha o garde para o
-    banner de recuperação — antes isso vivia só no handler SSE e sumia se a
-    conexão caísse no meio.
-    """
+def _last_apply_payload(report: "ApplyReport", ok: bool) -> dict:
     import datetime as _dt
 
-    from pwm.db import set_runtime_state
-
-    set_runtime_state(LAST_APPLY_KEY, {
+    return {
         "ts": _dt.datetime.now(_dt.UTC).isoformat(),
         "ok": ok,
         "locked": len(report.locked),
@@ -99,11 +119,59 @@ def _finish_apply_marker(report: "ApplyReport", ok: bool) -> None:
             {"id": f["id"], "label": f.get("label", f["id"]), "error": f["error"]}
             for f in report.failed
         ],
-    })
+    }
+
+
+def _write_last_apply(report: "ApplyReport", ok: bool) -> None:
+    from pwm.db import set_runtime_state
+
+    set_runtime_state(LAST_APPLY_KEY, _last_apply_payload(report, ok))
+
+
+def _finish_apply_marker(
+    report: "ApplyReport",
+    ok: bool,
+    gen_start: int | None = None,
+) -> None:
+    """`finally` de `apply_state`: relatório, marcador e bandeira.
+
+    Consciente de geração (`docs/fix-reconciliate-trigger.md` §2.2):
+
+    - exceção (`ok=False`): marcador para (`running=false`), bandeira
+      `True` — banner de recuperação;
+    - sucesso com geração **alterada** durante a rodada: marcador
+      permanece `running=true` e bandeira `True` — o `converge_state`
+      replaneja em seguida e o polling de `/status` não enxerga um falso
+      "concluído" entre rodadas (para chamada direta, a mutação que mudou
+      a geração veio com `set_reconcile_pending(True)` e a próxima
+      aplicação — normalmente já enfileirada na fila do `flock` — encerra
+      o marcador);
+    - sucesso com geração **estável**: `running=false`, bandeira `False`.
+
+    A bandeira é escrita diretamente sem bump: finish não é mutação — o
+    bump exclusivo vive em `set_reconcile_pending(True)`.
+    """
+    import datetime as _dt
+
+    from pwm.db import set_runtime_state
+
+    stable = ok and (gen_start is None or apply_generation() == gen_start)
+
+    _write_last_apply(report, ok)
+
     marker = get_runtime_state(APPLY_PROGRESS_KEY) or {}
-    marker.update({"running": False, "finished_at": _dt.datetime.now(_dt.UTC).isoformat()})
+    if ok and not stable:
+        marker.update({
+            "running": True,
+            "message": "Mudanças detectadas — replanejando...",
+        })
+    else:
+        marker.update({
+            "running": False,
+            "finished_at": _dt.datetime.now(_dt.UTC).isoformat(),
+        })
     set_runtime_state(APPLY_PROGRESS_KEY, marker)
-    set_reconcile_pending(not ok)
+    set_runtime_state(RECONCILE_KEY, {"pending": not stable})
 
 
 def has_encrypted_active_profiles() -> bool:
@@ -246,6 +314,9 @@ class ApplyReport:
     shown: list[str] = field(default_factory=list)
     pending: list[dict] = field(default_factory=list)
     failed: list[dict] = field(default_factory=list)
+    # Rodadas executadas até o estado estável (1 = single-pass; preenchido
+    # por converge_state — docs/fix-reconciliate-trigger.md §2.4)
+    rounds: int = 1
 
 
 def _get_raw_pending() -> list[dict]:
@@ -376,11 +447,18 @@ def apply_state(
     Durabilidade (mesmo doc, §2.1): o marcador `apply_progress` é gravado no
     `runtime_state` durante a execução (polling de `/status` reacende o
     indicador após F5) e o relatório vira `last_apply` no `finally`.
+
+    Convergência (docs/fix-reconciliate-trigger.md §2.2/§2.3): a geração é
+    lida na entrada; mutações durante a rodada (1) abortam os loops de
+    cripto entre perfis e (2) fazem o finish manter marcador
+    `running=true` e bandeira `True` — o `converge_state` replaneja em
+    seguida sem falso "concluído" para o polling de `/status`.
     """
     from pwm import profiles_io
     from pwm.desktop import toggle_visibility
     from pwm.oplock import profile_ops
 
+    gen_start = apply_generation()
     state = state or compute_effective_state()
     report = ApplyReport()
     ok = False
@@ -408,6 +486,10 @@ def apply_state(
                 from pwm.session import lock_profile
 
                 for pid in inactive_ids:
+                    # Aborto cooperativo (plano §2.3): plano já virou —
+                    # o perfil em curso termina inteiro, o próximo não começa.
+                    if apply_generation() != gen_start:
+                        break
                     meta = _profile_meta(state, pid)
                     _progress(f"Criptografando {meta['label']}...", {
                         "profile_id": pid,
@@ -431,6 +513,8 @@ def apply_state(
                         report.pending.append({"id": pid, "reason": res.reason, **meta})
 
                 for pid in active_ids:
+                    if apply_generation() != gen_start:
+                        break
                     meta = _profile_meta(state, pid)
                     _progress(f"Descriptografando {meta['label']}...", {
                         "profile_id": pid,
@@ -481,7 +565,7 @@ def apply_state(
 
         ok = True
     finally:
-        _finish_apply_marker(report, ok)
+        _finish_apply_marker(report, ok, gen_start)
 
     log.info(
         "apply_state: %d locked, %d unlocked, %d hidden, %d shown, %d pending",
@@ -490,6 +574,78 @@ def apply_state(
     )
     return report
 
+
+def _merge_reports(dst: ApplyReport, src: ApplyReport) -> None:
+    """Mescla uma rodada no relatório acumulado (plano §2.4, decisão 3).
+
+    Listas de ids: união com dedupe (ordem da primeira ocorrência).
+    `pending`/`failed`: dedupe por `id` com last-wins — o item reflete o
+    desfecho mais recente daquele perfil.
+    """
+
+    def _union(dst_list: list[str], src_list: list[str]) -> None:
+        seen = set(dst_list)
+        for item in src_list:
+            if item not in seen:
+                dst_list.append(item)
+                seen.add(item)
+
+    def _dedupe(dst_list: list[dict], src_list: list[dict]) -> None:
+        index = {item.get("id"): i for i, item in enumerate(dst_list)}
+        for item in src_list:
+            key = item.get("id")
+            if key in index:
+                dst_list[index[key]] = item
+            else:
+                index[key] = len(dst_list)
+                dst_list.append(item)
+
+    _union(dst.locked, src.locked)
+    _union(dst.unlocked, src.unlocked)
+    _union(dst.hidden, src.hidden)
+    _union(dst.shown, src.shown)
+    _dedupe(dst.pending, src.pending)
+    _dedupe(dst.failed, src.failed)
+
+
+def converge_state(
+    vault_key: bytes | None = None,
+    force: bool = False,
+    progress_cb: Callable[..., None] | None = None,
+) -> ApplyReport:
+    """Repete `apply_state` até estado estável (docs/fix-reconciliate-trigger.md §2.4).
+
+    Fica **fora** de `apply_state`: cada rodada adquire e libera o `flock`
+    de `profile_ops()` normalmente (sem reentrada). O `complete` do SSE só
+    dispara quando nenhuma mutação nova chega durante uma rodada completa
+    — estado estacionário de **geração**, não de pendências: perfil em uso
+    adiado e falha por perfil são pendências legítimas e não repetem a
+    rodada. Exceção em qualquer rodada propaga (SSE emite `error`; a
+    bandeira já está `True` pelo finish).
+
+    `rounds` no relatório mesclado informa quantas rodadas foram
+    necessárias (1 = nenhuma mutação durante a execução).
+    """
+    rounds = 0
+    merged = ApplyReport()
+    while True:
+        # Estabilidade por RODADA: a geração é relida a cada volta — a
+        # condição é "nenhuma mutação durante esta rodada" (uma mutação da
+        # rodada 1 não pode impedir o término da rodada 2).
+        gen_start = apply_generation()
+        rounds += 1
+        report = apply_state(None, vault_key, force, progress_cb)
+        _merge_reports(merged, report)
+        if apply_generation() == gen_start:
+            break  # estado estável: nenhuma mutação durante a rodada
+        if progress_cb:
+            progress_cb(0, 0, f"Mudanças detectadas — replanejando (rodada {rounds + 1})...",
+                        {"action": "replan", "iter": rounds + 1})
+    merged.rounds = rounds
+    _write_last_apply(merged, True)
+    log.info("converge_state: %d rodada(s), locked=%d, unlocked=%d",
+             rounds, len(merged.locked), len(merged.unlocked))
+    return merged
 
 
 def retry_pending(vault_key: bytes | None = None, force: bool = False) -> ApplyReport:

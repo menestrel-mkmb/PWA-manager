@@ -125,12 +125,12 @@ async def apply_effective_sse(aes_key: bytes = Depends(get_aes_key)):
                 payload.update(extra)
             queue.put_nowait(("progress", payload))
 
-        from pwm.effective import apply_state
+        from pwm.effective import converge_state
 
         loop = asyncio.get_running_loop()
         task = loop.run_in_executor(
             None,
-            lambda: apply_state(None, aes_key, False, sync_progress),
+            lambda: converge_state(aes_key, False, sync_progress),
         )
 
         while True:
@@ -152,8 +152,10 @@ async def apply_effective_sse(aes_key: bytes = Depends(get_aes_key)):
             yield f"event: error\ndata: {json.dumps({'error': str(e)})}\n\n"
             return
 
-        # `reconcile_pending` é limpo no `finally` do próprio `apply_state`
-        # (sobrevive a queda da conexão SSE — docs/uxui-enhance-loading-state.md).
+        # `complete` = estado estável: o `converge_state` só termina quando
+        # nenhuma mutação nova chega durante uma rodada; a bandeira é limpa
+        # pelo finish gen-aware do próprio apply_state (sobrevive à queda
+        # da conexão — docs/fix-reconciliate-trigger.md).
         payload = {
             "locked": result.locked,
             "unlocked": result.unlocked,
@@ -161,6 +163,7 @@ async def apply_effective_sse(aes_key: bytes = Depends(get_aes_key)):
             "shown": result.shown,
             "pending": result.pending,
             "failed": result.failed,
+            "rounds": result.rounds,
         }
         yield f"event: complete\ndata: {json.dumps(payload)}\n\n"
 

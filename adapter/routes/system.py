@@ -383,11 +383,18 @@ async def sync_sites(
         # falha na sincronização de config não deve afetar o resultado do import
         pass
 
+    # Import/sync é mutação: bump da geração + bandeira (plano §2.1) — um
+    # sync durante um apply em curso era silenciosamente perdido. O finish
+    # gen-aware do `apply_state` abaixo limpa a bandeira quando estável
+    # (o set_reconcile_pending(False) manual saiu — docs/fix-reconciliate-trigger.md).
+    from pwm.effective import set_reconcile_pending
+
+    set_reconcile_pending(True)
+
     if reconcile:
-        from pwm.effective import apply_state, set_reconcile_pending
+        from pwm.effective import apply_state
 
         report = await asyncio.to_thread(apply_state, None, aes_key, False)
-        set_reconcile_pending(False)
         result.update({
             "locked": report.locked,
             "unlocked": report.unlocked,
