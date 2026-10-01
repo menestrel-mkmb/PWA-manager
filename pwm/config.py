@@ -5,6 +5,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from pwm import external
+
 # Caminhos base — override por env permite sandbox de subprocessos
 # (testes de caos) sem monkeypatch: PWM_DATA_DIR/PWM_PROFILES_DIR/PWM_DB_PATH
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -22,14 +24,11 @@ REAL_ARCHIVE_DIR = Path(
     os.environ.get("PWM_REAL_ARCHIVE_DIR", str(DATA_DIR / "real-profiles"))
 )
 
-# Config viva do FFPWA, comparada pelo sync. Override via env para
-# testes e validação sem tocar no HOME real
-LIVE_CONFIG_PATH = Path(
-    os.environ.get(
-        "PWM_LIVE_CONFIG",
-        str(Path.home() / ".config/pwa-manager/config.json"),
-    )
-)
+# Config viva do FFPWA, comparada pelo sync. Raiz única dos stores de host
+# (`PWM_EXTERNAL_HOME`) + override fino (`PWM_LIVE_CONFIG`) resolvidos em
+# pwm.external (ES-D1/ES-D2); re-export aqui preserva os binds
+# `from pwm.config import LIVE_CONFIG_PATH` (sync/recovery) — E2.
+LIVE_CONFIG_PATH = external.live_config_path()
 
 # Carrega .env explicitamente
 load_dotenv(ENV_FILE)

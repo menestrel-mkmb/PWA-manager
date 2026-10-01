@@ -24,6 +24,7 @@ import shutil
 import urllib.parse
 from pathlib import Path
 
+from pwm import external
 from pwm.logging_config import get_logger
 
 log = get_logger("catalog")
@@ -62,6 +63,7 @@ def save_catalog(data: dict, path: Path | None = None) -> Path | None:
     path = path or catalog_path()
     if not path:
         return None
+    external.assert_writable(path)  # ES-4: config.json do firefoxpwa
     tmp = path.with_name(path.name + TMP_SUFFIX)
     content = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     tmp.write_text(content)
@@ -76,6 +78,7 @@ def backup_catalog(path: Path | None = None) -> Path | None:
     if not path or not path.exists():
         return None
     bak = path.with_name(path.name + BACKUP_SUFFIX)
+    external.assert_writable(bak)  # ES-4: mesmo diretório do catálogo
     if not bak.exists():
         shutil.copy2(path, bak)
         log.info("Catálogo do firefoxpwa salvo em %s", bak)
@@ -356,6 +359,7 @@ def restore_catalog(path: Path | None = None) -> bool:
     bak = path.with_name(path.name + BACKUP_SUFFIX)
     if not bak.exists():
         return False
+    external.assert_writable(path)  # ES-4: devolve o backup por cima do atual
     shutil.copy2(bak, path)
     log.info("Catálogo do firefoxpwa restaurado de %s", bak)
     return True

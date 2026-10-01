@@ -3,6 +3,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from pwm import external
 from pwm.db import get_connection, get_runtime_state
 from pwm.logging_config import get_logger
 
@@ -114,10 +115,12 @@ def publish_config(live_path: Path | None = None) -> Path:
     """
     from pwm import config as _config
 
+    live = live_path or _config.LIVE_CONFIG_PATH
+    external.assert_writable(live)  # ES-6: só a cópia final é guardada
+
     out = _config.DATA_DIR / "config.complete.json"
     write_config(out, _config.DATA_DIR / "config.last_valid.json")
 
-    live = live_path or _config.LIVE_CONFIG_PATH
     live.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(out, live)
     log.info("Config vivo publicado: %s", live)

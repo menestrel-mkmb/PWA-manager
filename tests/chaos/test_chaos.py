@@ -29,8 +29,16 @@ def chaos(tmp_path):
     real_profiles = tmp_path / "real-profiles"
 
     env = os.environ.copy()
+    # Isolamento total por ENV: nenhum PWM_* herdado sobrevive ao fixture —
+    # cada teste nasce com os paths ESCritos aqui. A raiz única (ES-12/T7)
+    # fecha o gap 4/6 -> 6/6, porque ES-4 (catálogo) e ES-5 (launchers)
+    # derivam da raiz; a flag PWM_HOST_STORES fica DE PROPÓSITO de fora,
+    # para o caos exercitar a raiz e não o escape hatch.
+    for key in [k for k in env if k.startswith("PWM_")]:
+        env.pop(key)
     env.update({
         "PWM_DATA_DIR": str(data),
+        "PWM_EXTERNAL_HOME": str(tmp_path),
         "PWM_LIVE_CONFIG": str(live),
         "PWM_REAL_PROFILES_DIR": str(real_profiles),
         "PWM_REAL_ARCHIVE_DIR": str(data / "real-profiles"),
@@ -43,6 +51,7 @@ def chaos(tmp_path):
     return {
         "env": env,
         "data": data,
+        "home": tmp_path,
         "profiles": data / "profiles",
         "real_profiles": real_profiles,
         "backups": data / "backups",
@@ -206,3 +215,27 @@ def test_resolve_offline_pending_complete(chaos):
     assert (profiles / "stuck.aes").exists()  # .aes atualizado
 
 
+
+
+def test_chaos_env_authorizes_all_host_stores(chaos):
+    """ES-12/T7: a fixture declara a raiz e o subprocesso resolve tudo dentro.
+
+    Sem isto qualquer teste de caos novo escreveria no `$HOME` real — foi
+    assim que a sandbox de 29/09 destruiu os 90 profiles vivos.
+    """
+    code = (
+        "import json; from pwm import external;"
+        "print(json.dumps(external.status()))"
+    )
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                       text=True, env=chaos["env"], cwd=str(REPO),
+                       check=False, timeout=60)
+    assert r.returncode == 0, r.stderr
+    status = json.loads(r.stdout)
+
+    assert status["external_home_declared"] is True
+    assert status["host_stores_flag"] is False
+    assert status["authorized"] is True
+    for name, info in status["stores"].items():
+        assert info["writable"] is True, name
+        assert info["path"].startswith(str(chaos["home"])), (name, info["path"])

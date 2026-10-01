@@ -113,3 +113,66 @@ def test_unit_blocks_start_without_runtime():
     assert "pwm deps-check" in unit
     pres = [ln for ln in unit.splitlines() if ln.startswith("ExecStartPre=")]
     assert pres[0].endswith("pwm deps-check"), pres
+
+
+# ------------------------ guarda de stores externos do host (ES-D7/T8) ---
+
+def test_deps_check_blocked_without_host_authorization(app_env, monkeypatch):
+    """Sem raiz declarada e sem flag = exit 1: é o hard block do ExecStartPre."""
+    monkeypatch.delenv("PWM_EXTERNAL_HOME", raising=False)
+    monkeypatch.delenv("PWM_HOST_STORES", raising=False)
+    monkeypatch.setattr(firefoxpwa, "cli_path", lambda: "/usr/bin/firefoxpwa")
+
+    result = runner.invoke(app, ["deps-check"])
+
+    assert result.exit_code == 1, result.output
+    assert "sem autorização" in result.output
+    assert "PWM_EXTERNAL_HOME" in result.output
+    assert "PWM_HOST_STORES" in result.output
+
+
+def test_deps_check_ok_with_host_stores_flag(app_env, monkeypatch):
+    """PWM_HOST_STORES=1 (Environment= da unit) autoriza os 4 stores."""
+    monkeypatch.delenv("PWM_EXTERNAL_HOME", raising=False)
+    monkeypatch.setenv("PWM_HOST_STORES", "1")
+    monkeypatch.setattr(firefoxpwa, "cli_path", lambda: "/usr/bin/firefoxpwa")
+    monkeypatch.setattr(firefoxpwa, "find_config_path", lambda: None)
+
+    result = runner.invoke(app, ["deps-check"])
+
+    assert result.exit_code == 0, result.output
+    assert "stores externos liberados" in result.output
+
+
+def test_deps_check_ok_with_declared_root(app_env, monkeypatch):
+    """Raiz declarada já autoriza, sem nenhuma flag (ES-D4)."""
+    monkeypatch.delenv("PWM_HOST_STORES", raising=False)
+    monkeypatch.setattr(firefoxpwa, "cli_path", lambda: "/usr/bin/firefoxpwa")
+    monkeypatch.setattr(firefoxpwa, "find_config_path", lambda: None)
+
+    result = runner.invoke(app, ["deps-check"])
+
+    assert result.exit_code == 0, result.output
+    assert "stores externos liberados" in result.output
+
+
+def test_host_stores_knobs_never_become_settings_keys():
+    """ES-D5/RP-10: vivem só em `Environment=` — no .env derrubam o boot."""
+    from pwm.config import Settings
+
+    assert "PWM_HOST_STORES" not in Settings.model_fields
+    assert "PWM_EXTERNAL_HOME" not in Settings.model_fields
+
+
+def test_unit_and_scripts_authorize_host_stores():
+    """ES-D8: unit, shim do installer e dev.sh autorizam os stores do host."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    unit = (root / "systemd" / "pwa-manager.service").read_text(encoding="utf-8")
+    installer = (root / "scripts" / "install-service.sh").read_text(encoding="utf-8")
+    dev = (root / "scripts" / "dev.sh").read_text(encoding="utf-8")
+
+    assert "Environment=PWM_HOST_STORES=1" in unit
+    assert "PWM_HOST_STORES:-1" in installer
+    assert "PWM_HOST_STORES:-1" in dev

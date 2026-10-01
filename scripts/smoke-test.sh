@@ -31,10 +31,12 @@ if [ "$HAVE_SYSTEMD" = "1" ]; then
       PWM_PORT=*)      [ -n "${PWM_PORT:-}" ] || PORT="${tok#*=}" ;;
       PWM_DATA_DIR=*)  [ -n "${PWM_DATA_DIR:-}" ] || PWM_DATA_DIR="${tok#*=}" ;;
       PWM_ENV_FILE=*)  [ -n "${PWM_ENV_FILE:-}" ] || PWM_ENV_FILE="${tok#*=}" ;;
+      PWM_HOST_STORES=*) [ -n "${PWM_HOST_STORES:-}" ] || PWM_HOST_STORES="${tok#*=}" ;;
     esac
   done
   [ -n "${PWM_DATA_DIR:-}" ] && export PWM_DATA_DIR
   [ -n "${PWM_ENV_FILE:-}" ] && export PWM_ENV_FILE
+  [ -n "${PWM_HOST_STORES:-}" ] && export PWM_HOST_STORES
 fi
 
 BASE="http://127.0.0.1:${PORT}"

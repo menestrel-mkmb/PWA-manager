@@ -62,6 +62,39 @@ grep -o 'firefoxpwa_ok[^,}]*' -r .   # UI: banner vermelho no Dashboard
 > Payloads de perfis **nunca** estiveram no DB/snapshot — só em `.aes`.
 > Metadados perdidos são recuperáveis; payload só via backup do `.aes`.
 
+## `Escrita bloqueada em store externo do host` (ES-D7)
+
+A guarda de `docs/external-stores-isolation.md` recusa escrita nos **4 stores
+que vivem fora de `DATA_DIR`** — profiles reais do firefoxpwa, catálogo
+(`config.json`), launchers (`.desktop`) e config vivo. Sem isso uma segunda
+instância com `PWM_DATA_DIR` próprio apaga o store de verdade (incidente de
+29/09/2026). O `deps-check` é o hard block: imprime os 4 caminhos e dá
+**exit 1** enquanto nada autorizar.
+
+```bash
+# 1. Confirme o motivo e veja os caminhos resolvidos
+pwm deps-check          # ✗/✓ por store + "sem autorização" = exit 1
+journalctl --user -u pwa-manager -n 50 | grep -i 'bloqueado\|autoriza'
+
+# 2a. Raiz única — resolve os 4 de uma vez (ES-D1)
+#     na unit, dentro de [Service]:
+#       Environment=PWM_EXTERNAL_HOME=%h
+# 2b. Ou autorize os stores do host (é o que a unit instalada já usa, ES-D8)
+#       Environment=PWM_HOST_STORES=1
+systemctl --user daemon-reload && systemctl --user start pwa-manager
+```
+
+- **CLI fora do systemd**: `PWM_HOST_STORES=1 pwm lock` — ou use o shim
+  `~/.local/bin/pwm`, que já exporta as duas envs (`ES-D8`).
+- **Dev server**: `./scripts/dev.sh` já exporta `PWM_HOST_STORES=1`; para
+  `uvicorn` na mão, exporte antes.
+- **Nunca** no `.env`: `PWM_HOST_STORES`/`PWM_EXTERNAL_HOME` são env de
+  processo — `Settings` é `extra="forbid"` e chave desconhecida derruba o
+  boot (RP-10/ES-D5).
+- Override fino por store (`PWM_REAL_PROFILES_DIR`, `PWM_FIREFOX_CONFIG`,
+  `PWM_APPS_DIR`, `PWM_LIVE_CONFIG`) **não** substitui a autorização: um
+  path fora da raiz declarada continua barrado.
+
 ## Lock falha com "Perfil em uso"
 
 1. Identifique o processo: `lsof +D data/profiles/<id>`

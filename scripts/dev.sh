@@ -11,6 +11,9 @@ REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
 export PWM_DATA_DIR="${PWM_DATA_DIR:-$HOME/.local/share/pwa-manager}"
 export PWM_ENV_FILE="${PWM_ENV_FILE:-$HOME/.config/pwa-manager/.env}"
+# Guarda de stores do host (docs/external-stores-isolation.md): sem isto o
+# dev server contra dados reais não consegue escrever catálogo/menu/profiles.
+export PWM_HOST_STORES="${PWM_HOST_STORES:-1}"
 PORT="${PWM_PORT:-8765}"
 
 echo "🧪 dev: dados em $PWM_DATA_DIR · porta $PORT"

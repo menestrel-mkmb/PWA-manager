@@ -534,3 +534,26 @@ Ordem: **push (FG-14) → G1…G5 (Parte A) → G6…G8 (Parte B) → G9…G13
 - [ ] **Manual:** login → esperar/passar o TTL de 15 min → clicar numa ação →
       modal "Sua sessão expirou / Por favor, entre novamente" → **OK** →
       LoginView (senha)
+
+---
+
+## 8.1 Causa raiz do incidente de 2026-09-29 (pós-execução)
+
+Este plano fechou o **runtime ausente** (`firefoxpwa` no PATH). A perda de
+dados de 29/09/2026 veio de outra direção: os 4 stores que vivem **fora de
+`DATA_DIR`** (profiles reais do firefoxpwa, catálogo, launchers, config
+vivo) sobrevivem a qualquer `PWM_DATA_DIR` — uma segunda instância em
+`/tmp` cifrou os `.aes` para o próprio sandbox e apagou os diretórios
+reais; o `rm -rf` levou a cópia junto.
+
+Corrigido em **`docs/external-stores-isolation.md`** (`E1`…`E9`, `T1`…`T8`):
+
+- **raiz única** `PWM_EXTERNAL_HOME` ancora os 4 stores (padrão `$HOME` =
+  caminhos idênticos aos de hoje);
+- **guarda dura** `assert_writable()` em **10** pontos de escrita, com
+  escape hatch `PWM_HOST_STORES=1` (unit + shim + `dev.sh`);
+- o **`pwm deps-check` (G1) virou também** o hard block dessa guarda
+  (ES-D7): imprime os 4 caminhos e dá `exit 1` sem autorização.
+
+`pytest` 332 → **356**; `ES-18`…`ES-22` registram erros de especificação do
+próprio plano que a implementação corrigiu.

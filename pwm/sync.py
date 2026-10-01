@@ -262,8 +262,10 @@ def restore_snapshot() -> Path:
     Copia config.complete.json (ou last_valid, em falta do primeiro)
     por cima do config vivo — byte-a-byte, sem tocar no DB.
     """
+    from pwm import external
     from pwm.config import DATA_DIR
 
+    external.assert_writable(LIVE_CONFIG_PATH)  # ES-6
     for candidate in (
         DATA_DIR / "config.complete.json",
         DATA_DIR / "config.last_valid.json",
@@ -348,8 +350,9 @@ def resolve_real_pending_discard(profile_id: str) -> Path:
     Fase 9 (F9-D4): recusa se o profile estiver em uso — nunca faz rmtree de
     um diretório que o Firefox está usando.
     """
-    from pwm import profiles_io
+    from pwm import external, profiles_io
 
+    external.assert_writable(profiles_io.REAL_PROFILES_DIR)  # ES-3
     d = profiles_io.profile_path(profile_id)
     if not d.is_dir():
         raise FileNotFoundError(f"Diretório {d} não encontrado")

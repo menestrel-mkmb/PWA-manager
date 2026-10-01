@@ -140,10 +140,16 @@ Environment=PWM_DATA_DIR=%h/.local/share/pwa-manager
 Environment=PWM_ENV_FILE=%h/.config/pwa-manager/.env
 Environment=PWM_PORT=@@PORT@@
 Environment=PWM_LOG_LEVEL=INFO
+# Guarda dos stores externos do host (docs/external-stores-isolation.md):
+# sem ela o deps-check recusa o boot com exit 1 (ES-D7). Só aqui e no
+# shim — NUNCA no .env (extra="forbid", RP-10).
+Environment=PWM_HOST_STORES=1
 WorkingDirectory=%h/.local/share/pwa-manager   # criado ANTES do start (installer)
 
 # 1º ExecStartPre: aborta se o runtime `firefoxpwa` não estiver no PATH
 # (contorno: Environment=PWM_SKIP_DEP_FIREFOXPWA=1 — nunca no .env)
+# Também é o hard block da guarda de stores do host: imprime os 4 caminhos
+# resolvidos e recusa o boot sem autorização (ES-D7).
 ExecStartPre=@@VENV_BIN@@/pwm deps-check
 ExecStartPre=@@VENV_BIN@@/pwm recovery --full-scan --strict
 ExecStartPre=@@VENV_BIN@@/pwm db verify-integrity
@@ -157,6 +163,11 @@ ExecStart=@@VENV_BIN@@/uvicorn adapter.main:app \
   `DATA_DIR`/`ENV_FILE` já na importação de `pwm.config`).
 - `$PWM_PORT` é substituído pelo systemd (substituição de variável em
   `ExecStart`).
+- **`PWM_HOST_STORES=1` autoriza os 4 stores que vivem fora de `DATA_DIR`**
+  (profiles reais do firefoxpwa, catálogo, launchers, config vivo). A
+  alternativa é declarar a raiz única `PWM_EXTERNAL_HOME=%h` — os dois
+  caminhos resolvem para os mesmos destinos; a flag é a que o installer
+  escolheu (ES-D1/ES-D8).
 
 ### F2.2 — Hardening corrigido (corrige `RP-6`)
 
@@ -232,9 +243,12 @@ Mantém `--uninstall`. Passos:
     #!/bin/sh
     export PWM_DATA_DIR="${PWM_DATA_DIR:-$HOME/.local/share/pwa-manager}"
     export PWM_ENV_FILE="${PWM_ENV_FILE:-$HOME/.config/pwa-manager/.env}"
+    export PWM_HOST_STORES="${PWM_HOST_STORES:-1}"
     exec "$HOME/.local/lib/pwa-manager/venv/bin/pwm" "$@"
     ```
-    (`PWM_PORT` não é necessária na CLI — só a unit/smoke-test usam.)
+    (`PWM_PORT` não é necessária na CLI — só a unit/smoke-test usam.
+    `PWM_HOST_STORES` autoriza os stores do host sem raiz declarada —
+    `docs/external-stores-isolation.md`, ES-D8.)
 12. **Pós-validação** (bloqueia sucesso/exit != 0):
     - `systemctl --user is-active` + `curl` na porta escolhida;
     - `scripts/smoke-test.sh` (F4) — inclui a checagem do runtime `firefoxpwa`;

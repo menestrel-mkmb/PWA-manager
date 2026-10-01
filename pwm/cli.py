@@ -82,10 +82,33 @@ def crypto_test():
 def deps_check():
     """Verifica dependências externas obrigatórias (runtime firefoxpwa).
 
-    Exit 1 se o binário `firefoxpwa` não estiver no PATH: sem ele o manager
-    sobe, mas Sync/Apply viram no-op silencioso. Contorno documentado:
-    `PWM_SKIP_DEP_FIREFOXPWA=1` na `Environment=` da unit (nunca no .env).
+    Duas travas, ambas com exit 1 (FG-D1 e ES-D7):
+
+    - **stores externos do host**: imprime os 4 caminhos resolvidos e recusa
+      o boot enquanto o host não estiver autorizado — `PWM_EXTERNAL_HOME`
+      declarado ou `PWM_HOST_STORES=1` na `Environment=` da unit;
+    - **binário `firefoxpwa` no PATH**: sem ele o manager sobe, mas
+      Sync/Apply viram no-op silencioso (`PWM_SKIP_DEP_FIREFOXPWA=1`).
     """
+    from pwm import external
+
+    st = external.status()
+    for name, info in st["stores"].items():
+        mark = "✓" if info["writable"] else "✗"
+        console.print(f"  {mark} {name}: {info['path']}")
+    if not st["authorized"]:
+        console.print("[red]✗ stores externos do host sem autorização[/]")
+        console.print(
+            f"  opção A: {external.EXTERNAL_HOME_ENV}=$HOME"
+            "  (raiz única dos 4 stores)"
+        )
+        console.print(
+            f"  opção B: {external.HOST_STORES_ENV}=1"
+            " na Environment= da unit do systemd"
+        )
+        raise typer.Exit(1)
+    console.print("[green]✓ stores externos liberados[/]")
+
     if os.environ.get(SKIP_DEP_ENV) == "1":
         console.print(f"[yellow]⚠️  deps-check pulado ({SKIP_DEP_ENV}=1)[/]")
         return

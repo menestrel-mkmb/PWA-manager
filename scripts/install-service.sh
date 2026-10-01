@@ -214,6 +214,9 @@ ENV_FILE="$REPLY"
 # Todas as chamadas de CLI a partir daqui usam a MESMA base do servico.
 export PWM_DATA_DIR="$DATA_DIR"
 export PWM_ENV_FILE="$ENV_FILE"
+# Guarda de stores do host (ES-D7): o installer opera no host de verdade,
+# então autoriza os 4 stores — mesma Environment= que vai para a unit.
+export PWM_HOST_STORES="${PWM_HOST_STORES:-1}"
 
 mkdir -p "$DATA_DIR" "$(dirname "$ENV_FILE")"
 chmod 700 "$DATA_DIR" "$(dirname "$ENV_FILE")"
@@ -348,9 +351,11 @@ mkdir -p "$(dirname "$SHIM_DST")"
 cat > "$SHIM_DST" <<SHIM
 #!/bin/sh
 # Gerado por scripts/install-service.sh — CLI global do PWA Manager.
-# Leva a CLI para os MESMOS dados do servico (PWM_DATA_DIR/PWM_ENV_FILE).
+# Leva a CLI para os MESMOS dados do servico (PWM_DATA_DIR/PWM_ENV_FILE)
+# e autoriza os stores externos do host (ES-D8).
 export PWM_DATA_DIR="\${PWM_DATA_DIR:-$DATA_DIR}"
 export PWM_ENV_FILE="\${PWM_ENV_FILE:-$ENV_FILE}"
+export PWM_HOST_STORES="\${PWM_HOST_STORES:-1}"
 exec "$VENV_BIN/pwm" "\$@"
 SHIM
 chmod 755 "$SHIM_DST"

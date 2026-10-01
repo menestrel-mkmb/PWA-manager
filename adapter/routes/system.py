@@ -126,6 +126,9 @@ def _sync_live_config():
     else:
         current = {}
     if current != expected:
+        from pwm import external
+
+        external.assert_writable(LIVE_CONFIG_PATH)  # ES-6
         LIVE_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
         LIVE_CONFIG_PATH.write_text(
             json.dumps(expected, indent=2, ensure_ascii=False) + "\n"

@@ -17,22 +17,16 @@ import os
 import time
 from pathlib import Path
 
-from pwm import config
+from pwm import config, external
 from pwm.logging_config import get_logger
 
 log = get_logger("profiles_io")
 
 
-def _default_real_profiles_dir() -> Path:
-    xdg = os.environ.get("XDG_DATA_HOME")
-    base = Path(xdg) if xdg else Path.home() / ".local" / "share"
-    return base / "firefoxpwa" / "profiles"
-
-
-# Constante de módulo: monkeypatchável nos testes (sandbox)
-REAL_PROFILES_DIR = Path(
-    os.environ.get("PWM_REAL_PROFILES_DIR", str(_default_real_profiles_dir()))
-)
+# Constante de módulo: monkeypatchável nos testes (sandbox).
+# Raiz única (`PWM_EXTERNAL_HOME`) + override fino (`PWM_REAL_PROFILES_DIR`)
+# resolvidos em pwm.external — ES-3/E3.
+REAL_PROFILES_DIR = external.real_profiles_dir()
 
 
 def profile_path(profile_id: str) -> Path:

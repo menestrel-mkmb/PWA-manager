@@ -306,8 +306,9 @@ def lock_profile(profile_id: str, vault_key: bytes, force: bool = False) -> Prof
     sido escrito e conferido contra o manifesto do disco. `force=True` pula a
     conferência (profile vivo muda durante o pack) e é explicitamente best-effort.
     """
-    from pwm import profiles_io
+    from pwm import external, profiles_io
 
+    external.assert_writable(profiles_io.REAL_PROFILES_DIR)  # ES-3
     with profile_ops():
         src = profiles_io.profile_path(profile_id)
         if not src.is_dir():
@@ -364,8 +365,9 @@ def unlock_profile(profile_id: str, vault_key: bytes) -> ProfileActionResult:
     blob; o `.aes` só é apagado depois disso. Extração incompleta nunca custa o
     único archive.
     """
-    from pwm import profiles_io
+    from pwm import external, profiles_io
 
+    external.assert_writable(profiles_io.REAL_PROFILES_DIR)  # ES-3
     with profile_ops():
         aes_path = profiles_io.archive_path(profile_id)
         if not aes_path.exists():

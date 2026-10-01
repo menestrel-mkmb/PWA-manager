@@ -4,10 +4,12 @@ from functools import lru_cache
 from pathlib import Path
 from subprocess import TimeoutExpired, run
 
+from pwm import external
 from pwm.db import get_connection
 
-# Constante de módulo: permite redirecionar em testes (sandbox)
-APPS_DIR = Path.home() / ".local/share/applications"
+# Constante de módulo: permite redirecionar em testes (sandbox).
+# Raiz única (`PWM_EXTERNAL_HOME`) + override novo `PWM_APPS_DIR` (ES-D5/E5).
+APPS_DIR = external.apps_dir()
 
 # Fase 7: o firefoxpwa cria entradas como `FFPWA-<app_id>.desktop`. O prefixo
 # é configurável e há fallback para o nome sem prefixo (DEs customizados).
@@ -70,6 +72,7 @@ def _get_desktop_path(app_id: str) -> Path:
 def toggle_visibility(app_id: str, hide: bool) -> Path:
     """Renomeia .desktop <-> .deskcrypt idempotentemente.
     Registra estado no DB para reconciliação futura."""
+    external.assert_writable(APPS_DIR)  # ES-5: launchers do menu
     current_path = _get_desktop_path(app_id)
     target_ext = SUFFIX_HIDDEN if hide else SUFFIX_VISIBLE
 

@@ -16,6 +16,12 @@ def app_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     profiles_dir.mkdir(parents=True)
     (data_dir / "backups").mkdir()
 
+    # Raiz única dos 4 stores de host (ES-D1): com ela declarada a guarda
+    # (ES-D4) libera escrita em qualquer caminho do sandbox — os 332 atuais
+    # continuam verdes SEM depender de PWM_HOST_STORES (T6).
+    monkeypatch.setenv("PWM_EXTERNAL_HOME", str(tmp_path))
+    monkeypatch.delenv("PWM_HOST_STORES", raising=False)
+
     fake_env = tmp_path / ".env"
     fake_db = data_dir / "persona_manager.db"
     fake_live_cfg = tmp_path / "live-config.json"

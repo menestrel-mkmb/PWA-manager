@@ -10,6 +10,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from pwm import external
 from pwm.logging_config import get_logger
 
 log = get_logger("firefoxpwa")
@@ -18,19 +19,22 @@ log = get_logger("firefoxpwa")
 def find_config_path() -> Path | None:
     """Localiza o config.json do firefoxpwa (nativo ou Flatpak).
 
-    Override por `PWM_FIREFOX_CONFIG` (testes/sandbox).
+    Caminho ancorado na raiz única (`PWM_EXTERNAL_HOME`) com override fino
+    `PWM_FIREFOX_CONFIG` (ES-D1/ES-D2). O fallback Flatpak só entra quando a
+    raiz é a default: com raiz declarada ele sumiria por engano (ES-D3).
     """
     override = os.environ.get("PWM_FIREFOX_CONFIG")
     if override:
         p = Path(override)
         return p if p.exists() else None
 
-    home = Path.home()
-    for candidate in (
-        home / ".local" / "share" / "firefoxpwa" / "config.json",
-        home / ".var" / "app" / "org.mozilla.firefox"
-        / ".local" / "share" / "firefoxpwa" / "config.json",
-    ):
+    candidates = [external.firefoxpwa_config_path()]
+    if not external.external_home_declared():
+        candidates.append(
+            Path.home() / ".var" / "app" / "org.mozilla.firefox"
+            / ".local" / "share" / "firefoxpwa" / "config.json"
+        )
+    for candidate in candidates:
         if candidate.exists():
             return candidate
     return None
