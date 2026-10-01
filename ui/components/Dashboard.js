@@ -1,5 +1,5 @@
 // Dashboard: navbar + sidebar + main content + log panel
-import { onMounted, ref } from "vue";
+import { onMounted, ref, watch } from "vue";
 import { useAuthStore } from "../stores/auth.js";
 import { useDashboardStore } from "../stores/dashboard.js";
 import PersonaSidebar from "./PersonaSidebar.js";
@@ -9,13 +9,14 @@ import SecureLockBtn from "./SecureLockBtn.js";
 import InstallModeToggle from "./InstallModeToggle.js";
 import LockOnLogoutToggle from "./LockOnLogoutToggle.js";
 import PendingPanel from "./PendingPanel.js";
+import ResultanteView from "./ResultanteView.js";
 import Toaster from "./Toaster.js";
 
 export default {
     name: "Dashboard",
     components: {
         PersonaSidebar, AppChecklist, ActionLog, SecureLockBtn,
-        InstallModeToggle, LockOnLogoutToggle, PendingPanel, Toaster,
+        InstallModeToggle, LockOnLogoutToggle, PendingPanel, ResultanteView, Toaster,
     },
     setup() {
         const auth = useAuthStore();
@@ -25,10 +26,22 @@ export default {
 
         onMounted(async () => {
             await store.load();
+            // Badge da aba Resultante + base da conferência (docs/uxui… §3.1)
+            store.loadResultante();
             // F10-D2/D4: após o unlock, reconcilia se havia perfis ativos
             // criptografados (ex.: lock de shutdown do backend).
             if (store.reconcilePending) store.runApply();
         });
+
+        // Em modo edição a aba Resultante some — volta para Personas
+        watch(() => store.currentMode, m => {
+            if (m === "edit") store.mainTab = "personas";
+        });
+
+        function selectTab(name) {
+            store.mainTab = name;
+            if (name === "resultante") store.loadResultante();
+        }
 
         async function syncSites() {
             syncing.value = true;
@@ -39,7 +52,7 @@ export default {
             }
         }
 
-        return { auth, store, sidebarOpen, syncing, syncSites };
+        return { auth, store, sidebarOpen, syncing, syncSites, selectTab };
     },
     template: `
       <div class="d-flex flex-column" style="height:100vh;">
@@ -106,8 +119,32 @@ export default {
 
           <!-- Main + Log -->
           <div class="main-area">
-            <div class="content-card">
-              <AppChecklist />
+            <div class="content-card d-flex flex-column" style="overflow:hidden;">
+              <!-- Abas Personas | Resultante (ocultas em modo edição) -->
+              <ul class="nav nav-tabs px-2 pt-2 mb-0 flex-shrink-0"
+                  v-if="store.currentMode !== 'edit'">
+                <li class="nav-item">
+                  <button class="nav-link py-1"
+                          :class="{ active: store.mainTab === 'personas' }"
+                          @click="selectTab('personas')">Personas</button>
+                </li>
+                <li class="nav-item">
+                  <button class="nav-link py-1"
+                          :class="{ active: store.mainTab === 'resultante' }"
+                          @click="selectTab('resultante')">
+                    Resultante
+                    <span v-if="store.resultante && (store.resultante.summary.pending_encrypt + store.resultante.summary.pending_decrypt)"
+                          class="badge bg-warning text-dark ms-1">
+                      {{ store.resultante.summary.pending_encrypt + store.resultante.summary.pending_decrypt }}
+                    </span>
+                  </button>
+                </li>
+              </ul>
+              <div class="flex-grow-1 overflow-hidden" style="min-height:0;">
+                <AppChecklist
+                  v-if="store.mainTab === 'personas' || store.currentMode === 'edit'" />
+                <ResultanteView v-else />
+              </div>
             </div>
             <div class="log-panel">
               <ActionLog />

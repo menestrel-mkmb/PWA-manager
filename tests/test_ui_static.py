@@ -133,3 +133,79 @@ def test_unlock_view_focuses_input_on_mount() -> None:
     assert '@submit.prevent="submit"' in src
     assert 'type="submit"' in src
     assert "return { auth, masterPassword, busy, phase, submit, field };" in src
+
+
+# ------------- indicadores de reconciliação + aba Resultante (plano UX) ------
+
+RESULTANTE_VIEW = UI / "components" / "ResultanteView.js"
+PENDING_ACTIONS = UI / "components" / "PendingActions.js"
+PENDING_PANEL = UI / "components" / "PendingPanel.js"
+INSTALL_TOGGLE = UI / "components" / "InstallModeToggle.js"
+
+
+def test_install_mode_toggle_disabled_spinner_no_alert() -> None:
+    """Sem apply inline, o toggle trava durante a aplicação e avisa por toast."""
+    src = INSTALL_TOGGLE.read_text(encoding="utf-8")
+
+    assert ":disabled=\"store.currentMode === 'edit' || store.activity.running\"" in src
+    assert "spinner-border" in src, "spinner durante activity ausente"
+    assert "alert(" not in src, "alert() nativo ainda presente"
+    assert "store.pushToast" in src, "toast de erro ausente"
+
+
+def test_resultante_view_sections_and_install_mode_hidden() -> None:
+    """Sub-abas e labels da conferência (decisão 1: oculta em instalação)."""
+    src = RESULTANTE_VIEW.read_text(encoding="utf-8")
+
+    assert "Estado atual" in src
+    assert "Pendentes de criptografia" in src
+    assert "Pendentes de descriptografia" in src
+    assert "v-if=\"!store.installMode\"" in src, (
+        "sub-aba 'Estado atual' não some no modo instalação"
+    )
+    assert "Nada pendente — estado convergido" in src
+    assert "sem persona" in src, "badge de órfão ausente"
+
+
+def test_pending_actions_extracted_and_shared() -> None:
+    """Cooldown SIGTERM/SIGKILL vive só no PendingActions (compartilhado)."""
+    actions = PENDING_ACTIONS.read_text(encoding="utf-8")
+    panel = PENDING_PANEL.read_text(encoding="utf-8")
+    view = RESULTANTE_VIEW.read_text(encoding="utf-8")
+
+    assert "COOLDOWN_SECONDS" in actions, "cooldown não extraído"
+    assert "Forçar fechar" in actions
+    assert "Tentar novamente" in actions
+    assert "PendingActions" in panel, "PendingPanel não usa o componente"
+    assert "PendingActions" in view, "Resultante não usa o componente"
+    assert "COOLDOWN_SECONDS" not in panel, "cooldown duplicado no modal"
+    # 'Ver todas' também leva à aba Resultante (§3.2)
+    assert 'store.mainTab = "resultante"' in panel
+
+
+def test_dashboard_has_personas_resultante_tabs() -> None:
+    src = DASHBOARD_JS.read_text(encoding="utf-8")
+
+    assert "ResultanteView" in src, "aba Resultante não montada"
+    assert ">Personas</button>" in src, "aba Personas ausente"
+    assert "selectTab('resultante')" in src
+    assert "store.loadResultante()" in src, "refresh ao abrir a aba ausente"
+    # a aba some no modo edição (guarda de edição preservada)
+    assert "v-if=\"store.currentMode !== 'edit'\"" in src
+
+
+def test_store_polls_status_and_loads_effective_state() -> None:
+    """Decisão 2: apply externo (F5/restart) reacende o indicador via /status."""
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+
+    assert 'Api.get("/effective/state")' in store, "loadResultante ausente"
+    assert "function startExternalPolling" in store
+    assert "phase: \"externo\"" in store, "fase externa do indicador ausente"
+    assert "}, 2500);" in store, "polling de 2,5s ausente"
+    assert "function stopExternalPolling" in store
+    # POST rápido + runApply com título customizado (toggle/persona/sites)
+    assert "function runApply(opts = {})" in store
+    assert "await runApply({" in store
+    assert "Modo instalação ATIVADO — descriptografando perfis" in store
+    # marcador lido no load()
+    assert "st.apply" in store

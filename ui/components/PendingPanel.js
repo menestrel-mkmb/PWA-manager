@@ -1,21 +1,17 @@
 // Aviso persistente de locks adiados por app em uso (Fase 6/D4, Fase 8/F8-D3,
 // Fase 9/F9-D6/D7). Banner compacto (altura limitada) + modal acionável:
-// nome humano, estado "em uso/obsoleto" e botões Fechar (SIGTERM, cooldown de
-// 3s) e Forçar fechar (SIGKILL) quando o app não fecha.
-import { computed, onUnmounted, reactive, ref } from "vue";
+// nome humano, estado "em uso/obsoleto" e ações de Fechar/Forçar fechar via
+// PendingActions (compartilhado com a aba Resultante — §3.2 do plano de UX).
+import { computed, ref } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
-
-const COOLDOWN_SECONDS = 3;
+import PendingActions from "./PendingActions.js";
 
 export default {
     name: "PendingPanel",
+    components: { PendingActions },
     setup() {
         const store = useDashboardStore();
         const showModal = ref(false);
-        const cooldowns = reactive({});
-        const busy = reactive({});
-        const forceVisible = reactive({});
-        const timers = new Set();
 
         const hasPending = computed(() => (store.pending?.length || 0) > 0);
         const count = computed(() => store.pending?.length || 0);
@@ -34,37 +30,16 @@ export default {
             return item.in_use ? "em uso" : "obsoleto";
         }
 
-        function startCooldown(id) {
-            cooldowns[id] = COOLDOWN_SECONDS;
-            const t = setInterval(() => {
-                cooldowns[id] -= 1;
-                if (cooldowns[id] <= 0) {
-                    clearInterval(t);
-                    timers.delete(t);
-                    delete cooldowns[id];
-                    forceVisible[id] = true; // libera o SIGKILL
-                }
-            }, 1000);
-            timers.add(t);
+        // "Ver todas": mantém o modal E leva à aba Resultante/Pendentes
+        function showAll() {
+            showModal.value = true;
+            store.mainTab = "resultante";
+            store.loadResultante();
         }
-
-        async function close(item, force) {
-            if (busy[item.id]) return;
-            busy[item.id] = true;
-            const wasInUse = !!item.in_use;
-            const r = await store.closePending(item, force);
-            busy[item.id] = false;
-            if (r && !force && wasInUse) startCooldown(item.id);
-        }
-
-        onUnmounted(() => {
-            timers.forEach(t => clearInterval(t));
-            timers.clear();
-        });
 
         return {
-            store, showModal, cooldowns, busy, forceVisible,
-            hasPending, count, preview, label, apps, status, close,
+            store, showModal, hasPending, count, preview,
+            label, apps, status, showAll,
         };
     },
     template: `
@@ -86,7 +61,7 @@ export default {
             </ul>
           </div>
           <div class="d-flex align-items-center gap-2">
-            <button class="btn btn-sm btn-outline-dark" @click="showModal = true">
+            <button class="btn btn-sm btn-outline-dark" @click="showAll">
               <i class="bi bi-list-ul me-1"></i> Ver todas
             </button>
             <button class="btn btn-sm btn-dark" @click="store.retryPending()">
@@ -118,18 +93,7 @@ export default {
                     abertos: {{ apps(it).join(", ") }}
                   </div>
                 </div>
-                <div class="d-flex gap-2 align-items-center">
-                  <button class="btn btn-sm btn-dark"
-                          :disabled="busy[it.id] || !!cooldowns[it.id]"
-                          @click="close(it, false)">
-                    <i class="bi bi-x-circle me-1"></i>
-                    {{ cooldowns[it.id] ? 'Aguarde ' + cooldowns[it.id] + 's' : 'Fechar' }}
-                  </button>
-                  <button v-if="forceVisible[it.id]" class="btn btn-sm btn-danger"
-                          :disabled="busy[it.id]" @click="close(it, true)">
-                    <i class="bi bi-lightning-charge-fill me-1"></i> Forçar fechar
-                  </button>
-                </div>
+                <PendingActions :item="it" />
               </div>
             </div>
             <div class="pwm-modal-footer">

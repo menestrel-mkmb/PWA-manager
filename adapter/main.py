@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from adapter.dependencies import get_session_store
-from adapter.routes import actions, auth, personas, recovery, sites, system
+from adapter.routes import actions, auth, effective, personas, recovery, sites, system
 from pwm.db import initialize_db
 
 
@@ -47,6 +47,16 @@ async def lifespan(app: FastAPI):
             print("🔐 Perfis ativos criptografados: reconciliação pendente no unlock")
     except Exception as e:  # noqa: BLE001 — nunca bloquear o boot
         print(f"⚠️  Checagem de reconciliação falhou: {e}")
+
+    # docs/uxui-enhance-loading-state.md §2.3: a task do apply morre com o
+    # processo — sem isto o marcador ficaria "em uso" eterno e a UI só
+    # esperaria polling que nunca termina.
+    try:
+        from pwm.db import set_runtime_state
+        from pwm.effective import APPLY_PROGRESS_KEY
+        set_runtime_state(APPLY_PROGRESS_KEY, {"running": False})
+    except Exception as e:  # noqa: BLE001 — nunca bloquear o boot
+        print(f"⚠️  Reset do marcador de apply falhou: {e}")
 
     # Inicia watcher se modo instalação estava ativo no último boot
     try:
@@ -125,6 +135,7 @@ app.include_router(actions.router)
 app.include_router(system.router)
 app.include_router(recovery.router)
 app.include_router(sites.router)
+app.include_router(effective.router)
 
 # Serve UI estática (Fase 4 consome; mount por último para não sombrear /api)
 ui_dir = Path(__file__).parent.parent / "ui"

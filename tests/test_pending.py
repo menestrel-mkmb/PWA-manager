@@ -367,15 +367,21 @@ def test_get_pending_drops_active_profiles(app_env):
 
 
 def test_apply_state_progress_callback(app_env):
-    """F10-D7: progresso monotônico com total correto."""
+    """F10-D7: progresso monotônico com total correto + `extra` estruturado."""
     _setup(app_env, enabled=False)
-    events: list[tuple[int, int, str]] = []
+    events: list[tuple[int, int, str, dict | None]] = []
 
     apply_state(
         vault_key=derive_vault_key(b"pw"),
-        progress_cb=lambda done, total, msg: events.append((done, total, msg)),
+        progress_cb=lambda done, total, msg, extra=None: events.append(
+            (done, total, msg, extra)
+        ),
     )
 
     assert events
     assert [e[0] for e in events] == list(range(len(events)))
-    assert all(total == len(events) for _, total, _ in events)
+    assert all(total == len(events) for _, total, _, _ in events)
+    # extra identifica perfil/ação com nome humano (Atividade sem ULID)
+    assert all(e[3] is not None for e in events)
+    assert all(e[3]["action"] in ("encrypt", "decrypt") for e in events)
+    assert all(e[3]["profile_id"] and e[3]["label"] for e in events)

@@ -1,5 +1,4 @@
 
-import asyncio
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -12,19 +11,18 @@ from pwm.merge import publish_config
 router = APIRouter(prefix="/api/personas", tags=["personas"])
 
 
-async def _apply_effective_state(aes_key: bytes) -> dict:
-    """Aplica cripto/visibilidade após mudança de enable/assign (Fase 6)."""
-    from pwm.effective import apply_state
+def _request_reconcile() -> dict:
+    """Mudança de persona/site marca reconciliação pendente.
 
-    report = await asyncio.to_thread(apply_state, None, aes_key, False)
-    return {
-        "locked": report.locked,
-        "unlocked": report.unlocked,
-        "hidden": report.hidden,
-        "shown": report.shown,
-        "pending": report.pending,
-        "failed": report.failed,
-    }
+    A aplicação acontece pela UI via SSE `/actions/apply` (POST rápido +
+    progresso na Atividade) — o `_apply_effective_state` inline antigo
+    bloqueava o POST por minutos sem nenhum indicador
+    (docs/uxui-enhance-loading-state.md §0.3/§2.2).
+    """
+    from pwm.effective import set_reconcile_pending
+
+    set_reconcile_pending(True)
+    return {"reconcile_pending": True}
 
 
 class PersonaOut(BaseModel):
@@ -148,7 +146,7 @@ async def set_persona_sites(persona_id: str, body: SetSitesIn, aes_key: bytes = 
                 (persona_id, app_id),
             )
     publish_config()
-    result = await _apply_effective_state(aes_key)
+    result = _request_reconcile()
     return {"status": "saved", "id": persona_id, "count": len(body.site_ids), **result}
 
 
@@ -166,5 +164,5 @@ async def toggle_persona(persona_id: str, aes_key: bytes = Depends(get_aes_key))
 
     publish_config()
 
-    result = await _apply_effective_state(aes_key)
+    result = _request_reconcile()
     return {"status": "toggled", "id": persona_id, **result}

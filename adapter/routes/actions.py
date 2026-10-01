@@ -114,13 +114,18 @@ async def apply_effective_sse(aes_key: bytes = Depends(get_aes_key)):
     async def event_generator():
         queue: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
 
-        def sync_progress(current: int, total: int, msg: str) -> None:
-            queue.put_nowait((
-                "progress",
-                {"current": current, "total": total, "message": msg},
-            ))
+        # Callback síncrono -> bridge para async queue (thread-safe via loop).
+        # `extra` ({profile_id, action, label}) vira parte do payload: a UI
+        # loga nome humano e atualiza a aba Resultante a cada perfil.
+        def sync_progress(
+            current: int, total: int, msg: str, extra: dict | None = None
+        ) -> None:
+            payload = {"current": current, "total": total, "message": msg}
+            if extra:
+                payload.update(extra)
+            queue.put_nowait(("progress", payload))
 
-        from pwm.effective import apply_state, set_reconcile_pending
+        from pwm.effective import apply_state
 
         loop = asyncio.get_running_loop()
         task = loop.run_in_executor(
@@ -147,7 +152,8 @@ async def apply_effective_sse(aes_key: bytes = Depends(get_aes_key)):
             yield f"event: error\ndata: {json.dumps({'error': str(e)})}\n\n"
             return
 
-        set_reconcile_pending(False)
+        # `reconcile_pending` é limpo no `finally` do próprio `apply_state`
+        # (sobrevive a queda da conexão SSE — docs/uxui-enhance-loading-state.md).
         payload = {
             "locked": result.locked,
             "unlocked": result.unlocked,

@@ -15,6 +15,8 @@ log = get_logger("effective")
 
 INSTALL_MODE_KEY = "install_mode"
 RECONCILE_KEY = "reconcile_pending"
+APPLY_PROGRESS_KEY = "apply_progress"
+LAST_APPLY_KEY = "last_apply"
 
 
 def install_mode_active() -> bool:
@@ -32,6 +34,76 @@ def set_reconcile_pending(pending: bool) -> None:
 def reconcile_pending() -> bool:
     state = get_runtime_state(RECONCILE_KEY)
     return bool(state and state.get("pending"))
+
+
+# ------------------------------------------------------------------
+# Progresso durável do apply (docs/uxui-enhance-loading-state.md §2.1)
+# Marcador no runtime_state: sobrevive a F5/restart da UI; o polling de
+# /status reacende o indicador. `last_apply` guarda o último relatório
+# (inclusive falhas) para a aba Resultante mostrar erros depois do reload.
+# ------------------------------------------------------------------
+
+
+def apply_progress() -> dict | None:
+    """Marcador do apply em andamento (ou o último, com `running=false`)."""
+    state = get_runtime_state(APPLY_PROGRESS_KEY)
+    return dict(state) if state else None
+
+
+def last_apply() -> dict | None:
+    """Relatório persistido da última reconciliação concluída/falha."""
+    state = get_runtime_state(LAST_APPLY_KEY)
+    return dict(state) if state else None
+
+
+def _start_apply_marker(total: int) -> None:
+    import datetime as _dt
+
+    from pwm.db import set_runtime_state
+
+    set_runtime_state(APPLY_PROGRESS_KEY, {
+        "running": True,
+        "since": _dt.datetime.now(_dt.UTC).isoformat(),
+        "current": 0,
+        "total": total,
+        "message": "Iniciando reconciliação...",
+    })
+
+
+def _tick_apply_marker(current: int, message: str) -> None:
+    from pwm.db import set_runtime_state
+
+    marker = get_runtime_state(APPLY_PROGRESS_KEY) or {}
+    marker.update({"current": current, "message": message, "running": True})
+    set_runtime_state(APPLY_PROGRESS_KEY, marker)
+
+
+def _finish_apply_marker(report: "ApplyReport", ok: bool) -> None:
+    """`finally` de `apply_state`: para o marcador e persiste o relatório.
+
+    Sucesso limpa `reconcile_pending` (convergiu); falha o garde para o
+    banner de recuperação — antes isso vivia só no handler SSE e sumia se a
+    conexão caísse no meio.
+    """
+    import datetime as _dt
+
+    from pwm.db import set_runtime_state
+
+    set_runtime_state(LAST_APPLY_KEY, {
+        "ts": _dt.datetime.now(_dt.UTC).isoformat(),
+        "ok": ok,
+        "locked": len(report.locked),
+        "unlocked": len(report.unlocked),
+        "pending": len(report.pending),
+        "failed": [
+            {"id": f["id"], "label": f.get("label", f["id"]), "error": f["error"]}
+            for f in report.failed
+        ],
+    })
+    marker = get_runtime_state(APPLY_PROGRESS_KEY) or {}
+    marker.update({"running": False, "finished_at": _dt.datetime.now(_dt.UTC).isoformat()})
+    set_runtime_state(APPLY_PROGRESS_KEY, marker)
+    set_reconcile_pending(not ok)
 
 
 def has_encrypted_active_profiles() -> bool:
@@ -284,7 +356,7 @@ def apply_state(
     state: EffectiveState | None = None,
     vault_key: bytes | None = None,
     force: bool = False,
-    progress_cb: Callable[[int, int, str], None] | None = None,
+    progress_cb: Callable[..., None] | None = None,
 ) -> ApplyReport:
     """Executa o plano efetivo: cripto dos profiles reais + visibilidade .desktop.
 
@@ -292,12 +364,18 @@ def apply_state(
     entrada de menu é ocultada imediatamente. Pendências carregam nome
     humano (F8-D3) e `pwm retry`/botão da UI reaplicam depois.
 
-    Fase 10 (F10-D7): `progress_cb(done, total, msg)` reporta o avanço de
-    descriptografia/criptografia para o SSE da UI.
+    Fase 10 (F10-D7): `progress_cb(done, total, msg, extra)` reporta o avanço
+    de descriptografia/criptografia para o SSE da UI — `extra` carrega
+    `{profile_id, action, label}` para a Atividade logar nome humano, nunca
+    ULID (docs/uxui-enhance-loading-state.md).
 
     Fase 11 (F11-D1): a operação inteira roda sob `profile_ops()` — toggle,
     SSE /actions/apply, retry e shutdown não podem empacotar/apagar o mesmo
     profile em paralelo (era a causa da perda de cookies/logins).
+
+    Durabilidade (mesmo doc, §2.1): o marcador `apply_progress` é gravado no
+    `runtime_state` durante a execução (polling de `/status` reacende o
+    indicador após F5) e o relatório vira `last_apply` no `finally`.
     """
     from pwm import profiles_io
     from pwm.desktop import toggle_visibility
@@ -305,84 +383,105 @@ def apply_state(
 
     state = state or compute_effective_state()
     report = ApplyReport()
+    ok = False
 
-    with profile_ops():
-        inactive_ids = sorted(state.inactive_profiles)
-        active_ids = sorted(state.active_profiles)
-        total = len(inactive_ids) + len(active_ids)
-        done = 0
+    try:
+        with profile_ops():
+            inactive_ids = sorted(state.inactive_profiles)
+            active_ids = sorted(state.active_profiles)
+            total = len(inactive_ids) + len(active_ids)
+            done = 0
+            _start_apply_marker(total)
 
-        def _progress(message: str) -> None:
-            nonlocal done
-            if progress_cb:
-                progress_cb(done, total, message)
-            done += 1
+            def _progress(message: str, extra: dict | None = None) -> None:
+                nonlocal done
+                if progress_cb:
+                    progress_cb(done, total, message, extra)
+                _tick_apply_marker(done, message)
+                done += 1
 
-        # Em modo instalação inactive_profiles/inactive_sites são vazios, então
-        # o plano naturalmente só descriptografa/exibe tudo (sem early-return).
+            # Em modo instalação inactive_profiles/inactive_sites são vazios,
+            # então o plano naturalmente só descriptografa/exibe tudo.
 
-        # 1. Criptografa profiles inativos (com pendência se em uso)
-        if vault_key is not None:
-            from pwm.session import lock_profile
+            # 1. Criptografa profiles inativos (com pendência se em uso)
+            if vault_key is not None:
+                from pwm.session import lock_profile
 
-            for pid in inactive_ids:
-                _progress(f"Criptografando {pid}...")
-                if not profiles_io.profile_path(pid).is_dir():
-                    continue
-                try:
-                    res = lock_profile(pid, vault_key, force=force)
-                except Exception as e:  # noqa: BLE001 — reporta por perfil
-                    report.failed.append({"id": pid, "error": str(e)})
-                    continue
-                if res.status == "locked":
-                    report.locked.append(pid)
-                    _remove_pending(pid)
-                elif res.status in ("pending", "conflict"):
+                for pid in inactive_ids:
                     meta = _profile_meta(state, pid)
-                    _add_pending("profile", pid, None, res.reason, extra=meta)
-                    report.pending.append({"id": pid, "reason": res.reason, **meta})
+                    _progress(f"Criptografando {meta['label']}...", {
+                        "profile_id": pid,
+                        "action": "encrypt",
+                        "label": meta["label"],
+                    })
+                    if not profiles_io.profile_path(pid).is_dir():
+                        continue
+                    try:
+                        res = lock_profile(pid, vault_key, force=force)
+                    except Exception as e:  # noqa: BLE001 — reporta por perfil
+                        report.failed.append(
+                            {"id": pid, "label": meta["label"], "error": str(e)}
+                        )
+                        continue
+                    if res.status == "locked":
+                        report.locked.append(pid)
+                        _remove_pending(pid)
+                    elif res.status in ("pending", "conflict"):
+                        _add_pending("profile", pid, None, res.reason, extra=meta)
+                        report.pending.append({"id": pid, "reason": res.reason, **meta})
 
-            for pid in active_ids:
-                _progress(f"Descriptografando {pid}...")
+                for pid in active_ids:
+                    meta = _profile_meta(state, pid)
+                    _progress(f"Descriptografando {meta['label']}...", {
+                        "profile_id": pid,
+                        "action": "decrypt",
+                        "label": meta["label"],
+                    })
+                    try:
+                        from pwm.session import unlock_profile
+
+                        res = unlock_profile(pid, vault_key)
+                        if res.status == "unlocked":
+                            report.unlocked.append(pid)
+                        _remove_pending(pid)
+                    except Exception as e:  # noqa: BLE001
+                        report.failed.append(
+                            {"id": pid, "label": meta["label"], "error": str(e)}
+                        )
+
+            # 2. Visibilidade .desktop (oculta SEMPRE — decisão D4: mesmo em uso)
+            for app_id in state.inactive_sites:
                 try:
-                    from pwm.session import unlock_profile
-
-                    res = unlock_profile(pid, vault_key)
-                    if res.status == "unlocked":
-                        report.unlocked.append(pid)
-                    _remove_pending(pid)
+                    result = toggle_visibility(app_id, hide=True)
+                    report.hidden.append(app_id)
+                    _ = result
+                except FileNotFoundError:
+                    pass  # site sem .desktop instalado: nada a ocultar
                 except Exception as e:  # noqa: BLE001
-                    report.failed.append({"id": pid, "error": str(e)})
+                    report.failed.append({"id": app_id, "error": str(e)})
 
-        # 2. Visibilidade .desktop (oculta SEMPRE — decisão D4: mesmo em uso)
-        for app_id in state.inactive_sites:
+            for app_id in state.active_sites:
+                try:
+                    toggle_visibility(app_id, hide=False)
+                    report.shown.append(app_id)
+                except FileNotFoundError:
+                    pass
+                except Exception as e:  # noqa: BLE001
+                    report.failed.append({"id": app_id, "error": str(e)})
+
+            # 3. Catalog lock (F9-D1): reflete inativos no catálogo do firefoxpwa,
+            #    fazendo a lista do Firefox PWA/CLI convergir e impedindo que um PWA
+            #    suspenso recrie uma pasta vazia ao ser lançado.
             try:
-                result = toggle_visibility(app_id, hide=True)
-                report.hidden.append(app_id)
-                _ = result
-            except FileNotFoundError:
-                pass  # site sem .desktop instalado: nada a ocultar
-            except Exception as e:  # noqa: BLE001
-                report.failed.append({"id": app_id, "error": str(e)})
+                from pwm import catalog
 
-        for app_id in state.active_sites:
-            try:
-                toggle_visibility(app_id, hide=False)
-                report.shown.append(app_id)
-            except FileNotFoundError:
-                pass
-            except Exception as e:  # noqa: BLE001
-                report.failed.append({"id": app_id, "error": str(e)})
+                catalog.apply_catalog(state.inactive_sites)
+            except Exception as e:  # noqa: BLE001 — catálogo é best-effort
+                report.failed.append({"id": "catalog", "error": str(e)})
 
-        # 3. Catalog lock (F9-D1): reflete inativos no catálogo do firefoxpwa,
-        #    fazendo a lista do Firefox PWA/CLI convergir e impedindo que um PWA
-        #    suspenso recrie uma pasta vazia ao ser lançado.
-        try:
-            from pwm import catalog
-
-            catalog.apply_catalog(state.inactive_sites)
-        except Exception as e:  # noqa: BLE001 — catálogo é best-effort
-            report.failed.append({"id": "catalog", "error": str(e)})
+        ok = True
+    finally:
+        _finish_apply_marker(report, ok)
 
     log.info(
         "apply_state: %d locked, %d unlocked, %d hidden, %d shown, %d pending",
@@ -489,3 +588,111 @@ def _lock_all_locked(
         len(results["encrypted"]), len(results["failed"]), len(results["skipped"]),
     )
     return results
+
+
+# ------------------------------------------------------------------
+# Aba "Resultante" da UI (docs/uxui-enhance-loading-state.md §2.1)
+# ------------------------------------------------------------------
+
+
+def effective_view() -> dict:
+    """Snapshot para a aba Resultante: sites, pendências e resumo.
+
+    - `sites[]`: inferência por personas (em runtime coincide com o estado
+      efetivo; em modo instalação a UI oculta a sub-aba "Estado atual" —
+      decisão 1 do plano). `orphan` = só no balde `all` (badge "sem persona").
+    - `pending_encrypt`/`pending_decrypt`: `plan_actions()` vs filesystem,
+      com nomes humanos; `in_use` marca o perfil aberto que aceita
+      Tentar novamente / Fechar / Forçar fechar.
+    - `summary`: sites vs profiles únicos vs estado FS — resolve
+      "77 dos 90 perfis" num relance.
+    """
+    from pwm import profiles_io
+
+    state = compute_effective_state()
+    plan = plan_actions(state)
+    conflicts = {c["id"]: c for c in get_pending()}
+
+    profile_state: dict[str, str] = {}
+    for pid in sorted({p for p in state.site_profiles.values() if p}):
+        has_dir = profiles_io.profile_path(pid).is_dir()
+        has_aes = profiles_io.archive_path(pid).exists()
+        profile_state[pid] = (
+            "both" if has_dir and has_aes
+            else "decrypted" if has_dir
+            else "encrypted" if has_aes
+            else "missing"
+        )
+
+    with get_connection() as conn:
+        urls = {
+            r["app_id"]: (r["url"] or "")
+            for r in conn.execute("SELECT app_id, url FROM sites").fetchall()
+        }
+        personas_map: dict[str, list[str]] = {}
+        for r in conn.execute(
+            "SELECT ps.app_id, p.name FROM persona_sites ps"
+            " JOIN personas p ON p.id = ps.persona_id"
+            " WHERE p.id != 'all'"
+        ).fetchall():
+            personas_map.setdefault(r["app_id"], []).append(r["name"])
+
+    sites = [
+        {
+            "app_id": app_id,
+            "name": state.site_names.get(app_id) or app_id,
+            "url": urls.get(app_id, ""),
+            "profile_id": state.site_profiles.get(app_id, ""),
+            "profile_state": profile_state.get(
+                state.site_profiles.get(app_id, ""), "missing"
+            ),
+            "active": app_id in state.active_sites,
+            "personas": personas_map.get(app_id, []),
+            "orphan": not personas_map.get(app_id),
+        }
+        for app_id in sorted(state.site_profiles)
+    ]
+
+    pending_encrypt = []
+    for pid in plan.encrypt_profiles:
+        meta = _profile_meta(state, pid)
+        conflict = conflicts.get(pid, {})
+        pending_encrypt.append({
+            "profile_id": pid,
+            "label": meta["label"],
+            "apps": meta["apps"],
+            "in_use": bool(
+                conflict.get("in_use", profiles_io.is_profile_in_use(pid))
+            ),
+            "reason": conflict.get("reason", ""),
+        })
+
+    pending_decrypt = [
+        {"profile_id": pid, **_profile_meta(state, pid)}
+        for pid in plan.decrypt_profiles
+    ]
+
+    last = last_apply()
+    summary = {
+        "sites_total": len(state.site_profiles),
+        "active": len(state.active_sites),
+        "inactive": len(state.inactive_sites),
+        "profiles_unicos": len(profile_state),
+        "decrypted": sum(1 for s in profile_state.values() if s == "decrypted"),
+        "encrypted": sum(1 for s in profile_state.values() if s == "encrypted"),
+        "both": sum(1 for s in profile_state.values() if s == "both"),
+        "missing": sum(1 for s in profile_state.values() if s == "missing"),
+        "pending_encrypt": len(pending_encrypt),
+        "pending_decrypt": len(pending_decrypt),
+        "conflicts": sum(1 for r in pending_encrypt if r["in_use"]),
+        "failed_last": len((last or {}).get("failed", [])),
+    }
+
+    return {
+        "install_mode": state.install_mode,
+        "sites": sites,
+        "pending_encrypt": pending_encrypt,
+        "pending_decrypt": pending_decrypt,
+        "summary": summary,
+        "last_apply": last,
+    }

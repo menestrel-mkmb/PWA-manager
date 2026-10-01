@@ -142,30 +142,28 @@ async def get_install_mode(_: bytes = Depends(get_aes_key)):
 
 @router.post("/settings/install-mode")
 async def set_install_mode(body: EnabledBody, aes_key: bytes = Depends(get_aes_key)):
+    """Grava o flag e prepara a reconciliação — SEM rodar `apply_state` aqui.
+
+    Antes o POST bloqueava minutos (criptografando/descriptografando tudo)
+    sem nenhum indicador na UI e era clicável de novo no meio (duplo-clique do
+    incidente de 2026-10-01). Agora a UI chama `POST` (rápido, feedback
+    imediato no toggle) e em seguida `/actions/apply` (SSE, com progresso);
+    `reconcile_pending` cobre o caso de a UI morrer entre os dois passos.
+    docs/uxui-enhance-loading-state.md §0.1/§2.2.
+    """
     set_runtime_state(INSTALL_MODE_KEY, {"enabled": body.enabled})
     if body.enabled:
         _start_watcher()
-        # Modo instalação: tudo ativo -> descriptografa/exibe (Fase 6)
-        await asyncio.to_thread(_import_sites_from_config)
-        await asyncio.to_thread(_sync_live_config)
     else:
         _stop_watcher()
-        # Sync completo ao desativar: importa sites + sincroniza config vivo
-        await asyncio.to_thread(_import_sites_from_config)
-        await asyncio.to_thread(_sync_live_config)
+    # Sync completo nos dois sentidos: importa sites + sincroniza config vivo
+    await asyncio.to_thread(_import_sites_from_config)
+    await asyncio.to_thread(_sync_live_config)
 
-    # Aplica a resultante (cripto dos inativos + visibilidade .desktop)
-    from pwm.effective import apply_state
+    from pwm.effective import set_reconcile_pending
 
-    report = await asyncio.to_thread(apply_state, None, aes_key, False)
-    return {
-        "enabled": body.enabled,
-        "locked": report.locked,
-        "unlocked": report.unlocked,
-        "hidden": report.hidden,
-        "shown": report.shown,
-        "pending": report.pending,
-    }
+    set_reconcile_pending(True)
+    return {"enabled": body.enabled, "reconcile_pending": True}
 
 
 # ------------------------------------------------------------------
@@ -407,12 +405,21 @@ async def get_status(_: bytes = Depends(get_aes_key)):
 
     `firefoxpwa_ok` expõe a dependência dura do manager (binário no PATH):
     sem ela Sync/Apply viram no-op silencioso. A UI usa para o banner.
+    `apply`/`last_apply` (docs/uxui-enhance-loading-state.md §2.1) permitem
+    reacender o indicador de progresso após F5/restart e mostrar falhas.
     """
-    from pwm.effective import get_pending, reconcile_pending
+    from pwm.effective import (
+        apply_progress,
+        get_pending,
+        last_apply,
+        reconcile_pending,
+    )
     from pwm.firefoxpwa import cli_path
 
     return {
         "reconcile_pending": reconcile_pending(),
         "pending": len(get_pending()),
         "firefoxpwa_ok": cli_path() is not None,
+        "apply": apply_progress(),
+        "last_apply": last_apply(),
     }

@@ -22,6 +22,11 @@ export const useDashboardStore = defineStore("dashboard", () => {
     const firefoxpwaOk = ref(true);
     let lastProgressAt = 0;
 
+    // Aba "Resultante" (docs/uxui-enhance-loading-state.md §3.1): cache do
+    // GET /effective/state, atualizado a cada progresso SSE/complete.
+    const resultante = ref(null);
+    let pollTimer = null; // polling de /status p/ apply externo (F5/restart)
+
     function setActivity(patch) {
         activity.value = { ...activity.value, ...patch };
     }
@@ -61,6 +66,8 @@ export const useDashboardStore = defineStore("dashboard", () => {
     // 3-mode state machine: runtime | edit | install
     const currentMode = ref("runtime");
     const editingPersonaId = ref(null);
+    // Aba do content-card: Personas | Resultante (pendências/estado)
+    const mainTab = ref("personas");
 
     // Log
     const log = ref([]);
@@ -78,22 +85,6 @@ export const useDashboardStore = defineStore("dashboard", () => {
             message,
         });
         if (log.value.length > 50) log.value.pop();
-    }
-
-    // Resumo legível do relatório de apply_state (Fase 8/F8-D3)
-    function reportSummary(report, prefix) {
-        const bits = [];
-        if (report.locked?.length) bits.push(`${report.locked.length} criptografado(s)`);
-        if (report.unlocked?.length) bits.push(`${report.unlocked.length} restaurado(s)`);
-        if (report.hidden?.length) bits.push(`${report.hidden.length} oculto(s) do menu`);
-        if (report.shown?.length) bits.push(`${report.shown.length} exibido(s)`);
-        if (report.pending?.length) {
-            const nomes = report.pending.map(p => p.label || p.id).join(", ");
-            bits.push(`${report.pending.length} pendente(s) — feche: ${nomes}`);
-        }
-        if (report.failed?.length) bits.push(`${report.failed.length} falha(s)`);
-        const tail = bits.length ? " [" + bits.join("; ") + "]" : " [nada a fazer]";
-        return prefix + tail;
     }
 
     // Computed
@@ -152,6 +143,16 @@ export const useDashboardStore = defineStore("dashboard", () => {
                 currentMode.value = "runtime";
             }
 
+            // Decisão 2: apply em andamento (F5/restart/outro cliente) não
+            // pode deixar o usuário cego -> indicador em fase "externo" +
+            // polling de /status até running=false (guarda de reentrada do
+            // runApply evita uma segunda aplicação enfileirada).
+            if (st.apply?.running && !activity.value.running) {
+                startExternalPolling(st.apply);
+            } else if (!st.apply?.running && activity.value.phase === "externo") {
+                stopExternalPolling();
+            }
+
             if (!p.some(x => x.id === activePersonaId.value)) {
                 activePersonaId.value = p.length ? p[0].id : null;
             }
@@ -161,6 +162,57 @@ export const useDashboardStore = defineStore("dashboard", () => {
             error.value = e.message;
             // store.error nunca é renderizado — manda pro log, em vermelho
             addLog(`Falha ao carregar dados: ${e.message}`, false);
+        }
+    }
+
+    // Fonte única da aba "Resultante": sites + pendências + resumo + last_apply
+    async function loadResultante() {
+        try {
+            resultante.value = await Api.get("/effective/state");
+        } catch (e) {
+            addLog(`Falha ao carregar a resultante: ${e.message}`, false);
+        }
+    }
+
+    // Decisão 2 (docs/uxui-enhance-loading-state.md §3.1): acompanha um apply
+    // em andamento no backend (F5/restart/outro cliente) via /status a 2,5s.
+    function startExternalPolling(initial) {
+        if (pollTimer) return;
+        setActivity({
+            running: true, phase: "externo",
+            current: initial.current || 0, total: initial.total || 0,
+            message: initial.message || "Reconciliação em andamento...",
+        });
+        addLog("Reconciliação em andamento detectada — acompanhando...");
+        pollTimer = setInterval(async () => {
+            let st;
+            try {
+                st = await Api.get("/status");
+            } catch {
+                return; // rede caiu: mantém o polling ativo
+            }
+            reconcilePending.value = !!st.reconcile_pending;
+            if (st.apply?.running) {
+                setActivity({
+                    current: st.apply.current || 0,
+                    total: st.apply.total || 0,
+                    message: st.apply.message || "Reconciliando estado...",
+                });
+                return;
+            }
+            stopExternalPolling();
+            addLog("Reconciliação concluída.");
+            await load();
+        }, 2500);
+    }
+
+    function stopExternalPolling() {
+        if (pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+        }
+        if (activity.value.phase === "externo") {
+            setActivity({ running: false, phase: "", current: 0, total: 0, message: "" });
         }
     }
 
@@ -175,8 +227,9 @@ export const useDashboardStore = defineStore("dashboard", () => {
         try {
             const resp = await Api.post(`/personas/${personaId}/toggle`);
             p.enabled = !prev;
-            pending.value = resp.pending || [];
-            addLog(reportSummary(resp, `Persona '${p.name}' ${p.enabled ? "ATIVADA" : "DESATIVADA"}.`));
+            addLog(`Persona '${p.name}' ${p.enabled ? "ATIVADA" : "DESATIVADA"}.`);
+            if (resp.reconcile_pending) reconcilePending.value = true;
+            await runApply({ title: `Aplicando persona '${p.name}'...` });
         } catch (e) {
             p.enabled = prev;
             addLog(`Falha ao alternar persona: ${e.message}`, false);
@@ -252,9 +305,10 @@ export const useDashboardStore = defineStore("dashboard", () => {
             const resp = await Api.post(`/personas/${personaId}/sites`, { site_ids: siteIds });
             const p = personas.value.find(x => x.id === personaId);
             if (p) p.site_ids = siteIds;
-            pending.value = resp.pending || [];
-            addLog(reportSummary(resp, `${siteIds.length} sites salvos na persona.`));
+            if (resp.reconcile_pending) reconcilePending.value = true;
+            addLog(`${siteIds.length} sites salvos em '${p?.name || personaId}'.`);
             await exitEditMode();
+            await runApply({ title: `Aplicando sites de '${p?.name || personaId}'...` });
         } catch (e) {
             addLog(`Falha ao salvar sites: ${e.message}`, false);
         }
@@ -265,13 +319,28 @@ export const useDashboardStore = defineStore("dashboard", () => {
             addLog("Saia do modo de edição antes de entrar no modo instalação.");
             return;
         }
-        const resp = await Api.post("/settings/install-mode", { enabled });
-        installMode.value = resp.enabled;
-        currentMode.value = resp.enabled ? "install" : "runtime";
-        addLog(resp.enabled
-            ? "Modo instalação ATIVADO. Todas as personas habilitadas temporariamente."
-            : "Modo instalação DESATIVADO. Estado anterior restaurado.");
-        await load();
+        if (activity.value.running) return; // reentrada (toggle ficava clicável)
+        addLog("Alternando modo instalação...");
+        try {
+            // POST rápido: flag + marcador, sem apply inline (era o bug do
+            // POST que "sumia" por minutos sem indicador nenhum)
+            const resp = await Api.post("/settings/install-mode", { enabled });
+            installMode.value = resp.enabled;
+            currentMode.value = resp.enabled ? "install" : "runtime";
+            addLog(resp.enabled
+                ? "Modo instalação ATIVADO. Todas as personas habilitadas temporariamente."
+                : "Modo instalação DESATIVADO. Estado anterior restaurado.");
+            await runApply({
+                title: resp.enabled
+                    ? "Modo instalação ATIVADO — descriptografando perfis..."
+                    : "Modo instalação DESATIVADO — criptografando perfis inativos...",
+            });
+        } catch (e) {
+            addLog(`Falha ao alternar modo instalação: ${e.message}`, false);
+            pushToast(`Falha ao alternar modo instalação: ${e.message}`, "danger");
+        } finally {
+            await load();
+        }
     }
 
     function selectPersona(id) {
@@ -295,6 +364,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
                 ? `Retry: ${n} ação(ões) aplicada(s).`
                 : "Retry: nada a fazer (ainda em uso?).");
             await load();
+            await loadResultante();
         } catch (e) {
             addLog(`Falha no retry: ${e.message}`, false);
         }
@@ -316,6 +386,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
                 (n ? `, ${n} ação(ões) aplicada(s).` : ".")
             );
             pending.value = r.pending || [];
+            loadResultante();
             return r;
         } catch (e) {
             addLog(`Falha ao fechar '${nome}': ${e.message}`, false);
@@ -323,22 +394,34 @@ export const useDashboardStore = defineStore("dashboard", () => {
         }
     }
 
-    // F10-D2/D7: reconcilia estado (descriptografa ativos / criptografa inativos)
-    async function runApply() {
+    // F10-D2/D7: reconcilia estado (descriptografa ativos / criptografa
+    // inativos). ops {title, phase} customiza o indicador (§3.1 do plano de
+    // UX); guarda anti duplo-clique mantida.
+    async function runApply(opts = {}) {
         if (activity.value.running) return;
+        const title = opts.title || "Reconciliando estado...";
         setActivity({
-            running: true, phase: "apply", current: 0, total: 0,
-            message: "Reconciliando estado...",
+            running: true, phase: opts.phase || "apply", current: 0, total: 0,
+            message: title,
         });
         addLog("Reconciliação iniciada...");
         let ok = true;
         try {
             await Api.streamSSE("/actions/apply", {}, {
-                progress: handleProgress,
+                // extra {profile_id, action, label}: move a aba Resultante ao vivo
+                progress: data => {
+                    handleProgress(data);
+                    if (resultante.value) loadResultante();
+                },
                 complete: data => {
+                    (data.failed || []).forEach(f =>
+                        addLog(`Falha ao aplicar '${f.label || f.id}': ${f.error}`, false)
+                    );
                     const msg = applySummary(data, "Reconciliação");
                     addLog(msg);
                     pushToast(msg, data.failed?.length ? "warning" : "success");
+                    if (data.pending) pending.value = data.pending;
+                    loadResultante();
                 },
                 error: data => {
                     ok = false;
@@ -413,13 +496,13 @@ export const useDashboardStore = defineStore("dashboard", () => {
 
     return {
         personas, sites, activePersonaId, installMode, lockOnLogout,
-        loaded, error, log, pending,
+        loaded, error, log, pending, resultante, mainTab,
         currentMode, editingPersonaId,
         activity, toasts, reconcilePending, firefoxpwaOk,
         sortedPersonas, activePersona, editingPersona, sitesForActivePersona, sortedSitesForEdit,
         load, addLog, togglePersona, createPersona, renamePersona, deletePersona,
         enterEditMode, exitEditMode, savePersonaSites,
         setInstallMode, setLockOnLogout, selectPersona, retryPending, closePending,
-        runApply, runLock, syncSites, pushToast,
+        runApply, runLock, syncSites, pushToast, loadResultante,
     };
 });
