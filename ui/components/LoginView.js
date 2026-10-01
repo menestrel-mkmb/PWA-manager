@@ -1,5 +1,5 @@
 // Tela de login (senha admin -> sessão)
-import { ref } from "vue";
+import { onMounted, ref } from "vue";
 import { useAuthStore } from "../stores/auth.js";
 
 export default {
@@ -8,6 +8,12 @@ export default {
         const auth = useAuthStore();
         const password = ref("");
         const busy = ref(false);
+        const field = ref(null);
+
+        // Foco automático no mount: a view é montada/desmontada dinamicamente
+        // (troca de view), então o atributo `autofocus` sozinho não garante —
+        // e sem foco o Enter não dispara o submit do form.
+        onMounted(() => field.value?.focus());
 
         async function submit() {
             if (!password.value || busy.value) return;
@@ -18,7 +24,7 @@ export default {
             busy.value = false;
         }
 
-        return { auth, password, busy, submit };
+        return { auth, password, busy, submit, field };
     },
     template: `
       <div class="d-flex align-items-center justify-content-center" style="height:100vh;">
@@ -31,6 +37,7 @@ export default {
               <div class="mb-3">
                 <label class="form-label">Senha de administrador</label>
                 <input type="password" class="form-control" v-model="password"
+                       ref="field" autofocus
                        autocomplete="current-password" :disabled="busy"
                        placeholder="********" required>
               </div>

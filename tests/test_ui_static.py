@@ -100,3 +100,36 @@ def test_error_log_entries_are_red() -> None:
 
     assert "function addLog(message, ok = true)" in store
     assert store.count(", false);") >= 10, "faltam call sites marcados como erro"
+
+
+# ------------------------------------- foco automático nas telas de auth ----
+
+LOGIN_VIEW = UI / "components" / "LoginView.js"
+UNLOCK_VIEW = UI / "components" / "UnlockView.js"
+
+
+def test_login_view_focuses_input_on_mount() -> None:
+    """O input tem que ganhar foco no mount: a view é montada dinamicamente
+    (troca de view), então `autofocus` sozinho não garante — e sem foco o
+    Enter não dispara o submit do form."""
+    src = LOGIN_VIEW.read_text(encoding="utf-8")
+
+    assert "onMounted(() => field.value?.focus())" in src, "foco no mount ausente"
+    assert 'ref="field"' in src, "template ref ausente"
+    assert "autofocus" in src, "atributo autofocus ausente"
+    # Enter = submit nativo do <form @submit.prevent>
+    assert '@submit.prevent="submit"' in src
+    assert 'type="submit"' in src
+    # o ref precisa ser exposto pelo setup para o binding do template funcionar
+    assert "return { auth, password, busy, submit, field };" in src
+
+
+def test_unlock_view_focuses_input_on_mount() -> None:
+    src = UNLOCK_VIEW.read_text(encoding="utf-8")
+
+    assert "onMounted(() => field.value?.focus())" in src, "foco no mount ausente"
+    assert 'ref="field"' in src, "template ref ausente"
+    assert "autofocus" in src, "atributo autofocus ausente"
+    assert '@submit.prevent="submit"' in src
+    assert 'type="submit"' in src
+    assert "return { auth, masterPassword, busy, phase, submit, field };" in src

@@ -9,6 +9,7 @@ export default {
         const masterPassword = ref("");
         const busy = ref(false);
         const phase = ref("Digite a master password");
+        const field = ref(null);
         let cryptoParams = null;
 
         async function fetchParams() {
@@ -18,6 +19,9 @@ export default {
             phase.value = "Digite a master password";
         }
 
+        // Foco automático no mount (mesma razão do LoginView): a view monta
+        // dinamicamente e sem foco o Enter não dispara o submit do form.
+        onMounted(() => field.value?.focus());
         onMounted(() => fetchParams().catch(() => {}));
 
         async function submit() {
@@ -33,7 +37,7 @@ export default {
             phase.value = "Digite a master password";
         }
 
-        return { auth, masterPassword, busy, phase, submit };
+        return { auth, masterPassword, busy, phase, submit, field };
     },
     template: `
       <div class="d-flex align-items-center justify-content-center" style="height:100vh;">
@@ -49,6 +53,7 @@ export default {
               <div class="mb-2">
                 <label class="form-label">Master password</label>
                 <input type="password" class="form-control" v-model="masterPassword"
+                       ref="field" autofocus
                        autocomplete="current-password" :disabled="busy"
                        placeholder="********" required>
               </div>

@@ -45,7 +45,7 @@ def test_encrypted_blob_roundtrips_with_content(lock_env):
     blob = decrypt_profile(lock_env / "pa.aes", b"master-pw")
     assert b"user.js\x00" in blob
     assert b'pref("pa", 1);' in blob
-    assert b"cache2/junk\x00" in blob  # cache empacotado antes da limpeza
+    assert b"cache2/junk\x00" not in blob  # caches excluídos do pack (fix OOM)
     assert b"wrong-password" not in blob
 
 
@@ -68,16 +68,18 @@ def test_progress_callback_sequence(lock_env):
 
 
 def test_failure_isolated_and_reported(lock_env, monkeypatch):
+    from pathlib import Path
+
     from pwm import session
 
-    real_encrypt = session.encrypt_profile
+    real_encrypt = session.encrypt_profile_from_file
 
-    def flaky(data: bytes, pwd: bytes, dest) -> None:
+    def flaky(src: Path, pwd: bytes, dest: Path) -> None:
         if "pa" in str(dest):
             raise OSError("boom simulado")
-        real_encrypt(data, pwd, dest)
+        real_encrypt(src, pwd, dest)
 
-    monkeypatch.setattr(session, "encrypt_profile", flaky)
+    monkeypatch.setattr(session, "encrypt_profile_from_file", flaky)
 
     results = secure_lock(b"pw")
 

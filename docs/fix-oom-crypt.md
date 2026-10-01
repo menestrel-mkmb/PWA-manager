@@ -1,6 +1,7 @@
 # Plano: fix OOM no pipeline de crypto (pack/cifra de perfis) + foco/Enter na UI
 
-> **Status: PLANO — não executado.**
+> **Status: EXECUTADO — gates verdes (ruff, mypy, 366 testes, node --check).**
+> Deploy pendente: `./scripts/install-service.sh` (seção 6, executado pelo usuário).
 > Data: 2026-10-01 · Origem: investigação do incidente de 2026-10-01 11:39 (toggle de
 > modo instalação derrubou o serviço) + pedido do usuário (autofocus/Enter nas telas de auth).
 > Decisões fechadas com o usuário:

@@ -2,17 +2,20 @@ import io
 import shutil
 import tarfile
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
 from pwm import vault
 from pwm.config import PROFILES_DIR
-from pwm.crypto import decrypt_profile, encrypt_profile
+from pwm.crypto import (
+    decrypt_profile_to_file,
+    encrypt_profile_from_file,
+)
 from pwm.db import set_runtime_state
 from pwm.logging_config import get_logger
 from pwm.oplock import profile_ops
-from pwm.profiles import clean_cache
+from pwm.profiles import CACHE_DIRS, clean_cache
 
 log = get_logger("session")
 
@@ -41,18 +44,48 @@ class ProfileActionResult:
     reason: str = ""
 
 
-def _pack_profile(profile_dir: Path) -> bytes:
-    """Empacota o perfil em TAR determinístico (formato parseável).
+def _packable_files(profile_dir: Path) -> Iterator[Path]:
+    """Arquivos/symlinks empacotáveis, EXCLUINDO caches regeneráveis.
 
-    Substitui o formato legado `path\\x00content`, que era ambíguo quando o
-    conteúdo continha bytes NUL (caches/SQLite do Firefox) e impedia restore.
+    `CACHE_DIRS` (`cache2`, `startupCache`, `shader-cache`) pode ser 90%+ do
+    perfil (o de 1,17 GB do OOM de 2026-10-01 era 93% `cache2`) e o Firefox
+    reconstroi sozinho — ver docs/fix-oom-crypt.md.
+    """
+    for f in sorted(profile_dir.rglob("*")):
+        rel_parts = f.relative_to(profile_dir).parts
+        if rel_parts and rel_parts[0] in CACHE_DIRS:
+            continue
+        if f.is_file() or f.is_symlink():
+            yield f
+
+
+def _pack_into(tar: tarfile.TarFile, profile_dir: Path) -> None:
+    for f in _packable_files(profile_dir):
+        tar.add(f, arcname=str(f.relative_to(profile_dir)), recursive=False)
+
+
+def _pack_profile(profile_dir: Path) -> bytes:
+    """Empacota o perfil em TAR determinístico (formato parseável), em RAM.
+
+    API `bytes` — payloads pequenos e testes. Caminhos de produção usam
+    `_pack_profile_to` (TAR em disco, memória constante). Substitui o formato
+    legado `path\\x00content`, ambíguo com NUL (caches/SQLite do Firefox).
     """
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as tar:
-        for f in sorted(profile_dir.rglob("*")):
-            if f.is_file() or f.is_symlink():
-                tar.add(f, arcname=str(f.relative_to(profile_dir)), recursive=False)
+        _pack_into(tar, profile_dir)
     return buffer.getvalue()
+
+
+def _pack_profile_to(profile_dir: Path, dest_tar: Path) -> None:
+    """Empacota o perfil em TAR **gravado em disco** (arquivo→arquivo).
+
+    Pico de RAM ≈ 1 MB em vez de ~3× o perfil (fix do OOM de 2026-10-01).
+    Mesmas exclusões de `_pack_profile`; o tar temporário fica fora do dir
+    de origem e o chamador o remove em `finally`.
+    """
+    with tarfile.open(dest_tar, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        _pack_into(tar, profile_dir)
 
 
 def _unpack_profile(blob: bytes, dest_dir: Path) -> None:
@@ -64,10 +97,20 @@ def _unpack_profile(blob: bytes, dest_dir: Path) -> None:
             with tarfile.open(fileobj=buffer, mode="r") as tar:
                 vault.safe_extractall(tar, dest_dir)
             return
-    _unpack_profile_legacy(blob, dest_dir)
+    _unpack_profile_legacy()
 
 
-def _unpack_profile_legacy(blob: bytes, dest_dir: Path) -> None:
+def _unpack_profile_from(tar_path: Path, dest_dir: Path) -> None:
+    """Extrai um TAR vindo de `_pack_profile_to`/decriptação em disco."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    if tarfile.is_tarfile(tar_path):
+        with tarfile.open(tar_path, mode="r") as tar:
+            vault.safe_extractall(tar, dest_dir)
+        return
+    _unpack_profile_legacy()
+
+
+def _unpack_profile_legacy() -> None:
     """Formato antigo `path\\x00content`: NÃO é reconstruível com segurança.
 
     O formato não delimita fim de conteúdo, então falha de forma explícita
@@ -85,10 +128,13 @@ def _unpack_profile_legacy(blob: bytes, dest_dir: Path) -> None:
 
 
 def _dir_manifest(profile_dir: Path) -> tuple[int, int]:
-    """`(nº de entradas empacotáveis, bytes de arquivos regulares)` no disco.
+    """`(nº de entradas, bytes de arquivos regulares)` no disco — TUDO.
 
-    Espelha exatamente o critério de `_pack_profile` (arquivos + symlinks;
-    symlinks contam como 1 entrada e 0 bytes, como no TAR).
+    Conta inclusive `CACHE_DIRS`: é o manifesto do **restore** (o dir
+    extraído é exatamente o conteúdo do TAR, inclusive arquivos `.aes`
+    legados que ainda guardam caches) e da conferência de ida-e-volta
+    lock→unlock. O lock confere contra `_pack_manifest`, que aplica as
+    mesmas exclusões do pack.
     """
     count = 0
     size = 0
@@ -101,6 +147,24 @@ def _dir_manifest(profile_dir: Path) -> tuple[int, int]:
     return count, size
 
 
+def _pack_manifest(profile_dir: Path) -> tuple[int, int]:
+    """`(nº de entradas, bytes)` do que o pack REALMENTE empacota.
+
+    Mesmo critério de `_packable_files` (exclui `CACHE_DIRS`) — é este par
+    que alimenta `_verify_pack_file` no lock, senão um perfil com cache cheio
+    daria falso `ProfileIntegrityError`.
+    """
+    count = 0
+    size = 0
+    for f in _packable_files(profile_dir):
+        if f.is_symlink():
+            count += 1
+        else:
+            count += 1
+            size += f.stat().st_size
+    return count, size
+
+
 def _tar_manifest(blob: bytes) -> tuple[int, int]:
     """Mesmo par `(entradas, bytes)` lido a partir do blob TAR."""
     with tarfile.open(fileobj=io.BytesIO(blob), mode="r") as tar:
@@ -108,8 +172,27 @@ def _tar_manifest(blob: bytes) -> tuple[int, int]:
     return len(members), sum(m.size for m in members if m.isreg())
 
 
+def _tar_manifest_from(tar_path: Path) -> tuple[int, int]:
+    """Mesmo par lido de um TAR em disco (índice de headers, sem o payload)."""
+    with tarfile.open(tar_path, mode="r") as tar:
+        members = tar.getmembers()
+    return len(members), sum(m.size for m in members if m.isreg())
+
+
 def _verify_pack(blob: bytes, expected: tuple[int, int], profile_id: str) -> None:
     got = _tar_manifest(blob)
+    if got != expected:
+        raise ProfileIntegrityError(
+            f"Pack de {profile_id} incompleto ou inconsistente: "
+            f"disco={expected} pack={got}"
+        )
+
+
+def _verify_pack_file(
+    tar_path: Path, expected: tuple[int, int], profile_id: str
+) -> None:
+    """Idem `_verify_pack` lendo o TAR de disco (caminho de produção)."""
+    got = _tar_manifest_from(tar_path)
     if got != expected:
         raise ProfileIntegrityError(
             f"Pack de {profile_id} incompleto ou inconsistente: "
@@ -151,13 +234,14 @@ def restore_profile(profile_id: str, vault_key: bytes) -> Path:
         raise FileExistsError(f"Destino {dest} já existe")
 
     with profile_ops():
-        blob = decrypt_profile(aes_path, vault_key)
         tmp = PROFILES_DIR / f".restore-{profile_id}"
+        plain_tar = PROFILES_DIR / f".unpack-{profile_id}.tar"
         if tmp.exists():
             shutil.rmtree(tmp)
         try:
-            _unpack_profile(blob, tmp)
-            expected = _tar_manifest(blob)
+            decrypt_profile_to_file(aes_path, vault_key, plain_tar)
+            _unpack_profile_from(plain_tar, tmp)
+            expected = _tar_manifest_from(plain_tar)
             got = _dir_manifest(tmp)
             if got != expected:
                 raise ProfileIntegrityError(
@@ -168,6 +252,8 @@ def restore_profile(profile_id: str, vault_key: bytes) -> Path:
             if tmp.exists():
                 shutil.rmtree(tmp)
             raise
+        finally:
+            plain_tar.unlink(missing_ok=True)
     log.info("Perfil restaurado: %s", dest)
     return dest
 
@@ -258,21 +344,26 @@ def archive_profile(profile_id: str, master_password: bytes) -> Path | None:
         return None
 
     aes_path = PROFILES_DIR / f"{profile_id}.aes"
+    tar_tmp = PROFILES_DIR / f".pack-{profile_id}.tar"
     with profile_ops():
-        before = _snapshot_dir(profile_dir)
-        data = _pack_profile(profile_dir)
-        if before != _snapshot_dir(profile_dir):
-            raise ProfileIntegrityError(
-                f"Profile {profile_id} mudou durante o pack (em uso?)"
-            )
-        _verify_pack(data, before[0], profile_id)
-        encrypt_profile(data, master_password, aes_path)
-        if _snapshot_dir(profile_dir) != before:
-            aes_path.unlink(missing_ok=True)
-            raise ProfileIntegrityError(
-                f"Profile {profile_id} mudou após a criptografia; archive descartado"
-            )
-        shutil.rmtree(profile_dir)
+        try:
+            before = _snapshot_dir(profile_dir)
+            before_pack = _pack_manifest(profile_dir)
+            _pack_profile_to(profile_dir, tar_tmp)
+            if before != _snapshot_dir(profile_dir):
+                raise ProfileIntegrityError(
+                    f"Profile {profile_id} mudou durante o pack (em uso?)"
+                )
+            _verify_pack_file(tar_tmp, before_pack, profile_id)
+            encrypt_profile_from_file(tar_tmp, master_password, aes_path)
+            if _snapshot_dir(profile_dir) != before:
+                aes_path.unlink(missing_ok=True)
+                raise ProfileIntegrityError(
+                    f"Profile {profile_id} mudou após a criptografia; archive descartado"
+                )
+            shutil.rmtree(profile_dir)
+        finally:
+            tar_tmp.unlink(missing_ok=True)
     return aes_path
 
 
@@ -324,26 +415,31 @@ def lock_profile(profile_id: str, vault_key: bytes, force: bool = False) -> Prof
             return ProfileActionResult("conflict", profile_id, "archive_exists")
 
         aes_path.parent.mkdir(parents=True, exist_ok=True)
+        tar_tmp = aes_path.parent / f".pack-{profile_id}.tar"
 
-        before = _snapshot_dir(src)
-        data = _pack_profile(src)
-        after = _snapshot_dir(src)
-        if not force:
-            if before != after:
+        try:
+            before = _snapshot_dir(src)
+            before_pack = _pack_manifest(src) if not force else (0, 0)
+            _pack_profile_to(src, tar_tmp)
+            after = _snapshot_dir(src)
+            if not force:
+                if before != after:
+                    raise ProfileIntegrityError(
+                        f"Profile {profile_id} mudou durante o pack (em uso?)"
+                    )
+                _verify_pack_file(tar_tmp, before_pack, profile_id)
+
+            encrypt_profile_from_file(tar_tmp, vault_key, aes_path)
+
+            # Última chance: se o Firefox abriu o perfil no meio da criptografia,
+            # o archive está defasado — descarta-o e preserva o plaintext.
+            if not force and _snapshot_dir(src) != before:
+                aes_path.unlink(missing_ok=True)
                 raise ProfileIntegrityError(
-                    f"Profile {profile_id} mudou durante o pack (em uso?)"
+                    f"Profile {profile_id} mudou após a criptografia; archive descartado"
                 )
-            _verify_pack(data, before[0], profile_id)
-
-        encrypt_profile(data, vault_key, aes_path)
-
-        # Última chance: se o Firefox abriu o perfil no meio da criptografia,
-        # o archive está defasado — descarta-o e preserva o plaintext.
-        if not force and _snapshot_dir(src) != before:
-            aes_path.unlink(missing_ok=True)
-            raise ProfileIntegrityError(
-                f"Profile {profile_id} mudou após a criptografia; archive descartado"
-            )
+        finally:
+            tar_tmp.unlink(missing_ok=True)
 
         try:
             shutil.rmtree(src)
@@ -377,13 +473,14 @@ def unlock_profile(profile_id: str, vault_key: bytes) -> ProfileActionResult:
         if dest.exists():
             return ProfileActionResult("noop", profile_id, "destino já existe")
 
-        blob = decrypt_profile(aes_path, vault_key)
         tmp = profiles_io.REAL_PROFILES_DIR / f".restore-{profile_id}"
+        plain_tar = profiles_io.REAL_PROFILES_DIR / f".unpack-{profile_id}.tar"
         if tmp.exists():
             shutil.rmtree(tmp)
         try:
-            _unpack_profile(blob, tmp)
-            expected = _tar_manifest(blob)
+            decrypt_profile_to_file(aes_path, vault_key, plain_tar)
+            _unpack_profile_from(plain_tar, tmp)
+            expected = _tar_manifest_from(plain_tar)
             got = _dir_manifest(tmp)
             if got != expected:
                 raise ProfileIntegrityError(
@@ -394,6 +491,8 @@ def unlock_profile(profile_id: str, vault_key: bytes) -> ProfileActionResult:
             if tmp.exists():
                 shutil.rmtree(tmp)
             raise  # .aes permanece intacto: única cópia preservada
+        finally:
+            plain_tar.unlink(missing_ok=True)
         aes_path.unlink()
         log.info("Profile real descriptografado: %s", profile_id)
         return ProfileActionResult("unlocked", profile_id)
@@ -452,25 +551,30 @@ def secure_lock(
                     continue
 
                 # Fase 11 (F11-D2): pack conferido contra o disco antes de cifrar
-                before = _snapshot_dir(profile_dir)
-                profile_data = _pack_profile(profile_dir)
-                if not force:
-                    if before != _snapshot_dir(profile_dir):
-                        raise ProfileIntegrityError(
-                            f"Profile {profile_id} mudou durante o pack (em uso?)"
-                        )
-                    _verify_pack(profile_data, before[0], profile_id)
-
-                # Criptografa atomicamente (garantia da Fase 1)
                 aes_path = PROFILES_DIR / f"{profile_id}.aes"
-                encrypt_profile(profile_data, master_password, aes_path)
+                tar_tmp = PROFILES_DIR / f".pack-{profile_id}.tar"
+                try:
+                    before = _snapshot_dir(profile_dir)
+                    before_pack = _pack_manifest(profile_dir) if not force else (0, 0)
+                    _pack_profile_to(profile_dir, tar_tmp)
+                    if not force:
+                        if before != _snapshot_dir(profile_dir):
+                            raise ProfileIntegrityError(
+                                f"Profile {profile_id} mudou durante o pack (em uso?)"
+                            )
+                        _verify_pack_file(tar_tmp, before_pack, profile_id)
 
-                if not force and _snapshot_dir(profile_dir) != before:
-                    aes_path.unlink(missing_ok=True)
-                    raise ProfileIntegrityError(
-                        f"Profile {profile_id} mudou após a criptografia; "
-                        "archive descartado"
-                    )
+                    # Criptografa atomicamente (garantia da Fase 1)
+                    encrypt_profile_from_file(tar_tmp, master_password, aes_path)
+
+                    if not force and _snapshot_dir(profile_dir) != before:
+                        aes_path.unlink(missing_ok=True)
+                        raise ProfileIntegrityError(
+                            f"Profile {profile_id} mudou após a criptografia; "
+                            "archive descartado"
+                        )
+                finally:
+                    tar_tmp.unlink(missing_ok=True)
 
                 # Limpa cache e remove dir descriptografado
                 clean_cache(profile_id)

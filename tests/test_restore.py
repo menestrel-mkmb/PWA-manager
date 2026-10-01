@@ -1,7 +1,12 @@
 """Guardas do caminho de restore (Bug #1 da revisão: packing parseável)."""
+import io
+import shutil
+import tarfile
+
 import pytest
 from db_helpers import add_persona, init_db, make_profile
 
+from pwm.crypto import encrypt_profile
 from pwm.session import (
     _pack_profile,
     _unpack_profile,
@@ -12,11 +17,11 @@ from pwm.session import (
 
 
 def test_pack_unpack_roundtrip_with_binary(app_env, tmp_path):
-    """Conteúdo com bytes NUL (caches/SQLite) sobrevive ao roundtrip."""
+    """Conteúdo com bytes NUL (SQLite/arquivos binários) sobrevive ao roundtrip."""
     src = tmp_path / "src"
     src.mkdir()
     (src / "user.js").write_text('pref("x", 1);\n')
-    binary = src / "cache2" / "data.bin"
+    binary = src / "storage" / "data.bin"
     binary.parent.mkdir()
     binary.write_bytes(b"\x00\x01\x02\x00\xffA\x00B")
 
@@ -25,7 +30,36 @@ def test_pack_unpack_roundtrip_with_binary(app_env, tmp_path):
     _unpack_profile(blob, dest)
 
     assert (dest / "user.js").read_text() == 'pref("x", 1);\n'
-    assert (dest / "cache2" / "data.bin").read_bytes() == b"\x00\x01\x02\x00\xffA\x00B"
+    assert (dest / "storage" / "data.bin").read_bytes() == b"\x00\x01\x02\x00\xffA\x00B"
+
+
+def test_pack_excludes_rebuildable_caches(app_env, tmp_path):
+    """`CACHE_DIRS` fica de fora do pack: era 93% do perfil do OOM de 2026-10-01.
+
+    `storage/` (3,6 GB num perfil) segue DENTRO — só caches regeneráveis saem.
+    """
+    from pwm.profiles import CACHE_DIRS
+    from pwm.session import _pack_manifest, _tar_manifest
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "user.js").write_text('pref("x", 1);\n')
+    (src / "storage").mkdir()
+    (src / "storage" / "keep.bin").write_bytes(b"store\x00")
+    for name in CACHE_DIRS:
+        (src / name).mkdir()
+        (src / name / "junk.bin").write_bytes(b"\x00cache\x00")
+
+    blob = _pack_profile(src)
+    assert _pack_manifest(src) == _tar_manifest(blob)  # manifesto espelha o tar
+
+    dest = tmp_path / "dest"
+    _unpack_profile(blob, dest)
+
+    assert (dest / "user.js").exists()
+    assert (dest / "storage" / "keep.bin").read_bytes() == b"store\x00"
+    for name in CACHE_DIRS:
+        assert not (dest / name).exists()
 
 
 def test_restore_profile_roundtrip(app_env):
@@ -44,8 +78,37 @@ def test_restore_profile_roundtrip(app_env):
 
     assert restored.is_dir()
     assert (restored / "user.js").read_text() == 'pref("k", 1);\n'
-    assert (restored / "cache2" / "junk").read_bytes() == b"\x00bin\x00"
+    # caches não são empacotados (reconstruídos pelo Firefox) e nenhum
+    # temporário de pack/unpack fica para trás
+    assert not (restored / "cache2").exists()
     assert not (app_env / "profiles" / ".restore-p1").exists()
+    assert not list((app_env / "profiles").glob(".unpack-*.tar"))
+
+
+def test_restore_legacy_archive_with_caches_still_validates(app_env):
+    """Regressão da tabela 4.3: `.aes` legado CONTÉM caches e o `_dir_manifest`
+    full é quem valida a extração — sem migração de dado existente."""
+    init_db()
+    add_persona("old")
+    pdir = make_profile(app_env / "profiles", "old", content='pref("v", 1);\n')
+    (pdir / "cache2").mkdir()
+    (pdir / "cache2" / "junk").write_bytes(b"\x00bin\x00")
+
+    # Empacota SEM as exclusões (formato gerado antes do fix OOM de 2026-10-01)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        for f in sorted(pdir.rglob("*")):
+            if f.is_file() or f.is_symlink():
+                tar.add(f, arcname=str(f.relative_to(pdir)), recursive=False)
+    secret = b"master-key"
+    encrypt_profile(buf.getvalue(), secret, app_env / "profiles" / "old.aes")
+    shutil.rmtree(pdir)
+
+    restored = restore_profile("old", secret)
+
+    assert (restored / "user.js").read_text() == 'pref("v", 1);\n'
+    # cache legado veio no tar e validou contra o manifesto full do disco
+    assert (restored / "cache2" / "junk").read_bytes() == b"\x00bin\x00"
 
 
 def test_restore_refuses_existing_destination(app_env):

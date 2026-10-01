@@ -6,7 +6,6 @@ concorrentes empacotavam o mesmo profile ao mesmo tempo, o último `encrypt_prof
 sobrescrevia o `.aes` completo com um pacote parcial (feito durante o `rmtree`
 do outro) e o unlock seguinte restaurava o perfil SEM `cookies.sqlite`.
 """
-import io
 import tarfile
 import threading
 import time
@@ -17,6 +16,7 @@ from db_helpers import add_persona, add_site, assign, init_db
 
 from pwm import profiles_io, session
 from pwm.config import get_settings
+from pwm.crypto import decrypt_profile
 from pwm.db import get_connection
 from pwm.effective import apply_state
 from pwm.session import (
@@ -93,23 +93,15 @@ def test_lock_aborts_when_pack_drops_cookies(app_env, fast_kdf, monkeypatch):
     """Pack incompleto NUNCA destrói o plaintext (nem deixa `.aes` para trás)."""
     key = _key()
     d = _make_profile()
-    original = session._pack_profile
 
-    def lossy_pack(profile_dir: Path) -> bytes:
-        blob = original(profile_dir)
-        out = io.BytesIO()
-        with (
-            tarfile.open(fileobj=out, mode="w", format=tarfile.PAX_FORMAT) as dst,
-            tarfile.open(fileobj=io.BytesIO(blob), mode="r") as src,
-        ):
-            for member in src.getmembers():
-                if member.name == "cookies.sqlite":
-                    continue
-                payload = src.extractfile(member) if member.isreg() else None
-                dst.addfile(member, payload)
-        return out.getvalue()
+    def lossy_pack(profile_dir: Path, dest_tar: Path) -> None:
+        with tarfile.open(dest_tar, mode="w", format=tarfile.PAX_FORMAT) as dst:
+            for f in session._packable_files(profile_dir):
+                if f.name == "cookies.sqlite" and f.parent == profile_dir:
+                    continue  # simula pack que perdeu o cookies.sqlite
+                dst.add(f, arcname=str(f.relative_to(profile_dir)), recursive=False)
 
-    monkeypatch.setattr(session, "_pack_profile", lossy_pack)
+    monkeypatch.setattr(session, "_pack_profile_to", lossy_pack)
 
     with pytest.raises(ProfileIntegrityError):
         lock_profile("P1", key)
@@ -125,13 +117,13 @@ def test_lock_discards_archive_when_profile_changes_during_encrypt(
     """Firefox abrindo o profile no meio da cifra -> archive descartado."""
     key = _key()
     d = _make_profile()
-    real_encrypt = session.encrypt_profile
+    real_encrypt = session.encrypt_profile_from_file
 
-    def churning_encrypt(data: bytes, password: bytes, dest: Path) -> None:
+    def churning_encrypt(src: Path, password: bytes, dest: Path) -> None:
         (d / "prefs.js").write_text('user_pref("a", 2);\n')  # escrita concorrente
-        real_encrypt(data, password, dest)
+        real_encrypt(src, password, dest)
 
-    monkeypatch.setattr(session, "encrypt_profile", churning_encrypt)
+    monkeypatch.setattr(session, "encrypt_profile_from_file", churning_encrypt)
 
     with pytest.raises(ProfileIntegrityError):
         lock_profile("P1", key)
@@ -149,13 +141,13 @@ def test_unlock_keeps_archive_when_extraction_is_incomplete(
     _make_profile()
     assert lock_profile("P1", key).status == "locked"
 
-    real_unpack = session._unpack_profile
+    real_unpack = session._unpack_profile_from
 
-    def partial_unpack(blob: bytes, dest_dir: Path) -> None:
-        real_unpack(blob, dest_dir)
+    def partial_unpack(tar_path: Path, dest_dir: Path) -> None:
+        real_unpack(tar_path, dest_dir)
         (dest_dir / "cookies.sqlite").unlink()
 
-    monkeypatch.setattr(session, "_unpack_profile", partial_unpack)
+    monkeypatch.setattr(session, "_unpack_profile_from", partial_unpack)
 
     with pytest.raises(ProfileIntegrityError):
         unlock_profile("P1", key)
@@ -163,7 +155,7 @@ def test_unlock_keeps_archive_when_extraction_is_incomplete(
     aes = profiles_io.archive_path("P1")
     assert aes.exists()
     assert not profiles_io.profile_path("P1").exists()
-    session.decrypt_profile(aes, key)  # segue legível
+    decrypt_profile(aes, key)  # segue legível
 
 
 def test_restored_files_keep_owner_access(app_env, fast_kdf):
@@ -193,15 +185,15 @@ def test_concurrent_lock_unlock_never_loses_files(app_env, fast_kdf, monkeypatch
     d = _make_profile()
     before = _dir_manifest(d)
 
-    real_pack = session._pack_profile
+    real_pack_to = session._pack_profile_to
 
-    def slow_pack(profile_dir: Path) -> bytes:
+    def slow_pack(profile_dir: Path, dest_tar: Path) -> None:
         # Amplia a janela de corrida: sem `profile_ops()`, o pack de outra
         # thread cairia no meio do rmtree e geraria um `.aes` parcial.
         time.sleep(0.05)
-        return real_pack(profile_dir)
+        real_pack_to(profile_dir, dest_tar)
 
-    monkeypatch.setattr(session, "_pack_profile", slow_pack)
+    monkeypatch.setattr(session, "_pack_profile_to", slow_pack)
 
     threads = 4
     barrier = threading.Barrier(threads)
@@ -232,6 +224,8 @@ def test_concurrent_lock_unlock_never_loses_files(app_env, fast_kdf, monkeypatch
     assert _dir_manifest(d) == before
     assert (d / "cookies.sqlite").read_bytes() == COOKIES
     assert not list(profiles_io.REAL_PROFILES_DIR.glob(".restore-*"))
+    assert not list(profiles_io.REAL_PROFILES_DIR.glob(".pack-*"))
+    assert not list(profiles_io.REAL_PROFILES_DIR.glob(".unpack-*"))
 
 
 def _setup_persona(app_env) -> Path:
@@ -273,13 +267,13 @@ def test_concurrent_apply_state_keeps_archive_complete(app_env, fast_kdf, monkey
     _setup_persona(app_env)
     before = _dir_manifest(profiles_io.profile_path("P1"))
 
-    real_pack = session._pack_profile
+    real_pack_to = session._pack_profile_to
 
-    def slow_pack(profile_dir: Path) -> bytes:
+    def slow_pack(profile_dir: Path, dest_tar: Path) -> None:
         time.sleep(0.05)
-        return real_pack(profile_dir)
+        real_pack_to(profile_dir, dest_tar)
 
-    monkeypatch.setattr(session, "_pack_profile", slow_pack)
+    monkeypatch.setattr(session, "_pack_profile_to", slow_pack)
 
     barrier = threading.Barrier(3)
     errors: list[Exception] = []
@@ -302,9 +296,7 @@ def test_concurrent_apply_state_keeps_archive_complete(app_env, fast_kdf, monkey
     aes = profiles_io.archive_path("P1")
     assert aes.exists()
     # o archive tem que bater com o manifesto original do profile
-    assert session._tar_manifest(
-        session.decrypt_profile(aes, key)
-    ) == before
+    assert session._tar_manifest(decrypt_profile(aes, key)) == before
 
     assert unlock_profile("P1", key).status == "unlocked"
     d = profiles_io.profile_path("P1")
