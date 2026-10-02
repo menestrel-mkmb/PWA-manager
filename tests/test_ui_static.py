@@ -5,6 +5,7 @@ qualquer `PWM_PORT` (multi-user / porta alternativa). Um fallback fixo para
 `127.0.0.1:8765` faria a UI de um usuário falar com a instância de OUTRO
 usuário na 8765.
 """
+import re
 from pathlib import Path
 
 API_JS = Path(__file__).resolve().parents[1] / "ui" / "lib" / "api.js"
@@ -237,3 +238,62 @@ def test_unlock_view_renders_server_message_and_back() -> None:
 
     assert "auth.errorMessage" in src, "mensagem do servidor não renderizada"
     assert "auth.backToLogin()" in src, "Voltar não limpa o estado"
+
+
+# ------------- diálogos internos vs nativos do navegador (styled-modals) ----
+
+DIALOG_STORE = UI / "stores" / "dialog.js"
+DIALOG_MODAL = UI / "components" / "DialogModal.js"
+RECOVERY_VIEW = UI / "components" / "RecoveryView.js"
+# Nativo = chamada SEM objeto antes (dlg.alert( não conta; window.prompt é
+# pego à parte). É essa chamada nu que dispara o aviso de "bloquear caixas
+# de diálogos adicionais" do navegador.
+NATIVE_DIALOG = re.compile(r"(?<![\w.])(alert|confirm|prompt)\(")
+
+
+def test_dialog_modal_mounted_at_root() -> None:
+    """DialogModal na RAIZ: precisa funcionar no Recovery e no Dashboard."""
+    src = APP_JS.read_text(encoding="utf-8")
+
+    assert 'import DialogModal from "./components/DialogModal.js"' in src
+    assert "<DialogModal />" in src
+
+
+def test_dialog_store_promise_api() -> None:
+    src = DIALOG_STORE.read_text(encoding="utf-8")
+
+    for fn in ("function alert", "function confirm", "function prompt",
+               "function accept", "function cancel"):
+        assert fn in src, f"{fn} ausente"
+    assert "new Promise" in src, "a API precisa devolver Promise"
+    # alert só fecha no OK (não cancela no Esc/backdrop)
+    assert 'if (mode.value === "alert") return;' in src
+
+
+def test_no_native_dialogs_at_migrated_call_sites() -> None:
+    for rel in ("stores/dashboard.js", "components/RecoveryView.js",
+                "components/LockOnLogoutToggle.js"):
+        src = (UI / rel).read_text(encoding="utf-8")
+        assert not NATIVE_DIALOG.search(src), f"diálogo nativo em {rel}"
+
+    # ...e as chamadas migradas usam a store interna
+    dash = DASHBOARD_STORE.read_text(encoding="utf-8")
+    assert "useDialogStore().confirm(" in dash, "deletePersona não migrou"
+    rec = RECOVERY_VIEW.read_text(encoding="utf-8")
+    assert "dialog.prompt(" in rec, "prompt de relink não migrou"
+    assert "dialog.alert(" in rec, "alerts de falha não migraram"
+    lock = (UI / "components" / "LockOnLogoutToggle.js").read_text(encoding="utf-8")
+    assert "pushToast" in lock, "erro do toggle deve virar toast (estilo InstallMode)"
+
+
+def test_no_window_dialogs_anywhere() -> None:
+    files = [
+        APP_JS, AUTH_JS, DIALOG_STORE, DIALOG_MODAL,
+        *sorted((UI / "components").glob("*.js")),
+        *sorted((UI / "stores").glob("*.js")),
+        *sorted((UI / "lib").glob("*.js")),
+    ]
+    for f in files:
+        src = f.read_text(encoding="utf-8")
+        for native in ("window.prompt", "window.alert", "window.confirm"):
+            assert native not in src, f"{native} em {f.name}"

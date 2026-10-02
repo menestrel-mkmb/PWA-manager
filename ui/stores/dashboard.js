@@ -2,6 +2,7 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { Api, onLog } from "../lib/api.js";
+import { useDialogStore } from "./dialog.js";
 
 export const useDashboardStore = defineStore("dashboard", () => {
     const personas = ref([]);
@@ -267,7 +268,11 @@ export const useDashboardStore = defineStore("dashboard", () => {
         const p = personas.value.find(x => x.id === id);
         if (!p) return;
         if (id === 'all') { addLog("A persona 'All' não pode ser excluída."); return; }
-        if (!confirm(`Excluir persona '${p.name}'? Esta ação não pode ser desfeita.`)) return;
+        const ok = await useDialogStore().confirm(
+            `Excluir persona '${p.name}'? Esta ação não pode ser desfeita.`,
+            { danger: true, label: "Excluir" },
+        );
+        if (!ok) return;
         try {
             await Api.post(`/personas/${id}/delete`);
             personas.value = personas.value.filter(x => x.id !== id);

@@ -75,7 +75,8 @@ ui/
 ├── stores/
 │   ├── auth.js         # Auth state machine
 │   ├── recovery.js     # Anomaly manifest + resolution state
-│   └── dashboard.js    # Personas, sites, install mode
+│   ├── dashboard.js    # Personas, sites, install mode
+│   └── dialog.js       # alert/confirm/prompt INTERNOS (Promise)
 └── components/
     ├── LoginView.js       # ⚠️ implementado como objetos JS c/ template strings
     ├── UnlockView.js      #    (zero-build: browsers não parseiam SFC .vue)
@@ -85,10 +86,19 @@ ui/
     ├── SiteList.js
     ├── SecureLockBtn.js
     ├── ActionLog.js
-    └── InstallModeToggle.js
+    ├── InstallModeToggle.js
+    └── DialogModal.js     # modal raiz p/ alert/confirm/prompt (styled-modals)
 ```
 
 > ✅ **Decisão implementada (zero-build puro):** conforme a nota abaixo do §2.2, os componentes são `.js` com `template: \`...\``, carregados como ES modules direto pelo browser. Nenhum loader de SFC, nenhum build step.
+
+> **Diálogos (2026-10-01, `docs/styled-modals.md`):** `alert`/`confirm`/
+> `prompt` **nativos do navegador estão proibidos** na UI — disparam o aviso
+> "Impedir que este site exiba caixas de diálogos adicionais" e as falhas
+> seguintes morrem em silêncio. A UI usa o `DialogModal` (montado na raiz,
+> API Promise da store `dialog.js`) para confirmar/input e `Toaster` para
+> erros com rollback. O teste estático em `tests/test_ui_static.py` garante
+> zero chamadas nativas.
 
 ### 2.2 `index.html` (CDN-Based para Zero Build)
 ```html

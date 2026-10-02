@@ -1,12 +1,16 @@
 # Plano: diálogos internos — eliminar modais nativos do navegador
 
-> **Status: PLANO — não executado.**
+> **Status: EXECUTADO (2026-10-01) — 402 testes, ruff/mypy/node verdes.**
+> **Pendente: deploy (`./scripts/install-service.sh`) — pelo usuário.**
 > Data: 2026-10-01 · Origem: pergunta do usuário — "existe algum modal
 > nativo do navegador (alert e afins)? Quero trazer todos para dentro da
 > interface, no estilo da aplicação, impedindo que o usuário marque
 > 'impedir que este site exiba caixas de diálogos adicionais' e tenha
 > falhas silenciosas."
-> **NÃO EXECUTAR até liberação explícita.**
+> Execução: §1 (`ui/stores/dialog.js`), §2 (`ui/components/DialogModal.js`
+> montado na raiz), §3 (5 sites migrados — `LockOnLogoutToggle` virou
+> toast), §4 (4 testes em `tests/test_ui_static.py`), §5 (delta em
+> `docs/Fase4.md`).
 
 ---
 

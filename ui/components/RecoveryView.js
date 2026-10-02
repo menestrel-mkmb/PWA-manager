@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from "vue";
 import { Api } from "../lib/api.js";
 import { useAuthStore } from "../stores/auth.js";
 import { useDashboardStore } from "../stores/dashboard.js";
+import { useDialogStore } from "../stores/dialog.js";
 
 const TYPE_LABELS = {
     unmanaged_decrypted: "Perfil descriptografado não gerenciado",
@@ -23,6 +24,7 @@ export default {
     setup() {
         const auth = useAuthStore();
         const dashboard = useDashboardStore();
+        const dialog = useDialogStore();
         const manifest = ref({ anomalies: [] });
         const resolvedIds = ref(new Set());
         const busyId = ref("");
@@ -108,7 +110,7 @@ export default {
                 resolvedIds.value.add(payload.type + ":" + payload.entity_id);
                 return true;
             } catch (e) {
-                alert(`Falha ao resolver: ${e.message}`);
+                await dialog.alert(`Falha ao resolver: ${e.message}`);
                 return false;
             } finally {
                 busyId.value = "";
@@ -118,7 +120,7 @@ export default {
         async function resolve(anomaly, action) {
             let target;
             if (anomaly.type === "missing_profile" && action === "relink") {
-                target = window.prompt("Nome ATUAL da pasta dentro de profiles/:");
+                target = await dialog.prompt("Nome ATUAL da pasta dentro de profiles/:");
                 if (!target) return;
             }
             await postResolve({ type: anomaly.type, entity_id: anomaly.entity_id, action, target });
@@ -132,7 +134,7 @@ export default {
                 });
                 await loadManifest();
             } catch (e) {
-                alert(`Falha ao restaurar snapshot: ${e.message}`);
+                await dialog.alert(`Falha ao restaurar snapshot: ${e.message}`);
             }
             busyId.value = "";
         }

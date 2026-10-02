@@ -10,7 +10,7 @@ export default {
             try {
                 await store.setLockOnLogout(ev.target.checked);
             } catch (e) {
-                alert(`Falha ao alternar lock no logout: ${e.message}`);
+                store.pushToast(`Falha ao alternar lock no logout: ${e.message}`, "danger");
                 ev.target.checked = !ev.target.checked;
             }
         }
