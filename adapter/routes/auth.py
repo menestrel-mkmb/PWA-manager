@@ -22,10 +22,10 @@ COOKIE_MAX_AGE_SECONDS = JWT_TTL_MINUTES * 60
 # e o canário nasce com a chave certa. Texto aprovado pelo usuário —
 # docs/misc-one-pass-tp-rule-them-all.md §3.3.
 FIRST_RUN_CONFIRM_MESSAGE = (
-    "Antes de criptografar os arquivos de configuração e seus dados de "
-    "navegação, preciso que você insira a senha certa para teste. OBS.: isso "
-    "garante que você não perca seus dados, e só será requisitada nessa "
-    "primeira execução."
+    "Por favor, reinsira a senha para teste de criptografia. Antes de "
+    "criptografar os arquivos de configuração e seus dados de navegação."
+    "OBS.: isso garante que você não perca seus dados, e só será "
+    "requisitada nessa primeira execução."
 )
 
 
