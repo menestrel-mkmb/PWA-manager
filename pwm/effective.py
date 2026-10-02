@@ -484,8 +484,26 @@ def apply_state(
             # 1. Criptografa profiles inativos (com pendência se em uso)
             if vault_key is not None:
                 from pwm.session import lock_profile
+                from pwm.vault import VaultKeyMismatch, assert_key_matches_archives
 
-                for pid in inactive_ids:
+                # Guarda de chave (docs/fix-vault-key-mismatch.md §3.2): se
+                # existem `.aes` ou um sentinel, a chave precisa corresponder
+                # ao cofre — senão a cifragem geraria arquivos inabriráveis.
+                # Falhou => NADA é cifrado e entra UMA entrada no relatório
+                # (em vez de um erro por perfil); visibilidade e catálogo
+                # continuam normalmente.
+                encrypt_ok = True
+                if any(
+                    profiles_io.profile_path(pid).is_dir() for pid in inactive_ids
+                ):
+                    try:
+                        assert_key_matches_archives(vault_key)
+                    except VaultKeyMismatch as e:
+                        encrypt_ok = False
+                        report.failed.append({"id": "vault_key", "error": str(e)})
+                        log.warning("Cifragem abortada (chave divergente): %s", e)
+
+                for pid in inactive_ids if encrypt_ok else ():
                     # Aborto cooperativo (plano §2.3): plano já virou —
                     # o perfil em curso termina inteiro, o próximo não começa.
                     if apply_generation() != gen_start:
@@ -665,8 +683,29 @@ def lock_all(
 
     Fase 11 (F11-D1): delega para `_lock_all_locked` sob `profile_ops()` — não
     pode rodar junto com um `apply_state`/toggle sobre os mesmos profiles.
+
+    docs/fix-vault-key-mismatch.md §3.2: antes de pegar o lock, a chave é
+    provada contra o cofre existente. Falhou => nada é cifrado e o chamador
+    recebe `failed=[{id: "vault_key"}]` (o CLI sai com exit 1, o SSE mostra
+    a razão) — sem isso um `pwm lock` com a senha errada viraria perda de dados.
     """
+    from pwm import profiles_io
+    from pwm.db import managed_profile_ids
     from pwm.oplock import profile_ops
+    from pwm.vault import VaultKeyMismatch, assert_key_matches_archives
+
+    # Só pergunta se há algo a cifrar: sem `.aes` e sem sentinel o cofre não
+    # tem nenhuma referência de chave (instalação nova).
+    if any(profiles_io.profile_path(pid).is_dir() for pid in managed_profile_ids()):
+        try:
+            assert_key_matches_archives(vault_key)
+        except VaultKeyMismatch as e:
+            log.warning("Lock global abortado (chave divergente): %s", e)
+            return {
+                "encrypted": [],
+                "failed": [{"id": "vault_key", "error": str(e)}],
+                "skipped": [],
+            }
 
     with profile_ops():
         return _lock_all_locked(vault_key, force, progress_cb, deadline_seconds)

@@ -343,6 +343,13 @@ def archive_profile(profile_id: str, master_password: bytes) -> Path | None:
     if not profile_dir.is_dir():
         return None
 
+    # Guarda de chave (docs/fix-vault-key-mismatch.md §3.2): a prova acontece
+    # antes de empacotar nada e levanta VaultKeyMismatch (PermissionError) —
+    # adapter/routes/recovery.py já converte em 409 com a mensagem.
+    from pwm.vault import assert_key_matches_archives
+
+    assert_key_matches_archives(master_password)
+
     aes_path = PROFILES_DIR / f"{profile_id}.aes"
     tar_tmp = PROFILES_DIR / f".pack-{profile_id}.tar"
     with profile_ops():
@@ -521,6 +528,18 @@ def secure_lock(
             d for d in PROFILES_DIR.iterdir()
             if d.is_dir() and not d.name.startswith('.')
         ]
+
+    # Guarda de chave (docs/fix-vault-key-mismatch.md §3.2): só pergunta se
+    # há algo a cifrar; falhou => nada é cifrado e a razão vai em `failed`.
+    if decrypted_dirs:
+        from pwm.vault import VaultKeyMismatch, assert_key_matches_archives
+
+        try:
+            assert_key_matches_archives(master_password)
+        except VaultKeyMismatch as e:
+            log.warning("Secure lock abortado (chave divergente): %s", e)
+            results["failed"].append({"id": "vault_key", "error": str(e)})
+            return results
 
     total = len(decrypted_dirs)
     log.info("Secure lock iniciado: %d perfis a criptografar", total)

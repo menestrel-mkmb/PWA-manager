@@ -340,3 +340,88 @@ async def test_one_password_flow_login_derives_unlocks(client, api_env):
     assert r.status_code == 204
     assert (await client.get("/api/personas")).status_code == 200
     assert (await client.get("/api/status")).status_code == 200
+
+
+# ------------------------ prova de abertura (fix-vault-key-mismatch) --------
+# docs/fix-vault-key-mismatch.md §2.1: a confirmação é o ÚNICO momento em que
+# dá para recusar uma senha que não abre o cofre — e recusa ANTES de criar o
+# sentinel, senão o sentinel vira um "diretório de arquivos quebrados".
+
+
+def _write_archive(key: bytes, payload: bytes = b"perfil ja cifrado") -> None:
+    from pwm import config
+    from pwm.crypto import encrypt_profile
+
+    config.REAL_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
+    encrypt_profile(payload, key, config.REAL_ARCHIVE_DIR / "P1.aes")
+
+
+async def test_confirmed_unlock_rejected_when_key_opens_no_archive(client):
+    """Senha que não abre o `.aes` existente: 409, sem sentinel e sem chave
+    na RAM (a rota protegida continua 403)."""
+    from pwm.vault import sentinel_exists
+
+    _write_archive(b"\x09" * 32)
+    await _login(client)
+
+    resp = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": KEY_B64, "confirmed": True}
+    )
+
+    assert resp.status_code == 409
+    assert "não abre os perfis já criptografados" in resp.json()["detail"]
+    assert not sentinel_exists()
+    assert (await client.get("/api/personas")).status_code == 403
+
+
+async def test_confirmed_unlock_accepted_when_key_opens_archive(client):
+    """Mesma chave que cifrou o `.aes`: 204 + sentinel — a prova não atrapalha
+    o fluxo legítimo (inclui o clique duplo da UI)."""
+    from pwm.vault import sentinel_exists
+
+    _write_archive(b"\x01" * 32)  # é a chave de KEY_B64
+    await _login(client)
+
+    resp = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": KEY_B64, "confirmed": True}
+    )
+
+    assert resp.status_code == 204
+    assert sentinel_exists()
+    assert (await client.get("/api/personas")).status_code == 200
+
+
+async def test_confirmed_unlock_without_archives_still_creates_sentinel(client):
+    """Instalação nova (0 `.aes`): não há o que provar, fluxo como sempre."""
+    from pwm.vault import sentinel_exists
+
+    await _login(client)
+    resp = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": KEY_B64, "confirmed": True}
+    )
+
+    assert resp.status_code == 204
+    assert sentinel_exists()
+
+
+async def test_sentinel_path_skips_archive_probe(client):
+    """Decisão (2): com sentinel existente e batendo NÃO há prova contra os
+    `.aes` — o auto-unlock continua rápido e intocado."""
+    from pwm.vault import sentinel_exists
+
+    await _login(client)
+    r = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": KEY_B64, "confirmed": True}
+    )
+    assert r.status_code == 204
+    assert sentinel_exists()
+
+    # `.aes` que esta chave NÃO abriria: se houvesse prova aqui, daria 409
+    _write_archive(b"\x09" * 32)
+
+    await _login(client)
+    r = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": KEY_B64, "confirmed": True}
+    )
+    assert r.status_code == 204
+    assert (await client.get("/api/personas")).status_code == 200

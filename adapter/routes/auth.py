@@ -108,16 +108,35 @@ async def unlock(
     store. A chave só é gravada após passar pelo sentinel:
 
     - sentinel existe  → verify ok: grava/204; falha: 401 (não grava);
-    - sem sentinel     → confirmed: cria sentinel + grava/204;
+    - sem sentinel     → confirmed: PROVA a chave contra os `.aes` existentes
+                         e só então cria o sentinel + grava/204;
                          automático: 409 com a mensagem de primeira execução.
+
+    docs/fix-vault-key-mismatch.md §2: o sentinel se valida contra ele mesmo,
+    então a confirmação explícita é o único momento em que dá para recusar
+    uma senha que não abre o cofre — e ela recusa ANTES de `create_sentinel`
+    e ANTES de `store.set_key` (nem sentinel envenenado, nem chave errada
+    na RAM). Sem `.aes` (instalação nova) o fluxo é o de sempre.
     """
-    from pwm.vault import create_sentinel, sentinel_exists, verify_sentinel
+    from pwm.vault import (
+        ARCHIVE_KEY_MISMATCH,
+        archived_profiles,
+        create_sentinel,
+        key_opens_any_archive,
+        sentinel_exists,
+        verify_sentinel,
+    )
 
     aes_key = base64.b64decode(body.aes_key_b64)
     if await asyncio.to_thread(sentinel_exists):
         if not await asyncio.to_thread(verify_sentinel, aes_key):
             raise HTTPException(401, "Senha mestre incorreta.")
     elif body.confirmed:
+        archives = await asyncio.to_thread(archived_profiles)
+        if archives and not await asyncio.to_thread(
+            key_opens_any_archive, aes_key, archives
+        ):
+            raise HTTPException(409, ARCHIVE_KEY_MISMATCH)
         await asyncio.to_thread(create_sentinel, aes_key)
     else:
         raise HTTPException(409, FIRST_RUN_CONFIRM_MESSAGE)

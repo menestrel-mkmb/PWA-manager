@@ -323,30 +323,41 @@ async def test_close_endpoint_terminates_and_retries(client, api_env, monkeypatc
 
 def test_lock_refuses_to_overwrite_existing_archive(app_env):
     """F10-D1: dir + .aes coexistindo -> conflict, nunca sobrescreve."""
+    from pwm.crypto import encrypt_profile
+
     d = _setup(app_env, enabled=False)
+    key = derive_vault_key(b"pw")
     aes = profiles_io.archive_path("P1")
     aes.parent.mkdir(parents=True, exist_ok=True)
-    aes.write_bytes(b"ORIGINAL")
+    # `.aes` legítimo cifrado com a MESMA chave da sessão: a prova de abertura
+    # (docs/fix-vault-key-mismatch.md §3.2) passa e o que se testa aqui é o
+    # "nunca sobrescreve".
+    encrypt_profile(b"ORIGINAL", key, aes)
+    original = aes.read_bytes()
 
-    report = apply_state(vault_key=derive_vault_key(b"pw"))
+    report = apply_state(vault_key=key)
 
     assert report.locked == []
-    assert aes.read_bytes() == b"ORIGINAL"
+    assert aes.read_bytes() == original
     assert d.exists()
     assert any(p["id"] == "P1" and p["reason"] == "archive_exists"
                for p in report.pending)
 
 
 def test_lock_force_overwrites_existing_archive(app_env):
+    from pwm.crypto import encrypt_profile
+
     d = _setup(app_env, enabled=False)
+    key = derive_vault_key(b"pw")
     aes = profiles_io.archive_path("P1")
     aes.parent.mkdir(parents=True, exist_ok=True)
-    aes.write_bytes(b"ORIGINAL")
+    encrypt_profile(b"ORIGINAL", key, aes)
+    original = aes.read_bytes()
 
-    report = apply_state(vault_key=derive_vault_key(b"pw"), force=True)
+    report = apply_state(vault_key=key, force=True)
 
     assert "P1" in report.locked
-    assert aes.read_bytes() != b"ORIGINAL"
+    assert aes.read_bytes() != original
     assert not d.exists()
 
 

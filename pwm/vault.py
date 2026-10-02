@@ -182,6 +182,91 @@ def invalidate_sentinel() -> None:
 
 
 # ------------------------------------------------------------------
+# Prova de abertura: a chave precisa abrir o que já existe
+# docs/fix-vault-key-mismatch.md §2/§3
+# ------------------------------------------------------------------
+# O sentinel prova "é a mesma chave que você confirmou da última vez" — nunca
+# "é a chave que abre os seus arquivos". Aqui a pergunta é direta: o `.aes`
+# abre? Só roda em dois momentos raros (confirmação explícita do unlock e
+# início de uma cifragem em lote), então o custo (PBKDF2 600k + leitura do
+# menor arquivo, ~0,35 s) é aceitável.
+
+ARCHIVE_KEY_MISMATCH = (
+    "Essa senha não abre os perfis já criptografados. Para trocar a senha "
+    "mestre, é preciso descriptografar todos os perfis antes (ative todas as "
+    "personas e rode o Sync até não restar nenhum arquivo `.aes`) e então "
+    "confirmar a nova senha."
+)
+
+SENTINEL_MISMATCH = (
+    "A chave desta sessão não é a que está no sentinel da primeira execução. "
+    "Se você não trocou de senha, feche e abra a sessão de novo. Se trocou, "
+    "remova `key-sentinel.aes` do diretório de dados e confirme a nova senha "
+    "no próximo login."
+)
+
+
+class VaultKeyMismatch(PermissionError):
+    """A chave não corresponde ao cofre existente.
+
+    Herda de PermissionError: `adapter/routes/recovery.py:136` já converte
+    essa exceção em 409 na rota de resolução de anomalias.
+    """
+
+
+def archived_profiles() -> list[Path]:
+    """Todos os `.aes` dos dois namespaces, do menor para o maior.
+
+    `REAL_ARCHIVE_DIR` (profiles reais do firefoxpwa) e `PROFILES_DIR`
+    (cópias do manager) são os dois que `pwm.session.restore_all` restaura.
+    `config.*` lido em tempo de chamada para respeitar monkeypatch/env nos
+    testes (`tests/conftest.py:38-39`).
+    """
+    paths: list[Path] = []
+    for directory in (config.REAL_ARCHIVE_DIR, config.PROFILES_DIR):
+        if directory.exists():
+            paths.extend(directory.glob("*.aes"))
+    return sorted(paths, key=lambda p: p.stat().st_size)
+
+
+def key_opens_any_archive(
+    vault_key: bytes, paths: list[Path], *, limit: int = 3
+) -> bool:
+    """True se a chave abrir ao menos um `.aes`; False se todos falharem.
+
+    Pergunta binária: qualquer exceção (`PermissionError` = senha,
+    `ValueError` = header inválido) conta como "não abriu" e tenta o
+    próximo. `paths` vem ordenado por tamanho, então `limit` só muda o
+    custo do caminho de rejeição — e aí queremos certeza.
+    """
+    for path in paths[:limit]:
+        try:
+            decrypt_profile(path, vault_key)
+            return True
+        except Exception as e:  # noqa: BLE001 — prova binária: abre ou não
+            log.debug("Prova de abertura não passou em %s: %s", path.name, e)
+    return False
+
+
+def assert_key_matches_archives(vault_key: bytes) -> None:
+    """Aborta antes de cifrar se a chave não corresponder ao cofre existente.
+
+    Nunca deixa um vault com duas chaves (`docs/fix-vault-key-mismatch.md` §3):
+    - há `.aes` → a chave precisa abrir ao menos um;
+    - sem `.aes` mas com sentinel → precisa ser a chave do sentinel: com zero
+      arquivos ele é a única referência da chave já confirmada;
+    - sem nenhum dos dois → instalação nova, qualquer chave vale.
+    """
+    archives = archived_profiles()
+    if archives:
+        if not key_opens_any_archive(vault_key, archives):
+            raise VaultKeyMismatch(ARCHIVE_KEY_MISMATCH)
+        return
+    if sentinel_exists() and not verify_sentinel(vault_key):
+        raise VaultKeyMismatch(SENTINEL_MISMATCH)
+
+
+# ------------------------------------------------------------------
 # Export / import (rescue / troca de máquina)
 # ------------------------------------------------------------------
 

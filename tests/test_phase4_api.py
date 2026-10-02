@@ -91,9 +91,12 @@ async def test_resolve_unmanaged_import_creates_managed_persona(client, api_env)
 
 async def test_resolve_orphan_moves_to_backup(client, api_env):
     init_db()
+    # `_auth` primeiro: o sentinel nasce com o cofre limpo; o `.aes` órfão
+    # aparece DEPOIS (docs/fix-vault-key-mismatch.md §2.1 — um `.aes` que a
+    # chave da sessão não abriria recusaria o unlock).
+    await _auth(client)
     (api_env / "profiles" / "lost.aes").write_bytes(b"\x00" * 49)
 
-    await _auth(client)
     resp = await client.post("/api/recovery/resolve", json={
         "type": "orphan_archive", "entity_id": "lost", "action": "archive",
     })
@@ -199,6 +202,7 @@ async def test_resolve_real_pending_decrypt_complete(client, api_env):
     from pwm import profiles_io
 
     init_db()
+    await _auth(client)  # sentinel com o cofre limpo; o `.aes` chega depois
     add_site("app1")
     from pwm.db import get_connection
     with get_connection() as conn:
@@ -209,7 +213,6 @@ async def test_resolve_real_pending_decrypt_complete(client, api_env):
     aes.parent.mkdir(parents=True, exist_ok=True)
     aes.write_bytes(b"PWM2\x01" + b"\x00" * 48)
 
-    await _auth(client)
     resp = await client.post("/api/recovery/resolve", json={
         "type": "real_pending_decrypt", "entity_id": "P1", "action": "complete",
     })

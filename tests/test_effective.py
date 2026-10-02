@@ -5,10 +5,13 @@ a unidade criptográfica é o profile real (cai só quando todos os sites caem).
 """
 from db_helpers import add_persona, add_site, assign, init_db
 
+from pwm import profiles_io
 from pwm.db import set_runtime_state
 from pwm.effective import (
+    apply_state,
     compute_effective_state,
     install_mode_active,
+    lock_all,
     plan_actions,
 )
 
@@ -198,3 +201,85 @@ def test_all_only_site_is_inactive_when_all_disabled(app_env):
     assign("all", "novo")
 
     assert "novo" in _state().inactive_sites
+
+
+# ------------------- guarda de chave (docs/fix-vault-key-mismatch) -----------
+# §3.2: toda cifragem em lote prova a chave contra o cofre ANTES de começar.
+# Uma chave divergente nunca pode virar `.aes` inabrirável — é exatamente o
+# incidente de 2026-10-02 (admin ≠ master).
+
+
+def _setup_cipherable_profile(pid: str = "P1") -> None:
+    """Persona desligada com profile real em claro — candidato à cifragem."""
+    init_db()
+    add_persona("p", enabled=False)
+    add_site("app.one", name="App Um")
+    from pwm.db import get_connection
+
+    with get_connection() as conn:
+        conn.execute("UPDATE sites SET profile_id = ? WHERE app_id = ?", (pid, "app.one"))
+    assign("p", "app.one")
+
+    d = profiles_io.profile_path(pid)
+    d.mkdir(parents=True)
+    (d / "user.js").write_text('pref("x", 1);\n')
+
+
+def _foreign_archive(key: bytes, pid: str = "P0") -> None:
+    """.aes que NÃO abre com a chave da sessão (sentinel/`.aes` órfão)."""
+    from pwm import config
+    from pwm.crypto import encrypt_profile
+
+    config.REAL_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
+    encrypt_profile(b"conteudo de outra chave", key, config.REAL_ARCHIVE_DIR / f"{pid}.aes")
+
+
+def test_apply_state_aborts_encryption_when_key_opens_nothing(app_env):
+    """Chave divergente: nada é cifrado, o dir em claro fica intacto e o
+    relatório carrega UMA entrada `vault_key` (não um erro por perfil)."""
+    _setup_cipherable_profile()
+    _foreign_archive(b"\x09" * 32)
+
+    report = apply_state(vault_key=b"\x01" * 32)
+
+    assert report.locked == []
+    assert report.pending == []
+    assert [f["id"] for f in report.failed] == ["vault_key"]
+    assert "não abre os perfis já criptografados" in report.failed[0]["error"]
+    assert profiles_io.profile_path("P1").is_dir()
+
+
+def test_apply_state_without_reference_key_proceeds_as_usual(app_env):
+    """Instalação nova (0 `.aes`, 0 sentinel): não há o que provar."""
+    _setup_cipherable_profile()
+
+    report = apply_state(vault_key=b"\x01" * 32)
+
+    assert "P1" in report.locked
+    assert [f["id"] for f in report.failed] == []
+    assert profiles_io.archive_path("P1").exists()
+
+
+def test_lock_all_aborts_before_touching_any_profile(app_env):
+    """`pwm lock` com a senha errada: exit 1 com a razão, zero cifragem —
+    o caminho que transformaria uma troca de senha em perda de dados."""
+    _setup_cipherable_profile()
+    _foreign_archive(b"\x09" * 32)
+
+    results = lock_all(b"\x01" * 32)
+
+    assert results["encrypted"] == []
+    assert [f["id"] for f in results["failed"]] == ["vault_key"]
+    assert profiles_io.profile_path("P1").is_dir()
+    assert not profiles_io.archive_path("P1").exists()
+
+
+def test_lock_all_with_matching_key_still_encrypts(app_env):
+    """Prova de abertura positiva: cofre aberto pela chave -> fluxo intacto."""
+    _setup_cipherable_profile()
+    _foreign_archive(b"\x01" * 32)
+
+    results = lock_all(b"\x01" * 32)
+
+    assert "P1" in results["encrypted"]
+    assert results["failed"] == []

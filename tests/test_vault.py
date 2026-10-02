@@ -7,6 +7,7 @@ import base64
 import io
 import json
 import tarfile
+from pathlib import Path
 
 import pytest
 from db_helpers import init_db
@@ -156,3 +157,96 @@ def test_import_bundle_invalidates_sentinel(app_env, tmp_path):
     assert not vault.sentinel_exists(), (
         "sentinel antigo deve morrer junto com a troca do vault.json"
     )
+
+
+# --------------------------- prova de abertura (fix-vault-key-mismatch) -----
+# docs/fix-vault-key-mismatch.md §2.1: o sentinel prova "é a mesma chave que
+# você confirmou da última vez", nunca "é a chave que abre os seus arquivos".
+# O que falta é a prova direta: o `.aes` existe, abre?
+
+
+def _write_aes(name: str, key: bytes, payload: bytes, *, real: bool = True) -> Path:
+    from pwm import config
+    from pwm.crypto import encrypt_profile
+
+    directory = config.REAL_ARCHIVE_DIR if real else config.PROFILES_DIR
+    directory.mkdir(parents=True, exist_ok=True)
+    dest = directory / f"{name}.aes"
+    encrypt_profile(payload, key, dest)
+    return dest
+
+
+def test_archived_profiles_empty_without_archives(app_env):
+    assert vault.archived_profiles() == []
+
+
+def test_archived_profiles_orders_by_size(app_env):
+    """Menor primeiro: o probe de abertura custa menos e dá a resposta já."""
+    key = b"\x11" * 32
+    _write_aes("grande", key, b"x" * 4096)
+    small = _write_aes("pequeno", key, b"y" * 16)
+
+    paths = vault.archived_profiles()
+
+    assert paths[0] == small
+    assert len(paths) == 2
+
+
+def test_archived_profiles_covers_both_namespaces(app_env):
+    """`.aes` do manager e dos profiles reais entram na mesma busca."""
+    key = b"\x11" * 32
+    real = _write_aes("reais", key, b"real", real=True)
+    manager = _write_aes("manager", key, b"manager", real=False)
+
+    assert set(vault.archived_profiles()) == {real, manager}
+
+
+def test_key_opens_any_archive_probes_key(app_env):
+    key = b"\x11" * 32
+    wrong = b"\x12" * 32
+
+    assert vault.key_opens_any_archive(key, vault.archived_profiles()) is False
+
+    target = _write_aes("perfil", key, b"conteudo cifrado")
+    paths = vault.archived_profiles()
+
+    assert vault.key_opens_any_archive(key, paths) is True
+    assert vault.key_opens_any_archive(wrong, paths) is False
+    assert target.exists(), "a prova apenas le, nunca reescreve o arquivo"
+
+
+def test_assert_key_matches_archives_three_states(app_env):
+    key = b"\x11" * 32
+    wrong = b"\x12" * 32
+
+    # 1. instalação nova: sem `.aes` e sem sentinel -> qualquer chave serve
+    vault.assert_key_matches_archives(key)
+
+    _write_aes("perfil", key, b"perfil")
+    vault.assert_key_matches_archives(key)  # 2. cofre aberto pela chave certa
+
+    with pytest.raises(vault.VaultKeyMismatch):  # 3. chave que não abre nada
+        vault.assert_key_matches_archives(wrong)
+
+
+def test_assert_key_falls_back_to_sentinel_when_no_archives(app_env):
+    """Sem `.aes` o sentinel é a única referência da chave confirmada."""
+    key = b"\x11" * 32
+    wrong = b"\x12" * 32
+    vault.create_sentinel(key)
+
+    vault.assert_key_matches_archives(key)
+    with pytest.raises(vault.VaultKeyMismatch):
+        vault.assert_key_matches_archives(wrong)
+
+
+def test_vault_key_mismatch_is_permission_error(app_env):
+    """adapter/routes/recovery.py já converte PermissionError em 409."""
+    assert issubclass(vault.VaultKeyMismatch, PermissionError)
+
+
+def test_mismatch_messages_are_the_approved_literals(app_env):
+    assert vault.ARCHIVE_KEY_MISMATCH.startswith(
+        "Essa senha não abre os perfis já criptografados."
+    )
+    assert "key-sentinel.aes" in vault.SENTINEL_MISMATCH

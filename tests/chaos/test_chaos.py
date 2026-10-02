@@ -166,11 +166,16 @@ def test_resolve_offline_pending_complete(chaos):
 
     profiles = chaos["profiles"]
 
-    # 1. .aes válido + dir parcial coexistindo + persona gerenciada no DB
+    # 1. .aes válido + dir parcial coexistindo + persona gerenciada no DB.
+    # Cifrado com a DERIVAÇÃO da senha que o `resolve` pede em seguida: a
+    # prova de abertura (docs/fix-vault-key-mismatch.md §3.2) recusa uma
+    # senha que não abre o cofre, então os dois precisam ser a mesma.
     code = (
         "from pwm.crypto import encrypt_profile;"
         "from pwm.config import PROFILES_DIR;"
-        "encrypt_profile(b'data', b'pw', PROFILES_DIR / 'stuck.aes')"
+        "from pwm.vault import derive_vault_key;"
+        "encrypt_profile(b'data', derive_vault_key(b'nova-senha'),"
+        " PROFILES_DIR / 'stuck.aes')"
     )
     r = subprocess.run([sys.executable, "-c", code], capture_output=True,
                        env=chaos["env"], cwd=str(REPO), timeout=60, check=False)

@@ -22,14 +22,16 @@ async def _auth(client):
 async def test_pending_decrypt_complete_uses_session_key(client, api_env):
     """Ciclo interrompido concluído com a CHAVE DA SESSÃO (sem senha nova)."""
     init_db()
+    await _auth(client)
     add_persona("alvo")
     d = make_profile(api_env / "profiles", "alvo")
-    # .aes antigo + dir descriptografado coexistem
+    # .aes antigo + dir descriptografado coexistem. Ele foi cifrado com a
+    # MESMA chave da sessão — é o que um ciclo real interrompido teria
+    # deixado (a prova de abertura, fix-vault-key-mismatch §3.2, exige).
     from pwm.crypto import encrypt_profile
 
-    encrypt_profile(b"antigo", b"qualquer", api_env / "profiles" / "alvo.aes")
+    encrypt_profile(b"antigo", b"\x03" * 32, api_env / "profiles" / "alvo.aes")
 
-    await _auth(client)
     manifest = (await client.get("/api/recovery/manifest")).json()
     pend = [a for a in manifest["anomalies"] if a["type"] == "pending_decrypt"]
     assert len(pend) == 1 and pend[0]["entity_id"] == "alvo"
@@ -50,12 +52,12 @@ async def test_pending_decrypt_complete_uses_session_key(client, api_env):
 
 async def test_pending_decrypt_discard_keeps_archive(client, api_env):
     init_db()
+    await _auth(client)  # sentinel com o cofre limpo; o `.aes` chega depois
     make_profile(api_env / "profiles", "lixo")
     from pwm.crypto import encrypt_profile
 
     encrypt_profile(b"bom", b"x", api_env / "profiles" / "lixo.aes")
 
-    await _auth(client)
     resp = await client.post("/api/recovery/resolve", json={
         "type": "pending_decrypt", "entity_id": "lixo", "action": "discard"})
     assert resp.json()["status"] == "discarded"

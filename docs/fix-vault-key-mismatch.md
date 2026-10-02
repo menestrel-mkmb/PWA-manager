@@ -1,6 +1,9 @@
-# Plano: prova de abertura da chave (sentinel + guarda de cifragem)
+# Prova de abertura da chave (sentinel + guarda de cifragem)
 
-> **Status: PLANO (2026-10-02) — aguardando autorização do usuário para implementar.**
+> **Status: P1 + P2 IMPLEMENTADOS (2026-10-02) — gates verdes**
+> (`ruff check .` · `mypy pwm adapter` · `pytest` 418 passed).
+> P3 (`pwm vault reset-sentinel`), P4 (delta de docs) e P1b continuam
+> **ADIADOS** — ver decisões (2)/(3).
 > Data: 2026-10-02 · Origem: incidente em produção — a persona **Buy** reportava
 > "28 oculto(s) do menu; 62 exibido(s); 8 falha(s)" e nada mudava, mesmo
 > re-digitando a senha.
@@ -184,34 +187,66 @@ enquanto o reset não existir — decisão (3)):
 ## 5. Testes
 
 **`tests/test_vault.py`** (unitários, `app_env` já isola `SENTINEL_PATH`,
-`REAL_ARCHIVE_DIR`, `PROFILES_DIR`):
+`REAL_ARCHIVE_DIR`, `PROFILES_DIR`; helper `_write_aes`):
 
 1. `archived_profiles()` vazio sem `.aes`; com um em cada namespace, ordena
-   por tamanho;
-2. `key_opens_any_archive` → `True` com a chave certa, `False` com outra;
-3. `assert_key_matches_archives`: aes+certa ok · aes+errada levanta ·
+   por tamanho; `key_opens_any_archive` → `True` com a chave certa e `False`
+   com outra, sem reescrever o arquivo;
+2. `assert_key_matches_archives`: aes+certa ok · aes+errada levanta ·
    0 aes+sentinel ok · 0 aes+sentinel divergente levanta · sem aes e sem
-   sentinel ok.
+   sentinel ok;
+3. `VaultKeyMismatch` é subclasse de `PermissionError` (é o que
+   `adapter/routes/recovery.py` já converte em 409) e as duas mensagens são
+   as literais aprovadas.
 
-**`tests/test_auth_flow.py`** (após a linha 342, bloco "senha única"):
+**`tests/test_auth_flow.py`** (bloco "prova de abertura", depois do fluxo de
+senha única):
 
 4. `.aes` cifrado com chave X + `confirmed` com `KEY_B64` → **409**,
    `detail` contém "não abre os perfis", `sentinel_exists()` falso, rota
    protegida **403**;
 5. `.aes` cifrado com `KEY_B64` + `confirmed` com `KEY_B64` → **204** + sentinel;
 6. 0 `.aes` + `confirmed` → **204** (regressão do install fresh);
-7. repetir `confirmed` com sentinel existente → **204** sem prova (prova de
-   que a decisão (2) foi respeitada).
+7. sentinel existente + `.aes` que a chave não abre + `confirmed` → **204**
+   (a decisão (2) respeitada: nada é provado contra o cofre quando o sentinel
+   já bate).
 
-**`tests/test_effective.py`**: `apply_state` com chave errada + `.aes`
-presente → `report.failed` com 1 item `vault_key`, nenhum perfil cifrado,
-`.aes` intactos.
+**`tests/test_effective.py`** (guarda do lado da cifragem):
 
-**`tests/test_lock_on_logout.py`**: `lock_all` com chave errada + `.aes`
-→ `encrypted == []` e `failed[0]["id"] == "vault_key"`.
+8. `apply_state` com chave errada + `.aes` presente → `report.failed` com 1
+   item `vault_key` (mensagem literal), `locked`/`pending` vazios e o dir em
+   claro intacto;
+9. `apply_state` sem nenhuma referência de chave (0 `.aes`, 0 sentinel) →
+   cifra normalmente (instalação nova não é travada);
+10. `lock_all` com chave errada + `.aes` → `encrypted == []`,
+    `failed[0]["id"] == "vault_key"`, dir intacto e nenhum `.aes` novo;
+11. `lock_all` com a chave certa → cifra normalmente (a prova é um
+    aborto pontual, não um bloqueio permanente).
 
-**`tests/test_ui_static.py`**: `ARCHIVE_KEY_MISMATCH` presente em
-`adapter/routes/auth.py`.
+### 5.1 Fixtures de 7 testes existentes ajustadas
+
+A prova vale para todo `unlock` sem sentinel e para toda cifragem em lote,
+então 7 testes que montavam um cenário impossível em produção (ao mesmo tempo
+sem sentinel e com um `.aes` que a chave da sessão não abria) foram
+corrigidos — o `_auth`/`apply_state` passou a rodar antes de criar o `.aes`
+órfão, ou o `.aes` passou a ser cifrado com a chave da sessão:
+
+- `tests/test_pending.py::test_lock_refuses_to_overwrite_existing_archive` e
+  `::test_lock_force_overwrites_existing_archive` (o placeholder `b"ORIGINAL"`
+  virou um `.aes` legítimo cifrado com `derive_vault_key(b"pw")`);
+- `tests/test_phase4_api.py::test_resolve_orphan_moves_to_backup` e
+  `::test_resolve_real_pending_decrypt_complete`;
+- `tests/test_phase5_resolutions.py::test_pending_decrypt_complete_uses_session_key`
+  (`_auth` antes do `.aes`, que passou a ser cifrado com a chave da sessão —
+  exatamente o que um ciclo real interrompido teria deixado) e
+  `::test_pending_decrypt_discard_keeps_archive`;
+- `tests/chaos/test_chaos.py::test_resolve_offline_pending_complete` (o setup
+  cifra `stuck.aes` com `derive_vault_key(b"nova-senha")`, a mesma senha que o
+  `pwm resolve` pede em seguida).
+
+`tests/test_ui_static.py` não ganhou teste: a UI já renderiza
+`auth.errorMessage` (`test_unlock_view_renders_server_message_and_back`), e o
+texto aprovado é assegurado pelos itens 3 e 4 acima.
 
 ---
 
