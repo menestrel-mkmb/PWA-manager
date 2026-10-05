@@ -160,7 +160,7 @@ def restore_profiles(profile_ids: Iterable[str], vault_key: bytes) -> dict
 - Extrai para `profiles/.tmp-<id>/` e faz `os.replace` atômico para o destino.
 - Aborta se o destino já existir como dir (não destrutivo).
 - CLI: `pwm restore <profile_id> [--all]`; `pwm unlock` como alias de negócio
-  (descriptografa os profiles ativos da resultante).
+  (descriptografa os profiles ativos do estado efetivo).
 - API: `POST /api/actions/restore` `{profile_ids: [...]}`.
 
 **Compatibilidade**: `.aes` antigos (formato `rel\x00`) são detectados na
@@ -189,7 +189,7 @@ leitura; se não parsearem como TAR, aplica-se o parser legado. Sem perda.
 
 ---
 
-## 4. Fase B — Cripto dos profiles reais + resultante + pendências
+## 4. Fase B — Cripto dos profiles reais + estado efetivo + pendências
 
 ### B1. Mapeamento de identidades
 
@@ -251,8 +251,8 @@ def retry_pending(vault_key: bytes, force=False) -> ApplyReport
 - `POST /api/personas/{id}/toggle` (`adapter/routes/personas.py:136`) e
   `POST /api/personas/{id}/sites` chamam `compute_effective_state` +
   `apply_state`.
-- Lock global (`/api/actions/lock`, shutdown do lifespan) passa a usar a
-  resultante + vault key.
+- Lock global (`/api/actions/lock`, shutdown do lifespan) passa a usar o
+  estado efetivo + vault key.
 - Instalação automática já ativa (install mode) ⇒ `compute_effective_state`
   retorna tudo ativo; nenhuma cripto/ocultação é aplicada nesse modo.
 

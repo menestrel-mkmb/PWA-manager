@@ -180,7 +180,7 @@ def converge_state(vault_key=None, force=False, progress_cb=None) -> ApplyReport
   correto**: a SSE em curso cobre os toggles seguintes; nenhum retriger
   manual.
 - A linha "Mudanças detectadas — replanejando (rodada N)…" chega pelo
-  `progress` existente → log da Atividade + refresh do Resultante
+  `progress` existente → log da Atividade + refresh do Estado Atual
   (`handleProgress`/`loadResultante`) sem tocar em componente.
 - Banner "Reconciliar agora" vira apenas fallback de crash/restart
   (bandeira sobrevive — §2.2).

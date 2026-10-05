@@ -1,4 +1,4 @@
-# Indicadores de reconciliação + aba "Resultante"
+# Indicadores de reconciliação + aba "Estado Atual" (ex-"Resultante")
 
 > **Status: EXECUTADO** — gates do repo verdes (`ruff`, `mypy`, 385 testes,
 > `node --check`); deploy realizado.
@@ -58,9 +58,9 @@
    erro).
 2. Progresso **durável**: marcador no `runtime_state` + leitura em
    `/status` + polling leve da UI — sobrevive a F5/restart do serviço.
-3. Aba **Resultante** no content-card: sub-abas *Estado atual* (oculta no
-   modo instalação) e *Pendentes* (criptografia / descriptografia, com
-   Tentar novamente / Fechar / Forçar fechar).
+3. Aba **Estado Atual** (antes "Resultante") no content-card: sub-abas
+   *Estado atual* (oculta no modo instalação) e *Pendentes* (criptografia /
+   descriptografia, com Tentar novamente / Fechar / Forçar fechar).
 4. Cobertura de testes dos contratos de §2 e §3 (§4).
 
 ### Limites (não pertencem a este subsistema)
@@ -113,7 +113,7 @@ progress_cb(done, total, message, extra)
 
 **c) `effective_view()`**
 
-Fonte único da aba Resultante:
+Fonte único da aba Estado Atual:
 
 - `state = compute_effective_state()` — a inferência **é** a regra por
   personas (com balde `all`); em modo instalação a aba fica oculta
@@ -174,14 +174,14 @@ Payload:
   - guarda `if (activity.running) return` (anti duplo-clique/reentrada);
   - `setActivity` com o título customizado (indicador + Toaster + Atividade);
   - `progress` → indicador + linha de log com a mensagem (contém o label
-    humano) e atualização do Resultante quando `store.resultante` está
+    humano) e atualização do Estado Atual quando `store.resultante` está
     carregado; eventos `action: "replan"` ("Mudanças detectadas —
     replanejando…") são exatamente essa linha — **não** abrem uma nova
     aplicação;
   - `complete` → só dispara quando o backend **convergiu** (estado
     estável); um `addLog` vermelho por falha (label + erro),
     `pushToast` com resumo, `pending.value = data.pending`, refresh do
-    Resultante. `data.rounds` informa quantas rodadas foram necessárias.
+    Estado Atual. `data.rounds` informa quantas rodadas foram necessárias.
 - **`setInstallMode(enabled)`** (`:317`):
   1. guarda de reentrada + `addLog("Alternando modo instalação…")`;
   2. **POST rápido** → `installMode`/`currentMode`/badge atualizam na hora;
@@ -223,11 +223,14 @@ Payload:
   - As seções reagem ao ref `store.resultante`, atualizado pelo
     progresso/complete do apply.
   - Vazio: "Nada pendente — estado convergido".
-- **`Dashboard.js`**: barra de abas **Personas | Resultante** no topo do
+- **`Dashboard.js`**: barra de abas **Personas | Estado Atual** no topo do
   content-card (Bootstrap `nav-tabs`), oculta em modo edição; monta
-  `ResultanteView`. O badge da aba soma as duas pendências.
+  `ResultanteView`. O badge da aba soma as duas pendências. A aba **Estado
+  Atual é a inicial** (`mainTab = "resultante"`): Personas abre no balde
+  `all`, que incluiria personas desativadas — o estado efetivo é a visão
+  confiável de casa.
 - **`PendingPanel.js`**: banner + modal de pendências; o botão "Ver todas"
-  também leva à aba Resultante/Pendentes (o modal continua existindo);
+  também leva à aba Estado Atual/Pendentes (o modal continua existindo);
   as ações por item vêm de `PendingActions.js`.
 
 ---
