@@ -1,6 +1,9 @@
 # Aba Scripts — prefs do `user.js` em batch (v1)
 
-> Status: planejado (não implementado). Branch: `feat/scripts-tab`.
+> Status: **implementado** (branch `feat/scripts-tab`). Etapas 1–6 concluídas:
+> core `pwm/userjs.py`, template `pwm/external.py::template_dir`, migração v2 +
+> seeds, API + CLI (`pwm script …`), UI (`ScriptsView` + aba no Dashboard) e
+> testes/gates verdes (ruff, mypy, pytest, parse ESM + smoke no navegador).
 
 ## Contexto
 
@@ -84,11 +87,11 @@ CREATE TABLE IF NOT EXISTS scripts (
 
 - Seeds na própria migração (`INSERT OR IGNORE`, idempotente; apagar depois é
   permitido — não há "builtin" protegido):
-  - **Cache 50 MB**: `browser.cache.disk.capacity=51200`,
-    `browser.cache.disk.smart_size.enabled=false`;
-  - **Bloquear permissões** (localização/mídia/notificações): **nomes exatos de
-    pref a verificar no Firefox (Searchfox) na implementação** — só entram prefs
-    confirmadas; a descrição do script documenta cada uma.
+  - **Cache 50 MB**: `browser.cache.disk.capacity=51200`
+    (`browser.cache.disk.smart_size.*` **não existe** no build do runtime do
+    firefoxpwa — confirmado no implementado; saiu do seed);
+  - **Bloquear permissões**: `permissions.default.{geo,camera,microphone,desktop-notification,xr}=2`
+    (DENY — confirmado no `Policies.sys.mjs` do build; `2 = DENY_ACTION`).
 - Valores de `prefs` aceitam `bool | int | str` (literal JS, como `_parse_pref_value`
   em `pwm/profiles.py:15`).
 
@@ -112,9 +115,9 @@ Router `APIRouter(prefix="/api/scripts", tags=["scripts"])`, todos com
 - Motivos de `skipped`: `criptografado` (dir ausente + `.aes` presente),
   `perfil ausente`, `em uso` (`profiles_io.is_profile_in_use`),
   `sem template`.
-- Paridade CLI (CLI-First): `pwm script list|create|delete|apply|remove` em
-  `pwm/cli.py` — opcional, mas recomendado; saída curta com resumo aplicados/
-  pulados/falhos.
+- Paridade CLI (CLI-First): `pwm script list|show|create|delete|apply|remove`
+  em `pwm/cli.py` (recomendado do plano + `show` p/ status resumido) — saída
+  curta com resumo aplicados/pulados/falhos.
 
 ## Etapa 5 — UI
 
@@ -167,6 +170,9 @@ Router `APIRouter(prefix="/api/scripts", tags=["scripts"])`, todos com
   Preservar asserts existentes (ex.: `">Personas</button>"` em `:191`).
 - Gates: `ruff check .` → `mypy pwm adapter` → `pytest` →
   `./scripts/validate_phase4.sh` (parse ESM + importmap).
+  Observação: o validador **reutiliza** um servidor vivo na `:8765` — com o
+  serviço instalado rodando, passe `PWM_TEST_PASSWORD='<admin>'` ou rode o
+  fluxo de API numa instância isolada (porta/env próprios).
 
 ## Riscos / verificações
 

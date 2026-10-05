@@ -6,7 +6,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from adapter.dependencies import get_session_store
-from adapter.routes import actions, auth, effective, personas, recovery, sites, system
+from adapter.routes import (
+    actions,
+    auth,
+    effective,
+    personas,
+    recovery,
+    scripts,
+    sites,
+    system,
+)
 from pwm.db import initialize_db
 
 
@@ -136,6 +145,7 @@ app.include_router(system.router)
 app.include_router(recovery.router)
 app.include_router(sites.router)
 app.include_router(effective.router)
+app.include_router(scripts.router)
 
 # Serve UI estática (Fase 4 consome; mount por último para não sombrear /api)
 ui_dir = Path(__file__).parent.parent / "ui"

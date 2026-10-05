@@ -10,13 +10,15 @@ import InstallModeToggle from "./InstallModeToggle.js";
 import LockOnLogoutToggle from "./LockOnLogoutToggle.js";
 import PendingPanel from "./PendingPanel.js";
 import ResultanteView from "./ResultanteView.js";
+import ScriptsView from "./ScriptsView.js";
 import Toaster from "./Toaster.js";
 
 export default {
     name: "Dashboard",
     components: {
         PersonaSidebar, AppChecklist, ActionLog, SecureLockBtn,
-        InstallModeToggle, LockOnLogoutToggle, PendingPanel, ResultanteView, Toaster,
+        InstallModeToggle, LockOnLogoutToggle, PendingPanel, ResultanteView,
+        ScriptsView, Toaster,
     },
     setup() {
         const auth = useAuthStore();
@@ -41,6 +43,7 @@ export default {
         function selectTab(name) {
             store.mainTab = name;
             if (name === "resultante") store.loadResultante();
+            if (name === "scripts") store.loadScripts();
         }
 
         async function syncSites() {
@@ -120,7 +123,7 @@ export default {
           <!-- Main + Log -->
           <div class="main-area">
             <div class="content-card d-flex flex-column" style="overflow:hidden;">
-              <!-- Abas Personas | Estado Atual (ocultas em modo edição) -->
+              <!-- Abas Personas | Estado Atual | Scripts (ocultas em modo edição) -->
               <ul class="nav nav-tabs px-2 pt-2 mb-0 flex-shrink-0"
                   v-if="store.currentMode !== 'edit'">
                 <li class="nav-item">
@@ -139,10 +142,16 @@ export default {
                     </span>
                   </button>
                 </li>
+                <li class="nav-item">
+                  <button class="nav-link py-1"
+                          :class="{ active: store.mainTab === 'scripts' }"
+                          @click="selectTab('scripts')">Scripts</button>
+                </li>
               </ul>
               <div class="flex-grow-1 overflow-hidden" style="min-height:0;">
                 <AppChecklist
                   v-if="store.mainTab === 'personas' || store.currentMode === 'edit'" />
+                <ScriptsView v-else-if="store.mainTab === 'scripts'" />
                 <ResultanteView v-else />
               </div>
             </div>

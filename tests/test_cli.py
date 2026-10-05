@@ -138,3 +138,110 @@ def test_lock_cli_encrypts_profiles(app_env):
     assert (app_env / "real-profiles" / "p2.aes").exists()
     assert not profiles_io.profile_path("p1").exists()
     assert "criptografados" in result.output
+
+
+# ------------------------------------------------------------------ Aba Scripts
+
+
+def test_script_list_cli_seeds(app_env):
+    init_db()
+
+    result = runner.invoke(app, ["script", "list"])
+
+    assert result.exit_code == 0, result.output
+    assert "seed-permissoes" in result.output
+    assert "seed-cache-50mb" in result.output
+
+
+def test_script_create_and_show_cli(app_env):
+    init_db()
+
+    result = runner.invoke(
+        app,
+        [
+            "script",
+            "create",
+            "Meu script",
+            "--description",
+            "descrição",
+            "--pref",
+            "browser.cache.disk.capacity=51200",
+            "--pref",
+            "media.autoplay.default=5",
+            "--pref",
+            "dom.security.https_only_mode=true",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Script criado" in result.output
+
+    sid = result.output.split()[-1]
+    result = runner.invoke(app, ["script", "show", sid])
+    assert result.exit_code == 0, result.output
+    assert "template:" in result.output
+
+
+def test_script_create_cli_rejects_invalid_pref(app_env):
+    init_db()
+
+    result = runner.invoke(
+        app, ["script", "create", "Bad", "--pref", "k=notanumber=also"]
+    )
+
+    # key com '=' vira pref com chave 'k' e valor texto: aceito (pref é texto)
+    assert result.exit_code == 0, result.output
+
+    result = runner.invoke(app, ["script", "create", "Sem pref"])
+
+    assert result.exit_code == 1
+    assert "ao menos uma pref" in result.output
+
+
+def test_script_apply_remove_cli(app_env):
+    from db_helpers import add_site
+
+    from pwm import profiles_io
+
+    init_db()
+    make_profile(profiles_io.REAL_PROFILES_DIR, "profile-site1")
+    add_site("site1", name="Site 1")
+
+    sid = runner.invoke(
+        app, ["script", "create", "X", "--pref", "browser.k.k=1"]
+    ).output.split()[-1]
+
+    result = runner.invoke(app, ["script", "apply", sid, "--site", "site1"])
+    assert result.exit_code == 0, result.output
+    assert "Aplicado: 1 site(s)" in result.output
+    content = (profiles_io.REAL_PROFILES_DIR / "profile-site1" / "user.js").read_text()
+    assert 'user_pref("browser.k.k", 1);' in content
+
+    # alvo desconhecido é pulado com razão, sem derrubar o lote
+    result = runner.invoke(app, ["script", "apply", sid, "--site", "ghost"])
+    assert result.exit_code == 0, result.output
+    assert "site desconhecido" in result.output
+
+    result = runner.invoke(app, ["script", "remove", sid, "--all"])
+    assert result.exit_code == 0, result.output
+    assert "browser.k.k" not in (
+        profiles_io.REAL_PROFILES_DIR / "profile-site1" / "user.js"
+    ).read_text()
+
+    result = runner.invoke(app, ["script", "delete", sid])
+    assert result.exit_code == 0, result.output
+    result = runner.invoke(app, ["script", "delete", sid])
+    assert result.exit_code == 1
+    assert "não encontrado" in result.output
+
+
+def test_script_apply_cli_requires_target(app_env):
+    init_db()
+    sid = runner.invoke(
+        app, ["script", "create", "X", "--pref", "a.b=1"]
+    ).output.split()[-1]
+
+    result = runner.invoke(app, ["script", "apply", sid])
+
+    assert result.exit_code == 1
+    assert "--site/--all" in result.output

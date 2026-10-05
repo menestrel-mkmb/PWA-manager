@@ -501,15 +501,149 @@ export const useDashboardStore = defineStore("dashboard", () => {
         await runApply();
     }
 
+    // Aba Scripts (docs/scripts-tab.md): catálogo de prefs declarativas + status
+    // lido do disco por site (fonte da verdade = user.js, decisão D4).
+    const scripts = ref([]);
+    const selectedScriptId = ref(null);
+    const scriptStatus = ref(null); // {items:[{app_id,name,status,reason}], template}
+    const scriptRun = ref(null);    // último batch {action, applied, skipped, failed}
+
+    async function loadScripts() {
+        try {
+            scripts.value = await Api.get("/scripts");
+            if (!scripts.value.some(s => s.id === selectedScriptId.value)) {
+                selectedScriptId.value = scripts.value[0]?.id || null;
+            }
+            await loadScriptStatus(selectedScriptId.value);
+        } catch (e) {
+            addLog(`Falha ao carregar scripts: ${e.message}`, false);
+        }
+    }
+
+    async function loadScriptStatus(id) {
+        if (!id) { scriptStatus.value = null; return; }
+        try {
+            scriptStatus.value = await Api.get(`/scripts/${id}/status`);
+        } catch (e) {
+            addLog(`Falha ao ler o status do script: ${e.message}`, false);
+        }
+    }
+
+    function _scriptTitle(id) {
+        return scripts.value.find(s => s.id === id)?.title || id;
+    }
+
+    // Lote único (apply/remove) com guarda anti reentrada e resumo no log/toast
+    async function runScriptBatch(action, targets, includeTemplate) {
+        const id = selectedScriptId.value;
+        if (!id || activity.value.running) return null;
+        const verb = action === "apply" ? "Aplicando" : "Removendo";
+        setActivity({
+            running: true, phase: "scripts", current: 0, total: targets.length,
+            message: `${verb} script nos alvos...`,
+        });
+        try {
+            const r = await Api.request(`/scripts/${id}/${action}`, {
+                method: "POST",
+                body: JSON.stringify({ targets, include_template: includeTemplate }),
+            });
+            scriptRun.value = { action, ...r };
+            const bits = [`${r.applied.length} aplicado(s)`];
+            if (r.skipped.length) bits.push(`${r.skipped.length} pulado(s)`);
+            if (r.failed.length) bits.push(`${r.failed.length} falha(s)`);
+            addLog(`Script '${_scriptTitle(id)}': ${bits.join("; ")}.`);
+            r.failed.forEach(f => addLog(`Falha em '${f.id}': ${f.error}`, false));
+            pushToast(
+                `Script '${_scriptTitle(id)}': ${bits.join("; ")}.`,
+                r.failed.length ? "warning" : r.skipped.length ? "info" : "success",
+            );
+            await loadScriptStatus(id);
+            return r;
+        } catch (e) {
+            addLog(`Falha no lote do script: ${e.message}`, false);
+            pushToast(`Falha no lote do script: ${e.message}`, "danger");
+            return null;
+        } finally {
+            setActivity({ running: false, phase: "", current: 0, total: 0, message: "" });
+        }
+    }
+
+    function applyScript(targets, includeTemplate = false) {
+        return runScriptBatch("apply", targets, includeTemplate);
+    }
+
+    function removeScript(targets, includeTemplate = false) {
+        return runScriptBatch("remove", targets, includeTemplate);
+    }
+
+    async function createScript(payload) {
+        try {
+            const s = await Api.post("/scripts", payload);
+            scripts.value.push(s);
+            selectedScriptId.value = s.id;
+            await loadScriptStatus(s.id);
+            addLog(`Script '${s.title}' criado.`);
+            return s;
+        } catch (e) {
+            addLog(`Falha ao criar script: ${e.message}`, false);
+            pushToast(`Falha ao criar script: ${e.message}`, "danger");
+            return null;
+        }
+    }
+
+    async function updateScript(id, payload) {
+        try {
+            const s = await Api.request(`/scripts/${id}`, {
+                method: "PUT",
+                body: JSON.stringify(payload),
+            });
+            const i = scripts.value.findIndex(x => x.id === id);
+            if (i !== -1) scripts.value[i] = s;
+            await loadScriptStatus(id);
+            addLog(`Script '${s.title}' atualizado.`);
+            return s;
+        } catch (e) {
+            addLog(`Falha ao atualizar script: ${e.message}`, false);
+            pushToast(`Falha ao atualizar script: ${e.message}`, "danger");
+            return null;
+        }
+    }
+
+    async function deleteScript(id) {
+        const title = _scriptTitle(id);
+        const ok = await useDialogStore().confirm(
+            `Excluir o script '${title}'? Os user.js já alterados permanecem como estão.`,
+            { danger: true, label: "Excluir" },
+        );
+        if (!ok) return false;
+        try {
+            await Api.request(`/scripts/${id}`, { method: "DELETE" });
+            scripts.value = scripts.value.filter(s => s.id !== id);
+            if (selectedScriptId.value === id) {
+                selectedScriptId.value = scripts.value[0]?.id || null;
+                await loadScriptStatus(selectedScriptId.value);
+            }
+            addLog(`Script '${title}' excluído.`);
+            return true;
+        } catch (e) {
+            addLog(`Falha ao excluir script: ${e.message}`, false);
+            pushToast(`Falha ao excluir script: ${e.message}`, "danger");
+            return false;
+        }
+    }
+
     return {
         personas, sites, activePersonaId, installMode, lockOnLogout,
         loaded, error, log, pending, resultante, mainTab,
         currentMode, editingPersonaId,
         activity, toasts, reconcilePending, firefoxpwaOk,
         sortedPersonas, activePersona, editingPersona, sitesForActivePersona, sortedSitesForEdit,
+        scripts, selectedScriptId, scriptStatus, scriptRun,
         load, addLog, togglePersona, createPersona, renamePersona, deletePersona,
         enterEditMode, exitEditMode, savePersonaSites,
         setInstallMode, setLockOnLogout, selectPersona, retryPending, closePending,
         runApply, runLock, syncSites, pushToast, loadResultante,
+        loadScripts, loadScriptStatus, applyScript, removeScript,
+        createScript, updateScript, deleteScript,
     };
 });

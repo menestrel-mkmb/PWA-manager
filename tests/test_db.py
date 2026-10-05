@@ -11,7 +11,10 @@ from pwm.db import (
     set_runtime_state,
 )
 
-EXPECTED_TABLES = {"personas", "sites", "persona_sites", "runtime_state", "desktop_files"}
+EXPECTED_TABLES = {
+    "personas", "sites", "persona_sites", "runtime_state", "desktop_files",
+    "scripts",  # v2 — aba Scripts (docs/scripts-tab.md)
+}
 
 
 def test_schema_complete(app_env):
@@ -21,6 +24,23 @@ def test_schema_complete(app_env):
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
         )}
     assert names == EXPECTED_TABLES
+
+
+def test_builtin_scripts_seeded_once(app_env):
+    """Seeds da migração v2: prefs validas e idempotência de segunda passada."""
+    import json
+
+    initialize_db()
+    initialize_db()  # idempotente: não duplica nem re-insere apagados
+
+    with get_connection() as conn:
+        rows = conn.execute("SELECT id, prefs FROM scripts").fetchall()
+    assert {r["id"] for r in rows} == {"seed-permissoes", "seed-cache-50mb"}
+    for r in rows:
+        prefs = json.loads(r["prefs"])
+        assert prefs, "script seed sem prefs"
+        for p in prefs:
+            assert p["key"] and isinstance(p["value"], (bool, int, str))
 
 
 def test_schema_version_recorded(app_env):

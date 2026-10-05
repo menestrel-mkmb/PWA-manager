@@ -195,9 +195,11 @@ def db_rebuild_from_snapshot(snapshot: Path = typer.Argument(...)):
 profile_app = typer.Typer(help="Operações sobre perfis")
 desktop_app = typer.Typer(help="Integração com Desktop Environment")
 catalog_app = typer.Typer(help="Catálogo do firefoxpwa (catalog lock reversível)")
+script_app = typer.Typer(help="Scripts declarativos (user.js em lote)")
 app.add_typer(profile_app, name="profile")
 app.add_typer(desktop_app, name="desktop")
 app.add_typer(catalog_app, name="catalog")
+app.add_typer(script_app, name="script")
 
 
 @catalog_app.command("status")
@@ -311,6 +313,164 @@ def profile_edit(
         key, _, value = pair.partition("=")
         set_pref(profile_id, key.strip(), value.strip())
         console.print(f"[green]✅ {key.strip()} definido[/]")
+
+
+# ------------------------------------------------------------------
+# Aba Scripts: prefs declarativas em lote (docs/scripts-tab.md)
+# ------------------------------------------------------------------
+
+
+def _coerce_pref_value(raw: str):
+    """'true'/'false' -> bool; inteiro -> int; resto -> str."""
+    lowered = raw.lower()
+    if lowered in ("true", "false"):
+        return lowered == "true"
+    try:
+        return int(raw)
+    except ValueError:
+        return raw
+
+
+def _print_batch(result: dict, verb: str) -> None:
+    console.print(f"[green]✅ {verb}: {len(result['applied'])} site(s)[/]")
+    for s in result["skipped"]:
+        console.print(f"[yellow]⏸️  {s['id']}: {s['reason']}[/]")
+    for f in result["failed"]:
+        console.print(f"[red]❌ {f['id']}: {f['error']}[/]")
+    t = result.get("template")
+    if t is not None:
+        if t.get("status") == "ok":
+            console.print("[green]✅ template[/]")
+        else:
+            console.print(f"[yellow]template: {t.get('reason') or t.get('status')}[/]")
+    if result["failed"]:
+        raise typer.Exit(1)
+
+
+@script_app.command("list")
+def script_list():
+    """Lista os scripts cadastrados (título, id, nº de prefs)."""
+    from pwm.scripts import list_scripts
+
+    rows = list_scripts()
+    if not rows:
+        console.print("[yellow]Nenhum script cadastrado[/]")
+        return
+    for s in rows:
+        console.print(
+            f"[cyan]{s['id']}[/] {s['title']} — {len(s['prefs'])} pref(s)"
+        )
+
+
+@script_app.command("show")
+def script_show(script_id: str):
+    """Detalhe do script + contagem de sites por status."""
+    from collections import Counter
+
+    from pwm.scripts import get_script, script_status
+
+    script = get_script(script_id)
+    if script is None:
+        console.print(f"[red]Script '{script_id}' não encontrado[/]")
+        raise typer.Exit(1)
+    console.print_json(data=script)
+    status = script_status(script)
+    counts = Counter(i["status"] for i in status["items"])
+    console.print(dict(counts))
+    console.print(f"template: {status['template']}")
+
+
+@script_app.command("create")
+def script_create(
+    title: str,
+    description: str = typer.Option("", "--description"),
+    pref: list[str] = typer.Option(
+        None, "--pref", help="Pref no formato key=value (repetível)"
+    ),
+):
+    """Cria um script (prefs aceitam bool/int/texto)."""
+    from pwm.scripts import ScriptError, create_script
+
+    prefs = []
+    for pair in pref or []:
+        key, _, value = pair.partition("=")
+        prefs.append({"key": key.strip(), "value": _coerce_pref_value(value)})
+    try:
+        script = create_script(title, description, prefs)
+    except ScriptError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    console.print(f"[green]✅ Script criado:[/] {script['id']}")
+
+
+@script_app.command("delete")
+def script_delete(script_id: str):
+    """Remove um script do catálogo (não mexe nos user.js)."""
+    from pwm.scripts import delete_script
+
+    try:
+        delete_script(script_id)
+    except LookupError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    console.print(f"[green]✅ Script {script_id} removido[/]")
+
+
+def _batch_targets(
+    site: list[str] | None, all_sites: bool
+) -> list[str]:
+    if all_sites:
+        from pwm.scripts import all_site_ids
+
+        return all_site_ids()
+    return list(site or [])
+
+
+@script_app.command("apply")
+def script_apply(
+    script_id: str,
+    site: list[str] = typer.Option(None, "--site", help="app_id (repetível)"),
+    all_sites: bool = typer.Option(False, "--all", help="Todos os sites"),
+    template: bool = typer.Option(False, "--template", help="Inclui o template"),
+):
+    """Aplica as prefs do script nos sites/template selecionados."""
+    from pwm.scripts import ScriptError, apply_script, get_script
+
+    script = get_script(script_id)
+    if script is None:
+        console.print(f"[red]Script '{script_id}' não encontrado[/]")
+        raise typer.Exit(1)
+    targets = _batch_targets(site, all_sites)
+    if not targets and not template:
+        console.print("[red]Informe --site/--all e/ou --template[/]")
+        raise typer.Exit(1)
+    try:
+        result = apply_script(script, targets, template)
+    except ScriptError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    _print_batch(result, "Aplicado")
+
+
+@script_app.command("remove")
+def script_remove(
+    script_id: str,
+    site: list[str] = typer.Option(None, "--site", help="app_id (repetível)"),
+    all_sites: bool = typer.Option(False, "--all", help="Todos os sites"),
+    template: bool = typer.Option(False, "--template", help="Inclui o template"),
+):
+    """Remove as prefs do script dos sites/template selecionados."""
+    from pwm.scripts import get_script, remove_from_script
+
+    script = get_script(script_id)
+    if script is None:
+        console.print(f"[red]Script '{script_id}' não encontrado[/]")
+        raise typer.Exit(1)
+    targets = _batch_targets(site, all_sites)
+    if not targets and not template:
+        console.print("[red]Informe --site/--all e/ou --template[/]")
+        raise typer.Exit(1)
+    _print_batch(remove_from_script(script, targets, template), "Removido")
 
 
 @desktop_app.command("toggle")

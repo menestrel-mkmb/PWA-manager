@@ -51,10 +51,42 @@ CREATE TABLE IF NOT EXISTS desktop_files (
 );
 """
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 # Migrações ordenadas: cada entrada eleva o schema à versão do seu índice (1-based).
 # Evolução futura: adicionar novas entradas ao final; nunca editar as já aplicadas.
-MIGRATIONS: list[str] = [SCHEMA_SQL]
+MIGRATIONS: list[str] = [
+    SCHEMA_SQL,
+    # v2 — aba Scripts (docs/scripts-tab.md): catálogo de prefs declarativas.
+    # Seeds aqui (INSERT OR IGNORE): rodam UMA vez — apagados pelo usuário,
+    # não voltam no boot (só num restore de DB anterior à v2).
+    """
+CREATE TABLE IF NOT EXISTS scripts (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    prefs TEXT NOT NULL,
+    sort_order INTEGER DEFAULT 0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+INSERT OR IGNORE INTO scripts (id, title, description, prefs, sort_order) VALUES (
+    'seed-permissoes',
+    'Bloquear permissões (localização, câmera, microfone, notificações)',
+    'Padrão das permissões de site para BLOQUEAR: 2 = DENY_ACTION (nsIPermissionManager); 0 = perguntar. Cobre geolocalização, câmera, microfone, notificações e XR. Para liberar um PWA específico, redefina a permissão nele ou remova o script dele.',
+    '[{"key":"permissions.default.geo","value":2},{"key":"permissions.default.camera","value":2},{"key":"permissions.default.microphone","value":2},{"key":"permissions.default.desktop-notification","value":2},{"key":"permissions.default.xr","value":2}]',
+    1
+);
+
+INSERT OR IGNORE INTO scripts (id, title, description, prefs, sort_order) VALUES (
+    'seed-cache-50mb',
+    'Cache de disco limitado a 50 MB',
+    'PWA de site único guarda pouca mídia: limita browser.cache.disk.capacity a 51200 KB (50 MB) — segura a pasta cache2 que chega a 1 GB.',
+    '[{"key":"browser.cache.disk.capacity","value":51200}]',
+    2
+);
+""",
+]
 
 
 @contextmanager

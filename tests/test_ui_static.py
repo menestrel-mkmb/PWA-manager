@@ -297,3 +297,60 @@ def test_no_window_dialogs_anywhere() -> None:
         src = f.read_text(encoding="utf-8")
         for native in ("window.prompt", "window.alert", "window.confirm"):
             assert native not in src, f"{native} em {f.name}"
+
+
+# ------------------------------------------ aba Scripts (scripts-tab) -------
+
+SCRIPTS_VIEW = UI / "components" / "ScriptsView.js"
+
+
+def test_dashboard_has_scripts_tab() -> None:
+    """3ª aba no nav-tabs + cadeia v-if/v-else montando o ScriptsView."""
+    src = DASHBOARD_JS.read_text(encoding="utf-8")
+
+    assert "ScriptsView" in src, "aba Scripts não montada"
+    assert ">Scripts</button>" in src, "aba Scripts ausente no nav-tabs"
+    assert "selectTab('scripts')" in src
+    assert "store.loadScripts()" in src, "refresh ao abrir a aba ausente"
+    # guarda de modo edição preservada
+    assert 'v-if="store.currentMode !== \'edit\'"' in src
+    html = (UI / "index.html").read_text(encoding="utf-8")
+    assert "./components/ScriptsView.js" in html
+
+
+def test_scripts_view_wired_to_store() -> None:
+    view = SCRIPTS_VIEW.read_text(encoding="utf-8")
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+
+    assert "useDashboardStore()" in view
+    for fn in (
+        "function loadScripts",
+        "function loadScriptStatus",
+        "function applyScript",
+        "function removeScript",
+        "function createScript",
+        "function updateScript",
+        "function deleteScript",
+    ):
+        assert fn in store, f"{fn} ausente na store"
+    assert 'Api.get("/scripts")' in store
+    # D1: linha fixa do template fora do checkbox em lote
+    assert "Template — perfis novos" in view
+    assert "Adicionar ao template" in view
+    assert "Adicionar aos selecionados" in view
+    assert "Remover dos selecionados" in view
+    # modal próprio, sem diálogo nativo
+    assert "pwm-modal" in view
+    assert not NATIVE_DIALOG.search(view), "diálogo nativo em ScriptsView.js"
+    # confirmação de exclusão pela store interna
+    assert "useDialogStore().confirm(" in store
+
+
+def test_scripts_view_orients_unavailable_targets() -> None:
+    """D2: alvo indisponível é pulado e a UI orienta fechar/reiniciar o PWA."""
+    view = SCRIPTS_VIEW.read_text(encoding="utf-8")
+
+    assert "em uso" in view
+    assert "Feche e reabra o PWA" in view
+    # guarda anti-reentrada: botões travam com activity em andamento
+    assert ':disabled="running' in view

@@ -23,28 +23,38 @@ def _parse_pref_value(raw: str) -> str:
         return json.dumps(raw, ensure_ascii=False)  # string com escaping correto
 
 
-def edit_user_js(profile_id: str, operations: list[Operation]) -> Path:
-    """Edita user.js com backup prévio e rollback on error.
+def _edit_at(user_js: Path, operations: list[Operation], *, create: bool = False) -> Path:
+    """Edita um `user.js` arbitrário com backup prévio e rollback on error.
 
     Operations são aplicadas bottom-up para preservar índices de linha.
+    `create=True` permite iniciar um arquivo inexistente (linha fixa do
+    template, que nasce sem user.js) — nesse caso não há backup a fazer.
     """
-    user_js = PROFILES_DIR / profile_id / "user.js"
+    created = False
     if not user_js.exists():
-        raise FileNotFoundError(f"user.js não encontrado para {profile_id}")
+        if not create:
+            raise FileNotFoundError(f"user.js não encontrado: {user_js}")
+        user_js.parent.mkdir(parents=True, exist_ok=True)
+        created = True
 
     # Backup timestamped
-    backup_dir = PROFILES_DIR / profile_id / ".backups"
-    backup_dir.mkdir(exist_ok=True, mode=0o700)
-    ts = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
-    backup_path = backup_dir / f"user.js.{ts}"
-    shutil.copy2(user_js, backup_path)
+    backup_path: Path | None = None
+    if not created:
+        backup_dir = user_js.parent / ".backups"
+        backup_dir.mkdir(exist_ok=True, mode=0o700)
+        ts = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+        backup_path = backup_dir / f"user.js.{ts}"
+        shutil.copy2(user_js, backup_path)
 
     try:
-        # newline="" desativa tradução universal: \r\n original sobrevive,
-        # e keepends preserva o final exato de cada linha
-        with open(user_js, encoding="utf-8", newline="") as f:
-            raw = f.read()
-        lines = raw.splitlines(keepends=True)
+        if created:
+            lines: list[str] = []
+        else:
+            # newline="" desativa tradução universal: \r\n original sobrevive,
+            # e keepends preserva o final exato de cada linha
+            with open(user_js, encoding="utf-8", newline="") as f:
+                raw = f.read()
+            lines = raw.splitlines(keepends=True)
 
         # Valida todas as operações ANTES de modificar
         for op in operations:
@@ -82,9 +92,20 @@ def edit_user_js(profile_id: str, operations: list[Operation]) -> Path:
         return user_js
 
     except Exception as e:
-        # Rollback automático
-        shutil.copy2(backup_path, user_js)
+        # Rollback automático (arquivo criado aqui é desfeito)
+        if created:
+            user_js.unlink(missing_ok=True)
+        elif backup_path is not None:
+            shutil.copy2(backup_path, user_js)
         raise RuntimeError(f"Edição falhou, rollback aplicado: {e}") from e
+
+
+def edit_user_js(profile_id: str, operations: list[Operation]) -> Path:
+    """Edita o user.js de uma cópia gerenciada (namespace `data/profiles/`)."""
+    user_js = PROFILES_DIR / profile_id / "user.js"
+    if not user_js.exists():
+        raise FileNotFoundError(f"user.js não encontrado para {profile_id}")
+    return _edit_at(user_js, operations)
 
 
 def set_pref(profile_id: str, key: str, value: str) -> Path:

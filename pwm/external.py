@@ -38,6 +38,7 @@ ENV_REAL_PROFILES = "PWM_REAL_PROFILES_DIR"
 ENV_FIREFOX_CONFIG = "PWM_FIREFOX_CONFIG"
 ENV_APPS_DIR = "PWM_APPS_DIR"
 ENV_LIVE_CONFIG = "PWM_LIVE_CONFIG"
+ENV_TEMPLATE_DIR = "PWM_TEMPLATE_DIR"
 
 
 class HostStoreBlockedError(PermissionError):
@@ -90,6 +91,28 @@ def real_profiles_dir() -> Path:
     """ES-3: profiles reais do firefoxpwa."""
     default = _data_home(external_home()) / "firefoxpwa" / "profiles"
     return _override(ENV_REAL_PROFILES, default)
+
+
+def template_dir() -> Path | None:
+    """ES-7: template do firefoxpwa (perfis novos copiam TODO o conteúdo).
+
+    `firefoxpwa profile create --template` usa o diretório `*.template` mais
+    recente sob `.../firefoxpwa/template/`. Retorna `None` quando não há
+    template (a aba Scripts desabilita a ação com essa razão).
+    """
+    raw = os.environ.get(ENV_TEMPLATE_DIR)
+    if raw:
+        p = Path(raw)
+        return p if p.is_dir() else None
+    root = _data_home(external_home()) / "firefoxpwa" / "template"
+    if not root.is_dir():
+        return None
+    candidates = sorted(
+        (c for c in root.glob("*.template") if c.is_dir()),
+        key=lambda c: c.stat().st_mtime,
+        reverse=True,
+    )
+    return candidates[0] if candidates else None
 
 
 def firefoxpwa_config_path() -> Path:
