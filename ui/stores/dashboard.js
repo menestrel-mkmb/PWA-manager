@@ -67,8 +67,10 @@ export const useDashboardStore = defineStore("dashboard", () => {
     // 3-mode state machine: runtime | edit | install
     const currentMode = ref("runtime");
     const editingPersonaId = ref(null);
-    // Aba do content-card: Personas | Resultante (pendências/estado)
-    const mainTab = ref("personas");
+    // Aba do content-card: Personas | Estado Atual (pendências/estado).
+    // Inicia no Estado Atual: a aba Personas abre em 'all', que mostra
+    // personas desativadas — o estado efetivo é a visão confiável de casa.
+    const mainTab = ref("resultante");
 
     // Log
     const log = ref([]);

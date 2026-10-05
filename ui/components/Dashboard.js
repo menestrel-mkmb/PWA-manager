@@ -33,9 +33,9 @@ export default {
             if (store.reconcilePending) store.runApply();
         });
 
-        // Em modo edição a aba Resultante some — volta para Personas
+        // Em modo edição a aba Some — ao sair, volta para o Estado Atual
         watch(() => store.currentMode, m => {
-            if (m === "edit") store.mainTab = "personas";
+            if (m === "edit") store.mainTab = "resultante";
         });
 
         function selectTab(name) {
@@ -120,7 +120,7 @@ export default {
           <!-- Main + Log -->
           <div class="main-area">
             <div class="content-card d-flex flex-column" style="overflow:hidden;">
-              <!-- Abas Personas | Resultante (ocultas em modo edição) -->
+              <!-- Abas Personas | Estado Atual (ocultas em modo edição) -->
               <ul class="nav nav-tabs px-2 pt-2 mb-0 flex-shrink-0"
                   v-if="store.currentMode !== 'edit'">
                 <li class="nav-item">
@@ -132,7 +132,7 @@ export default {
                   <button class="nav-link py-1"
                           :class="{ active: store.mainTab === 'resultante' }"
                           @click="selectTab('resultante')">
-                    Resultante
+                    Estado Atual
                     <span v-if="store.resultante && (store.resultante.summary.pending_encrypt + store.resultante.summary.pending_decrypt)"
                           class="badge bg-warning text-dark ms-1">
                       {{ store.resultante.summary.pending_encrypt + store.resultante.summary.pending_decrypt }}
