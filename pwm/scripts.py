@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import secrets
+from datetime import UTC, datetime
 from typing import Any
 
 from pwm import external, profiles_io
@@ -159,6 +160,143 @@ def delete_script(script_id: str) -> bool:
         cur = conn.execute("DELETE FROM scripts WHERE id = ?", (script_id,))
         deleted = cur.rowcount > 0
     return deleted
+
+
+# --------------------------------------------------------- export/import (v1.1)
+
+EXPORT_FORMAT = "pwm-scripts"
+EXPORT_VERSION = 1
+
+
+def export_scripts() -> dict:
+    """Payload portátil da lista (E1 de docs/scripts-tab-enhanced.md).
+
+    Conteúdo NÃO sensível: JSON puro, sem criptografia — serve para
+    `pwm script export`, `GET /api/scripts/export` e o bundle rescue.
+    """
+    return {
+        "format": EXPORT_FORMAT,
+        "version": EXPORT_VERSION,
+        "exported_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "scripts": list_scripts(),
+    }
+
+
+def _validate_import_entry(entry: Any, index: int) -> dict:
+    """Valida UMA entrada do payload; erros apontam o índice (`Entrada #N`)."""
+    if not isinstance(entry, dict):
+        raise ScriptError(f"Entrada #{index}: esperado objeto de script")
+    if not isinstance(entry.get("title"), str) or not entry["title"].strip():
+        raise ScriptError(f"Entrada #{index}: título é obrigatório")
+    try:
+        prefs = normalize_prefs(entry.get("prefs"))
+    except ScriptError as e:
+        raise ScriptError(f"Entrada #{index}: {e}") from e
+    sid = entry.get("id")
+    if sid is not None and not isinstance(sid, str):
+        raise ScriptError(f"Entrada #{index}: id deve ser texto")
+    description = entry.get("description", "")
+    if not isinstance(description, str):
+        raise ScriptError(f"Entrada #{index}: descrição deve ser texto")
+    order = entry.get("sort_order")
+    if order is not None and (isinstance(order, bool) or not isinstance(order, int)):
+        raise ScriptError(f"Entrada #{index}: sort_order deve ser inteiro")
+    return {
+        "id": (sid or "").strip(),
+        "title": entry["title"].strip(),
+        "description": description.strip(),
+        "prefs": prefs,
+        "sort_order": order,
+    }
+
+
+def import_scripts(payload: Any, *, replace: bool = False) -> dict:
+    """Merge (upsert por id) ou replace da lista a partir do payload JSON.
+
+    - merge (default): entradas existentes são sobrescritas pelo id, as
+      demais permanecem intactas;
+    - `replace=True`: os não listados são removidos (seeds saem se o arquivo
+      não os trouxer — E7);
+    - id duplicado NO arquivo → `ScriptError` (export nunca gera; arquivo
+      editado à mão é erro do usuário, último não deve "vencer" em silêncio).
+
+    Retorna `{created, updated, removed}`.
+    """
+    if not isinstance(payload, dict):
+        raise ScriptError(
+            "Payload inválido: esperado objeto {format, version, scripts}"
+        )
+    if payload.get("format") != EXPORT_FORMAT:
+        raise ScriptError(f"Formato desconhecido: {payload.get('format')!r}")
+    if payload.get("version") != EXPORT_VERSION:
+        raise ScriptError(f"Versão não suportada: {payload.get('version')!r}")
+    raw = payload.get("scripts")
+    if not isinstance(raw, list):
+        raise ScriptError("Payload sem lista 'scripts'")
+
+    entries = [_validate_import_entry(e, i) for i, e in enumerate(raw, start=1)]
+
+    created = updated = removed = 0
+    with get_connection() as conn:
+        existing = {
+            r["id"] for r in conn.execute("SELECT id FROM scripts").fetchall()
+        }
+        next_order = conn.execute(
+            "SELECT COALESCE(MAX(sort_order) + 1, 1) FROM scripts"
+        ).fetchone()[0]
+        # Passo 1 (só leitura): resolve ids e rejeita duplicatas ANTES de
+        # qualquer escrita (get_connection autocomita por statement).
+        seen: set[str] = set()
+        plan: list[tuple[str, dict, int]] = []
+        for entry in entries:
+            sid = entry["id"]
+            if not sid:
+                while True:
+                    sid = secrets.token_hex(6)
+                    if sid not in existing and sid not in seen:
+                        break
+            if sid in seen:
+                raise ScriptError(f"ID duplicado no arquivo: {sid}")
+            seen.add(sid)
+            order = entry["sort_order"]
+            if order is None:
+                order = next_order
+                next_order += 1
+            plan.append((sid, entry, order))
+        # Passo 2: upsert
+        for sid, entry, order in plan:
+            conn.execute(
+                "INSERT INTO scripts (id, title, description, prefs, sort_order)"
+                " VALUES (?, ?, ?, ?, ?)"
+                " ON CONFLICT(id) DO UPDATE SET"
+                " title = excluded.title,"
+                " description = excluded.description,"
+                " prefs = excluded.prefs,"
+                " sort_order = excluded.sort_order,"
+                " updated_at = CURRENT_TIMESTAMP",
+                (sid, entry["title"], entry["description"],
+                 json.dumps(entry["prefs"]), order),
+            )
+            if sid in existing:
+                updated += 1
+            else:
+                created += 1
+        if replace:
+            if seen:
+                placeholders = ",".join("?" * len(seen))
+                cur = conn.execute(
+                    f"DELETE FROM scripts WHERE id NOT IN ({placeholders})",
+                    sorted(seen),
+                )
+            else:
+                cur = conn.execute("DELETE FROM scripts")
+            removed = cur.rowcount
+
+    log.info(
+        "Import de scripts (%s): %d criado(s), %d atualizado(s), %d removido(s)",
+        "replace" if replace else "merge", created, updated, removed,
+    )
+    return {"created": created, "updated": updated, "removed": removed}
 
 
 # ------------------------------------------------------------------ status

@@ -6,6 +6,7 @@ status lido do disco, mutação idempotente).
 """
 import base64
 
+import pytest
 from db_helpers import InUse, add_site, init_db, make_profile
 
 from pwm import config, profiles_io
@@ -296,3 +297,133 @@ async def test_status_ignores_site_without_profile(client):
     )
     assert resp.json()["applied"] == []
     assert resp.json()["skipped"] == [{"id": "noprov", "reason": "sem profile"}]
+
+
+# ------------------------------------------------------- export/import (v1.1)
+
+
+async def test_export_requires_auth_and_returns_payload(client):
+    assert (await client.get("/api/scripts/export")).status_code == 401
+    assert (
+        await client.post("/api/scripts/import", json={"scripts": []})
+    ).status_code == 401
+
+    init_db()
+    await _auth(client)
+    resp = await client.get("/api/scripts/export")
+
+    assert resp.status_code == 200
+    assert "attachment" in resp.headers.get("content-disposition", "")
+    assert "pwm-scripts.json" in resp.headers.get("content-disposition", "")
+    payload = resp.json()
+    assert payload["format"] == "pwm-scripts"
+    assert payload["version"] == 1
+    # E7: export inclui os seeds (roundtrip fiel)
+    assert {s["id"] for s in payload["scripts"]} == {
+        "seed-permissoes", "seed-cache-50mb",
+    }
+
+
+async def test_import_merge_upserts_without_touching_others(client):
+    init_db()
+    await _auth(client)
+    created = await _create_script(client, "Meu script")
+    payload = (await client.get("/api/scripts/export")).json()
+    for s in payload["scripts"]:
+        if s["id"] == "seed-cache-50mb":
+            s["title"] = "Cache (editado)"
+    payload["scripts"].append(
+        {
+            "id": "novoid",
+            "title": "Novo",
+            "description": "",
+            "prefs": [{"key": "a.b", "value": 1}],
+            "sort_order": 9,
+        }
+    )
+
+    resp = await client.post(
+        "/api/scripts/import", json={"scripts": payload["scripts"]}
+    )
+
+    assert resp.status_code == 200, resp.text
+    # 2 seeds + "Meu script" atualizados, "novoid" criado
+    assert resp.json() == {"created": 1, "updated": 3, "removed": 0}
+    scripts = {s["id"]: s for s in (await client.get("/api/scripts")).json()}
+    assert scripts["seed-cache-50mb"]["title"] == "Cache (editado)"
+    assert scripts["novoid"]["prefs"] == [{"key": "a.b", "value": 1}]
+    # merge não toca nos demais
+    assert scripts[created]["title"] == "Meu script"
+    assert scripts["seed-permissoes"]["title"].startswith("Bloquear")
+
+
+async def test_import_merge_is_idempotent(client):
+    init_db()
+    await _auth(client)
+    payload = (await client.get("/api/scripts/export")).json()
+
+    first = await client.post(
+        "/api/scripts/import", json={"scripts": payload["scripts"]}
+    )
+    second = await client.post(
+        "/api/scripts/import", json={"scripts": payload["scripts"]}
+    )
+
+    assert first.json() == {"created": 0, "updated": 2, "removed": 0}
+    assert second.json() == {"created": 0, "updated": 2, "removed": 0}
+
+
+async def test_import_replace_removes_missing(client):
+    init_db()
+    await _auth(client)
+    keep = await _create_script(client, "Manter")
+    payload = (await client.get("/api/scripts/export")).json()
+    only = [s for s in payload["scripts"] if s["id"] == keep]
+
+    resp = await client.post(
+        "/api/scripts/import", json={"scripts": only, "replace": True}
+    )
+
+    assert resp.status_code == 200
+    assert resp.json() == {"created": 0, "updated": 1, "removed": 2}
+    ids = {s["id"] for s in (await client.get("/api/scripts")).json()}
+    assert ids == {keep}
+
+
+async def test_import_validation_errors(client):
+    init_db()
+    await _auth(client)
+    dup = {
+        "id": "dup",
+        "title": "t",
+        "prefs": [{"key": "k", "value": 1}],
+    }
+    cases = [
+        [{"title": "", "prefs": [{"key": "a", "value": 1}]}],
+        [{"title": "t", "prefs": []}],
+        [{"title": "t", "prefs": [{"key": "a", "value": 1.5}]}],
+        [{"title": "t", "prefs": [{"key": "", "value": 1}]}],
+        [dict(dup), dict(dup)],
+    ]
+    for scripts in cases:
+        resp = await client.post("/api/scripts/import", json={"scripts": scripts})
+        assert resp.status_code == 400, f"{scripts!r} -> {resp.text}"
+    # entrada não-objeto é rejeitada pelo modelo antes (422)
+    resp = await client.post("/api/scripts/import", json={"scripts": ["não sou objeto"]})
+    assert resp.status_code == 422
+
+    # nada foi gravado
+    ids = {s["id"] for s in (await client.get("/api/scripts")).json()}
+    assert ids == {"seed-permissoes", "seed-cache-50mb"}
+
+
+def test_import_scripts_service_rejects_unknown_envelope(app_env):
+    from pwm.scripts import ScriptError, import_scripts
+
+    init_db()
+    with pytest.raises(ScriptError, match="Formato desconhecido"):
+        import_scripts({"format": "x", "version": 1, "scripts": []})
+    with pytest.raises(ScriptError, match="Versão não suportada"):
+        import_scripts({"format": "pwm-scripts", "version": 9, "scripts": []})
+    with pytest.raises(ScriptError, match="lista"):
+        import_scripts({"format": "pwm-scripts", "version": 1})

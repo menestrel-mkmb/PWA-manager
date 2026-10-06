@@ -1,6 +1,8 @@
 // Aba Scripts: prefs declarativas (user.js) aplicadas em lote nos perfis
 // reais dos sites + linha fixa do template (docs/scripts-tab.md, decisão D1).
 // Status vem do disco (D4): applied | missing | divergent | indisponível.
+// v1.1 (docs/scripts-tab-enhanced.md): grade de cards → detalhe (voltar),
+// export/import JSON da lista (E1–E5; UI importa sempre em merge).
 import { computed, onMounted, ref, watch } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
 import { useDialogStore } from "../stores/dialog.js";
@@ -36,6 +38,7 @@ export default {
         const dialog = useDialogStore();
         const selected = ref([]);
         const modal = ref(null); // {mode, id?, title, description, rows}
+        const importInput = ref(null);
 
         const current = computed(
             () => store.scripts.find(s => s.id === store.selectedScriptId) || null
@@ -63,6 +66,10 @@ export default {
         function select(id) {
             store.selectedScriptId = id;
             store.loadScriptStatus(id);
+        }
+
+        function closeDetail() {
+            store.closeScriptDetail();
         }
 
         function badgeFor(it) {
@@ -182,6 +189,43 @@ export default {
             if (done) selected.value = [];
         }
 
+        // ---------------------------------------------------------- export/import
+
+        function pickImport() {
+            importInput.value?.click();
+        }
+
+        function onImportFile(ev) {
+            const file = ev.target.files && ev.target.files[0];
+            ev.target.value = ""; // permite reimportar o mesmo arquivo
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = async () => {
+                let data;
+                try {
+                    data = JSON.parse(String(reader.result));
+                } catch {
+                    await dialog.alert("Arquivo JSON inválido.");
+                    return;
+                }
+                if (!data || !Array.isArray(data.scripts)) {
+                    await dialog.alert(
+                        "Arquivo não parece um export de scripts (falta a lista 'scripts').",
+                    );
+                    return;
+                }
+                const ok = await dialog.confirm(
+                    `Importar ${data.scripts.length} script(s)? ` +
+                    "Mesclando por ID — scripts existentes com o mesmo ID " +
+                    "serão sobrescritos. Nada é aplicado aos sites agora.",
+                );
+                if (!ok) return;
+                await store.importScripts(data);
+            };
+            reader.onerror = () => dialog.alert("Falha ao ler o arquivo.");
+            reader.readAsText(file);
+        }
+
         // ------------------------------------------------------------------ lote
 
         function targets() {
@@ -212,65 +256,119 @@ export default {
         });
 
         return {
-            store, selected, modal, current, items, template, selectable,
-            allSelected, inUseItems, running, select, badgeFor, labelFor,
-            templateLabel, templateBadge, openCreate, openEdit, addRow, removeRow,
-            save, removeScript, applyToSelected, removeFromSelected,
+            store, selected, modal, importInput, current, items, template,
+            selectable, allSelected, inUseItems, running, select, closeDetail,
+            badgeFor, labelFor, templateLabel, templateBadge,
+            openCreate, openEdit, addRow, removeRow,
+            save, removeScript, pickImport, onImportFile,
+            applyToSelected, removeFromSelected,
             applyToTemplate, removeFromTemplate,
         };
     },
     template: `
       <div class="d-flex flex-column h-100">
-        <!-- Catálogo de scripts (pills) + ações de CRUD -->
-        <div class="px-3 pt-2 border-bottom flex-shrink-0">
-          <div class="d-flex align-items-start justify-content-between gap-2 flex-wrap mb-2">
-            <ul class="nav nav-pills mb-0 gap-1 flex-wrap">
-              <li class="nav-item" v-for="s in store.scripts" :key="s.id">
-                <button class="nav-link py-1 px-2"
-                        :class="{ active: s.id === store.selectedScriptId }"
-                        :title="s.description || s.title"
-                        @click="select(s.id)">
-                  {{ s.title }}
-                  <span class="badge bg-secondary ms-1" style="font-size:0.65rem;">
-                    {{ s.prefs.length }}
-                  </span>
-                </button>
-              </li>
-            </ul>
-            <div class="d-flex gap-2">
-              <button class="btn btn-sm btn-outline-primary" @click="openCreate"
-                      :disabled="running">
-                <i class="bi bi-plus-lg me-1"></i>Novo
-              </button>
-              <button class="btn btn-sm btn-outline-secondary" @click="openEdit"
-                      :disabled="!current || running">
-                <i class="bi bi-pencil me-1"></i>Editar
-              </button>
-              <button class="btn btn-sm btn-outline-danger" @click="removeScript"
-                      :disabled="!current || running">
-                <i class="bi bi-trash me-1"></i>Excluir
-              </button>
-            </div>
-          </div>
-          <div v-if="current && current.description"
-               class="small text-secondary mb-2">
-            {{ current.description }}
-          </div>
-        </div>
+        <!-- input fora dos v-if: vazio e grid disparam o mesmo import -->
+        <input ref="importInput" type="file"
+               accept=".json,application/json" class="d-none"
+               @change="onImportFile" />
 
-        <div class="flex-grow-1 overflow-auto p-3" style="min-height:0;">
-          <!-- Vazio: nenhum script -->
-          <div v-if="!store.scripts.length" class="text-center text-secondary py-5">
+        <!-- ============================================================ Vazio -->
+        <div v-if="!store.scripts.length"
+             class="d-flex flex-column h-100">
+          <div class="text-center text-secondary py-5 m-auto">
             <i class="bi bi-code-square display-4 d-block mb-3"></i>
             Nenhum script cadastrado.
-            <div class="mt-2">
+            <div class="mt-2 d-flex gap-2 justify-content-center">
               <button class="btn btn-sm btn-primary" @click="openCreate">
                 <i class="bi bi-plus-lg me-1"></i>Criar o primeiro script
               </button>
+              <button class="btn btn-sm btn-outline-primary" @click="pickImport">
+                <i class="bi bi-upload me-1"></i>Importar JSON
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ==================================================== Grid de cards -->
+        <template v-else-if="!current">
+          <div class="px-3 pt-2 border-bottom flex-shrink-0">
+            <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
+              <span class="small text-secondary">
+                <i class="bi bi-code-square me-1"></i>
+                {{ store.scripts.length }} script(s)
+              </span>
+              <div class="d-flex gap-2 flex-wrap">
+                <button class="btn btn-sm btn-outline-success"
+                        :disabled="running" @click="store.exportScripts()">
+                  <i class="bi bi-download me-1"></i>Exportar
+                </button>
+                <button class="btn btn-sm btn-outline-primary"
+                        :disabled="running" @click="pickImport">
+                  <i class="bi bi-upload me-1"></i>Importar
+                </button>
+                <button class="btn btn-sm btn-primary"
+                        :disabled="running" @click="openCreate">
+                  <i class="bi bi-plus-lg me-1"></i>Novo
+                </button>
+              </div>
             </div>
           </div>
 
-          <template v-else-if="current">
+          <div class="flex-grow-1 overflow-auto p-3" style="min-height:0;">
+            <div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3">
+              <div class="col" v-for="s in store.scripts" :key="s.id">
+                <button type="button"
+                        class="card script-card h-100 text-start w-100"
+                        :title="s.description || s.title"
+                        @click="select(s.id)">
+                  <div class="card-body">
+                    <div class="d-flex justify-content-between align-items-start gap-2">
+                      <h6 class="card-title mb-1 text-truncate">{{ s.title }}</h6>
+                      <span class="badge bg-secondary flex-shrink-0">
+                        {{ s.prefs.length }}
+                      </span>
+                    </div>
+                    <p class="card-text small text-secondary script-desc mb-0">
+                      {{ s.description || "Sem descrição." }}
+                    </p>
+                  </div>
+                </button>
+              </div>
+            </div>
+          </div>
+        </template>
+
+        <!-- ========================================================== Detalhe -->
+        <template v-else>
+          <div class="px-3 pt-2 border-bottom flex-shrink-0">
+            <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-1">
+              <div class="d-flex align-items-center gap-2 min-w-0">
+                <button class="btn btn-sm btn-outline-secondary flex-shrink-0"
+                        :disabled="running" @click="closeDetail">
+                  <i class="bi bi-arrow-left me-1"></i>Voltar
+                </button>
+                <div class="min-w-0">
+                  <h6 class="mb-0 text-truncate">{{ current.title }}</h6>
+                  <div v-if="current.description"
+                       class="small text-secondary text-truncate">
+                    {{ current.description }}
+                  </div>
+                </div>
+              </div>
+              <div class="d-flex gap-2">
+                <button class="btn btn-sm btn-outline-secondary"
+                        @click="openEdit" :disabled="running">
+                  <i class="bi bi-pencil me-1"></i>Editar
+                </button>
+                <button class="btn btn-sm btn-outline-danger"
+                        @click="removeScript" :disabled="running">
+                  <i class="bi bi-trash me-1"></i>Excluir
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="flex-grow-1 overflow-auto p-3" style="min-height:0;">
             <!-- Linha fixa do template (D1: fora do checkbox em lote) -->
             <div class="app-row">
               <span class="app-name">
@@ -338,8 +436,8 @@ export default {
                 {{ it.reason }}
               </span>
             </div>
-          </template>
-        </div>
+          </div>
+        </template>
 
         <!-- Modal de CRUD (interno: nada de alert/confirm/prompt nativos) -->
         <div v-if="modal" class="pwm-modal-backdrop" @click.self="modal = null">

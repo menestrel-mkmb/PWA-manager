@@ -473,6 +473,67 @@ def script_remove(
     _print_batch(remove_from_script(script, targets, template), "Removido")
 
 
+@script_app.command("export")
+def script_export(
+    dest: str = typer.Argument(
+        "scripts.json", help="Arquivo de destino ('-' = stdout)"
+    ),
+):
+    """Exporta a lista de scripts como JSON (conteúdo não sensível)."""
+    import json
+
+    from pwm.scripts import export_scripts
+
+    payload = export_scripts()
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    if dest == "-":
+        typer.echo(text)
+        return
+    path = Path(dest)
+    path.write_text(text + "\n", encoding="utf-8")
+    console.print(
+        f"[green]✅ {len(payload['scripts'])} script(s) exportados[/] -> {path}"
+    )
+
+
+@script_app.command("import")
+def script_import(
+    src: str = typer.Argument(..., help="Arquivo JSON exportado ('-' = stdin)"),
+    replace: bool = typer.Option(
+        False, "--replace/--merge",
+        help="replace: remove os scripts não listados no arquivo (default: merge)",
+    ),
+):
+    """Importa scripts de um JSON (merge por id; --replace remove os demais)."""
+    import json
+    import sys
+
+    from pwm.scripts import ScriptError, import_scripts
+
+    if src == "-":
+        raw = sys.stdin.read()
+    else:
+        path = Path(src)
+        if not path.exists():
+            console.print(f"[red]Arquivo não encontrado: {src}[/]")
+            raise typer.Exit(1)
+        raw = path.read_text(encoding="utf-8")
+    try:
+        payload = json.loads(raw)
+    except ValueError as e:
+        console.print(f"[red]JSON inválido: {e}[/]")
+        raise typer.Exit(1)
+    try:
+        result = import_scripts(payload, replace=replace)
+    except ScriptError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    console.print(
+        f"[green]✅ import[/] criados={result['created']}"
+        f" atualizados={result['updated']} removidos={result['removed']}"
+    )
+
+
 @desktop_app.command("toggle")
 def desktop_toggle(
     app_id: str,

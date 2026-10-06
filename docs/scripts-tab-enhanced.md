@@ -1,8 +1,12 @@
 # Aba Scripts — v1.1: portabilidade (JSON) + UI em cards
 
-> Status: **planejado (não implementado)**. Branch sugerida: `feat/scripts-enhanced`.
-> Pré-requisito: aba Scripts (v1) implementada — ver `docs/scripts-tab.md`
-> (commit `75b0cc7` + execução em produção em 2026-10-05).
+> Status: **implementado** (branch `feat/scripts-tab`). Etapas 1–8 concluídas:
+> serviço `export_scripts`/`import_scripts` (merge upsert por id / `--replace`),
+> `GET /api/scripts/export` + `POST /api/scripts/import`, CLI
+> `pwm script export|import`, `scripts.json` no bundle rescue
+> (export + import sem extrair para o disco), store `exportScripts`/
+> `importScripts`, UI em grade de cards → detalhe com Voltar, testes novos
+> (api/vault/cli/ui_static) e gates verdes (ruff, mypy, pytest, ESM).
 
 ## Contexto
 

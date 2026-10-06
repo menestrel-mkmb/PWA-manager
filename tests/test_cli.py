@@ -1,3 +1,4 @@
+import json
 import os
 import stat
 
@@ -245,3 +246,84 @@ def test_script_apply_cli_requires_target(app_env):
 
     assert result.exit_code == 1
     assert "--site/--all" in result.output
+
+
+def test_script_export_import_cli_roundtrip(app_env, tmp_path):
+    init_db()
+    out = tmp_path / "scripts.json"
+
+    result = runner.invoke(app, ["script", "export", str(out)])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["format"] == "pwm-scripts"
+    assert {s["id"] for s in payload["scripts"]} == {
+        "seed-permissoes", "seed-cache-50mb",
+    }
+
+    runner.invoke(app, ["script", "delete", "seed-permissoes"])
+    runner.invoke(app, ["script", "delete", "seed-cache-50mb"])
+    result = runner.invoke(app, ["script", "import", str(out)])
+    assert result.exit_code == 0, result.output
+    assert "criados=2" in result.output
+
+    # merge idempotente: segunda importação só atualiza
+    result = runner.invoke(app, ["script", "import", str(out)])
+    assert result.exit_code == 0, result.output
+    assert "criados=0" in result.output and "atualizados=2" in result.output
+
+
+def test_script_export_stdout_cli(app_env):
+    init_db()
+
+    result = runner.invoke(app, ["script", "export", "-"])
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["format"] == "pwm-scripts"
+    assert len(payload["scripts"]) == 2
+
+
+def test_script_import_replace_cli(app_env, tmp_path):
+    init_db()
+    out = tmp_path / "scripts.json"
+    runner.invoke(app, ["script", "export", str(out)])
+    runner.invoke(app, ["script", "create", "Extra", "--pref", "a.b=1"])
+
+    result = runner.invoke(app, ["script", "import", str(out), "--replace"])
+
+    assert result.exit_code == 0, result.output
+    assert "removidos=1" in result.output
+    from pwm.scripts import list_scripts
+
+    assert {s["id"] for s in list_scripts()} == {
+        "seed-permissoes", "seed-cache-50mb",
+    }
+
+
+def test_script_import_errors_cli(app_env, tmp_path):
+    init_db()
+
+    result = runner.invoke(app, ["script", "import", str(tmp_path / "nope.json")])
+    assert result.exit_code == 1
+    assert "não encontrado" in result.output
+
+    bad = tmp_path / "bad.json"
+    bad.write_text("{nao é json", encoding="utf-8")
+    result = runner.invoke(app, ["script", "import", str(bad)])
+    assert result.exit_code == 1
+    assert "JSON inválido" in result.output
+
+    invalid = tmp_path / "invalid.json"
+    invalid.write_text(
+        json.dumps(
+            {
+                "format": "pwm-scripts",
+                "version": 1,
+                "scripts": [{"title": "", "prefs": [{"key": "a", "value": 1}]}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = runner.invoke(app, ["script", "import", str(invalid)])
+    assert result.exit_code == 1
+    assert "título" in result.output

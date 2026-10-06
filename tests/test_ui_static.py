@@ -354,3 +354,33 @@ def test_scripts_view_orients_unavailable_targets() -> None:
     assert "Feche e reabra o PWA" in view
     # guarda anti-reentrada: botões travam com activity em andamento
     assert ':disabled="running' in view
+
+
+def test_scripts_v11_cards_and_portability_ui() -> None:
+    """v1.1: grade de cards -> detalhe, export/import JSON, sem diálogos nativos."""
+    view = SCRIPTS_VIEW.read_text(encoding="utf-8")
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    # grid de cards (E6): sem seleção = catálogo, clique = detalhe
+    assert "script-card" in view, "card de script ausente"
+    assert "row-cols" in view, "grid responsivo ausente"
+    assert "Voltar" in view, "volta do detalhe ausente"
+    assert "closeScriptDetail" in view and "function closeScriptDetail" in store
+
+    # export/import JSON (E4/E5)
+    assert "Exportar" in view and "Importar" in view
+    assert 'type="file"' in view, "input de arquivo do import ausente"
+    for fn in ("function exportScripts", "function importScripts"):
+        assert fn in store, f"{fn} ausente na store"
+    assert 'Api.get("/scripts/export")' in store
+    assert 'Api.post("/scripts/import"' in store
+    # E5: a UI nunca envia replace (destrutivo só via CLI)
+    assert "replace: false" in store
+
+    # modal próprio e sem diálogo nativo preservados
+    assert "pwm-modal" in view
+    assert not NATIVE_DIALOG.search(view), "diálogo nativo em ScriptsView.js"
+
+    # CSS do card
+    assert ".script-card" in html

@@ -16,6 +16,10 @@
 > - seeds aplicados nos **90 sites reais** via API: 90/90 aplicados por
 >   script, 0 pulados, 0 falhas; template intocado (opt-in na UI).
 
+> **v1.1 — portabilidade (JSON) + UI em cards**: ver
+> `docs/scripts-tab-enhanced.md` (export/import CLI+API+bundle rescue,
+> grade de cards → detalhe).
+
 ## Contexto
 
 Permissões (localização, microfone, webcam), limites de cache e outras prefs do

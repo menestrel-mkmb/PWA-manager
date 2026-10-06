@@ -511,8 +511,12 @@ export const useDashboardStore = defineStore("dashboard", () => {
     async function loadScripts() {
         try {
             scripts.value = await Api.get("/scripts");
-            if (!scripts.value.some(s => s.id === selectedScriptId.value)) {
-                selectedScriptId.value = scripts.value[0]?.id || null;
+            // v1.1: sem seleção = grid de cards (docs/scripts-tab-enhanced.md);
+            // só garante que a seleção atual ainda exista.
+            if (selectedScriptId.value &&
+                !scripts.value.some(s => s.id === selectedScriptId.value)) {
+                selectedScriptId.value = null;
+                scriptStatus.value = null;
             }
             await loadScriptStatus(selectedScriptId.value);
         } catch (e) {
@@ -527,6 +531,11 @@ export const useDashboardStore = defineStore("dashboard", () => {
         } catch (e) {
             addLog(`Falha ao ler o status do script: ${e.message}`, false);
         }
+    }
+
+    function closeScriptDetail() {
+        selectedScriptId.value = null;
+        scriptStatus.value = null;
     }
 
     function _scriptTitle(id) {
@@ -619,16 +628,78 @@ export const useDashboardStore = defineStore("dashboard", () => {
         try {
             await Api.request(`/scripts/${id}`, { method: "DELETE" });
             scripts.value = scripts.value.filter(s => s.id !== id);
-            if (selectedScriptId.value === id) {
-                selectedScriptId.value = scripts.value[0]?.id || null;
-                await loadScriptStatus(selectedScriptId.value);
-            }
+            if (selectedScriptId.value === id) closeScriptDetail();
             addLog(`Script '${title}' excluído.`);
             return true;
         } catch (e) {
             addLog(`Falha ao excluir script: ${e.message}`, false);
             pushToast(`Falha ao excluir script: ${e.message}`, "danger");
             return false;
+        }
+    }
+
+    // v1.1: portabilidade JSON (E1–E5 de docs/scripts-tab-enhanced.md).
+    // Conteúdo não sensível: export = download do payload; import = merge
+    // por id no servidor (a UI nunca envia replace — destrutivo só na CLI).
+    async function exportScripts() {
+        try {
+            const payload = await Api.get("/scripts/export");
+            const blob = new Blob(
+                [JSON.stringify(payload, null, 2) + "\n"],
+                { type: "application/json" },
+            );
+            const url = URL.createObjectURL(blob);
+            const d = new Date();
+            const stamp = [
+                d.getFullYear(),
+                String(d.getMonth() + 1).padStart(2, "0"),
+                String(d.getDate()).padStart(2, "0"),
+            ].join("");
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `pwm-scripts-${stamp}.json`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(url);
+            const n = Array.isArray(payload.scripts) ? payload.scripts.length : 0;
+            addLog(`${n} script(s) exportado(s) (pwm-scripts-${stamp}.json).`);
+            pushToast(`${n} script(s) exportado(s).`, "success");
+            return true;
+        } catch (e) {
+            addLog(`Falha ao exportar scripts: ${e.message}`, false);
+            pushToast(`Falha ao exportar scripts: ${e.message}`, "danger");
+            return false;
+        }
+    }
+
+    async function importScripts(payload) {
+        if (activity.value.running) return null;
+        setActivity({
+            running: true, phase: "scripts", current: 0, total: 0,
+            message: "Importando scripts...",
+        });
+        try {
+            const r = await Api.post("/scripts/import", {
+                scripts: payload.scripts,
+                replace: false,
+            });
+            const bits = [];
+            if (r.created) bits.push(`${r.created} criado(s)`);
+            if (r.updated) bits.push(`${r.updated} atualizado(s)`);
+            const summary = bits.join(", ") || "sem mudanças";
+            addLog(`Import de scripts: ${summary}.`);
+            pushToast(`Import concluído: ${summary}.`, "success");
+            await loadScripts();
+            return r;
+        } catch (e) {
+            addLog(`Falha ao importar scripts: ${e.message}`, false);
+            pushToast(`Falha ao importar scripts: ${e.message}`, "danger");
+            return null;
+        } finally {
+            setActivity({
+                running: false, phase: "", current: 0, total: 0, message: "",
+            });
         }
     }
 
@@ -643,7 +714,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
         enterEditMode, exitEditMode, savePersonaSites,
         setInstallMode, setLockOnLogout, selectPersona, retryPending, closePending,
         runApply, runLock, syncSites, pushToast, loadResultante,
-        loadScripts, loadScriptStatus, applyScript, removeScript,
-        createScript, updateScript, deleteScript,
+        loadScripts, loadScriptStatus, closeScriptDetail, applyScript, removeScript,
+        createScript, updateScript, deleteScript, exportScripts, importScripts,
     };
 });

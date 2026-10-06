@@ -29,10 +29,11 @@ Este arquivo contém:
   profiles/*.aes        -> cópias do manager (persona)
   real-profiles/*.aes   -> profiles REAIS do firefoxpwa (cifrados)
   vault.json            -> descritor de derivação (salt/KDF, NÃO é segredo)
+  scripts.json          -> lista de scripts declarativos (prefs em lote)
 
 Para restaurar em outra máquina (ou após formatar):
   1. Instale o PWA Manager e rode `pwm init` (define a senha de admin).
-  2. `pwm vault import <este-arquivo.tar.gz>`
+  2. `pwm vault import <este-arquivo.tar.gz>` (arquivos + scripts, merge por id)
   3. `pwm restore --all`  (pede a master password)
   4. `pwm sync` para reconciliar o estado.
 
@@ -298,6 +299,15 @@ def export_bundle(
         _add_tree(tar, real_archives, "real-profiles")
         if vault_path.exists():
             tar.add(vault_path, arcname="vault.json")
+        scripts_payload = _bundle_scripts_payload()
+        if scripts_payload is not None:
+            blob = json.dumps(
+                scripts_payload, ensure_ascii=False, indent=2
+            ).encode("utf-8")
+            info = tarfile.TarInfo("scripts.json")
+            info.size = len(blob)
+            info.mtime = 0
+            tar.addfile(info, io.BytesIO(blob))
         readme = io.BytesIO(_README.encode())
         info = tarfile.TarInfo("README.txt")
         info.size = len(_README.encode())
@@ -310,12 +320,71 @@ def export_bundle(
     return dest
 
 
+def _bundle_scripts_payload() -> dict | None:
+    """Payload da lista de scripts; None se o schema não existir (DB vazio).
+
+    O bundle NUNCA falha por causa dos scripts (docs/scripts-tab-enhanced.md
+    E2): schema ausente vira warning e o resto segue.
+    """
+    try:
+        from pwm.scripts import export_scripts
+
+        return export_scripts()
+    except Exception as e:  # noqa: BLE001 — resgate não pode quebrar aqui
+        log.warning("scripts.json pulado no export: %s", e)
+        return None
+
+
+def _read_scripts_member(tar: tarfile.TarFile) -> dict | None:
+    """Lê `scripts.json` direto do tar (sem extrair para o disco)."""
+    try:
+        member = tar.getmember("scripts.json")
+    except KeyError:
+        return None  # bundle antigo (pré-v1.1): segue como hoje
+    fh = tar.extractfile(member)
+    if fh is None:
+        return None
+    try:
+        payload = json.loads(fh.read().decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as e:
+        log.warning("scripts.json ilegível no bundle: %s", e)
+        return None
+    if not isinstance(payload, dict):
+        log.warning("scripts.json ilegível no bundle: esperado objeto")
+        return None
+    return payload
+
+
+def _apply_imported_scripts(payload: dict) -> None:
+    """Upsert (merge) dos scripts do bundle; erro = warning, ressegue adiante."""
+    try:
+        from pwm.scripts import ScriptError, import_scripts
+
+        result = import_scripts(payload)
+    except ScriptError as e:
+        log.warning("scripts.json rejeitado no import: %s", e)
+        return
+    except Exception as e:  # noqa: BLE001 — schema ausente/DB ilegível
+        log.warning(
+            "scripts.json pulado no import (rode `pwm init` antes?): %s", e
+        )
+        return
+    log.info(
+        "scripts.json importado: %d criado(s), %d atualizado(s)",
+        result["created"], result["updated"],
+    )
+
+
 def import_bundle(src: Path, dest_dir: Path | None = None) -> None:
-    """Restaura profiles/ e vault.json a partir de um bundle exportado."""
+    """Restaura profiles/, vault.json e scripts a partir de um bundle."""
     dest_dir = dest_dir or config.DATA_DIR
     src = Path(src)
     with tarfile.open(src, "r:gz") as tar:
-        safe_extractall(tar, dest_dir)
+        # lê ANTES da extração: scripts.json não pode cair no DATA_DIR
+        scripts_payload = _read_scripts_member(tar)
+        safe_extractall(tar, dest_dir, skip={"scripts.json"})
+    if scripts_payload is not None:
+        _apply_imported_scripts(scripts_payload)
     # A chave do cofre pode ter mudado com o vault.json importado: o sentinel
     # antigo não serve mais — volta ao fluxo de "primeira vez" (409 no
     # unlock auto) para o usuário reconfirmar a senha mestre.
@@ -323,11 +392,19 @@ def import_bundle(src: Path, dest_dir: Path | None = None) -> None:
     log.info("Bundle importado para %s", dest_dir)
 
 
-def safe_extractall(tar: tarfile.TarFile, dest_dir: Path) -> None:
-    """Extração sem path traversal (rejeita absolutos e '..' para fora)."""
+def safe_extractall(
+    tar: tarfile.TarFile, dest_dir: Path, skip: set[str] | None = None
+) -> None:
+    """Extração sem path traversal (rejeita absolutos e '..' para fora).
+
+    `skip`: membros processados fora da extração (ex.: `scripts.json`, que vai
+    para o DB) e que não devem ficar no disco.
+    """
+    skip = skip or set()
     dest_root = dest_dir.resolve()
-    for member in tar.getmembers():
+    members = [m for m in tar.getmembers() if m.name not in skip]
+    for member in members:
         target = (dest_dir / member.name).resolve()
         if target != dest_root and dest_root not in target.parents:
             raise ValueError(f"Membro fora do destino: {member.name}")
-    tar.extractall(dest_dir, filter="data")
+    tar.extractall(dest_dir, members=members, filter="data")

@@ -250,3 +250,56 @@ def test_mismatch_messages_are_the_approved_literals(app_env):
         "Essa senha não abre os perfis já criptografados."
     )
     assert "key-sentinel.aes" in vault.SENTINEL_MISMATCH
+
+
+# ------------------------------------------- scripts no bundle (v1.1, E2)
+
+
+def test_export_bundle_includes_scripts_json(app_env, tmp_path):
+    """O bundle de rescue leva a lista de scripts (E2) como JSON na raiz."""
+    init_db()
+
+    bundle = vault.export_bundle(tmp_path / "rescue.tar.gz")
+    with tarfile.open(bundle) as tar:
+        payload = json.loads(tar.extractfile("scripts.json").read())
+
+    assert payload["format"] == "pwm-scripts"
+    assert payload["version"] == 1
+    assert {s["id"] for s in payload["scripts"]} == {
+        "seed-permissoes", "seed-cache-50mb",
+    }
+
+
+def test_import_bundle_applies_scripts_merge(app_env, tmp_path):
+    """`pwm vault import` faz upsert dos scripts e NÃO despeja o JSON no disco."""
+    from pwm.scripts import delete_script, list_scripts
+
+    init_db()
+    bundle = vault.export_bundle(tmp_path / "rescue.tar.gz")
+    delete_script("seed-cache-50mb")
+    assert len(list_scripts()) == 1
+
+    dest = tmp_path / "restored"
+    vault.import_bundle(bundle, dest_dir=dest)
+
+    assert len(list_scripts()) == 2  # merge por id restaurou o seed
+    assert not (dest / "scripts.json").exists()
+
+
+def test_import_bundle_without_scripts_member_is_ok(app_env, tmp_path):
+    """Bundle antigo (sem scripts.json): import segue normal, lista intacta."""
+    from pwm.scripts import list_scripts
+
+    init_db()
+    old = tmp_path / "old.tar.gz"
+    with tarfile.open(old, "w:gz") as tar:
+        info = tarfile.TarInfo("README.txt")
+        payload = b"bundle antigo"
+        info.size = len(payload)
+        tar.addfile(info, io.BytesIO(payload))
+
+    dest = tmp_path / "restored"
+    vault.import_bundle(old, dest_dir=dest)
+
+    assert (dest / "README.txt").exists()
+    assert len(list_scripts()) == 2
