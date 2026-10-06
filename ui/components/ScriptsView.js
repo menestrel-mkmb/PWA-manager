@@ -18,7 +18,7 @@ const UNAVAILABLE_LABEL = {
 const STATUS_LABEL = {
     applied: "aplicado",
     missing: "ausente",
-    divergent: "divergente",
+    divergent: "conflito",
 };
 
 function toRow(p) {
@@ -58,6 +58,12 @@ export default {
         });
         const inUseItems = computed(
             () => items.value.filter(i => i.reason === "em uso")
+        );
+        // B2 do v2: seleção com ≥1 site que já tem outra config (divergente)
+        const conflictSelected = computed(() =>
+            items.value.some(
+                i => i.status === "divergent" && selected.value.includes(i.app_id)
+            )
         );
         const running = computed(() => store.activity.running);
 
@@ -257,7 +263,8 @@ export default {
 
         return {
             store, selected, modal, importInput, current, items, template,
-            selectable, allSelected, inUseItems, running, select, closeDetail,
+            selectable, allSelected, inUseItems, conflictSelected, running,
+            select, closeDetail,
             badgeFor, labelFor, templateLabel, templateBadge,
             openCreate, openEdit, addRow, removeRow,
             save, removeScript, pickImport, onImportFile,
@@ -401,7 +408,10 @@ export default {
                        :disabled="running || !selectable.length" />
                 Selecionar todos ({{ selectable.length }})
               </label>
-              <div class="d-flex gap-2">
+              <div class="d-flex gap-2 align-items-center">
+                <span v-if="conflictSelected" class="badge bg-warning text-dark">
+                  conflito detectado
+                </span>
                 <button class="btn btn-sm btn-primary"
                         :disabled="running || !selected.length"
                         @click="applyToSelected">

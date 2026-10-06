@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import secrets
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from pwm import external, profiles_io
@@ -21,6 +22,7 @@ from pwm.oplock import profile_ops
 from pwm.userjs import (
     STATUS_MISSING,
     STATUS_NO_FILE,
+    find_conflicts,
     remove_prefs,
     render_pref_value,
     set_prefs,
@@ -436,3 +438,31 @@ def remove_from_script(
     script: dict, app_ids: list[str], include_template: bool = False
 ) -> dict:
     return _mutate(script, app_ids, include_template, add=False)
+
+
+# ------------------------------------------------------------------ doctor
+
+
+def doctor(profile: str | None = None) -> list[dict]:
+    """Varre TODAS as chaves de `user.js` procurando conflitos (B1 do v2).
+
+    Só disco (perfis reais + template), sem DB e sem rede. `profile` filtra
+    por ULID do perfil (template fica de fora). Retorna
+    `[{where, conflicts: [{key, occurrences}]}]` — lista vazia = limpo.
+    """
+    entries: list[tuple[str, Path]] = []
+    root = profiles_io.REAL_PROFILES_DIR
+    if root.is_dir():
+        for d in sorted(root.iterdir()):
+            if d.is_dir() and (profile is None or d.name == profile):
+                entries.append((d.name, d / "user.js"))
+    if profile is None:
+        t = external.template_dir()
+        if t is not None:
+            entries.append((TEMPLATE_TARGET, t / "user.js"))
+    report: list[dict] = []
+    for where, user_js in entries:
+        conflicts = find_conflicts(user_js)
+        if conflicts:
+            report.append({"where": where, "conflicts": conflicts})
+    return report

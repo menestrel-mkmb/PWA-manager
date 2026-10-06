@@ -327,3 +327,27 @@ def test_script_import_errors_cli(app_env, tmp_path):
     result = runner.invoke(app, ["script", "import", str(invalid)])
     assert result.exit_code == 1
     assert "título" in result.output
+
+
+def test_script_doctor_cli_exit_codes(app_env):
+    from pwm import profiles_io
+
+    root = profiles_io.REAL_PROFILES_DIR
+    prof = root / "PROF1"
+    prof.mkdir()
+    (prof / "user.js").write_text('user_pref("a", 1);\n', encoding="utf-8")
+
+    result = runner.invoke(app, ["script", "doctor"])
+    assert result.exit_code == 0, result.output
+    assert "Nenhum conflito" in result.output
+
+    (prof / "user.js").write_text(
+        'user_pref("a", 1);\nuser_pref("a", 2);\n', encoding="utf-8"
+    )
+    result = runner.invoke(app, ["script", "doctor"])
+    assert result.exit_code == 1, result.output
+    assert "PROF1" in result.output and "chave(s) conflituosa(s)" in result.output
+
+    # filtro: perfil que não existe = limpo (template fora com --profile)
+    result = runner.invoke(app, ["script", "doctor", "--profile", "NAOEXISTE"])
+    assert result.exit_code == 0, result.output

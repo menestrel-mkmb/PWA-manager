@@ -114,6 +114,40 @@ def status_prefs(path: Path, prefs: Mapping[str, Any]) -> str:
     return STATUS_APPLIED
 
 
+def find_conflicts(path: Path) -> list[dict]:
+    """Todas as chaves com ocorrências de valores divergentes (B1 do v2).
+
+    Varre TODAS as linhas/TODAS as chaves — `status_prefs` só vê a última
+    ocorrência (semântica do Firefox); aqui a contradição no meio do arquivo
+    é o que interessa. Duplicata com valor igual não é conflito (redundante,
+    não contraditório). Retorna `[{key, occurrences: [{line, raw}]}]`.
+    """
+    if not path.exists():
+        return []
+    occ: dict[str, list[tuple[int, Any, str]]] = {}
+    for line_no, line in enumerate(_read_lines(path), 1):
+        m = _PREF_RE.match(line)
+        if not m:
+            continue
+        key = _decode_js_string(m.group(1))
+        raw = m.group(2).strip()
+        occ.setdefault(key, []).append((line_no, _parse_literal(raw), raw))
+    report: list[dict] = []
+    for key, items in occ.items():
+        distinct: list[Any] = []
+        for _, value, _ in items:
+            if not any(_value_eq(value, known) for known in distinct):
+                distinct.append(value)
+        if len(distinct) > 1:
+            report.append({
+                "key": key,
+                "occurrences": [
+                    {"line": line_no, "raw": raw} for line_no, _, raw in items
+                ],
+            })
+    return report
+
+
 def set_prefs(path: Path, prefs: Mapping[str, Any]) -> bool:
     """Upsert de N prefs numa única escrita (1 backup + rollback).
 

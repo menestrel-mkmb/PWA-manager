@@ -384,3 +384,15 @@ def test_scripts_v11_cards_and_portability_ui() -> None:
 
     # CSS do card
     assert ".script-card" in html
+
+
+def test_scripts_v2_conflict_indication() -> None:
+    """v2/B: badge 'conflito' por site + 'conflito detectado' no aplicar."""
+    view = SCRIPTS_VIEW.read_text(encoding="utf-8")
+
+    assert "conflito detectado" in view, "aviso junto do aplicar ausente"
+    assert 'divergent: "conflito"' in view, "label do badge por site ausente"
+    assert "conflictSelected" in view, "computed conflictSelected ausente"
+    # seleção em lote (marcar todos) passa pelo mesmo computed
+    assert "conflictSelected" in view.split("Adicionar aos selecionados")[0]
+    assert not NATIVE_DIALOG.search(view)

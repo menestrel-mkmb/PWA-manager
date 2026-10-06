@@ -158,3 +158,42 @@ def test_set_prefs_unparsable_literal_never_matches(user_js):
     assert status_prefs(user_js, {"k": "oops"}) == STATUS_DIVERGENT
     assert set_prefs(user_js, {"k": "oops"}) is True
     assert parse_prefs(user_js) == {"k": "oops"}
+
+
+# ------------------------------------------- find_conflicts (v2, B1)
+
+
+def test_find_conflicts_reports_divergent_duplicates(user_js):
+    from pwm.userjs import find_conflicts
+
+    user_js.write_text(
+        'user_pref("dup", 1);\n'
+        'user_pref("keep", true);\n'
+        'user_pref("dup", 2);\n'
+    )
+    report = find_conflicts(user_js)
+    assert len(report) == 1
+    assert report[0]["key"] == "dup"
+    assert [(o["line"], o["raw"]) for o in report[0]["occurrences"]] == [
+        (1, "1"), (3, "2"),
+    ]
+
+
+def test_find_conflicts_ignores_equal_duplicates(user_js):
+    from pwm.userjs import find_conflicts
+
+    user_js.write_text('user_pref("same", 7);\nuser_pref("same", 7);\n')
+    assert find_conflicts(user_js) == []
+
+
+def test_find_conflicts_typed_bool_vs_int(user_js):
+    from pwm.userjs import find_conflicts
+
+    user_js.write_text('user_pref("f", true);\nuser_pref("f", 1);\n')
+    assert [c["key"] for c in find_conflicts(user_js)] == ["f"]
+
+
+def test_find_conflicts_missing_file(tmp_path):
+    from pwm.userjs import find_conflicts
+
+    assert find_conflicts(tmp_path / "nope" / "user.js") == []

@@ -534,6 +534,32 @@ def script_import(
     )
 
 
+@script_app.command("doctor")
+def script_doctor(
+    profile: str | None = typer.Option(
+        None, "--profile", help="Só este perfil (ULID; template fica de fora)"
+    ),
+):
+    """Varre todas as chaves de user.js (perfis + template) por conflitos."""
+    from pwm.scripts import doctor
+
+    report = doctor(profile)
+    if not report:
+        console.print("[green]✅ Nenhum conflito de user.js[/]")
+        return
+    for entry in report:
+        console.print(f"[red bold]✗ {entry['where']}[/]")
+        for conflict in entry["conflicts"]:
+            console.print(f"  [red]{conflict['key']}[/]")
+            for oc in conflict["occurrences"]:
+                console.print(f"    linha {oc['line']}: {oc['raw']}")
+    keys = sum(len(e["conflicts"]) for e in report)
+    console.print(
+        f"[red]✗ {keys} chave(s) conflituosa(s) em {len(report)} perfil(s)[/]"
+    )
+    raise typer.Exit(1)
+
+
 @desktop_app.command("toggle")
 def desktop_toggle(
     app_id: str,
