@@ -376,6 +376,22 @@ if [ -n "${PWM_TEST_PASSWORD:-}" ]; then
           -H 'Content-Type: application/json' -d "$BODY")"
   [ "$CODE" = "200" ] || fail "login invalido (200 esperado, veio $CODE)"
   ok "login"
+  # /api/actions/apply depende de get_aes_key => a sessão precisa de unlock.
+  # Mesma deriva da UI (ui/lib/crypto.js): PBKDF2-SHA256, 256 bits, salt/iter
+  # estáveis de /api/config/crypto-params.
+  KEY_B64="$(curl -s -b "$JAR" "$BASE/api/config/crypto-params" \
+    | PWM_TEST_PASSWORD="$PWM_TEST_PASSWORD" "$PYBIN" -c '
+import base64, hashlib, json, os, sys
+p = json.load(sys.stdin)
+dk = hashlib.pbkdf2_hmac("sha256", os.environ["PWM_TEST_PASSWORD"].encode(),
+                         base64.b64decode(p["salt_b64"]),
+                         int(p["iterations"]), dklen=32)
+print(base64.b64encode(dk).decode())')"
+  UCODE="$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X POST "$BASE/api/auth/unlock" \
+          -H 'Content-Type: application/json' \
+          -d "{\"aes_key_b64\":\"$KEY_B64\",\"confirmed\":true}")"
+  [ "$UCODE" = "204" ] || fail "unlock veio ${UCODE} (apply exige chave na sessao)"
+  ok "unlock"
   # Prova do ReadWritePaths: apply descriptografa/criptografa + mexe no menu.
   curl -sN -b "$JAR" -X POST "$BASE/api/actions/apply" | "$PYBIN" -c '
 import json, sys

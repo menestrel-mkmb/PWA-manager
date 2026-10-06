@@ -136,10 +136,20 @@ COOKIE=$(curl -s -c - -X POST "${BASE}/api/auth/login" \
   | grep pwm_session | awk '{print $NF}' | tr -d '\r')
 [ -n "${COOKIE}" ] && ok "login OK" || fail "login falhou"
 
-KEY_B64=$(python3 -c "import base64; print(base64.b64encode(bytes(range(32))).decode())")
+# Chave REAL: o sentinel (pwm/vault) recusa chave dummy com 401 — mesma
+# deriva da UI (ui/lib/crypto.js): PBKDF2-SHA256 256 bits sobre salt/iter
+# estáveis de /api/config/crypto-params.
+KEY_B64=$(curl -s -b "pwm_session=${COOKIE}" "${BASE}/api/config/crypto-params" \
+  | PWM_TEST_PASSWORD="${PWM_TEST_PASSWORD:-test}" python3 -c '
+import base64, hashlib, json, os, sys
+p = json.load(sys.stdin)
+dk = hashlib.pbkdf2_hmac("sha256", os.environ["PWM_TEST_PASSWORD"].encode(),
+                         base64.b64decode(p["salt_b64"]),
+                         int(p["iterations"]), dklen=32)
+print(base64.b64encode(dk).decode())')
 CODE=$(curl -s -o /dev/null -w "%{http_code}" -b "pwm_session=${COOKIE}" \
   -X POST "${BASE}/api/auth/unlock" -H "Content-Type: application/json" \
-  -d "{\"aes_key_b64\":\"${KEY_B64}\"}")
+  -d "{\"aes_key_b64\":\"${KEY_B64}\",\"confirmed\":true}")
 [ "${CODE}" = "204" ] && ok "unlock OK" || fail "unlock veio ${CODE}"
 
 MANIFEST=$(curl -s -b "pwm_session=${COOKIE}" "${BASE}/api/recovery/manifest")

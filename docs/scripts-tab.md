@@ -4,6 +4,17 @@
 > core `pwm/userjs.py`, template `pwm/external.py::template_dir`, migração v2 +
 > seeds, API + CLI (`pwm script …`), UI (`ScriptsView` + aba no Dashboard) e
 > testes/gates verdes (ruff, mypy, pytest, parse ESM + smoke no navegador).
+>
+> **Executado em produção (2026-10-05, `75b0cc7`)**:
+> - deploy via `scripts/install-service.sh --yes` → serviço ativo em `:8765`,
+>   migration v2 + seeds no DB real (backup `persona_manager.db.bak-pre-scripts-*`);
+> - gates: ruff ✓ · mypy ✓ · pytest ✓ · `validate_phase4.sh` ✓ · apply
+>   end-to-end do installer ✓ — os dois precisaram de fix: o unlock do gate
+>   mandava chave dummy e o `pwm/vault` a recusa com 401, e o apply do
+>   installer não fazia unlock (`get_aes_key` → 403); agora os dois derivam a
+>   chave real (PBKDF2) igual à UI;
+> - seeds aplicados nos **90 sites reais** via API: 90/90 aplicados por
+>   script, 0 pulados, 0 falhas; template intocado (opt-in na UI).
 
 ## Contexto
 
