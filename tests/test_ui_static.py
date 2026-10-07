@@ -455,3 +455,14 @@ def test_addons_view_wired_to_store() -> None:
 
     # guarda anti-reentrada
     assert ':disabled="running' in view
+
+
+def test_addons_view_no_underscore_prefixed_template_props() -> None:
+    """Regressão: props de setup começando com `_` não são expostas ao
+    template do Vue (runtime compila o template — `_label` → ReferenceError
+    e a tela inteira fica vazia). Nenhum identificador `_xxx` pode ser
+    usado dentro do template."""
+    view = ADDONS_VIEW.read_text(encoding="utf-8")
+    template = view.split("template: `")[1]
+    assert "_label" not in template, "identificador interno `_` invisível ao template"
+    assert "profileLabel" in template

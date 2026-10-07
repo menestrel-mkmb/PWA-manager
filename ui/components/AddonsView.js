@@ -157,14 +157,14 @@ export default {
             const ts = p.backups.length ? p.backups[p.backups.length - 1] : null;
             const label = ts ? `o backup de ${ts}` : "o backup mais recente";
             const ok = await dialog.confirm(
-                `Restaurar ${label} do store do addon em '${_label(p)}'? ` +
+                `Restaurar ${label} do store do addon em '${profileLabel(p)}'? ` +
                 "O store volta byte a byte ao estado do backup.",
             );
             if (!ok) return;
             await store.rollbackAddon(item.value.addon_id, p.profile_id, ts);
         }
 
-        function _label(p) {
+        function profileLabel(p) {
             return p.site_name || p.profile_id;
         }
 
@@ -190,7 +190,7 @@ export default {
             item, profiles, running, captureSummary, captureIsPartial,
             eligible, inUseProfiles, allSelected,
             selectAddon, capture, pickImport, onImportFile, applyToSelected,
-            doVerify, doRollback, _label, badgeFor, labelFor,
+            doVerify, doRollback, profileLabel, badgeFor, labelFor,
             STATUS_LABEL, STATUS_BADGE,
         };
     },
@@ -277,7 +277,7 @@ export default {
           <div v-for="p in profiles" :key="p.profile_id" class="app-row">
             <input type="checkbox" :value="p.profile_id" v-model="selected"
                    :disabled="running || !p.installed || p.in_use || p.archived" />
-            <span class="app-name" :title="p.profile_id">{{ _label(p) }}</span>
+            <span class="app-name" :title="p.profile_id">{{ profileLabel(p) }}</span>
             <span class="badge" :class="badgeFor(p)"
                   style="font-size:0.65rem;">{{ labelFor(p) }}</span>
             <span class="ms-auto d-flex gap-2">
