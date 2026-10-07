@@ -671,7 +671,7 @@ def _profiles_with_addon(addon_id: str) -> list[str]:
     ]
 
 
-def _guard_profile(profile_id: str) -> Path:
+def guard_profile(profile_id: str) -> Path:
     d = profiles_io.profile_path(profile_id)
     if not d.is_dir():
         if profiles_io.archive_path(profile_id).exists():
@@ -696,7 +696,7 @@ def export_addon(addon_id: str, profile_id: str | None = None) -> dict:
                 f" indique --profile ({', '.join(found)})"
             )
         profile_id = found[0]
-    profile_dir = _guard_profile(profile_id)
+    profile_dir = guard_profile(profile_id)
     db_path, store_id = resolve_store(profile_dir, addon_id)
     keys: dict[str, Any] = {}
     skipped: list[dict] = []
@@ -719,10 +719,12 @@ def export_addon(addon_id: str, profile_id: str | None = None) -> dict:
         "keys": keys,
         "skipped": skipped,
     }
+    persisted = persist_envelope(envelope)
     record_state(
         profile_id,
         addon_id,
         "exported (partial)" if skipped else "exported",
+        envelope_path=str(persisted),
     )
     log.info(
         "export addon %s de %s: %d chave(s), %d de cache",
@@ -732,6 +734,42 @@ def export_addon(addon_id: str, profile_id: str | None = None) -> dict:
         len(skipped),
     )
     return envelope
+
+
+# ---------------------------------------------------- envelope persistido (A3)
+
+
+def _envelope_file(addon_id: str) -> Path:
+    return (
+        config.DATA_DIR / "addon-envelopes" / f"{addon_id.replace('/', '_')}.json"
+    )
+
+
+def persist_envelope(envelope: dict) -> Path:
+    """Grava o último envelope capturado por addon (D-1/A3).
+
+    Serve ao `verify` sem arquivo explícito e ao bundle rescue
+    (`addons/<addon-id>.json` em docs/addon-tab.md, D-2).
+    """
+    path = _envelope_file(envelope["addon_id"])
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(envelope, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    return path
+
+
+def resolve_persisted_envelope(addon_id: str) -> Path | None:
+    """Caminho do último envelope persistido do addon (D-1)."""
+    p = _envelope_file(addon_id)
+    return p if p.is_file() else None
 
 
 # ------------------------------------------------------------------ import (A3)
@@ -830,7 +868,7 @@ def import_addon(
     """Backup raw → escrita → verificação → estados (A-3). Erro = AddonError."""
     env = _validate_envelope(envelope)
     addon_id = env["addon_id"]
-    profile_dir = _guard_profile(profile_id)
+    profile_dir = guard_profile(profile_id)
     db_path, store_id = resolve_store(profile_dir, addon_id)
     uuid = _uuid_for_addon(profile_dir, addon_id) or ""
     dirs = _storage_dirs(profile_dir, uuid)
@@ -892,12 +930,16 @@ def import_addon(
 
 
 def _load_envelope_file(path: str | None, addon_id: str) -> dict:
-    if not path or not Path(path).is_file():
+    try:
+        raw = Path(path).read_text(encoding="utf-8") if path else None
+    except OSError as e:
+        raise AddonError(f"Envelope ilegível: {path} ({e})") from e
+    if raw is None:
         raise AddonError(
-            "Sem envelope para verificar: passe o arquivo ou importe antes"
+            "Sem envelope para verificar: passe o arquivo ou capture/importe antes"
         )
     try:
-        env = _validate_envelope(json.loads(Path(path).read_text(encoding="utf-8")))
+        env = _validate_envelope(json.loads(raw))
     except ValueError as e:
         raise AddonError(f"Envelope inválido: {e}") from e
     if env["addon_id"] != addon_id:
@@ -910,11 +952,23 @@ def verify_addon(
     addon_id: str,
     envelope_path: str | None = None,
 ) -> dict:
-    """Re-leitura + compare canônico contra o envelope (A-3 passo 5)."""
+    """Re-leitura + compare canônico contra o envelope (A-3 passo 5).
+
+    Ordem do envelope: argumento explícito → `envelope_path` do estado →
+    último envelope persistido por um export (D-1).
+    """
     entry = get_state(profile_id, addon_id)
-    path = envelope_path or (entry or {}).get("envelope_path")
+    path = (
+        envelope_path
+        or (entry or {}).get("envelope_path")
+        or (
+            str(p)
+            if (p := resolve_persisted_envelope(addon_id)) is not None
+            else None
+        )
+    )
     env = _load_envelope_file(path, addon_id)
-    profile_dir = _guard_profile(profile_id)
+    profile_dir = guard_profile(profile_id)
     db_path, store_id = resolve_store(profile_dir, addon_id)
     bad = _verify_keys(db_path, store_id, env["keys"])
     if bad:
@@ -940,7 +994,7 @@ def rollback_addon(
     to: str | None = None,
 ) -> dict:
     """Restaura o backup raw (bytes) — `--to <ts>` ou o mais recente."""
-    profile_dir = _guard_profile(profile_id)
+    profile_dir = guard_profile(profile_id)
     root = config.BACKUP_DIR / "addon-store" / profile_id / addon_id.replace("/", "_")
     if not root.is_dir():
         raise AddonError(f"Sem backups de addon para '{addon_id}' em '{profile_id}'")
@@ -964,3 +1018,93 @@ def rollback_addon(
     )
     log.info("rollback addon %s [%s]: %s", addon_id, profile_id, chosen)
     return entry
+
+
+# ------------------------------------------------------------------ overview (D-3)
+
+
+def addons_installed(profile_dir: Path) -> dict[str, str]:
+    """Todos os add-ons com UUID no `prefs.js` deste perfil (presença-lite)."""
+    prefs = profile_dir / "prefs.js"
+    if not prefs.is_file():
+        return {}
+    text = prefs.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r'user_pref\("extensions\.webextensions\.uuids",\s*"(.*)"\);', text)
+    if not m:
+        return {}
+    try:
+        inner = json.loads(f'"{m.group(1)}"')
+        return json.loads(inner)
+    except ValueError:
+        return {}
+
+
+def backup_list(profile_id: str, addon_id: str) -> list[str]:
+    """Timestamps de backups raw disponíveis para (perfil, addon)."""
+    root = config.BACKUP_DIR / "addon-store" / profile_id / addon_id.replace("/", "_")
+    if not root.is_dir():
+        return []
+    return sorted(d.name for d in root.iterdir() if d.is_dir())
+
+
+def _site_names() -> tuple[set[str], dict[str, str]]:
+    from pwm.db import get_connection
+
+    pids: set[str] = set()
+    names: dict[str, str] = {}
+    with get_connection() as conn:
+        for r in conn.execute(
+            "SELECT name, profile_id FROM sites"
+            " WHERE profile_id IS NOT NULL"
+            " ORDER BY name COLLATE NOCASE"
+        ).fetchall():
+            pids.add(r["profile_id"])
+            names.setdefault(r["profile_id"], r["name"])
+    return pids, names
+
+
+def overview() -> dict:
+    """Payload do `GET /api/addons` (D-3 de docs/addon-tab.md).
+
+    Presença-lite (A6): perfis dos sites + dirs reais; estado de
+    `addon-state.json`; backups por (perfil × addon). Perfis ausentes no
+    disco entram como `installed=False` (criptografado/backup pendente).
+    """
+    site_pids, names = _site_names()
+    pids = set(site_pids)
+    root = profiles_io.REAL_PROFILES_DIR
+    if root.is_dir():
+        pids.update(d.name for d in sorted(root.iterdir()) if d.is_dir())
+    entries = {(e["profile"], e["addon"]): e for e in status_rows()}
+    installed: dict[str, list[str]] = {}
+    addon_names: dict[str, str] = {}
+    for pid in sorted(pids):
+        d = profiles_io.profile_path(pid)
+        if not d.is_dir():
+            continue
+        uuids = addons_installed(d)
+        for aid in uuids:
+            installed.setdefault(aid, []).append(pid)
+            if aid not in addon_names:
+                addon_names[aid] = _addon_name(d, aid) or aid
+    addon_ids = sorted(set(installed) | {e["addon"] for e in entries.values()})
+    items: list[dict] = []
+    for aid in addon_ids:
+        profiles: list[dict] = []
+        for pid in sorted(pids):
+            entry = entries.get((pid, aid))
+            archived = profiles_io.archive_path(pid).exists()
+            profiles.append({
+                "profile_id": pid,
+                "site_name": names.get(pid),
+                "installed": pid in installed.get(aid, ()),
+                "archived": archived,
+                "in_use": profiles_io.is_profile_in_use(pid),
+                "state": entry["state"] if entry else "never",
+                "reason": entry.get("reason") if entry else None,
+                "updated_at": entry.get("updated_at") if entry else None,
+                "backups": backup_list(pid, aid) if not archived else [],
+            })
+        items.append({"addon_id": aid, "addon_name": addon_names.get(aid, aid),
+                      "profiles": profiles})
+    return {"items": items}

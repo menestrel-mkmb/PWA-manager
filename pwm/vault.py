@@ -30,6 +30,9 @@ Este arquivo contém:
   real-profiles/*.aes   -> profiles REAIS do firefoxpwa (cifrados)
   vault.json            -> descritor de derivação (salt/KDF, NÃO é segredo)
   scripts.json          -> lista de scripts declarativos (prefs em lote)
+  addons/<addon>.json   -> último envelope de config de add-on capturado
+                          (docs/addon-tab.md; import manual via
+                          `pwm addon import`)
 
 Para restaurar em outra máquina (ou após formatar):
   1. Instale o PWA Manager e rode `pwm init` (define a senha de admin).
@@ -308,6 +311,11 @@ def export_bundle(
             info.size = len(blob)
             info.mtime = 0
             tar.addfile(info, io.BytesIO(blob))
+        for path, blob in _bundle_addon_envelopes():
+            info = tarfile.TarInfo(f"addons/{path.name}")
+            info.size = len(blob)
+            info.mtime = 0
+            tar.addfile(info, io.BytesIO(blob))
         readme = io.BytesIO(_README.encode())
         info = tarfile.TarInfo("README.txt")
         info.size = len(_README.encode())
@@ -333,6 +341,26 @@ def _bundle_scripts_payload() -> dict | None:
     except Exception as e:  # noqa: BLE001 — resgate não pode quebrar aqui
         log.warning("scripts.json pulado no export: %s", e)
         return None
+
+
+def _bundle_addon_envelopes() -> list[tuple[Path, bytes]]:
+    """Últimos envelopes de add-on persistidos (D-2 de docs/addon-tab.md).
+
+    Erro de leitura em um envelope pula só ele (resgate não quebra).
+    """
+    folder = config.DATA_DIR / "addon-envelopes"
+    if not folder.is_dir():
+        return []
+    out: list[tuple[Path, bytes]] = []
+    for p in sorted(folder.glob("*.json")):
+        try:
+            blob = p.read_bytes()
+            json.loads(blob)  # válidos apenas
+        except (OSError, ValueError) as e:
+            log.warning("envelope de addon pulado no export (%s): %s", p.name, e)
+            continue
+        out.append((p, blob))
+    return out
 
 
 def _read_scripts_member(tar: tarfile.TarFile) -> dict | None:

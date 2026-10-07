@@ -396,3 +396,62 @@ def test_scripts_v2_conflict_indication() -> None:
     # seleção em lote (marcar todos) passa pelo mesmo computed
     assert "conflictSelected" in view.split("Adicionar aos selecionados")[0]
     assert not NATIVE_DIALOG.search(view)
+
+
+# ------------------------------------------ aba Add-ons (docs/addon-tab.md) ---
+
+ADDONS_VIEW = UI / "components" / "AddonsView.js"
+
+
+def test_dashboard_has_addons_tab() -> None:
+    """Aba Add-ons no nav-tabs + cadeia v-if/v-else montando o AddonsView."""
+    src = DASHBOARD_JS.read_text(encoding="utf-8")
+
+    assert "AddonsView" in src, "aba Add-ons não montada"
+    assert ">Add-ons</button>" in src, "aba Add-ons ausente no nav-tabs"
+    assert "selectTab('addons')" in src
+    assert "store.loadAddons()" in src, "refresh ao abrir a aba ausente"
+    html = (UI / "index.html").read_text(encoding="utf-8")
+    assert "./components/AddonsView.js" in html
+
+
+def test_addons_view_wired_to_store() -> None:
+    view = ADDONS_VIEW.read_text(encoding="utf-8")
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+
+    assert "useDashboardStore()" in view
+    for fn in (
+        "function loadAddons",
+        "function captureAddon",
+        "function applyAddons",
+        "function verifyAddon",
+        "function rollbackAddon",
+        "function downloadAddonEnvelope",
+    ):
+        assert fn in store, f"{fn} ausente na store"
+    assert 'Api.get("/addons")' in store
+    assert 'Api.post("/addons/capture"' in store
+    assert 'Api.post("/addons/apply"' in store
+    assert 'Api.post("/addons/verify"' in store
+    assert 'Api.post("/addons/rollback"' in store
+
+    # captura + download do envelope (padrão do export de scripts)
+    assert "Capturar config" in view
+    assert "Baixar JSON" in view
+    assert "Carregar JSON" in view
+    assert "pwm-addon-" in store  # nome do arquivo baixado
+
+    # lote (A2): seleção + botão de import
+    assert "Selecionar todos" in view
+    assert "Importar nos selecionados" in view
+
+    # badges de estado por perfil
+    assert "verified" in view and "rolled-back" in view and "never" in view
+
+    # confirmações pela dialog store (zero diálogo nativo)
+    assert "useDialogStore()" in view
+    assert "dialog.confirm(" in view
+    assert not NATIVE_DIALOG.search(view), "diálogo nativo em AddonsView.js"
+
+    # guarda anti-reentrada
+    assert ':disabled="running' in view

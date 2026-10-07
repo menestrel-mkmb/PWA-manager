@@ -8,126 +8,26 @@ do codec vêm dos blobs reais do uBlock (engenharia reversa de 2026-10-06).
 import hashlib
 import json
 import sqlite3
-from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from pwm import addons, config, profiles_io
 from pwm.cli import app
+from tests.addons_fixtures import (
+    ADDON,
+    CLONE_DOUBLE,
+    CLONE_VERSION,
+    DB_NAME,
+    PROFILE,
+    UUID,
+    _make_profile,
+    _make_store,
+    _rows_config,
+    _store_hash,
+)
 
 runner = CliRunner()
-
-ADDON = "uBlock0@raymondhill.net"
-UUID = "dd5233b1-0c93-4963-ae82-7d66cec583c7"
-PROFILE = "01KVATX7SSE5Z7Z0T58RSPB0E3"
-
-DB_NAME = "3647222921wleabcEoxlt-eengsairo.sqlite"
-
-# Vetor real: /version = "1.75.0" (blob do store storage-local-data)
-CLONE_VERSION = bytes.fromhex("030000000000f1ff060000800400ffff312e37352e300000")
-
-# Vetor real: /versionUpdateTime = double (ms epoch)
-CLONE_DOUBLE = bytes.fromhex("030000000000f1ff0090918e5b0c7a42")
-
-_SCHEMA = """
-CREATE TABLE object_store (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, key_path TEXT
-);
-CREATE TABLE object_data (
-  object_store_id INTEGER NOT NULL, key BLOB NOT NULL,
-  index_data_values BLOB DEFAULT NULL, file_ids TEXT, data BLOB NOT NULL,
-  PRIMARY KEY (object_store_id, key),
-  FOREIGN KEY (object_store_id) REFERENCES object_store(id)
-) WITHOUT ROWID;
-"""
-
-
-def _make_store(profile_dir: Path, addon_id: str, uuid: str, rows: list[tuple]) -> Path:
-    """Store IDB sintético: `rows` = [(key, value|None, file_ids, external)]."""
-    d = (
-        profile_dir
-        / "storage"
-        / "default"
-        / f"moz-extension+++{uuid}^userContextId=4294967295"
-    )
-    idb = d / "idb"
-    idb.mkdir(parents=True)
-    con = sqlite3.connect(idb / DB_NAME)
-    con.executescript(_SCHEMA)
-    con.execute(
-        "INSERT INTO object_store (id, name) VALUES (1, ?)", (addons.STORE_NAME,)
-    )
-    for key, value, file_ids, external in rows:
-        if external:
-            data = sqlite3.Binary(
-                addons.snappy_compress(addons.encode_clone({"x": "cache"}))
-            )
-            con.execute(
-                "INSERT INTO object_data VALUES (1, ?, NULL, ?, ?)",
-                (addons.obfuscate(key), file_ids, data),
-            )
-        else:
-            con.execute(
-                "INSERT INTO object_data VALUES (1, ?, NULL, ?, ?)",
-                (
-                    addons.obfuscate(key),
-                    file_ids,
-                    sqlite3.Binary(addons.snappy_compress(addons.encode_clone(value))),
-                ),
-            )
-    con.commit()
-    con.close()
-    return idb
-
-
-def _make_profile(
-    app_env: Path, addon_id: str = ADDON, uuid: str = UUID, rows=None
-) -> tuple[Path, Path]:
-    """Perfil sintético com prefs.js (uuids), extensions.json e store IDB."""
-    pdir = profiles_io.profile_path(PROFILE)
-    pdir.mkdir(parents=True)
-    (pdir / "prefs.js").write_text(
-        'user_pref("extensions.webextensions.uuids",'
-        f' "{{\\"{addon_id}\\":\\"{uuid}\\"}}");\n',
-        encoding="utf-8",
-    )
-    (pdir / "extensions.json").write_text(
-        json.dumps(
-            {"addons": [{"id": addon_id, "defaultLocale": {"name": "uBlock Origin"}}]}
-        ),
-        encoding="utf-8",
-    )
-    store = _make_store(pdir, addon_id, uuid, rows or [])
-    return pdir, store
-
-
-def _rows_config() -> list[tuple]:
-    return [
-        ("/version", "1.75.0", None, False),
-        (
-            "/userSettings",
-            {"bugReporting": False, "collapseBackup": True, "depth": 3},
-            None,
-            False,
-        ),
-        ("/selectedFilterLists", ["user-filters", "ublock-filters"], None, False),
-        ("/requestStats", {"blockedCount": 32303, "allowedCount": 100.5}, None, False),
-        ("/cache/ublock-badlists", "UOSC_1 raw content", None, False),
-        ("/cache/easylist", {"waste": True}, ".1227", True),
-    ]
-
-
-def _store_hash(store: Path) -> str:
-    h = hashlib.sha256()
-    for f in sorted(store.rglob("*")):
-        if f.is_file():
-            h.update(f.read_bytes())
-    return h.hexdigest()
-
-
-# ------------------------------------------------------------------ codec
-
 
 def test_snappy_roundtrip():
     for raw in [b"", b"hello", b"x" * 1000, bytes(range(256)) * 10]:
@@ -448,3 +348,42 @@ def test_cli_rollback(app_env):
     assert "rollback" in result.output
     assert _store_hash(db.parent) == before
     assert addons.get_state(PROFILE, ADDON)["state"] == "rolled-back"
+
+
+def test_persisted_envelope_and_verify_fallback(app_env):
+    _make_profile(app_env, rows=_rows_config())
+    envelope = addons.export_addon(ADDON, profile_id=PROFILE)
+    persisted = addons.resolve_persisted_envelope(ADDON)
+    assert persisted is not None and persisted.is_file()
+    assert json.loads(persisted.read_text())["keys"] == envelope["keys"]
+    # verify sem path e sem import: usa o envelope persistido
+    result = addons.verify_addon(PROFILE, ADDON)
+    assert result["state"] == "verified"
+
+
+def test_persisted_envelope_atomicity(app_env):
+    # escrita atômica: não deixa .tmp para trás
+    _make_profile(app_env, rows=_rows_config())
+    addons.export_addon(ADDON, profile_id=PROFILE)
+    folder = config.DATA_DIR / "addon-envelopes"
+    assert list(folder.glob("*.tmp")) == []
+    assert (folder / f"{ADDON}.json").is_file()
+
+
+def test_bundle_carries_addon_envelope(app_env):
+    from pwm.vault import export_bundle
+
+    _make_profile(app_env, rows=_rows_config())
+    addons.export_addon(ADDON, profile_id=PROFILE)
+    dest = app_env / "bundle.tar.gz"
+    path = export_bundle(dest)
+    import tarfile
+
+    with tarfile.open(path) as tar:
+        member = tar.getmember(f"addons/{ADDON}.json")
+        env = json.loads(tar.extractfile(member).read().decode("utf-8"))
+    assert env["keys"]["/version"] == "1.75.0"
+    assert env["skipped"] == [
+        {"key": "/cache/easylist", "reason": "cache-blob"},
+        {"key": "/cache/ublock-badlists", "reason": "cache-blob"},
+    ]

@@ -1,6 +1,13 @@
 # Aba Add-ons — UI/API do storage de add-ons (v2.1)
 
-> Status: **planejado (não implementado)**. Pré-requisito já entregue:
+> Status: **implementado (2026-10-06)**. Etapas 1–5 concluídas:
+> D-1 (`export_addon` persiste o envelope em `DATA_DIR/addon-envelopes/`,
+> `verify_addon` com fallback), D-2 (`addons/<addon-id>.json` no bundle
+> rescue), D-3 (`adapter/routes/addons.py`: GET overview, capture, apply em
+> lote, verify, rollback; `AddonError`→400/`LookupError`→404), D-4 (store
+> `addons` + `AddonsView.js` + aba "Add-ons" no Dashboard), D-5 (testes de
+> codec/persistência/bundle/API/UI-static; gates ruff + pytest, **500
+> passed**). Pré-requisito já entregue:
 > **Plano A** (storage de add-ons, codec + backup raw + estados + CLI) em
 > `docs/scripts-tab-enhanced-v2.md` § "Implementação (2026-10-06)" —
 > `pwm/addons.py`, `pwm addon export/import/rollback/verify/status`,

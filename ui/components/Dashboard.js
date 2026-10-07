@@ -11,6 +11,7 @@ import LockOnLogoutToggle from "./LockOnLogoutToggle.js";
 import PendingPanel from "./PendingPanel.js";
 import ResultanteView from "./ResultanteView.js";
 import ScriptsView from "./ScriptsView.js";
+import AddonsView from "./AddonsView.js";
 import Toaster from "./Toaster.js";
 
 export default {
@@ -18,7 +19,7 @@ export default {
     components: {
         PersonaSidebar, AppChecklist, ActionLog, SecureLockBtn,
         InstallModeToggle, LockOnLogoutToggle, PendingPanel, ResultanteView,
-        ScriptsView, Toaster,
+        ScriptsView, AddonsView, Toaster,
     },
     setup() {
         const auth = useAuthStore();
@@ -44,6 +45,7 @@ export default {
             store.mainTab = name;
             if (name === "resultante") store.loadResultante();
             if (name === "scripts") store.loadScripts();
+            if (name === "addons") store.loadAddons();
         }
 
         async function syncSites() {
@@ -147,11 +149,17 @@ export default {
                           :class="{ active: store.mainTab === 'scripts' }"
                           @click="selectTab('scripts')">Scripts</button>
                 </li>
+                <li class="nav-item">
+                  <button class="nav-link py-1"
+                          :class="{ active: store.mainTab === 'addons' }"
+                          @click="selectTab('addons')">Add-ons</button>
+                </li>
               </ul>
               <div class="flex-grow-1 overflow-hidden" style="min-height:0;">
                 <AppChecklist
                   v-if="store.mainTab === 'personas' || store.currentMode === 'edit'" />
                 <ScriptsView v-else-if="store.mainTab === 'scripts'" />
+                <AddonsView v-else-if="store.mainTab === 'addons'" />
                 <ResultanteView v-else />
               </div>
             </div>

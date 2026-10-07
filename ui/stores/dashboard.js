@@ -703,6 +703,152 @@ export const useDashboardStore = defineStore("dashboard", () => {
         }
     }
 
+    // Aba Add-ons (docs/addon-tab.md): storage.local do add-on (uBlock).
+    // Captura = envelope do perfil de referência; apply = lote com backup
+    // raw automático + verify + rollback em divergência (decisões A1–A3).
+    const addonsList = ref([]); // [{addon_id, addon_name, profiles:[{...}]}]
+    const addonCapture = ref(null); // último envelope capturado
+
+    async function loadAddons() {
+        try {
+            const r = await Api.get("/addons");
+            addonsList.value = r.items || [];
+        } catch (e) {
+            addLog(`Falha ao carregar add-ons: ${e.message}`, false);
+        }
+    }
+
+    function _addonSummary(r) {
+        const n = Object.keys(r.keys || {}).length;
+        const skipped = (r.skipped || []).length;
+        return `${n} chave(s), ${skipped} de cache ignorada(s)`;
+    }
+
+    async function captureAddon(addonId, profileId) {
+        if (activity.value.running) return null;
+        setActivity({
+            running: true, phase: "addons", current: 0, total: 0,
+            message: "Capturando config do addon...",
+        });
+        try {
+            const r = await Api.post("/addons/capture", {
+                addon_id: addonId,
+                profile_id: profileId || null,
+            });
+            addonCapture.value = r;
+            const summary = _addonSummary(r);
+            addLog(`Config do addon capturada (${summary}).`);
+            pushToast(`Config capturada: ${summary}.`, "success");
+            await loadAddons();
+            return r;
+        } catch (e) {
+            addLog(`Falha ao capturar config do addon: ${e.message}`, false);
+            pushToast(`Falha na captura: ${e.message}`, "danger");
+            return null;
+        } finally {
+            setActivity({ running: false, phase: "", current: 0, total: 0, message: "" });
+        }
+    }
+
+    function _downloadJson(payload, filename) {
+        const blob = new Blob(
+            [JSON.stringify(payload, null, 2) + "\n"],
+            { type: "application/json" },
+        );
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+    }
+
+    function downloadAddonEnvelope() {
+        const r = addonCapture.value;
+        if (!r) return;
+        const d = new Date();
+        const stamp = [
+            d.getFullYear(),
+            String(d.getMonth() + 1).padStart(2, "0"),
+            String(d.getDate()).padStart(2, "0"),
+        ].join("");
+        _downloadJson(r, `pwm-addon-${stamp}.json`);
+        addLog(`Envelope do addon baixado (pwm-addon-${stamp}.json).`);
+    }
+
+    async function applyAddons(addonId, targets, { sourceProfile, envelope } = {}) {
+        if (!targets.length || activity.value.running) return null;
+        setActivity({
+            running: true, phase: "addons", current: 0, total: targets.length,
+            message: "Importando config do addon nos alvos...",
+        });
+        try {
+            const r = await Api.post("/addons/apply", {
+                addon_id: addonId,
+                source_profile: sourceProfile || null,
+                envelope: envelope || null,
+                targets,
+            });
+            const bits = [`${r.applied.length} importado(s)`];
+            if (r.skipped.length) bits.push(`${r.skipped.length} pulado(s)`);
+            if (r.failed.length) bits.push(`${r.failed.length} falha(s)`);
+            addLog(`Import do addon: ${bits.join("; ")}.`);
+            r.failed.forEach(f =>
+                addLog(`Falha em '${f.profile_id}': ${f.error}`, false));
+            pushToast(
+                `Import do addon: ${bits.join("; ")}.`,
+                r.failed.length ? "warning" : r.skipped.length ? "info" : "success",
+            );
+            await loadAddons();
+            return r;
+        } catch (e) {
+            addLog(`Falha no lote do addon: ${e.message}`, false);
+            pushToast(`Falha no lote do addon: ${e.message}`, "danger");
+            return null;
+        } finally {
+            setActivity({ running: false, phase: "", current: 0, total: 0, message: "" });
+        }
+    }
+
+    async function verifyAddon(addonId, profileId) {
+        try {
+            const r = await Api.post("/addons/verify", {
+                addon_id: addonId,
+                profile_id: profileId,
+            });
+            addLog(`Verify do addon em '${profileId}': ${r.state} (${r.keys} chave(s)).`);
+            pushToast(`Verify: ${r.state}.`, "success");
+            await loadAddons();
+            return r;
+        } catch (e) {
+            addLog(`Verify do addon em '${profileId}' falhou: ${e.message}`, false);
+            pushToast(`Verify falhou: ${e.message}`, "danger");
+            await loadAddons();
+            return null;
+        }
+    }
+
+    async function rollbackAddon(addonId, profileId, ts) {
+        try {
+            const r = await Api.post("/addons/rollback", {
+                addon_id: addonId,
+                profile_id: profileId,
+                ts: ts || null,
+            });
+            addLog(`Rollback do addon em '${profileId}': ${r.restored_files} arquivo(s).`);
+            pushToast(`Rollback concluído (${r.restored_files} arquivo(s)).`, "success");
+            await loadAddons();
+            return r;
+        } catch (e) {
+            addLog(`Rollback do addon em '${profileId}' falhou: ${e.message}`, false);
+            pushToast(`Rollback falhou: ${e.message}`, "danger");
+            await loadAddons();
+            return null;
+        }
+    }
+
     return {
         personas, sites, activePersonaId, installMode, lockOnLogout,
         loaded, error, log, pending, resultante, mainTab,
@@ -710,11 +856,14 @@ export const useDashboardStore = defineStore("dashboard", () => {
         activity, toasts, reconcilePending, firefoxpwaOk,
         sortedPersonas, activePersona, editingPersona, sitesForActivePersona, sortedSitesForEdit,
         scripts, selectedScriptId, scriptStatus, scriptRun,
+        addonsList, addonCapture,
         load, addLog, togglePersona, createPersona, renamePersona, deletePersona,
         enterEditMode, exitEditMode, savePersonaSites,
         setInstallMode, setLockOnLogout, selectPersona, retryPending, closePending,
         runApply, runLock, syncSites, pushToast, loadResultante,
         loadScripts, loadScriptStatus, closeScriptDetail, applyScript, removeScript,
         createScript, updateScript, deleteScript, exportScripts, importScripts,
+        loadAddons, captureAddon, applyAddons, verifyAddon, rollbackAddon,
+        downloadAddonEnvelope,
     };
 });

@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from adapter.dependencies import get_session_store
 from adapter.routes import (
     actions,
+    addons,
     auth,
     effective,
     personas,
@@ -146,6 +147,7 @@ app.include_router(recovery.router)
 app.include_router(sites.router)
 app.include_router(effective.router)
 app.include_router(scripts.router)
+app.include_router(addons.router)
 
 # Serve UI estática (Fase 4 consome; mount por último para não sombrear /api)
 ui_dir = Path(__file__).parent.parent / "ui"

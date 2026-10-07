@@ -282,7 +282,8 @@ blob original — garante equivalência canônica, verificada pela re-leitura
 - Matriz/validação de colisão cruzada entre scripts (B3).
 - Criptografar o envelope de addon (perfil/`user.js` já seguem o threat model
   existente; addon store é dado do perfil).
-- `scripts.json`/addon-storage no bundle rescue (avaliar após A estável).
+- ~~`scripts.json`/addon-storage no bundle rescue~~ — entregue em
+  `docs/addon-tab.md` (D-2: `addons/<addon-id>.json` no bundle).
 
 ## Abertos (decisão antes da API/UI do Plano A)
 
@@ -290,8 +291,8 @@ blob original — garante equivalência canônica, verificada pela re-leitura
    automaticamente (perfil único ⇒ exporta; ambíguo ⇒ exige `--profile`
    listando os candidatos). Ficou por decidir apenas um "padrão de referência"
    explícito, se desejado.
-2. **Superfície da API/UI do Plano A**: CLI+log resolvem a v2; o desenho da
-   API/UI (aba "Add-ons", lote, envelope no bundle rescue) está planificado
-   em `docs/addon-tab.md` (decisões confirmadas 2026-10-06).
+2. **Superfície da API/UI do Plano A**: resolvido — implementado e
+   documentado em `docs/addon-tab.md` (aba "Add-ons", lote, envelope no
+   bundle rescue; `AddonError` → 400 em `adapter/routes/addons.py`).
 3. **Presença de addon** (dicionário em perfis selecionados etc.): mesmo
    doc, fase 2, ou doc separado.
