@@ -1,6 +1,9 @@
 # v2 — Plano A: storage de add-ons (uBlock) · Plano B: conflitos de prefs
 
-> Status: **planejado (não implementado)**. Pré-requisitos: v1 (aba Scripts,
+> Status: **implementado (2026-10-06)**. Plano B (doctor + badge de conflito)
+> e Plano A (storage de add-ons: export/import/rollback/verify/status) já
+> entregues; API/UI do Plano A ficam para fase 2 (ver "Abertos").
+> Pré-requisitos: v1 (aba Scripts,
 > `docs/scripts-tab.md`) e v1.1 (portabilidade + cards,
 > `docs/scripts-tab-enhanced.md`) já implementadas.
 
@@ -108,7 +111,7 @@
 CLI: `pwm addon export <addon_id> [--profile REF] [-o arquivo.json]`
 (default `./<addon-id>.json`; `-` = stdout, padrão da família script).
 
-### A-3 · Import (backup → write → verify → estados)
+### A-3 · Import (backup → write → verify → estados) — implementado
 
 1. Valida envelope (`format`/`version`/`addon_id`) — erro = `AddonError`
    (converte em 400 na API, mesmo espelho de `ScriptError`);
@@ -119,8 +122,8 @@ CLI: `pwm addon export <addon_id> [--profile REF] [-o arquivo.json]`
    hash do envelope importado);
 4. escrever: upsert das chaves de `keys` em `object_data` (encoder do
    subconjunto); blobs de cache intocados;
-5. **verificação (A3)**: reabrir, re-decodificar, comparar canônico contra
-   `keys` ⇒ `verified`; divergência ⇒ **restaurar o backup raw
+5. **verificação (A3)**: reabrir, re-decodificar, comparar canônico contra o
+   envelope: ok → `verified`; falha → **restaurar o backup raw
    automaticamente** ⇒ estado `failed(reason)` + mensagem com o detalhe;
 6. estado registrado em `DATA_DIR/addon-state.json`.
 
@@ -157,6 +160,41 @@ never → exported → imported-unverified → verified
 - export de perfil em uso ⇒ erro; envelope com tipo fora do subconjunto ⇒
   export failed com a chave;
 - 401/400 na API (quando existir), exit 1 na CLI.
+
+## Implementação (2026-10-06)
+
+| Entrega | Onde |
+|---|---|
+| Codec Snappy + subconjunto SM (decode/encode/canonical) | `pwm/addons.py` (snappy puro Python, sem dependência nova) |
+| Backup raw + restore byte-exata (A1) | `pwm/addons.py` (`backup_store`/`restore_backup`; árvore = caminhos relativos ao perfil) |
+| Estados (A4/A5) | `DATA_DIR/addon-state.json` (`record_state`/`status_rows`; histórico das últimas 20 transições) |
+| CLI `pwm addon` (A2/A3) | `export`/`import`/`rollback`/`verify`/`status` em `pwm/cli.py` (`addon_app`) |
+| Testes (A-5) | `tests/test_addons.py` — codec com vetores reais (`/version`, `double`), store IDB sintético, ciclo completo, rollback forçado/manual, CLI exit codes |
+
+**Formato real de `object_data.data`** (engenharia reversa + StructuredClone.cpp,
+antes indefeso no doc):
+
+1. O blob no sqlite é **Snappy** (varint inicial = tamanho original) — era isso
+   que impedia ler os pares direto do hex;
+2. clone = `[par HEADER (data=3)]` + pares do valor (`data u32` + `tag u32`
+   LE; double = 8 bytes crus; sem trailer);
+3. string latin1: `data = len | 0x80000000`; two-byte: `data = len` (code
+   units), chars UTF-16LE; pad de zeros até 8;
+4. chaves: `object_data.key` = `byte+1` da chave real (leitura `−1`);
+5. `data` INTEGER 4294967296 = blob externo em `idb/.files/` (cache).
+
+**Refino de A2 no real**: além de `file_ids`/blob externo, as strings inline
+de `/cache/…` (17 chaves, até 290 kB) também são cache regenerável — o skip
+usa `CACHE_PREFIXES = ("/cache/", "/filters/")` (mapeio `/filters/` por
+simetria). Export real do uBlock: **11 chaves de config + 26 de cache
+puladas** (não 28/9 como estimado na leitura inicial — o 28 incluía as
+strings de cache inline como "config").
+
+**Codec por re-encodagem canônica**: strings foram re-encodadas como latin1
+quando possível (a escolha latin1/two-byte do SM perde-se no decode e é
+invisível ao addon); por isso o import não garante byte-identidade com o
+blob original — garante equivalência canônica, verificada pela re-leitura
+(A3). Nos testes, o vetor `/version` é byte-idêntico ao blob real.
 
 ## Plano B — conflitos de prefs: doctor + indicação na UI
 
@@ -246,13 +284,15 @@ never → exported → imported-unverified → verified
   existente; addon store é dado do perfil).
 - `scripts.json`/addon-storage no bundle rescue (avaliar após A estável).
 
-## Abertos (decisão antes da Etapa 6)
+## Abertos (decisão antes da API/UI do Plano A)
 
-1. **Perfil de referência** do primeiro export do uBlock: qual tem as listas
-   (cookies/annoyances) como padrão desejado? (candidato: perfil com uBlock
-   mais configurado; alternativa: perfil dedicado "reference").
+1. **Perfil de referência** do primeiro export do uBlock: hoje a CLI resolve
+   automaticamente (perfil único ⇒ exporta; ambíguo ⇒ exige `--profile`
+   listando os candidatos). Ficou por decidir apenas um "padrão de referência"
+   explícito, se desejado.
 2. **Superfície da API/UI do Plano A**: CLI+log resolvem a v2; onde mostrar
    estados de addon na UI (candidatos: aba nova "Add-ons" junto da presença —
-   fase 2 — ou seção em "Estado Atual").
+   fase 2 — ou seção em "Estado Atual"). Na API, espelhar `AddonError` → 400
+   como em `adapter/routes/scripts.py`.
 3. **Presença de addon** (dicionário em perfis selecionados etc.): mesmo
    doc, fase 2, ou doc separado.

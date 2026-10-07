@@ -42,7 +42,9 @@ def init():
     settings = get_settings()
     if not settings.admin_password_hash:
         console.print("[yellow]⚠️  ADMIN_PASSWORD_HASH não encontrado no .env[/]")
-        pwd = typer.prompt("Defina a senha de admin", hide_input=True, confirmation_prompt=True)
+        pwd = typer.prompt(
+            "Defina a senha de admin", hide_input=True, confirmation_prompt=True
+        )
         hashed = bcrypt.hashpw(pwd.encode(), bcrypt.gensalt()).decode()
 
         with open(ENV_FILE, "w") as f:
@@ -99,8 +101,7 @@ def deps_check():
     if not st["authorized"]:
         console.print("[red]✗ stores externos do host sem autorização[/]")
         console.print(
-            f"  opção A: {external.EXTERNAL_HOME_ENV}=$HOME"
-            "  (raiz única dos 4 stores)"
+            f"  opção A: {external.EXTERNAL_HOME_ENV}=$HOME  (raiz única dos 4 stores)"
         )
         console.print(
             f"  opção B: {external.HOST_STORES_ENV}=1"
@@ -132,7 +133,8 @@ def deps_check():
 def recovery(
     full_scan: bool = typer.Option(False, "--full-scan"),
     strict: bool = typer.Option(
-        False, "--strict",
+        False,
+        "--strict",
         help="Exit 1 se a integridade do DB falhar (anomalias normais só warnam)",
     ),
 ):
@@ -165,7 +167,7 @@ def db_verify_integrity():
 
 @db_app.command("backup")
 def db_backup(
-    dest: Path | None = typer.Option(None, "--dest", help="Default: data/backups/")
+    dest: Path | None = typer.Option(None, "--dest", help="Default: data/backups/"),
 ):
     """Cópia consistente do DB (sqlite backup API)."""
     from pwm.db import backup_db
@@ -196,10 +198,12 @@ profile_app = typer.Typer(help="Operações sobre perfis")
 desktop_app = typer.Typer(help="Integração com Desktop Environment")
 catalog_app = typer.Typer(help="Catálogo do firefoxpwa (catalog lock reversível)")
 script_app = typer.Typer(help="Scripts declarativos (user.js em lote)")
+addon_app = typer.Typer(help="Storage de add-ons (v2 Plano A)")
 app.add_typer(profile_app, name="profile")
 app.add_typer(desktop_app, name="desktop")
 app.add_typer(catalog_app, name="catalog")
 app.add_typer(script_app, name="script")
+app.add_typer(addon_app, name="addon")
 
 
 @catalog_app.command("status")
@@ -209,11 +213,13 @@ def catalog_status():
 
     path = catalog.catalog_path()
     bak = catalog.backup_path(path)
-    console.print_json(data={
-        "config": str(path) if path else None,
-        "backup": str(bak) if bak and bak.exists() else None,
-        "exists": bool(path and path.exists()),
-    })
+    console.print_json(
+        data={
+            "config": str(path) if path else None,
+            "backup": str(bak) if bak and bak.exists() else None,
+            "exists": bool(path and path.exists()),
+        }
+    )
 
 
 @catalog_app.command("restore")
@@ -264,7 +270,9 @@ def sync():
 def lock(
     force: bool = typer.Option(False, "--force", help="Ignora .lock files"),
     timeout: float = typer.Option(
-        None, "--timeout", help="Deadline global em segundos (perfis restantes = skipped)"
+        None,
+        "--timeout",
+        help="Deadline global em segundos (perfis restantes = skipped)",
     ),
 ):
     """Encerra sessão segura: criptografa profiles reais e limpa estado."""
@@ -299,7 +307,7 @@ def lock(
 def profile_edit(
     profile_id: str,
     set_values: list[str] = typer.Option(
-        None, "--set", help='Pref no formato key=value (replicável)'
+        None, "--set", help="Pref no formato key=value (replicável)"
     ),
 ):
     """Edita user.js do perfil com backup e rollback automáticos."""
@@ -357,9 +365,7 @@ def script_list():
         console.print("[yellow]Nenhum script cadastrado[/]")
         return
     for s in rows:
-        console.print(
-            f"[cyan]{s['id']}[/] {s['title']} — {len(s['prefs'])} pref(s)"
-        )
+        console.print(f"[cyan]{s['id']}[/] {s['title']} — {len(s['prefs'])} pref(s)")
 
 
 @script_app.command("show")
@@ -416,9 +422,7 @@ def script_delete(script_id: str):
     console.print(f"[green]✅ Script {script_id} removido[/]")
 
 
-def _batch_targets(
-    site: list[str] | None, all_sites: bool
-) -> list[str]:
+def _batch_targets(site: list[str] | None, all_sites: bool) -> list[str]:
     if all_sites:
         from pwm.scripts import all_site_ids
 
@@ -500,7 +504,8 @@ def script_export(
 def script_import(
     src: str = typer.Argument(..., help="Arquivo JSON exportado ('-' = stdin)"),
     replace: bool = typer.Option(
-        False, "--replace/--merge",
+        False,
+        "--replace/--merge",
         help="replace: remove os scripts não listados no arquivo (default: merge)",
     ),
 ):
@@ -558,6 +563,149 @@ def script_doctor(
         f"[red]✗ {keys} chave(s) conflituosa(s) em {len(report)} perfil(s)[/]"
     )
     raise typer.Exit(1)
+
+
+# ------------------------------------------------------------------
+# v2 Plano A: storage de add-ons (docs/scripts-tab-enhanced-v2.md)
+# ------------------------------------------------------------------
+
+ADDON_UBLOCK = "uBlock0@raymondhill.net"
+
+
+@addon_app.command("export")
+def addon_export(
+    addon_id: str = typer.Argument(ADDON_UBLOCK, help="ID do addon"),
+    profile: str | None = typer.Option(
+        None, "--profile", help="Perfil de referência (ULID)"
+    ),
+    output: str | None = typer.Option(
+        None,
+        "-o",
+        "--output",
+        help="Arquivo destino ('-' = stdout); default ./<addon-id>.json",
+    ),
+):
+    """Exporta a config do addon (storage.local) como envelope JSON."""
+    import json
+
+    from pwm.addons import AddonError, export_addon
+
+    try:
+        envelope = export_addon(addon_id, profile)
+    except AddonError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    text = json.dumps(envelope, ensure_ascii=False, indent=2)
+    dest = output or f"{addon_id}.json"
+    if dest == "-":
+        typer.echo(text)
+        return
+    path = Path(dest)
+    path.write_text(text + "\n", encoding="utf-8")
+    skipped = envelope["skipped"]
+    console.print(
+        f"[green]✅ {len(envelope['keys'])} chave(s) exportada(s)[/]"
+        f" (cache ignorada: {len(skipped)}) -> {path}"
+    )
+
+
+@addon_app.command("import")
+def addon_import(
+    src: str = typer.Argument(..., help="Envelope JSON exportado ('-' = stdin)"),
+    profile: str = typer.Option(..., "--profile", help="Perfil alvo (ULID)"),
+):
+    """Importa config no storage do addon (backup raw + verify + rollback)."""
+    import json
+    import sys
+
+    from pwm.addons import AddonError, import_addon
+
+    if src == "-":
+        raw = sys.stdin.read()
+    else:
+        path = Path(src)
+        if not path.exists():
+            console.print(f"[red]Arquivo não encontrado: {src}[/]")
+            raise typer.Exit(1)
+        raw = path.read_text(encoding="utf-8")
+    try:
+        envelope = json.loads(raw)
+    except ValueError as e:
+        console.print(f"[red]JSON inválido: {e}[/]")
+        raise typer.Exit(1)
+    try:
+        entry = import_addon(
+            envelope,
+            profile,
+            envelope_path=None if src == "-" else os.path.abspath(src),
+        )
+    except AddonError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    console.print(
+        f"[green]✅ import[/] {entry['state']}"
+        f" escritas={entry.get('written', 0)} intocadas={entry.get('kept', 0)}"
+    )
+
+
+@addon_app.command("rollback")
+def addon_rollback(
+    profile: str = typer.Option(..., "--profile", help="Perfil alvo (ULID)"),
+    addon_id: str = typer.Argument(ADDON_UBLOCK, help="ID do addon"),
+    to: str | None = typer.Option(
+        None, "--to", help="Timestamp do backup (default: último)"
+    ),
+):
+    """Restaura o backup raw do store do addon (bytes exatos)."""
+    from pwm.addons import AddonError, rollback_addon
+
+    try:
+        entry = rollback_addon(profile, addon_id, to=to)
+    except AddonError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    console.print(
+        f"[green]✅ rollback[/] {entry['state']} ({entry.get('restored_files', 0)}"
+        f" arquivo(s)) -> {entry.get('backup')}"
+    )
+
+
+@addon_app.command("verify")
+def addon_verify(
+    profile: str = typer.Option(..., "--profile", help="Perfil alvo (ULID)"),
+    addon_id: str = typer.Argument(ADDON_UBLOCK, help="ID do addon"),
+    envelope: str | None = typer.Option(
+        None, "--envelope", help="Envelope JSON (default: o do último import)"
+    ),
+):
+    """Re-lê o store e compara canonicamente contra o envelope."""
+    from pwm.addons import AddonError, verify_addon
+
+    try:
+        result = verify_addon(profile, addon_id, envelope_path=envelope)
+    except AddonError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    console.print(f"[green]✅ verify[/] {result['state']} ({result['keys']} chave(s))")
+
+
+@addon_app.command("status")
+def addon_status():
+    """Estados do ciclo de vida por perfil × addon."""
+    from pwm.addons import status_rows
+
+    rows = status_rows()
+    if not rows:
+        console.print(
+            "[yellow]Nenhum estado registrado (export/import ainda não rodou)[/]"
+        )
+        return
+    for e in rows:
+        extra = f" — {e['reason']}" if e.get("reason") else ""
+        console.print(
+            f"• {e['addon']} [{e['profile']}]:"
+            f" [bold]{e['state']}[/]{extra} ({e['updated_at']})"
+        )
 
 
 @desktop_app.command("toggle")
@@ -662,7 +810,9 @@ app.add_typer(vault_app, name="vault")
 @app.command()
 def restore(
     profile_id: str = typer.Argument(None, help="ID do perfil (.aes) a restaurar"),
-    restore_all_flag: bool = typer.Option(False, "--all", help="Restaura todos os .aes"),
+    restore_all_flag: bool = typer.Option(
+        False, "--all", help="Restaura todos os .aes"
+    ),
 ):
     """Descriptografa .aes de volta para diretórios utilizáveis.
 
@@ -734,7 +884,9 @@ def pending():
     if not items:
         console.print("[green]✅ Nenhuma pendência de lock.[/]")
         return
-    console.print(f"[yellow]⚠️  {len(items)} pendência(s) — feche os apps e rode 'pwm retry':[/]")
+    console.print(
+        f"[yellow]⚠️  {len(items)} pendência(s) — feche os apps e rode 'pwm retry':[/]"
+    )
     for it in items:
         label = it.get("label") or it["id"]
         status = "em uso" if it.get("in_use") else "obsoleto"
