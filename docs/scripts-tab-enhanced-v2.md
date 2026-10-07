@@ -290,9 +290,8 @@ blob original — garante equivalência canônica, verificada pela re-leitura
    automaticamente (perfil único ⇒ exporta; ambíguo ⇒ exige `--profile`
    listando os candidatos). Ficou por decidir apenas um "padrão de referência"
    explícito, se desejado.
-2. **Superfície da API/UI do Plano A**: CLI+log resolvem a v2; onde mostrar
-   estados de addon na UI (candidatos: aba nova "Add-ons" junto da presença —
-   fase 2 — ou seção em "Estado Atual"). Na API, espelhar `AddonError` → 400
-   como em `adapter/routes/scripts.py`.
+2. **Superfície da API/UI do Plano A**: CLI+log resolvem a v2; o desenho da
+   API/UI (aba "Add-ons", lote, envelope no bundle rescue) está planificado
+   em `docs/addon-tab.md` (decisões confirmadas 2026-10-06).
 3. **Presença de addon** (dicionário em perfis selecionados etc.): mesmo
    doc, fase 2, ou doc separado.
