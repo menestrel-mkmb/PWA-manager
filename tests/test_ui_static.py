@@ -463,6 +463,8 @@ def test_addons_view_wired_to_store() -> None:
         "function loadAddons",
         "function captureAddon",
         "function applyAddons",
+        "function installAddons",
+        "function uninstallAddons",
         "function verifyAddon",
         "function rollbackAddon",
         "function downloadAddonEnvelope",
@@ -471,18 +473,30 @@ def test_addons_view_wired_to_store() -> None:
     assert 'Api.get("/addons")' in store
     assert 'Api.post("/addons/capture"' in store
     assert 'Api.post("/addons/apply"' in store
+    assert 'Api.post("/addons/install"' in store
+    assert 'Api.post("/addons/uninstall"' in store
     assert 'Api.post("/addons/verify"' in store
     assert 'Api.post("/addons/rollback"' in store
 
-    # captura + download do envelope (padrão do export de scripts)
+    # docs/addons-ui-v2.md F1/D12: slot de config é POR add-on — trocar zera
+    assert "addonCapture.value = null" in store
+
+    # captura (D2: POR LINHA no grupo 1) + download/upload do envelope
     assert "Capturar config" in view
     assert "Baixar JSON" in view
     assert "Carregar JSON" in view
     assert "pwm-addon-" in store  # nome do arquivo baixado
 
-    # lote (A2): seleção + botão de import
-    assert "Selecionar todos" in view
-    assert "Importar nos selecionados" in view
+    # docs/addons-ui-v2.md: dois grupos + ações condicionais (D1/D4/D5/D7)
+    assert "groupInstalled" in view and "groupNew" in view
+    assert "Instalado (" in view and "Não instalado (" in view
+    assert "Instalar add-on" in view
+    assert "Injetar config nos selecionados" in view
+    assert "Injetar add-on com config nos selecionados" in view
+    assert "Config capturada de:" in view  # indicador (D3)
+    assert "Importar nos selecionados" not in view  # lote único removido
+    assert "stage0Backup" in view and "seededInSession" in view  # stage 0 (D8)
+    assert "verifyAddon(item" not in view and "doVerify" not in view  # D9
 
     # badges de estado por perfil
     assert "verified" in view and "rolled-back" in view and "never" in view

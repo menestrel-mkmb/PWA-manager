@@ -13,6 +13,14 @@
 > `pwm/addons.py`, `pwm addon export/import/rollback/verify/status`,
 > `DATA_DIR/addon-state.json`, testes em `tests/test_addons.py`.
 >
+> **Delta (docs/addons-ui-v2.md, 2026-10-08)**: a aba Add-ons v2.2 refaz o
+> detalhe em **dois grupos** (Instalado / Não instalado), captura **por
+> linha**, instalação do add-on por **seed** (XPI do template + pref uuid +
+> store IDB vazio — rotas `POST /api/addons/install` e `/uninstall`), e
+> `Verify`/`Rollback` genéricos saem da UI (rollback = stage 0 da sessão).
+> Este doc descreve o v2.1 e segue válido como base; o desenho atual é o do
+> addons-ui-v2.md.
+>
 > Decisões confirmadas com o usuário (2026-10-06):
 > **A1** = aba nova "Add-ons" na UI (ao lado de Scripts);
 > **A2** = import em **lote** (vários perfis de uma vez, como o apply de
@@ -217,7 +225,11 @@ Padrões de `routes/scripts.py`: `Depends(get_aes_key)` (401), Pydantic
 ## Fora de escopo (v2.1)
 
 - Presença de add-on completa (entidade XPI/policy, dicionário seletivo,
-  instalação/lock de addon) — fase futura (A6 é só leitura de `prefs.js`);
+  lock de addon) — segue fase futura (A6 é só leitura de `prefs.js`);
+  **instalação por seed agora existe** (`seed_install`, XPI do template +
+  pref + store vazio) — ver `docs/addons-ui-v2.md` D6; a instalação
+  "oficial" gerida pelo Firefox (escrever `extensions.json`,
+  `addonStartup.json.lz4`, `.metadata-v2`) segue fora;
 - Edição/criação de chaves de config do addon pela UI (o envelope é
   capturado do addon, não editado à mão);
 - `storage.sync` (FxA) e `storage.managed` (policies de addon);

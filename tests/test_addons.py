@@ -8,6 +8,7 @@ do codec vêm dos blobs reais do uBlock (engenharia reversa de 2026-10-06).
 import hashlib
 import json
 import sqlite3
+from datetime import UTC, datetime
 
 import pytest
 from typer.testing import CliRunner
@@ -387,3 +388,170 @@ def test_bundle_carries_addon_envelope(app_env):
         {"key": "/cache/easylist", "reason": "cache-blob"},
         {"key": "/cache/ublock-badlists", "reason": "cache-blob"},
     ]
+
+
+# ------------------------------------------ seed install (docs/addons-ui-v2.md)
+
+SEED_TARGET = "01SEEDTARGET00000000000000000000000"
+
+
+def _profile_without_addon(pid: str):
+    """Perfil sintético SEM o addon (grupo 2)."""
+    d = profiles_io.profile_path(pid)
+    d.mkdir(parents=True)
+    return d
+
+
+def test_seed_install_pref_store_import_uninstall(app_env):
+    target = _profile_without_addon(SEED_TARGET)
+    entry = addons.seed_install(SEED_TARGET, ADDON)
+    assert entry["state"] == "installed"
+    seeded = entry["seeded"]
+    assert seeded["uuid"] and not seeded["xpi_copied"]  # sandbox sem template
+    assert addons._uuid_for_addon(target, ADDON) == seeded["uuid"]
+    # store semeado: schema/origin/object_store baterem com o que a Gecko espera
+    db, _sid = addons.resolve_store(target, ADDON)
+    assert db.name == addons.GECKO_DB_NAME
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    origin = con.execute("SELECT origin FROM database").fetchone()[0]
+    store_name = con.execute(
+        "SELECT name FROM object_store WHERE id = 1"
+    ).fetchone()[0]
+    con.close()
+    assert origin == f"moz-extension://{seeded['uuid']}{addons._GECKO_SUFFIX}"
+    assert store_name == addons.STORE_NAME
+    # import roundtrip no store semeado (config injetável na hora)
+    _make_profile(app_env, rows=_rows_config())
+    envelope = addons.export_addon(ADDON, profile_id=PROFILE)
+    result = addons.import_addon(envelope, SEED_TARGET)
+    assert result["state"] == "verified"
+    assert result["written"] == 4
+    # uninstall = stage 0: sem pref, sem store, sem entrada de estado
+    out = addons.uninstall_seed(SEED_TARGET, ADDON)
+    assert out["state"] == "never"
+    assert addons.get_state(SEED_TARGET, ADDON) is None
+    assert not list(target.glob("storage/default/moz-extension+++*"))
+    assert not (target / "prefs.js").exists()  # criado por nós ⇒ removido
+
+
+def test_seed_merge_preserves_other_uuids_and_restores_bytes(app_env):
+    target = _profile_without_addon(SEED_TARGET)
+    original = (
+        'user_pref("extensions.webextensions.uuids",'
+        ' "{\\"outro@x.com\\": \\"11111111-1111-1111-1111-111111111111\\"}");\n'
+        'user_pref("browser.startup.homepage", "https://example.com");\n'
+    )
+    (target / "prefs.js").write_text(original)
+    addons.seed_install(SEED_TARGET, ADDON)
+    text = (target / "prefs.js").read_text()
+    assert "outro@x.com" in text and ADDON in text
+    assert "browser.startup.homepage" in text
+    addons.uninstall_seed(SEED_TARGET, ADDON)
+    assert (target / "prefs.js").read_text() == original  # byte a byte 〔F3〕
+
+
+def test_restore_uuids_pref_corrupt_line_restores_snapshot(app_env):
+    """Merge quebrado não pode perder os outros uuids: snapshot vence 〔F3〕."""
+    target = _profile_without_addon(SEED_TARGET)
+    original = (
+        'user_pref("extensions.webextensions.uuids",'
+        ' "{\\"outro@x.com\\":\\"11111111-1111-1111-1111-111111111111\\"}");\n'
+    )
+    (target / "prefs.js").write_text(original)
+    entry = addons.seed_install(SEED_TARGET, ADDON)
+    snapshot = entry["seeded"]["prefs_snapshot"]
+    prefs = target / "prefs.js"
+    prefs.write_text(prefs.read_text().replace('"{\\"outro', '"GARBAGE'))
+    addons.uninstall_seed(SEED_TARGET, ADDON)
+    line = addons._UUIDS_RE.search(prefs.read_text()).group(0)
+    assert line == snapshot  # byte a byte
+
+
+def test_seed_install_failure_cleans_up(app_env, monkeypatch):
+    target = _profile_without_addon(SEED_TARGET)
+
+    def boom(profile_dir, addon_id, created):
+        raise OSError("boom")
+
+    monkeypatch.setattr(addons, "_copy_xpi", boom)
+    with pytest.raises(addons.AddonError, match="Seed de .* falhou"):
+        addons.seed_install(SEED_TARGET, ADDON)
+    assert not list(target.glob("storage/default/moz-extension+++*"))
+    assert not (target / "prefs.js").exists()
+    assert addons.get_state(SEED_TARGET, ADDON) is None
+
+
+def test_seed_install_copies_xpi_from_template(app_env, monkeypatch, tmp_path):
+    tpl = tmp_path / "tpl"
+    (tpl / "extensions").mkdir(parents=True)
+    (tpl / "extensions" / f"{ADDON}.xpi").write_bytes(b"xpi-fake")
+    monkeypatch.setenv("PWM_TEMPLATE_DIR", str(tpl))
+    target = _profile_without_addon(SEED_TARGET)
+    entry = addons.seed_install(SEED_TARGET, ADDON)
+    assert entry["seeded"]["xpi_copied"] is True
+    assert (target / "extensions" / f"{ADDON}.xpi").read_bytes() == b"xpi-fake"
+    addons.uninstall_seed(SEED_TARGET, ADDON)
+    assert not (target / "extensions" / f"{ADDON}.xpi").exists()
+    assert not (target / "extensions").exists()  # criado por nós ⇒ rmdir
+
+
+def test_seed_install_already_installed(app_env):
+    _make_profile(app_env, rows=_rows_config())
+    with pytest.raises(addons.AddonError, match="já instalado"):
+        addons.seed_install(PROFILE, ADDON)
+
+
+def test_uninstall_requires_seed_marker(app_env):
+    _make_profile(app_env, rows=_rows_config())
+    with pytest.raises(addons.AddonError, match="não foi feita por este gerenciador"):
+        addons.uninstall_seed(PROFILE, ADDON)
+
+
+def test_uninstall_restores_prev_state_entry(app_env):
+    _profile_without_addon(SEED_TARGET)
+    addons.record_state(SEED_TARGET, ADDON, "exported")
+    addons.seed_install(SEED_TARGET, ADDON)
+    assert addons.get_state(SEED_TARGET, ADDON)["state"] == "installed"
+    out = addons.uninstall_seed(SEED_TARGET, ADDON)
+    assert out["state"] == "exported"
+    assert addons.get_state(SEED_TARGET, ADDON)["state"] == "exported"
+
+
+def test_backup_ts_collision_suffix(app_env, monkeypatch):
+    _make_profile(app_env, rows=_rows_config())
+    fixed = datetime(2026, 10, 8, 12, 0, 0, tzinfo=UTC)
+
+    class FakeDT(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed
+
+    monkeypatch.setattr(addons, "datetime", FakeDT)
+    pdir = profiles_io.profile_path(PROFILE)
+    dirs = addons._storage_dirs(pdir, UUID)
+    env = {"format": addons.FORMAT, "version": 1, "addon_id": ADDON, "keys": {}}
+    b1 = addons.backup_store(PROFILE, ADDON, pdir, dirs, env)
+    b2 = addons.backup_store(PROFILE, ADDON, pdir, dirs, env)
+    assert b1 != b2
+    assert b2.name.endswith("-1")
+
+
+def test_import_failed_carries_backup_ts(app_env, monkeypatch):
+    _make_profile(app_env, rows=_rows_config())
+    envelope = addons.export_addon(ADDON)
+
+    real_write = addons._write_keys
+
+    def corrupt_write(con, store_id, wanted):
+        wanted = dict(wanted)
+        wanted["/version"] = "CORROMPIDO"
+        return real_write(con, store_id, wanted)
+
+    monkeypatch.setattr(addons, "_write_keys", corrupt_write)
+    with pytest.raises(addons.AddonError, match="backup restaurado") as ei:
+        addons.import_addon(envelope, PROFILE)
+    ts = getattr(ei.value, "backup_ts", None)
+    assert ts
+    assert (
+        config.BACKUP_DIR / "addon-store" / PROFILE / ADDON.replace("/", "_") / ts
+    ).is_dir()

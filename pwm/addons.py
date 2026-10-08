@@ -34,6 +34,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from pwm import config, external, profiles_io
 from pwm.logging_config import get_logger
@@ -50,6 +51,33 @@ CACHE_REASON = "cache-blob"
 CACHE_PREFIXES = ("/cache/", "/filters/")
 DATE_KEY = "$date"
 HISTORY_LIMIT = 20
+
+# Seed de instalação (docs/addons-ui-v2.md, D6): o store `storage.local` da
+# Gecko vive em `storage/default/moz-extension+++<uuid>^userContextId=…/idb/`
+# com NOME DE ARQUIVO CONSTANTE (derivado do nome do db, não da origin —
+# confirmado em todos os perfis reais) e pragmas fixos (user_version/WAL/
+# auto_vacuum capturados de store real em 2026-10-08).
+UUIDS_PREF = "extensions.webextensions.uuids"
+_UUIDS_RE = re.compile(r'user_pref\("extensions\.webextensions\.uuids",\s*"(.*)"\);')
+GECKO_DB_NAME = "3647222921wleabcEoxlt-eengsairo.sqlite"
+_GECKO_SUFFIX = "^userContextId=4294967295"
+_GECKO_USER_VERSION = 416
+
+_GECKO_IDB_SCHEMA = """
+CREATE TABLE database( name TEXT PRIMARY KEY, origin TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 0, last_vacuum_time INTEGER NOT NULL DEFAULT 0, last_analyze_time INTEGER NOT NULL DEFAULT 0, last_vacuum_size INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+CREATE TABLE file (id INTEGER PRIMARY KEY, refcount INTEGER NOT NULL);
+CREATE TABLE object_store( id INTEGER PRIMARY KEY, auto_increment INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL, key_path TEXT);
+CREATE TABLE object_store_index( id INTEGER PRIMARY KEY, object_store_id INTEGER NOT NULL, name TEXT NOT NULL, key_path TEXT NOT NULL, unique_index INTEGER NOT NULL, multientry INTEGER NOT NULL, locale TEXT, is_auto_locale BOOLEAN NOT NULL, FOREIGN KEY (object_store_id) REFERENCES object_store(id) );
+CREATE TABLE object_data( object_store_id INTEGER NOT NULL, key BLOB NOT NULL, index_data_values BLOB DEFAULT NULL, file_ids TEXT, data BLOB NOT NULL, PRIMARY KEY (object_store_id, key), FOREIGN KEY (object_store_id) REFERENCES object_store(id) ) WITHOUT ROWID;
+CREATE TABLE index_data( index_id INTEGER NOT NULL, value BLOB NOT NULL, object_data_key BLOB NOT NULL, object_store_id INTEGER NOT NULL, value_locale BLOB, PRIMARY KEY (index_id, value, object_data_key), FOREIGN KEY (index_id) REFERENCES object_store_index(id) , FOREIGN KEY (object_store_id, object_data_key) REFERENCES object_data(object_store_id, key) ) WITHOUT ROWID;
+CREATE TABLE unique_index_data( index_id INTEGER NOT NULL, value BLOB NOT NULL, object_store_id INTEGER NOT NULL, object_data_key BLOB NOT NULL, value_locale BLOB, PRIMARY KEY (index_id, value), FOREIGN KEY (index_id) REFERENCES object_store_index(id) , FOREIGN KEY (object_store_id, object_data_key) REFERENCES object_data(object_store_id, key) ) WITHOUT ROWID;
+CREATE INDEX index_data_value_locale_index ON index_data (index_id, value_locale, object_data_key, value) WHERE value_locale IS NOT NULL;
+CREATE INDEX unique_index_data_value_locale_index ON unique_index_data (index_id, value_locale, object_data_key, value) WHERE value_locale IS NOT NULL;
+CREATE TRIGGER file_update_trigger AFTER UPDATE ON file FOR EACH ROW WHEN NEW.refcount = 0 BEGIN DELETE FROM file WHERE id = OLD.id; END;
+CREATE TRIGGER object_data_delete_trigger AFTER DELETE ON object_data FOR EACH ROW WHEN OLD.file_ids IS NOT NULL BEGIN SELECT update_refcount(OLD.file_ids, NULL); END;
+CREATE TRIGGER object_data_insert_trigger AFTER INSERT ON object_data FOR EACH ROW WHEN NEW.file_ids IS NOT NULL BEGIN SELECT update_refcount(NULL, NEW.file_ids); END;
+CREATE TRIGGER object_data_update_trigger AFTER UPDATE OF file_ids ON object_data FOR EACH ROW WHEN OLD.file_ids IS NOT NULL OR NEW.file_ids IS NOT NULL BEGIN SELECT update_refcount(OLD.file_ids, NEW.file_ids); END;
+"""
 
 # ------------------------------------------------------------------ codec SM
 
@@ -348,19 +376,43 @@ def deobfuscate(key: bytes) -> str:
 # ----------------------------------------------------------- store da Gecko
 
 
+def _parse_uuids(escaped: str) -> dict[str, str]:
+    """Desfaz o escape do literal prefs.js e parseia o mapa JSON."""
+    try:
+        return json.loads(json.loads(f'"{escaped}"'))
+    except ValueError:
+        return {}
+
+
+def _uuids_literal(mapping: dict[str, str]) -> str:
+    """Linha `user_pref` do mapa de uuids (escape JS do valor JSON)."""
+    inner = json.dumps(mapping, ensure_ascii=False)
+    escaped = inner.replace("\\", "\\\\").replace('"', '\\"')
+    return f'user_pref("{UUIDS_PREF}", "{escaped}");'
+
+
+def _atomic_write_text(path: Path, text: str, mode: int = 0o600) -> None:
+    """Escrita atômica (tempfile + os.replace) — padrão de persist_envelope."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 def _uuid_for_addon(profile_dir: Path, addon_id: str) -> str | None:
     prefs = profile_dir / "prefs.js"
     if not prefs.is_file():
         return None
     text = prefs.read_text(encoding="utf-8", errors="replace")
-    m = re.search(r'user_pref\("extensions\.webextensions\.uuids",\s*"(.*)"\);', text)
+    m = _UUIDS_RE.search(text)
     if not m:
         return None
-    try:
-        inner = json.loads(f'"{m.group(1)}"')  # desfaz o escape do literal prefs.js
-        return json.loads(inner).get(addon_id)
-    except ValueError:
-        return None
+    return _parse_uuids(m.group(1)).get(addon_id)
 
 
 def _storage_dirs(profile_dir: Path, uuid: str) -> list[Path]:
@@ -492,6 +544,12 @@ def backup_store(
     """
     ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     base = _backup_base(profile_id, addon_id, ts)
+    # R5 (docs/addons-ui-v2.md): ts tem resolução de 1 s — duas ações no mesmo
+    # perfil no mesmo segundo colidiriam; sufixo mantém o rollback por nome.
+    n = 0
+    while base.exists():
+        n += 1
+        base = _backup_base(profile_id, addon_id, f"{ts}-{n}")
     base.mkdir(parents=True, mode=0o700)
     files_meta: list[dict] = []
     for d in dirs:
@@ -753,16 +811,10 @@ def persist_envelope(envelope: dict) -> Path:
     """
     path = _envelope_file(envelope["addon_id"])
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(envelope, f, ensure_ascii=False, indent=2)
-            f.write("\n")
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+    _atomic_write_text(
+        path,
+        json.dumps(envelope, ensure_ascii=False, indent=2) + "\n",
+    )
     return path
 
 
@@ -885,6 +937,11 @@ def import_addon(
         backup_dir = backup_store(profile_id, addon_id, profile_dir, dirs, env)
         try:
             con = sqlite3.connect(db_path)
+            # noop p/ trigger da Gecko (`update_refcount` é função registrada
+            # em runtime pela Gecko, não existe no sqlite puro); `_write_keys`
+            # grava file_ids=NULL (triggers não disparam) — mas uma chave
+            # legada com file_ids derrubaria o import sem isso.
+            con.create_function("update_refcount", 2, lambda *_a: None)
             try:
                 with con:
                     counts = _write_keys(con, store_id, wanted)
@@ -892,7 +949,9 @@ def import_addon(
                 con.close()
             bad = _verify_keys(db_path, store_id, wanted)
         except (sqlite3.Error, OSError) as e:
-            raise AddonError(f"Escrita no store falhou: {e}") from e
+            err = AddonError(f"Escrita no store falhou: {e}")
+            err.backup_ts = backup_dir.name  # p/ UI oferecer rollback (F… stage 0)
+            raise err from e
         if bad:
             restore_backup(backup_dir, profile_dir)
             reason = "verificação falhou nas chaves: " + ", ".join(bad)
@@ -903,10 +962,12 @@ def import_addon(
                 reason=reason,
                 backup=str(backup_dir),
             )
-            raise AddonError(
+            err = AddonError(
                 f"Import de '{addon_id}' divergiu da re-leitura"
                 f" ({', '.join(bad)}) — backup restaurado"
             )
+            err.backup_ts = backup_dir.name
+            raise err
     entry = record_state(
         profile_id,
         addon_id,
@@ -1020,6 +1081,263 @@ def rollback_addon(
     return entry
 
 
+# ------------------------------------------------- seed install (D6, v2.2)
+# docs/addons-ui-v2.md: instalação do add-on num perfil fechado = XPI do
+# template + merge do uuid no prefs.js + store IDB vazio da Gecko. A linha
+# fica instalada e injetável na hora; o marker `seeded` (record_state **extra)
+# permite o uninstall = stage 0. Aceite manual (Etapa 1.5) obrigatório antes
+# de expor na UI: confirmar que a Gecko adota o store semeado.
+
+
+def _has_store_dir(profile_dir: Path, uuid: str) -> bool:
+    """Barato: existe `idb/*.sqlite` em algum dir de storage do uuid."""
+    for d in _storage_dirs(profile_dir, uuid):
+        if (d / "idb").is_dir() and any((d / "idb").glob("*.sqlite")):
+            return True
+    return False
+
+
+def installed_uuid(profile_id: str, addon_id: str) -> str | None:
+    """UUID do addon no prefs.js do perfil (superfície pública p/ API)."""
+    d = profiles_io.profile_path(profile_id)
+    if not d.is_dir():
+        return None
+    return _uuid_for_addon(d, addon_id)
+
+
+def _seed_store(profile_dir: Path, uuid: str) -> Path:
+    """Cria o store IDB vazio da Gecko (schema real + origin com o uuid).
+
+    Pragmas/tabela `database` capturados de store real: user_version 416,
+    WAL, auto_vacuum incremental, UTF-8. Uma linha `object_store`
+    `storage-local-data`; sem chaves (o import preenche).
+    """
+    d = profile_dir / "storage" / "default" / f"moz-extension+++{uuid}{_GECKO_SUFFIX}"
+    idb = d / "idb"
+    idb.mkdir(parents=True)
+    db_path = idb / GECKO_DB_NAME
+    con = sqlite3.connect(db_path)
+    try:
+        con.execute("PRAGMA page_size = 4096")
+        con.execute("PRAGMA auto_vacuum = 2")
+        con.execute("PRAGMA journal_mode = WAL")
+        con.executescript(_GECKO_IDB_SCHEMA)
+        con.execute(
+            "INSERT INTO database (name, origin, version) VALUES (?, ?, 1)",
+            ("webExtensions-storage-local", f"moz-extension://{uuid}{_GECKO_SUFFIX}"),
+        )
+        con.execute(
+            "INSERT INTO object_store (id, auto_increment, name, key_path)"
+            " VALUES (1, 0, ?, NULL)",
+            (STORE_NAME,),
+        )
+        con.execute(f"PRAGMA user_version = {_GECKO_USER_VERSION}")
+        con.commit()
+    finally:
+        con.close()
+    return db_path
+
+
+def _copy_xpi(profile_dir: Path, addon_id: str, created: dict[str, bool]) -> bool:
+    """Copia o XPI do template do firefoxpwa. Sem template = não fatal
+    (a política `normal_installed` + AMO instalam na abertura do perfil)."""
+    tpl = external.template_dir()
+    src = tpl / "extensions" / f"{addon_id}.xpi" if tpl else None
+    if src is None or not src.is_file():
+        log.warning(
+            "template sem XPI para '%s' — a política instalará na abertura",
+            addon_id,
+        )
+        return False
+    dest_dir = profile_dir / "extensions"
+    if not dest_dir.is_dir():
+        dest_dir.mkdir()
+        created["created_extensions_dir"] = True
+    shutil.copy2(src, dest_dir / f"{addon_id}.xpi")
+    return True
+
+
+def _write_uuids_pref(
+    profile_dir: Path, addon_id: str, uuid: str, created: dict[str, bool]
+) -> str | None:
+    """Merge do uuid no mapa `UUIDS_PREF` do prefs.js (ponto sem volta).
+
+    Retorna o snapshot (linha original do pref) para o marker `seeded`;
+    `None` quando o pref não existia. Escrita atômica; snapshot permite o
+    restauro byte a byte do uninstall 〔F3, docs/addons-ui-v2.md〕.
+    """
+    prefs = profile_dir / "prefs.js"
+    snapshot: str | None = None
+    if prefs.is_file():
+        text = prefs.read_text(encoding="utf-8")  # estrito: falha → cleanup
+        m = _UUIDS_RE.search(text)
+        if m:
+            snapshot = m.group(0)
+            mapping = _parse_uuids(m.group(1))
+            mapping[addon_id] = uuid
+            _atomic_write_text(prefs, text.replace(m.group(0), _uuids_literal(mapping)), 0o644)
+        else:
+            _atomic_write_text(
+                prefs,
+                text.rstrip("\n") + "\n" + _uuids_literal({addon_id: uuid}) + "\n",
+                0o644,
+            )
+    else:
+        created["created_prefs"] = True
+        prefs.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_text(prefs, _uuids_literal({addon_id: uuid}) + "\n", 0o644)
+    return snapshot
+
+
+def _restore_uuids_pref(
+    profile_dir: Path,
+    addon_id: str,
+    snapshot: str | None,
+    created_prefs: bool = False,
+    uuid: str | None = None,
+) -> None:
+    """Desfaz o merge do uninstall: byte a byte do snapshot quando o arquivo
+    está intocado; merge reverso quando o Firefox reescreveu desde o seed;
+    parse quebrado ⇒ snapshot (nunca perde os outros uuids, 〔F3〕)."""
+    prefs = profile_dir / "prefs.js"
+    if not prefs.is_file():
+        return
+    try:
+        text = prefs.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return
+    if created_prefs and uuid and text.strip() == _uuids_literal({addon_id: uuid}):
+        prefs.unlink()
+        return
+    m = _UUIDS_RE.search(text)
+    if m is None:
+        return
+    current = m.group(0)
+    if snapshot is not None and current == snapshot:
+        return  # já é o original
+    mapping = _parse_uuids(m.group(1))
+    if mapping:
+        mapping.pop(addon_id, None)
+        replacement = _uuids_literal(mapping) if mapping else ""
+        new_text = text.replace(current, replacement) if replacement else (
+            text.replace(current + "\n", "").replace(current, "")
+        )
+    elif snapshot is not None:
+        new_text = text.replace(current, snapshot)
+    else:
+        new_text = text.replace(current + "\n", "").replace(current, "")
+    _atomic_write_text(prefs, new_text, 0o644)
+
+
+def _cleanup_seed(profile_dir: Path, addon_id: str, uuid: str, created: dict) -> None:
+    """Remove o que o seed criou ANTES do pref (fase que falhou)."""
+    for d in _storage_dirs(profile_dir, uuid):
+        shutil.rmtree(d, ignore_errors=True)
+    if created.get("copied_xpi"):
+        (profile_dir / "extensions" / f"{addon_id}.xpi").unlink(missing_ok=True)
+    if created.get("created_extensions_dir"):
+        ext = profile_dir / "extensions"
+        if ext.is_dir() and not any(ext.iterdir()):
+            ext.rmdir()
+    if created.get("created_prefs"):
+        (profile_dir / "prefs.js").unlink(missing_ok=True)
+
+
+def seed_install(profile_id: str, addon_id: str) -> dict:
+    """Seed de instalação do add-on num perfil fechado (docs/addons-ui-v2.md, D6).
+
+    Ordem: store → XPI → pref (ponto sem volta). Falha antes do pref ⇒ tudo
+    criado é removido. `seeded` no marker guarda uuid/flags/snapshot/`prev_entry`
+    para o `uninstall_seed` = stage 0.
+    """
+    profile_dir = guard_profile(profile_id)
+    if _uuid_for_addon(profile_dir, addon_id):
+        raise AddonError(f"Addon '{addon_id}' já instalado em '{profile_id}'")
+    uuid = str(uuid4())
+    created: dict[str, bool] = {
+        "copied_xpi": False,
+        "created_extensions_dir": False,
+        "created_prefs": False,
+    }
+    with profile_ops():
+        external.assert_writable(profiles_io.REAL_PROFILES_DIR)
+        try:
+            _seed_store(profile_dir, uuid)
+            created["copied_xpi"] = _copy_xpi(profile_dir, addon_id, created)
+            snapshot = _write_uuids_pref(profile_dir, addon_id, uuid, created)
+        except (AddonError, OSError, sqlite3.Error, ValueError) as e:
+            _cleanup_seed(profile_dir, addon_id, uuid, created)
+            raise AddonError(
+                f"Seed de '{addon_id}' em '{profile_id}' falhou: {e}"
+            ) from e
+    return record_state(
+        profile_id,
+        addon_id,
+        "installed",
+        seeded={
+            "uuid": uuid,
+            "xpi_copied": created["copied_xpi"],
+            "created_extensions_dir": created["created_extensions_dir"],
+            "created_prefs": created["created_prefs"],
+            "prefs_snapshot": snapshot,
+            "prev_entry": get_state(profile_id, addon_id),
+        },
+    )
+
+
+def _restore_state_entry(profile_id: str, addon_id: str, prev: dict | None) -> None:
+    """Volta a entrada de estado ao snapshot pré-seed (stage 0, D8)."""
+    data = load_states()
+    eid = _entry_id(profile_id, addon_id)
+    if prev:
+        data["entries"][eid] = prev
+    else:
+        data["entries"].pop(eid, None)
+    save_states(data)
+
+
+def uninstall_seed(profile_id: str, addon_id: str) -> dict:
+    """Desfaz o `seed_install` (rollback de grupo 2, docs/addons-ui-v2.md D8).
+
+    Exige o marker `seeded` — nunca desinstala o que o usuário instalou
+    manualmente. Restaura o pref byte a byte (snapshot), remove store/XPI e
+    devolve a entrada de estado ao `prev_entry` (ou a apaga ⇒ `never`).
+    """
+    profile_dir = guard_profile(profile_id)
+    entry = get_state(profile_id, addon_id) or {}
+    seeded = entry.get("seeded")
+    if not isinstance(seeded, dict) or "uuid" not in seeded:
+        raise AddonError(
+            f"Instalação de '{addon_id}' em '{profile_id}' não foi feita"
+            " por este gerenciador"
+        )
+    uuid = seeded["uuid"]
+    with profile_ops():
+        external.assert_writable(profiles_io.REAL_PROFILES_DIR)
+        for d in _storage_dirs(profile_dir, uuid):
+            shutil.rmtree(d, ignore_errors=True)
+        _restore_uuids_pref(
+            profile_dir,
+            addon_id,
+            seeded.get("prefs_snapshot"),
+            created_prefs=seeded.get("created_prefs", False),
+            uuid=uuid,
+        )
+        if seeded.get("xpi_copied"):
+            (profile_dir / "extensions" / f"{addon_id}.xpi").unlink(missing_ok=True)
+        if seeded.get("created_extensions_dir"):
+            ext = profile_dir / "extensions"
+            if ext.is_dir() and not any(ext.iterdir()):
+                ext.rmdir()
+    prev = seeded.get("prev_entry")
+    _restore_state_entry(profile_id, addon_id, prev)
+    log.info("uninstall seed addon %s em %s", addon_id, profile_id)
+    return {
+        "profile_id": profile_id,
+        "state": (prev or {}).get("state", "never"),
+    }
+
+
 # ------------------------------------------------------------------ overview (D-3)
 
 
@@ -1029,14 +1347,10 @@ def addons_installed(profile_dir: Path) -> dict[str, str]:
     if not prefs.is_file():
         return {}
     text = prefs.read_text(encoding="utf-8", errors="replace")
-    m = re.search(r'user_pref\("extensions\.webextensions\.uuids",\s*"(.*)"\);', text)
+    m = _UUIDS_RE.search(text)
     if not m:
         return {}
-    try:
-        inner = json.loads(f'"{m.group(1)}"')
-        return json.loads(inner)
-    except ValueError:
-        return {}
+    return _parse_uuids(m.group(1))
 
 
 def backup_list(profile_id: str, addon_id: str) -> list[str]:
@@ -1078,15 +1392,18 @@ def overview() -> dict:
     entries = {(e["profile"], e["addon"]): e for e in status_rows()}
     installed: dict[str, list[str]] = {}
     addon_names: dict[str, str] = {}
+    stores: set[tuple[str, str]] = set()  # (pid, aid) com idb/*.sqlite
     for pid in sorted(pids):
         d = profiles_io.profile_path(pid)
         if not d.is_dir():
             continue
         uuids = addons_installed(d)
-        for aid in uuids:
+        for aid, uid in uuids.items():
             installed.setdefault(aid, []).append(pid)
             if aid not in addon_names:
                 addon_names[aid] = _addon_name(d, aid) or aid
+            if _has_store_dir(d, uid):
+                stores.add((pid, aid))
     addon_ids = sorted(set(installed) | {e["addon"] for e in entries.values()})
     items: list[dict] = []
     for aid in addon_ids:
@@ -1098,6 +1415,7 @@ def overview() -> dict:
                 "profile_id": pid,
                 "site_name": names.get(pid),
                 "installed": pid in installed.get(aid, ()),
+                "has_store": (not archived) and (pid, aid) in stores,
                 "archived": archived,
                 "in_use": profiles_io.is_profile_in_use(pid),
                 "state": entry["state"] if entry else "never",

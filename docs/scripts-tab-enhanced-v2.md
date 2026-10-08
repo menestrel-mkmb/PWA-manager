@@ -13,6 +13,9 @@
 > seção — `AddonsSidebar`/`ScriptsSidebar` com entrada fixa "Catálogo"; o
 > dropdown secundário do detalhe de add-on foi **removido** (trechos da
 > Etapa 8 ajustados abaixo).
+> **Delta (docs/addons-ui-v2.md, 2026-10-08)**: instalação de add-on por
+> **seed** (`seed_install`/`uninstall_seed`, schema IDB Gecko real) deixa de
+> ser "fase futura" — UI/API v2.2 em dois grupos com rollback de stage 0.
 
 ## Contexto
 

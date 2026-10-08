@@ -1,13 +1,20 @@
 # Add-ons UI v2 — dois grupos (instalado / não instalado), captura → injeção, seed install, rollback de stage 0
 
-> Status: **PLANO (2026-10-08) — não implementado.** Escreve o contrato de UX
-> e o delta técnico sobre o que já existe (`docs/addon-tab.md`, v2.1
-> implementado). Decisões D1–D11 confirmadas com o usuário em 2026-10-08;
-> **revisão (2026-10-08)**: análise do plano achou 4 falhas (F1–F4) que geraram
-> as decisões D12–D13, o critério de aceite manual da Etapa 1 e hardening no
-> seed (detalhes marcados com 〔F#〕 no corpo). Nada abaixo foi codado; a
-> implementação futura atualiza este doc para `implementado` e aplica deltas
-> em `docs/addon-tab.md`.
+> Status: **implementado (2026-10-08) — COM EXCEÇÃO da Etapa 1.5 (aceite
+> manual), ainda PENDENTE.** Etapas 1–5 entregues: seed
+> (`seed_install`/`uninstall_seed`, schema Gecko real em `pwm/addons.py`),
+> rotas `POST /api/addons/install` e `/uninstall`, `apply.install` +
+> `backup_ts`/`seeded` na resposta, `has_store` no overview, validação
+> `envelope.addon_id` (F1), store (`installAddons`/`uninstallAddons`,
+> `selectAddon` zera a captura) e `AddonsView.js` v2 (dois grupos, captura
+> por linha, indicador, stage 0). Gates: `ruff` ok, `node --check` ok,
+> **pytest 525 passed** (baseline 500 + 25 novos). **O aceite manual da
+> Etapa 1.5 (abrir um perfil descortável semeado no Firefox/LibreWolf e
+> confirmar que a Gecko adota o store) NÃO rodou** — os botões do grupo 2
+> ("Instalar add-on" / "Injetar add-on com config") só devem ser usados em
+> massa depois dessa confirmação. Deltas aplicados em `docs/addon-tab.md`
+> e `docs/scripts-tab-enhanced-v2.md`; decisões D1–D11 do usuário em
+> 2026-10-08 + revisão (F1–F4 → D12–D13).
 
 ## 1 · Contexto (estado atual e por que muda)
 

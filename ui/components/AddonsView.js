@@ -1,17 +1,19 @@
-// Aba Add-ons: ciclo de vida do storage.local do add-on (uBlock) —
-// captura do envelope no perfil de referência + import em lote nos perfis
-// alvos (backup raw automático, verify e rollback; docs/addon-tab.md).
-// Sem seleção = catálogo de cards; clique = detalhe (Etapa 8,
-// docs/scripts-tab-enhanced-v2.md); a troca de add-on é feita pelo menu
-// lateral inteligente (docs/sidebar-reimagined.md, D6 — o dropdown
-// secundário do detalhe foi deprecado).
-// Estados: never | exported | exported (partial) | verified | failed | rolled-back.
+// Aba Add-ons v2 (docs/addons-ui-v2.md): detalhe do add-on em DOIS GRUPOS
+// congelados na entrada da página — "Instalado" (captura por linha → injetar
+// config) e "Não instalado" (instalar add-on / injetar add-on com config).
+// Rollback = só ações desta sessão, sempre de volta ao stage 0 (estado em que
+// a página foi aberta): grupo 1 restaura o backup da 1ª ação; grupo 2 desfaz
+// o seed (uninstall). Sem seleção = catálogo de cards; a troca de add-on é
+// feita pelo menu lateral inteligente (docs/sidebar-reimagined.md, D6).
+// Estados: never | installed | exported | exported (partial) | verified |
+// failed | rolled-back. Verify saiu da UI (D9 — o import já se auto-verifica).
 import { computed, onMounted, ref, watch } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
 import { useDialogStore } from "../stores/dialog.js";
 
 const STATUS_LABEL = {
     never: "sem ciclo",
+    installed: "instalado",
     exported: "exportado",
     "exported (partial)": "exportado (parcial)",
     verified: "verificado",
@@ -21,6 +23,7 @@ const STATUS_LABEL = {
 
 const STATUS_BADGE = {
     verified: "bg-success",
+    installed: "bg-primary",
     exported: "bg-info text-dark",
     "exported (partial)": "bg-info text-dark",
     failed: "bg-danger",
@@ -33,46 +36,83 @@ export default {
     setup() {
         const store = useDashboardStore();
         const dialog = useDialogStore();
-        const selected = ref([]);
         const importInput = ref(null);
         const importedEnvelope = ref(null); // JSON carregado por arquivo
 
         // Etapa 8 (docs/scripts-tab-enhanced-v2.md): seleção vive na store
-        // (espelho de selectedScriptId); sem seleção ⇒ null ⇒ catálogo de cards
-        // (sem mais o fallback para addonsList[0]).
+        // (espelho de selectedScriptId); sem seleção ⇒ null ⇒ catálogo de cards.
         const item = computed(
             () => store.addonsList.find(a => a.addon_id === store.selectedAddonId)
                 || null
         );
-        const profiles = computed(() => item.value?.profiles || []);
+
+        // Snapshot CONGELADO dos perfis na entrada do detalhe (docs/addons-ui-v2.md
+        // D1/D13): grupos nunca migram no meio da sessão — badges são
+        // atualizados localmente a partir das respostas das ações.
+        const rows = ref([]);
+        const selInstalled = ref([]); // seleção por grupo (D7)
+        const selNew = ref([]);
+        const stage0Backup = ref({}); // pid → ts do backup da 1ª ação da sessão (D8)
+        const seededInSession = ref({}); // pid → true quando o seed foi nesta sessão
+
         const running = computed(() => store.activity.running);
-        const captureSummary = computed(() =>
-            store.addonCapture
-                ? `${Object.keys(store.addonCapture.keys || {}).length} chave(s)`
-                : null
+
+        // grupos fixos por sessão
+        const groupInstalled = computed(() => rows.value.filter(p => p.installed));
+        const groupNew = computed(() => rows.value.filter(p => !p.installed));
+        // acionáveis por grupo: fechado, no disco e (grupo 1) com store
+        const instActionable = computed(() =>
+            groupInstalled.value.filter(
+                p => !p.in_use && !p.archived && p.has_store !== false,
+            )
         );
-        const captureIsPartial = computed(() =>
-            (store.addonCapture?.skipped || []).length > 0
+        const newActionable = computed(() =>
+            groupNew.value.filter(p => !p.in_use && !p.archived)
         );
-        // alvos elegíveis: addon instalado, perfil no disco e fechado
-        const eligible = computed(() =>
-            profiles.value.filter(p => p.installed && !p.in_use && !p.archived)
-        );
-        const inUseProfiles = computed(
-            () => profiles.value.filter(p => p.installed && p.in_use)
-        );
-        const allSelected = computed({
+        const allInstalled = computed({
             get: () =>
-                eligible.value.length > 0 &&
-                eligible.value.every(p => selected.value.includes(p.profile_id)),
+                instActionable.value.length > 0 &&
+                instActionable.value.every(p =>
+                    selInstalled.value.includes(p.profile_id)),
             set: v => {
-                selected.value = v ? eligible.value.map(p => p.profile_id) : [];
+                selInstalled.value = v
+                    ? instActionable.value.map(p => p.profile_id)
+                    : [];
+            },
+        });
+        const allNew = computed({
+            get: () =>
+                newActionable.value.length > 0 &&
+                newActionable.value.every(p => selNew.value.includes(p.profile_id)),
+            set: v => {
+                selNew.value = v ? newActionable.value.map(p => p.profile_id) : [];
             },
         });
 
-        // card do catálogo e item do menu lateral compartilham a MESMA ref
-        // (docs/sidebar-reimagined.md, §5.3); id órfão é limpo pela store
-        // em loadAddons()
+        // slot de config da sessão (D3/D12): arquivo carregado > última captura;
+        // a captura morre com o add-on (selectAddon zera addonCapture na store)
+        const configSource = computed(() => {
+            if (importedEnvelope.value) return importedEnvelope.value;
+            const cap = store.addonCapture;
+            if (cap && item.value && cap.addon_id === item.value.addon_id) return cap;
+            return null;
+        });
+        const hasConfig = computed(() => !!configSource.value);
+        const configSummary = computed(() =>
+            configSource.value
+                ? `${Object.keys(configSource.value.keys || {}).length} chave(s)`
+                : null
+        );
+        const configIsPartial = computed(
+            () => (configSource.value?.skipped || []).length > 0
+        );
+        const sourceLabel = computed(() => {
+            const src = configSource.value;
+            if (!src) return "";
+            const row = rows.value.find(p => p.profile_id === src.source_profile);
+            return row?.site_name || src.source_profile || "desconhecido";
+        });
+
         function selectAddon(id) {
             store.selectAddon(id);
         }
@@ -81,18 +121,218 @@ export default {
             store.closeAddonDetail();
         }
 
-        // troca de add-on (ou seleção sumindo) ⇒ zera checkboxes + envelope
-        watch(() => store.selectedAddonId, () => {
-            selected.value = [];
-            importedEnvelope.value = null;
+        // entrada do detalhe = baseline fresca do disco (D13/F2): reload + snapshot
+        watch(
+            () => store.selectedAddonId,
+            async id => {
+                selInstalled.value = [];
+                selNew.value = [];
+                stage0Backup.value = {};
+                seededInSession.value = {};
+                importedEnvelope.value = null;
+                rows.value = [];
+                if (!id) return;
+                await store.loadAddons();
+                if (store.selectedAddonId !== id) return; // troca durante o fetch
+                const it = store.addonsList.find(a => a.addon_id === id);
+                rows.value = it ? it.profiles.map(p => ({ ...p })) : [];
+            },
+            { immediate: true },
+        );
+
+        onMounted(() => {
+            // catálogo frio (a entrada no detalhe recarrega pelo watch)
+            if (!store.addonsList.length && !store.selectedAddonId) {
+                store.loadAddons();
+            }
         });
 
-        async function capture() {
-            const r = await store.captureAddon(
-                item.value.addon_id,
-                item.value.profiles.find(p => p.installed)?.profile_id || null
-            );
+        // ------------------------------------------------- stage 0 (D8)
+
+        function markStage0(pid, ts) {
+            // 1ª ação da sessão = backup do estado da entrada; nunca sobrescreve
+            if (ts && !stage0Backup.value[pid]) stage0Backup.value[pid] = ts;
+        }
+
+        function updateRow(pid, patch) {
+            const row = rows.value.find(p => p.profile_id === pid);
+            if (row) Object.assign(row, patch);
+        }
+
+        function absorbApply(r, { install = false } = {}) {
+            if (!r) return;
+            for (const a of r.applied || []) {
+                const row = rows.value.find(p => p.profile_id === a.profile_id);
+                if (install || (row && !row.installed)) {
+                    seededInSession.value[a.profile_id] = true;
+                    updateRow(a.profile_id, {
+                        installed: true,
+                        has_store: true,
+                        state: a.state,
+                    });
+                } else {
+                    markStage0(a.profile_id, a.backup_ts);
+                    updateRow(a.profile_id, { state: a.state, reason: null });
+                }
+            }
+            for (const f of r.failed || []) {
+                if (f.seeded) {
+                    seededInSession.value[f.profile_id] = true;
+                    updateRow(f.profile_id, {
+                        installed: true,
+                        has_store: true,
+                        state: "failed",
+                    });
+                } else if (f.backup_ts) {
+                    // falha com backup criado (auto-restaurado) ⇒ rollback
+                    // disponível p/ limpar o badge de falha
+                    markStage0(f.profile_id, f.backup_ts);
+                    updateRow(f.profile_id, { state: "failed" });
+                }
+            }
+        }
+
+        function absorbInstall(r) {
+            if (!r) return;
+            for (const a of r.installed || []) {
+                seededInSession.value[a.profile_id] = true;
+                updateRow(a.profile_id, {
+                    installed: true,
+                    has_store: true,
+                    state: "installed",
+                    reason: null,
+                });
+            }
+        }
+
+        // ------------------------------------------------------- ações
+
+        async function captureRow(p) {
+            const r = await store.captureAddon(item.value.addon_id, p.profile_id);
             if (r) importedEnvelope.value = null;
+        }
+
+        async function injectRow(p) {
+            if (!configSource.value) return;
+            const ok = await dialog.confirm(
+                `Injetar a config capturada em '${profileLabel(p)}'? ` +
+                "Sobrescreve a config atual (com backup automático do store;" +
+                " divergência na re-leitura ⇒ rollback).",
+            );
+            if (!ok) return;
+            const r = await store.applyAddons(item.value.addon_id, [p.profile_id], {
+                envelope: configSource.value,
+            });
+            absorbApply(r);
+        }
+
+        async function installRow(p) {
+            const ok = await dialog.confirm(
+                `Instalar o add-on em '${profileLabel(p)}'? Copia o XPI do` +
+                " template, registra o uuid no perfil e cria o store (perfil" +
+                " fechado).",
+            );
+            if (!ok) return;
+            const r = await store.installAddons(item.value.addon_id, [p.profile_id]);
+            absorbInstall(r);
+        }
+
+        async function injectWithConfigRow(p) {
+            if (!configSource.value) return;
+            const ok = await dialog.confirm(
+                `Instalar o add-on em '${profileLabel(p)}' e injetar a config` +
+                " capturada? Copia o XPI, registra o uuid, cria o store e aplica" +
+                " a config (backup automático; divergência ⇒ rollback).",
+            );
+            if (!ok) return;
+            const r = await store.applyAddons(item.value.addon_id, [p.profile_id], {
+                envelope: configSource.value,
+                install: true,
+            });
+            absorbApply(r, { install: true });
+        }
+
+        async function injectSelectedInstalled() {
+            if (!selInstalled.value.length || !configSource.value) return;
+            const ok = await dialog.confirm(
+                `Injetar a config capturada em ${selInstalled.value.length} perfil(is)? ` +
+                "Sobrescreve a config atual (com backup automático do store;" +
+                " divergência na re-leitura ⇒ rollback).",
+            );
+            if (!ok) return;
+            const r = await store.applyAddons(
+                item.value.addon_id,
+                [...selInstalled.value],
+                { envelope: configSource.value },
+            );
+            absorbApply(r);
+            if (r && r.applied.length) selInstalled.value = [];
+        }
+
+        async function installSelected() {
+            if (!selNew.value.length) return;
+            const ok = await dialog.confirm(
+                `Instalar o add-on em ${selNew.value.length} perfil(is)? Copia o` +
+                " XPI do template, registra o uuid e cria o store (perfil fechado).",
+            );
+            if (!ok) return;
+            const r = await store.installAddons(
+                item.value.addon_id,
+                [...selNew.value],
+            );
+            absorbInstall(r);
+            if (r && r.installed.length) selNew.value = [];
+        }
+
+        async function injectWithConfigSelected() {
+            if (!selNew.value.length || !configSource.value) return;
+            const ok = await dialog.confirm(
+                `Instalar o add-on e injetar a config em ${selNew.value.length} perfil(is)? ` +
+                "Copia o XPI, registra o uuid, cria o store e aplica a config" +
+                " (backup automático; divergência ⇒ rollback).",
+            );
+            if (!ok) return;
+            const r = await store.applyAddons(
+                item.value.addon_id,
+                [...selNew.value],
+                { envelope: configSource.value, install: true },
+            );
+            absorbApply(r, { install: true });
+            if (r && r.applied.length) selNew.value = [];
+        }
+
+        async function rollbackRow(p) {
+            const ts = stage0Backup.value[p.profile_id];
+            if (ts) {
+                const ok = await dialog.confirm(
+                    `Restaurar o backup de ${ts} do store do addon em` +
+                    ` '${profileLabel(p)}'? Volta ao estado em que a página foi aberta.`,
+                );
+                if (!ok) return;
+                const r = await store.rollbackAddon(item.value.addon_id, p.profile_id, ts);
+                if (r) {
+                    delete stage0Backup.value[p.profile_id];
+                    updateRow(p.profile_id, { state: r.state, reason: null });
+                }
+                return;
+            }
+            if (seededInSession.value[p.profile_id]) {
+                const ok = await dialog.confirm(
+                    `Desfazer a instalação do addon em '${profileLabel(p)}'? ` +
+                    "Remove o XPI, o registro no prefs e o store criados nesta sessão.",
+                );
+                if (!ok) return;
+                const r = await store.uninstallAddons(item.value.addon_id, [p.profile_id]);
+                if (r && r.restored.length) {
+                    delete seededInSession.value[p.profile_id];
+                    updateRow(p.profile_id, {
+                        installed: false,
+                        has_store: false,
+                        state: r.restored[0].state || "never",
+                        reason: null,
+                    });
+                }
+            }
         }
 
         function pickImport() {
@@ -119,58 +359,14 @@ export default {
                     return;
                 }
                 importedEnvelope.value = data;
-                addLogEnvelope(data);
+                const n = Object.keys(data.keys || {}).length;
+                store.addLog(
+                    `Envelope carregado: ${n} chave(s), ${(data.skipped || []).length}` +
+                    ` de cache ignorada(s) (perfil de origem: ${data.source_profile || "desconhecido"}).`,
+                );
             };
             reader.onerror = () => dialog.alert("Falha ao ler o arquivo.");
             reader.readAsText(file);
-        }
-
-        function addLogEnvelope(env) {
-            const n = Object.keys(env.keys || {}).length;
-            const s = (env.skipped || []).length;
-            store.addLog(
-                `Envelope carregado: ${n} chave(s), ${s} de cache ignorada(s)` +
-                ` (perfil de origem: ${env.source_profile || "desconhecido"}).`,
-            );
-        }
-
-        async function applyToSelected() {
-            if (!selected.value.length) return;
-            const usingImported = !!importedEnvelope.value;
-            const env = usingImported ? importedEnvelope.value : store.addonCapture;
-            if (!env) {
-                await dialog.alert(
-                    "Capture a config de um perfil de referência ou carregue um" +
-                    " envelope JSON antes de importar.",
-                );
-                return;
-            }
-            const ok = await dialog.confirm(
-                `Importar a config do addon em ${selected.value.length} perfil(ns)? ` +
-                "Sobrescreve a config atual (com backup automático do store;" +
-                " divergência na re-leitura ⇒ rollback).",
-            );
-            if (!ok) return;
-            const r = await store.applyAddons(item.value.addon_id, [...selected.value], {
-                envelope: usingImported ? env : undefined,
-                sourceProfile: usingImported ? undefined : env?.source_profile,
-            });
-            if (r && r.applied.length) selected.value = [];
-        }
-
-        async function doVerify(p) {
-            await store.verifyAddon(item.value.addon_id, p.profile_id);
-        }
-
-        async function doRollback(p) {
-            const ts = p.backups.length ? p.backups[p.backups.length - 1] : null;
-            const label = ts ? `o backup de ${ts}` : "o backup mais recente";
-            const ok = await dialog.confirm(
-                `Restaurar ${label} do store do addon em '${profileLabel(p)}'? ` +
-                "O store volta byte a byte ao estado do backup.",
-            );
-            if (!ok) return;
-            await store.rollbackAddon(item.value.addon_id, p.profile_id, ts);
         }
 
         function profileLabel(p) {
@@ -200,19 +396,17 @@ export default {
             return STATUS_LABEL[p.state] || p.state;
         }
 
-        onMounted(() => {
-            // fria ou com seleção persistida ⇒ recarrega (espelho de ScriptsView)
-            if (!store.addonsList.length || store.selectedAddonId) {
-                store.loadAddons();
-            }
-        });
-
         return {
-            store, dialog, selected, importInput, importedEnvelope,
-            item, profiles, running, captureSummary, captureIsPartial,
-            eligible, inUseProfiles, allSelected,
-            selectAddon, closeDetail, cardSummary, capture, pickImport,
-            onImportFile, applyToSelected, doVerify, doRollback,
+            store, dialog, importInput, importedEnvelope,
+            item, rows, running,
+            groupInstalled, groupNew, instActionable, newActionable,
+            allInstalled, allNew, selInstalled, selNew,
+            configSource, hasConfig, configSummary, configIsPartial, sourceLabel,
+            stage0Backup, seededInSession,
+            selectAddon, closeDetail, cardSummary,
+            captureRow, injectRow, installRow, injectWithConfigRow,
+            injectSelectedInstalled, installSelected, injectWithConfigSelected,
+            rollbackRow, pickImport, onImportFile,
             profileLabel, badgeFor, labelFor,
             STATUS_LABEL, STATUS_BADGE,
         };
@@ -279,12 +473,8 @@ export default {
               </span>
             </div>
             <div class="d-flex gap-2 flex-wrap">
-              <button class="btn btn-sm btn-outline-primary"
-                      :disabled="running" @click="capture">
-                <i class="bi bi-camera me-1"></i>Capturar config
-              </button>
               <button class="btn btn-sm btn-outline-success"
-                      :disabled="running || !store.addonCapture"
+                      :disabled="running || !configSource"
                       @click="store.downloadAddonEnvelope()">
                 <i class="bi bi-download me-1"></i>Baixar JSON
               </button>
@@ -294,16 +484,16 @@ export default {
               </button>
             </div>
           </div>
-          <div v-if="captureSummary || importedEnvelope" class="small text-secondary mb-2">
+          <div v-if="configSource" class="small text-secondary mb-2">
             <span v-if="importedEnvelope">
               <i class="bi bi-file-earmark-check me-1"></i>
-              envelope carregado por arquivo (perfil de origem:
-              {{ importedEnvelope.source_profile || "desconhecido" }})
+              envelope carregado de arquivo (perfil de origem:
+              {{ sourceLabel }})
             </span>
             <span v-else>
-              <i class="bi bi-camera me-1"></i>captura atual:
-              {{ captureSummary }}
-              <span v-if="captureIsPartial" class="text-warning">
+              <i class="bi bi-camera-fill me-1"></i>
+              Config capturada de: {{ sourceLabel }} · {{ configSummary }}
+              <span v-if="configIsPartial" class="text-warning">
                 (cache ignorada — o addon recompila)
               </span>
             </span>
@@ -311,52 +501,131 @@ export default {
         </div>
 
         <div class="flex-grow-1 overflow-auto p-3" style="min-height:0;">
-          <!-- Grid de alvos -->
-          <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
-            <label class="small mb-0 text-secondary">
-              <input type="checkbox" v-model="allSelected"
-                     :disabled="running || !eligible.length" />
-              Selecionar todos ({{ eligible.length }})
-            </label>
-            <button class="btn btn-sm btn-primary"
-                    :disabled="running || !selected.length" @click="applyToSelected">
-              Importar nos selecionados ({{ selected.length }})
-            </button>
-          </div>
-
-          <div v-if="inUseProfiles.length" class="alert alert-warning py-2 small mb-2">
+          <div v-if="rows.filter(p => p.in_use).length"
+               class="alert alert-warning py-2 small mb-2">
             <i class="bi bi-exclamation-triangle-fill me-1"></i>
-            {{ inUseProfiles.length }} perfil(ns) estão em uso e serão pulados.
+            {{ rows.filter(p => p.in_use).length }} perfil(ns) estão em uso e serão pulados.
             Feche o PWA e tente novamente.
           </div>
 
-          <div v-if="!profiles.length" class="text-center text-secondary py-5">
-            Nenhum perfil com este add-on.
+          <!-- ============================================ Grupo 1: instalado -->
+          <div v-if="groupInstalled.length" class="mb-4">
+            <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
+              <h6 class="mb-0 small text-secondary text-uppercase">
+                <i class="bi bi-check2-square me-1"></i>
+                Instalado ({{ groupInstalled.length }})
+              </h6>
+              <div class="d-flex gap-2 align-items-center flex-wrap">
+                <label class="small mb-0 text-secondary">
+                  <input type="checkbox" v-model="allInstalled"
+                         :disabled="running || !instActionable.length" />
+                  Selecionar todos ({{ instActionable.length }})
+                </label>
+                <button v-if="hasConfig" class="btn btn-sm btn-primary"
+                        :disabled="running || !selInstalled.length"
+                        @click="injectSelectedInstalled">
+                  Injetar config nos selecionados ({{ selInstalled.length }})
+                </button>
+              </div>
+            </div>
+
+            <div v-for="p in groupInstalled" :key="p.profile_id" class="app-row">
+              <input type="checkbox" :value="p.profile_id" v-model="selInstalled"
+                     :disabled="running || p.in_use || p.archived || !p.has_store" />
+              <span class="app-name" :title="p.profile_id">{{ profileLabel(p) }}</span>
+              <span class="badge" :class="badgeFor(p)"
+                    style="font-size:0.65rem;">{{ labelFor(p) }}</span>
+              <span class="ms-auto d-flex gap-2">
+                <button class="btn btn-sm btn-outline-primary"
+                        :disabled="running || p.in_use || p.archived || !p.has_store"
+                        @click="captureRow(p)">
+                  <i class="bi bi-camera me-1"></i>Capturar config
+                </button>
+                <button v-if="hasConfig" class="btn btn-sm btn-primary"
+                        :disabled="running || p.in_use || p.archived || !p.has_store"
+                        @click="injectRow(p)">
+                  <i class="bi bi-box-arrow-in-down me-1"></i>Injetar config
+                </button>
+                <button v-if="stage0Backup[p.profile_id]"
+                        class="btn btn-sm btn-outline-warning"
+                        :disabled="running || p.archived" @click="rollbackRow(p)">
+                  <i class="bi bi-arrow-counterclockwise me-1"></i>Rollback
+                </button>
+              </span>
+              <details v-if="p.reason || (p.backups && p.backups.length) || !p.has_store"
+                       class="small text-secondary w-100">
+                <summary>detalhes</summary>
+                <div v-if="!p.has_store" class="text-warning">
+                  store ausente — abra o PWA uma vez
+                </div>
+                <div v-if="p.reason">motivo: {{ p.reason }}</div>
+                <div>backups: {{ (p.backups || []).join(", ") || "nenhum" }}</div>
+                <div v-if="p.updated_at">atualizado em {{ p.updated_at }}</div>
+              </details>
+            </div>
           </div>
-          <div v-for="p in profiles" :key="p.profile_id" class="app-row">
-            <input type="checkbox" :value="p.profile_id" v-model="selected"
-                   :disabled="running || !p.installed || p.in_use || p.archived" />
-            <span class="app-name" :title="p.profile_id">{{ profileLabel(p) }}</span>
-            <span class="badge" :class="badgeFor(p)"
-                  style="font-size:0.65rem;">{{ labelFor(p) }}</span>
-            <span class="ms-auto d-flex gap-2">
-              <button class="btn btn-sm btn-outline-primary"
-                      :disabled="running || p.archived" @click="doVerify(p)">
-                <i class="bi bi-check2-circle me-1"></i>Verify
-              </button>
-              <button class="btn btn-sm btn-outline-warning"
-                      :disabled="running || !p.backups.length || p.archived"
-                      @click="doRollback(p)">
-                <i class="bi bi-arrow-counterclockwise me-1"></i>Rollback
-              </button>
-            </span>
-            <details v-if="p.reason || (p.backups && p.backups.length)"
-                     class="small text-secondary w-100">
-              <summary>detalhes</summary>
-              <div v-if="p.reason">motivo: {{ p.reason }}</div>
-              <div>backups: {{ (p.backups || []).join(", ") || "nenhum" }}</div>
-              <div v-if="p.updated_at">atualizado em {{ p.updated_at }}</div>
-            </details>
+
+          <!-- ======================================== Grupo 2: não instalado -->
+          <div v-if="groupNew.length" class="mb-4">
+            <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
+              <h6 class="mb-0 small text-secondary text-uppercase">
+                <i class="bi bi-square me-1"></i>
+                Não instalado ({{ groupNew.length }})
+              </h6>
+              <div class="d-flex gap-2 align-items-center flex-wrap">
+                <label class="small mb-0 text-secondary">
+                  <input type="checkbox" v-model="allNew"
+                         :disabled="running || !newActionable.length" />
+                  Selecionar todos ({{ newActionable.length }})
+                </label>
+                <button class="btn btn-sm btn-outline-primary"
+                        :disabled="running || !selNew.length"
+                        @click="installSelected">
+                  Instalar add-on nos selecionados ({{ selNew.length }})
+                </button>
+                <button v-if="hasConfig" class="btn btn-sm btn-primary"
+                        :disabled="running || !selNew.length"
+                        @click="injectWithConfigSelected">
+                  Injetar add-on com config nos selecionados ({{ selNew.length }})
+                </button>
+              </div>
+            </div>
+
+            <div v-for="p in groupNew" :key="p.profile_id" class="app-row">
+              <input type="checkbox" :value="p.profile_id" v-model="selNew"
+                     :disabled="running || p.in_use || p.archived" />
+              <span class="app-name" :title="p.profile_id">{{ profileLabel(p) }}</span>
+              <span class="badge" :class="badgeFor(p)"
+                    style="font-size:0.65rem;">{{ labelFor(p) }}</span>
+              <span class="ms-auto d-flex gap-2">
+                <button class="btn btn-sm btn-outline-primary"
+                        :disabled="running || p.in_use || p.archived || seededInSession[p.profile_id]"
+                        @click="installRow(p)">
+                  <i class="bi bi-plus-square me-1"></i>Instalar add-on
+                </button>
+                <button v-if="hasConfig" class="btn btn-sm btn-primary"
+                        :disabled="running || p.in_use || p.archived"
+                        @click="injectWithConfigRow(p)">
+                  <i class="bi bi-box-arrow-in-down me-1"></i>Injetar add-on com config
+                </button>
+                <button v-if="seededInSession[p.profile_id]"
+                        class="btn btn-sm btn-outline-warning"
+                        :disabled="running || p.archived" @click="rollbackRow(p)">
+                  <i class="bi bi-arrow-counterclockwise me-1"></i>Rollback
+                </button>
+              </span>
+              <details v-if="p.reason || (p.backups && p.backups.length)"
+                       class="small text-secondary w-100">
+                <summary>detalhes</summary>
+                <div v-if="p.reason">motivo: {{ p.reason }}</div>
+                <div>backups: {{ (p.backups || []).join(", ") || "nenhum" }}</div>
+                <div v-if="p.updated_at">atualizado em {{ p.updated_at }}</div>
+              </details>
+            </div>
+          </div>
+
+          <div v-if="!rows.length" class="text-center text-secondary py-5">
+            Nenhum perfil vinculado a este add-on.
           </div>
         </div>
       </template>

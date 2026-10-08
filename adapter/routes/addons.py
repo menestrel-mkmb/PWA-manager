@@ -1,9 +1,11 @@
-"""Rotas da aba Add-ons (docs/addon-tab.md, D-3): captura + lote + rollback.
+"""Rotas da aba Add-ons (docs/addon-tab.md, D-3; v2.2 = docs/addons-ui-v2.md):
+captura + lote + install seed + uninstall + rollback.
 
 Espelho de `routes/scripts.py`: `Depends(get_aes_key)` (401),
 `AddonError` → 400, `LookupError` → 404, work pesado em `asyncio.to_thread`.
 """
 import asyncio
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -14,8 +16,11 @@ from pwm.addons import (
     export_addon,
     guard_profile,
     import_addon,
+    installed_uuid,
     overview,
     rollback_addon,
+    seed_install,
+    uninstall_seed,
     verify_addon,
 )
 
@@ -32,6 +37,7 @@ class ApplyIn(BaseModel):
     source_profile: str | None = None
     envelope: dict | None = None
     targets: list[str] = []
+    install: bool = False  # docs/addons-ui-v2.md D5: injetar add-on com config
 
 
 class VerifyIn(BaseModel):
@@ -43,6 +49,16 @@ class RollbackIn(BaseModel):
     addon_id: str
     profile_id: str
     ts: str | None = None
+
+
+class InstallIn(BaseModel):
+    addon_id: str
+    targets: list[str] = []
+
+
+class UninstallIn(BaseModel):
+    addon_id: str
+    targets: list[str] = []
 
 
 def _wrap_addon_error(fn, *args, **kwargs):
@@ -67,6 +83,12 @@ def _validate_body_envelope(envelope: dict | None) -> dict | None:
 
 def _apply_batch(body: ApplyIn) -> dict:
     envelope = _validate_body_envelope(body.envelope)
+    if envelope is not None and envelope.get("addon_id") != body.addon_id:
+        # docs/addons-ui-v2.md F1/D12: a UI nunca injeta o add-on errado
+        raise HTTPException(
+            400,
+            f"Envelope é de '{envelope.get('addon_id')}' (esperado '{body.addon_id}')",
+        )
     if envelope is None:
         if not body.source_profile:
             raise HTTPException(
@@ -83,16 +105,75 @@ def _apply_batch(body: ApplyIn) -> dict:
         except AddonError as e:
             result["skipped"].append({"profile_id": pid, "reason": str(e)})
             continue
+        seeded = False
         try:
+            if body.install and installed_uuid(pid, body.addon_id) is None:
+                seed_install(pid, body.addon_id)
+                seeded = True
             entry = import_addon(envelope, pid)
         except AddonError as e:
-            result["failed"].append({"profile_id": pid, "error": str(e)})
+            item: dict = {"profile_id": pid, "error": str(e)}
+            if seeded:
+                item["seeded"] = True  # instalou e falhou no import ⇒ undo = uninstall
+            bts = getattr(e, "backup_ts", None)
+            if bts:
+                item["backup_ts"] = bts
+            result["failed"].append(item)
             continue
         result["applied"].append({
             "profile_id": pid,
             "state": entry["state"],
             "written": entry.get("written", 0),
             "kept": entry.get("kept", 0),
+            "backup_ts": Path(entry["backup"]).name if entry.get("backup") else None,
+            "seeded": seeded,
+        })
+    return result
+
+
+def _install_batch(body: InstallIn) -> dict:
+    """Seed de instalação por alvo (docs/addons-ui-v2.md D6/D5)."""
+    result: dict = {"installed": [], "skipped": [], "failed": []}
+    for pid in body.targets:
+        try:
+            guard_profile(pid)
+        except AddonError as e:
+            result["skipped"].append({"profile_id": pid, "reason": str(e)})
+            continue
+        if installed_uuid(pid, body.addon_id):
+            result["skipped"].append({"profile_id": pid, "reason": "já instalado"})
+            continue
+        try:
+            entry = seed_install(pid, body.addon_id)
+        except AddonError as e:
+            result["failed"].append({"profile_id": pid, "error": str(e)})
+            continue
+        seeded = entry.get("seeded") or {}
+        result["installed"].append({
+            "profile_id": pid,
+            "uuid": seeded.get("uuid"),
+            "xpi": seeded.get("xpi_copied", False),
+        })
+    return result
+
+
+def _uninstall_batch(body: UninstallIn) -> dict:
+    """Desfaz o seed por alvo (rollback de grupo 2, docs/addons-ui-v2.md D8)."""
+    result: dict = {"restored": [], "skipped": [], "failed": []}
+    for pid in body.targets:
+        try:
+            guard_profile(pid)
+        except AddonError as e:
+            result["skipped"].append({"profile_id": pid, "reason": str(e)})
+            continue
+        try:
+            out = uninstall_seed(pid, body.addon_id)
+        except AddonError as e:
+            result["failed"].append({"profile_id": pid, "error": str(e)})
+            continue
+        result["restored"].append({
+            "profile_id": pid,
+            "state": out.get("state", "never"),
         })
     return result
 
@@ -115,6 +196,18 @@ async def addons_capture_route(body: CaptureIn, _: bytes = Depends(get_aes_key))
 async def addons_apply_route(body: ApplyIn, _: bytes = Depends(get_aes_key)):
     """Import em lote (A2): backup raw + write + verify por alvo."""
     return await asyncio.to_thread(_apply_batch, body)
+
+
+@router.post("/install")
+async def addons_install_route(body: InstallIn, _: bytes = Depends(get_aes_key)):
+    """Seed de instalação por alvo (XPI do template + pref + store vazio)."""
+    return await asyncio.to_thread(_install_batch, body)
+
+
+@router.post("/uninstall")
+async def addons_uninstall_route(body: UninstallIn, _: bytes = Depends(get_aes_key)):
+    """Desfaz o seed (rollback de grupo 2) — só o que este gerenciador criou."""
+    return await asyncio.to_thread(_uninstall_batch, body)
 
 
 @router.post("/verify")

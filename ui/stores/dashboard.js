@@ -745,9 +745,12 @@ export const useDashboardStore = defineStore("dashboard", () => {
         selectedAddonId.value = null;
     }
 
-    // Espelho de selectScript: card e menu lateral compartilham a ref
+    // Espelho de selectScript: card e menu lateral compartilham a ref.
+    // docs/addons-ui-v2.md D12/F1: o slot de config é POR add-on — trocar
+    // zera a captura (sem slot, nenhum botão de injeção aparece).
     function selectAddon(id) {
         selectedAddonId.value = id;
+        addonCapture.value = null;
     }
 
     function _addonSummary(r) {
@@ -810,27 +813,31 @@ export const useDashboardStore = defineStore("dashboard", () => {
         addLog(`Envelope do addon baixado (pwm-addon-${stamp}.json).`);
     }
 
-    async function applyAddons(addonId, targets, { sourceProfile, envelope } = {}) {
+    async function applyAddons(addonId, targets, { sourceProfile, envelope, install } = {}) {
         if (!targets.length || activity.value.running) return null;
         setActivity({
             running: true, phase: "addons", current: 0, total: targets.length,
-            message: "Importando config do addon nos alvos...",
+            message: install
+                ? "Injetando add-on com config nos alvos..."
+                : "Importando config do addon nos alvos...",
         });
         try {
             const r = await Api.post("/addons/apply", {
                 addon_id: addonId,
                 source_profile: sourceProfile || null,
                 envelope: envelope || null,
+                install: !!install,
                 targets,
             });
-            const bits = [`${r.applied.length} importado(s)`];
+            const verb = install ? "Injeção do add-on" : "Import do addon";
+            const bits = [`${r.applied.length} aplicado(s)`];
             if (r.skipped.length) bits.push(`${r.skipped.length} pulado(s)`);
             if (r.failed.length) bits.push(`${r.failed.length} falha(s)`);
-            addLog(`Import do addon: ${bits.join("; ")}.`);
+            addLog(`${verb}: ${bits.join("; ")}.`);
             r.failed.forEach(f =>
                 addLog(`Falha em '${f.profile_id}': ${f.error}`, false));
             pushToast(
-                `Import do addon: ${bits.join("; ")}.`,
+                `${verb}: ${bits.join("; ")}.`,
                 r.failed.length ? "warning" : r.skipped.length ? "info" : "success",
             );
             await loadAddons();
@@ -838,6 +845,69 @@ export const useDashboardStore = defineStore("dashboard", () => {
         } catch (e) {
             addLog(`Falha no lote do addon: ${e.message}`, false);
             pushToast(`Falha no lote do addon: ${e.message}`, "danger");
+            return null;
+        } finally {
+            setActivity({ running: false, phase: "", current: 0, total: 0, message: "" });
+        }
+    }
+
+    // docs/addons-ui-v2.md D6: seed de instalação (XPI do template + pref + store)
+    async function installAddons(addonId, targets) {
+        if (!targets.length || activity.value.running) return null;
+        setActivity({
+            running: true, phase: "addons", current: 0, total: targets.length,
+            message: "Instalando add-on nos alvos...",
+        });
+        try {
+            const r = await Api.post("/addons/install", {
+                addon_id: addonId,
+                targets,
+            });
+            const bits = [`${r.installed.length} instalado(s)`];
+            if (r.skipped.length) bits.push(`${r.skipped.length} pulado(s)`);
+            if (r.failed.length) bits.push(`${r.failed.length} falha(s)`);
+            addLog(`Install do addon: ${bits.join("; ")}.`);
+            r.failed.forEach(f =>
+                addLog(`Falha em '${f.profile_id}': ${f.error}`, false));
+            pushToast(
+                `Install do addon: ${bits.join("; ")}.`,
+                r.failed.length ? "warning" : r.skipped.length ? "info" : "success",
+            );
+            await loadAddons();
+            return r;
+        } catch (e) {
+            addLog(`Falha no lote de install do addon: ${e.message}`, false);
+            pushToast(`Falha no install do addon: ${e.message}`, "danger");
+            return null;
+        } finally {
+            setActivity({ running: false, phase: "", current: 0, total: 0, message: "" });
+        }
+    }
+
+    // docs/addons-ui-v2.md D8: rollback de grupo 2 = desfazer o seed
+    async function uninstallAddons(addonId, targets) {
+        if (!targets.length || activity.value.running) return null;
+        setActivity({
+            running: true, phase: "addons", current: 0, total: targets.length,
+            message: "Desfazendo instalação do add-on...",
+        });
+        try {
+            const r = await Api.post("/addons/uninstall", {
+                addon_id: addonId,
+                targets,
+            });
+            addLog(`Uninstall do addon: ${r.restored.length} restaurado(s).`);
+            r.failed.forEach(f =>
+                addLog(`Falha em '${f.profile_id}': ${f.error}`, false));
+            pushToast(
+                `Uninstall: ${r.restored.length} restaurado(s).`,
+                r.failed.length ? "warning" : "success",
+            );
+            await loadAddons();
+            return r;
+        } catch (e) {
+            addLog(`Falha no uninstall do addon: ${e.message}`, false);
+            pushToast(`Falha no uninstall do addon: ${e.message}`, "danger");
             return null;
         } finally {
             setActivity({ running: false, phase: "", current: 0, total: 0, message: "" });
@@ -898,6 +968,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
         applyScript, removeScript,
         createScript, updateScript, deleteScript, exportScripts, importScripts,
         loadAddons, selectAddon, closeAddonDetail, captureAddon, applyAddons,
+        installAddons, uninstallAddons,
         verifyAddon,
         rollbackAddon, downloadAddonEnvelope,
     };
