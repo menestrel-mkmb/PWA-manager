@@ -68,6 +68,15 @@
                                     -webkit-box-orient: vertical;
                                     overflow: hidden; min-height: 2.6em; }
 
+        /* Etapa 8: catálogo de cards da aba Add-ons (espelho de .script-card) */
+        .addon-card { cursor: pointer; text-align: left;
+                      transition: border-color 0.15s, box-shadow 0.15s; }
+        .addon-card:hover { border-color: var(--bs-primary);
+                            box-shadow: 0 0.25rem 0.75rem rgba(0, 0, 0, 0.10); }
+        .addon-card .addon-desc { display: -webkit-box; -webkit-line-clamp: 2;
+                                  -webkit-box-orient: vertical;
+                                  overflow: hidden; min-height: 2.6em; }
+
         .log-entry { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0.12rem 0; }
         .log-time { color: var(--bs-secondary-color); }
 

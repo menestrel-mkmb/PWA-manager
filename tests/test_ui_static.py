@@ -466,3 +466,32 @@ def test_addons_view_no_underscore_prefixed_template_props() -> None:
     template = view.split("template: `")[1]
     assert "_label" not in template, "identificador interno `_` invisível ao template"
     assert "profileLabel" in template
+
+
+def test_addons_cards_catalog_ui() -> None:
+    """Etapa 8 (docs/scripts-tab-enhanced-v2.md): catálogo de cards ->
+    detalhe com Voltar; seleção na store; dropdown do detalhe preservado
+    como seletor secundário."""
+    view = ADDONS_VIEW.read_text(encoding="utf-8")
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    # catálogo (sem seleção) -> clique no card -> detalhe (espelho de E6)
+    assert "addon-card" in view, "card de add-on ausente"
+    assert "row-cols" in view, "grid responsivo ausente"
+    assert "cardSummary" in view, "linha de resumo do card ausente"
+    assert "Voltar" in view, "volta do detalhe ausente"
+    assert "closeAddonDetail" in view and "function closeAddonDetail" in store
+
+    # seleção vive na store (espelho de selectedScriptId/closeScriptDetail)
+    assert "selectedAddonId" in store
+    assert "store.selectedAddonId" in view
+
+    # dropdown mantido no detalhe como seletor secundário
+    assert "form-select" in view, "dropdown secundário do detalhe removido"
+
+    # estado vazio + CSS do card
+    assert "Nenhum add-on com storage encontrado" in view
+    assert ".addon-card" in html
+
+    assert not NATIVE_DIALOG.search(view), "diálogo nativo em AddonsView.js"

@@ -708,14 +708,27 @@ export const useDashboardStore = defineStore("dashboard", () => {
     // raw automático + verify + rollback em divergência (decisões A1–A3).
     const addonsList = ref([]); // [{addon_id, addon_name, profiles:[{...}]}]
     const addonCapture = ref(null); // último envelope capturado
+    // Etapa 8 (docs/scripts-tab-enhanced-v2.md): sem seleção = catálogo de
+    // cards; seleção na store (espelho de selectedScriptId) sobrevive à
+    // troca de abas.
+    const selectedAddonId = ref(null);
 
     async function loadAddons() {
         try {
             const r = await Api.get("/addons");
             addonsList.value = r.items || [];
+            // só garante que a seleção atual ainda exista (espelho de loadScripts)
+            if (selectedAddonId.value &&
+                !addonsList.value.some(a => a.addon_id === selectedAddonId.value)) {
+                selectedAddonId.value = null;
+            }
         } catch (e) {
             addLog(`Falha ao carregar add-ons: ${e.message}`, false);
         }
+    }
+
+    function closeAddonDetail() {
+        selectedAddonId.value = null;
     }
 
     function _addonSummary(r) {
@@ -856,14 +869,14 @@ export const useDashboardStore = defineStore("dashboard", () => {
         activity, toasts, reconcilePending, firefoxpwaOk,
         sortedPersonas, activePersona, editingPersona, sitesForActivePersona, sortedSitesForEdit,
         scripts, selectedScriptId, scriptStatus, scriptRun,
-        addonsList, addonCapture,
+        addonsList, addonCapture, selectedAddonId,
         load, addLog, togglePersona, createPersona, renamePersona, deletePersona,
         enterEditMode, exitEditMode, savePersonaSites,
         setInstallMode, setLockOnLogout, selectPersona, retryPending, closePending,
         runApply, runLock, syncSites, pushToast, loadResultante,
         loadScripts, loadScriptStatus, closeScriptDetail, applyScript, removeScript,
         createScript, updateScript, deleteScript, exportScripts, importScripts,
-        loadAddons, captureAddon, applyAddons, verifyAddon, rollbackAddon,
-        downloadAddonEnvelope,
+        loadAddons, closeAddonDetail, captureAddon, applyAddons, verifyAddon,
+        rollbackAddon, downloadAddonEnvelope,
     };
 });

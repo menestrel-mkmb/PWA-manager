@@ -6,9 +6,9 @@
 > Pré-requisitos: v1 (aba Scripts,
 > `docs/scripts-tab.md`) e v1.1 (portabilidade + cards,
 > `docs/scripts-tab-enhanced.md`) já implementadas.
-> **Próximo passo (planejado, não implementado)**: Etapa 8 — aba Add-ons em
-> cards (catálogo → detalhe), espelhando o padrão E6 da aba Scripts; ver
-> seção "Etapa 8" abaixo.
+> **Etapa 8 — Add-ons em cards (catálogo → detalhe)**: implementado
+> (2026-10-08); ver seção "Etapa 8" abaixo (decisão A7 em
+> `docs/addon-tab.md`).
 
 ## Contexto
 
@@ -252,7 +252,7 @@ blob original — garante equivalência canônica, verificada pela re-leitura
 | 7 | Docs (este doc → implementado; ponteiros em `scripts-tab.md` e `scripts-tab-enhanced.md`) + gates (`ruff`/`mypy`/`pytest`/`validate_phase4.sh`) + deploy | ship |
 | 8 | **8-1…8-5**: Add-ons em cards (catálogo → detalhe) | aba Add-ons no mesmo padrão da aba Scripts; dropdown do detalhe vira seletor secundário |
 
-## Etapa 8 — Add-ons em cards (catálogo → detalhe) — planejado (sem implementação)
+## Etapa 8 — Add-ons em cards (catálogo → detalhe) — implementado (2026-10-08)
 
 > Espelha o padrão E6 da aba Scripts (`docs/scripts-tab-enhanced.md`): sem
 > seleção = grade de cards; clique no card = tela de detalhe com a lista de

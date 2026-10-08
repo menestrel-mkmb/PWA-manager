@@ -1,6 +1,8 @@
 // Aba Add-ons: ciclo de vida do storage.local do add-on (uBlock) —
 // captura do envelope no perfil de referência + import em lote nos perfis
 // alvos (backup raw automático, verify e rollback; docs/addon-tab.md).
+// Sem seleção = catálogo de cards; clique = detalhe (Etapa 8,
+// docs/scripts-tab-enhanced-v2.md); dropdown no detalhe = seletor secundário.
 // Estados: never | exported | exported (partial) | verified | failed | rolled-back.
 import { computed, onMounted, ref, watch } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
@@ -29,14 +31,15 @@ export default {
     setup() {
         const store = useDashboardStore();
         const dialog = useDialogStore();
-        const selectedAddonId = ref(null);
         const selected = ref([]);
         const importInput = ref(null);
         const importedEnvelope = ref(null); // JSON carregado por arquivo
 
+        // Etapa 8 (docs/scripts-tab-enhanced-v2.md): seleção vive na store
+        // (espelho de selectedScriptId); sem seleção ⇒ null ⇒ catálogo de cards
+        // (sem mais o fallback para addonsList[0]).
         const item = computed(
-            () => store.addonsList.find(a => a.addon_id === selectedAddonId.value)
-                || store.addonsList[0]
+            () => store.addonsList.find(a => a.addon_id === store.selectedAddonId)
                 || null
         );
         const profiles = computed(() => item.value?.profiles || []);
@@ -65,17 +68,20 @@ export default {
             },
         });
 
+        // card do catálogo e dropdown do detalhe compartilham o handler;
+        // id órfão é limpo pela store em loadAddons()
         function selectAddon(id) {
-            selectedAddonId.value = id;
-            selected.value = [];
-            importedEnvelope.value = null;
+            store.selectedAddonId = id;
         }
 
-        watch(() => store.addonsList, () => {
-            if (selectedAddonId.value &&
-                !store.addonsList.some(a => a.addon_id === selectedAddonId.value)) {
-                selectedAddonId.value = null;
-            }
+        function closeDetail() {
+            store.closeAddonDetail();
+        }
+
+        // troca de add-on (ou seleção sumindo) ⇒ zera checkboxes + envelope
+        watch(() => store.selectedAddonId, () => {
+            selected.value = [];
+            importedEnvelope.value = null;
         });
 
         async function capture() {
@@ -168,6 +174,16 @@ export default {
             return p.site_name || p.profile_id;
         }
 
+        // linha de resumo do card no catálogo (Etapa 8)
+        function cardSummary(a) {
+            const list = a.profiles || [];
+            const installed = list.filter(p => p.installed).length;
+            const inUse = list.filter(p => p.installed && p.in_use).length;
+            let s = `${installed} de ${list.length} instalado(s)`;
+            if (inUse) s += ` · ${inUse} em uso`;
+            return s;
+        }
+
         function badgeFor(p) {
             return STATUS_BADGE[p.state] || "bg-secondary";
         }
@@ -182,15 +198,19 @@ export default {
         }
 
         onMounted(() => {
-            if (!store.addonsList.length) store.loadAddons();
+            // fria ou com seleção persistida ⇒ recarrega (espelho de ScriptsView)
+            if (!store.addonsList.length || store.selectedAddonId) {
+                store.loadAddons();
+            }
         });
 
         return {
-            store, dialog, selectedAddonId, selected, importInput, importedEnvelope,
+            store, dialog, selected, importInput, importedEnvelope,
             item, profiles, running, captureSummary, captureIsPartial,
             eligible, inUseProfiles, allSelected,
-            selectAddon, capture, pickImport, onImportFile, applyToSelected,
-            doVerify, doRollback, profileLabel, badgeFor, labelFor,
+            selectAddon, closeDetail, cardSummary, capture, pickImport,
+            onImportFile, applyToSelected, doVerify, doRollback,
+            profileLabel, badgeFor, labelFor,
             STATUS_LABEL, STATUS_BADGE,
         };
     },
@@ -200,58 +220,102 @@ export default {
              style="display:none;"
              @change="onImportFile" />
 
-      <div class="px-3 pt-2 border-bottom flex-shrink-0">
-        <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
-          <div class="d-flex align-items-center gap-2 min-w-0">
-            <select v-if="store.addonsList.length > 1"
-                    class="form-select form-select-sm" style="width:auto;"
-                    :value="item?.addon_id" @change="selectAddon($event.target.value)">
-              <option v-for="a in store.addonsList" :key="a.addon_id" :value="a.addon_id">
-                {{ a.addon_name }}
-              </option>
-            </select>
-            <span v-else class="small fw-semibold">
-              <i class="bi bi-puzzle me-1"></i>{{ item?.addon_name || "Add-ons" }}
-            </span>
-          </div>
-          <div class="d-flex gap-2 flex-wrap">
-            <button class="btn btn-sm btn-outline-primary"
-                    :disabled="running" @click="capture">
-              <i class="bi bi-camera me-1"></i>Capturar config
-            </button>
-            <button class="btn btn-sm btn-outline-success"
-                    :disabled="running || !store.addonCapture"
-                    @click="store.downloadAddonEnvelope()">
-              <i class="bi bi-download me-1"></i>Baixar JSON
-            </button>
-            <button class="btn btn-sm btn-outline-secondary"
-                    :disabled="running" @click="pickImport">
-              <i class="bi bi-upload me-1"></i>Carregar JSON
-            </button>
-          </div>
-        </div>
-        <div v-if="captureSummary || importedEnvelope" class="small text-secondary mb-2">
-          <span v-if="importedEnvelope">
-            <i class="bi bi-file-earmark-check me-1"></i>
-            envelope carregado por arquivo (perfil de origem:
-            {{ importedEnvelope.source_profile || "desconhecido" }})
-          </span>
-          <span v-else>
-            <i class="bi bi-camera me-1"></i>captura atual:
-            {{ captureSummary }}
-            <span v-if="captureIsPartial" class="text-warning">
-              (cache ignorada — o addon recompila)
-            </span>
-          </span>
-        </div>
+      <!-- ============================================================ Vazio -->
+      <div v-if="!store.addonsList.length"
+           class="text-center text-secondary py-5 m-auto">
+        <i class="bi bi-puzzle display-4 d-block mb-3"></i>
+        Nenhum add-on com storage encontrado nos perfis.
       </div>
 
-      <div class="flex-grow-1 overflow-auto p-3" style="min-height:0;">
-        <div v-if="!item" class="text-center text-secondary py-5 m-auto">
-          <i class="bi bi-puzzle display-4 d-block mb-3"></i>
-          Nenhum add-on com storage encontrado nos perfis.
+      <!-- ==================================================== Grid de cards -->
+      <template v-else-if="!item">
+        <div class="px-3 pt-2 border-bottom flex-shrink-0">
+          <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
+            <span class="small text-secondary">
+              <i class="bi bi-puzzle me-1"></i>
+              {{ store.addonsList.length }} add-on(s)
+            </span>
+          </div>
         </div>
-        <template v-else>
+
+        <div class="flex-grow-1 overflow-auto p-3" style="min-height:0;">
+          <div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3">
+            <div class="col" v-for="a in store.addonsList" :key="a.addon_id">
+              <button type="button"
+                      class="card addon-card h-100 text-start w-100"
+                      :title="a.addon_name"
+                      @click="selectAddon(a.addon_id)">
+                <div class="card-body">
+                  <div class="d-flex justify-content-between align-items-start gap-2">
+                    <h6 class="card-title mb-1 text-truncate">{{ a.addon_name }}</h6>
+                    <span class="badge bg-secondary flex-shrink-0">
+                      {{ a.profiles.length }}
+                    </span>
+                  </div>
+                  <p class="card-text small text-secondary addon-desc mb-0">
+                    {{ cardSummary(a) }}
+                  </p>
+                </div>
+              </button>
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <!-- ========================================================== Detalhe -->
+      <template v-else>
+        <div class="px-3 pt-2 border-bottom flex-shrink-0">
+          <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-1">
+            <div class="d-flex align-items-center gap-2 min-w-0">
+              <button class="btn btn-sm btn-outline-secondary flex-shrink-0"
+                      :disabled="running" @click="closeDetail">
+                <i class="bi bi-arrow-left me-1"></i>Voltar
+              </button>
+              <!-- seletor secundário: a via principal é o catálogo de cards -->
+              <select v-if="store.addonsList.length > 1"
+                      class="form-select form-select-sm" style="width:auto;"
+                      :value="item.addon_id" @change="selectAddon($event.target.value)">
+                <option v-for="a in store.addonsList" :key="a.addon_id" :value="a.addon_id">
+                  {{ a.addon_name }}
+                </option>
+              </select>
+              <span v-else class="small fw-semibold text-truncate">
+                <i class="bi bi-puzzle me-1"></i>{{ item.addon_name }}
+              </span>
+            </div>
+            <div class="d-flex gap-2 flex-wrap">
+              <button class="btn btn-sm btn-outline-primary"
+                      :disabled="running" @click="capture">
+                <i class="bi bi-camera me-1"></i>Capturar config
+              </button>
+              <button class="btn btn-sm btn-outline-success"
+                      :disabled="running || !store.addonCapture"
+                      @click="store.downloadAddonEnvelope()">
+                <i class="bi bi-download me-1"></i>Baixar JSON
+              </button>
+              <button class="btn btn-sm btn-outline-secondary"
+                      :disabled="running" @click="pickImport">
+                <i class="bi bi-upload me-1"></i>Carregar JSON
+              </button>
+            </div>
+          </div>
+          <div v-if="captureSummary || importedEnvelope" class="small text-secondary mb-2">
+            <span v-if="importedEnvelope">
+              <i class="bi bi-file-earmark-check me-1"></i>
+              envelope carregado por arquivo (perfil de origem:
+              {{ importedEnvelope.source_profile || "desconhecido" }})
+            </span>
+            <span v-else>
+              <i class="bi bi-camera me-1"></i>captura atual:
+              {{ captureSummary }}
+              <span v-if="captureIsPartial" class="text-warning">
+                (cache ignorada — o addon recompila)
+              </span>
+            </span>
+          </div>
+        </div>
+
+        <div class="flex-grow-1 overflow-auto p-3" style="min-height:0;">
           <!-- Grid de alvos -->
           <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
             <label class="small mb-0 text-secondary">
@@ -299,8 +363,8 @@ export default {
               <div v-if="p.updated_at">atualizado em {{ p.updated_at }}</div>
             </details>
           </div>
-        </template>
-      </div>
+        </div>
+      </template>
     </div>
   `,
 };

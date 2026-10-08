@@ -66,6 +66,7 @@ problemas práticos:
 | A4 | **Sem confirmação destrutiva além do dialog.confirm da casa**: o backup raw automático (A1 do v2) + rollback por divergência são a garantia; UI mostra o aviso "sobrescreve a config atual (com backup automático)". |
 | A5 | `AddonError` → 400 e `LookupError` → 404 na API (espelho de `ScriptError` em `adapter/routes/scripts.py:52`); CLI inalterada. |
 | A6 | Presença de addon "lite" na UI: lista de perfis derivada de `prefs.js` (`extensions.webextensions.uuids`) — **não** é a fase futura de presença (XPI/policies); só o que o Plano A já usa. |
+| A7 | **Catálogo em cards** (Etapa 8 de `docs/scripts-tab-enhanced-v2.md`, espelho do E6 da aba Scripts): sem seleção = grade de cards (nome + badge de nº de perfis + linha de resumo "X de Y instalado(s) · N em uso"); clique no card = detalhe (Voltar + lista de perfis). A seleção mora na store (`selectedAddonId` + `closeAddonDetail`, espelho de `selectedScriptId`); o `<select>` de add-ons **permanece no detalhe como seletor secundário** — deixa de ser a única forma de trocar de add-on. |
 
 ## Escopo
 
@@ -109,16 +110,23 @@ Padrões de `routes/scripts.py`: `Depends(get_aes_key)` (401), Pydantic
   (ex. bundle rescue baixado) no lugar de capturar da referência;
 - registrar o router em `adapter/main.py` (imports + `include_router`).
 
-### D-4 · UI — aba "Add-ons" (A1/A2)
+### D-4 · UI — aba "Add-ons" (A1/A2/A7)
 
 1. `ui/stores/dashboard.js` — seção `addons` ao lado da seção scripts
    (`:504`): estado `addonsList`, `addonCapture` (último envelope capturado),
-   funções `loadAddons()`, `captureAddon(addonId, profileId)`,
+   `selectedAddonId` (seleção do detalhe, A7 — limpo em `loadAddons()` se o
+   id sumir da lista), funções `loadAddons()`, `closeAddonDetail()`,
+   `captureAddon(addonId, profileId)`,
    `applyAddons(targets, {addonId, sourceProfile?, envelope?})`,
    `verifyAddon(profileId)`, `rollbackAddon(profileId, ts?)` — addLog/
    pushToast padrão da casa; download do JSON copiando o bloco de
    `exportScripts()` (`:644`: Blob + `URL.createObjectURL` + `.click()`);
 2. `ui/components/AddonsView.js` (novo, mesmo padrão de `ScriptsView.js`):
+   - **Catálogo em cards (A7)**: sem seleção = grade
+     `row-cols-1/md-2/xl-3` de `addon-card` (título + badge de nº de perfis
+     + resumo "X de Y instalado(s) · N em uso"); clique = detalhe com
+     botão **Voltar**; o dropdown de add-ons fica no detalhe como seletor
+     secundário; Capturar/Baixar/Carregar só aparecem no detalhe;
    - **Captura**: select do perfil de referência (perfis `installed`) +
      botão "Capturar config" → resumo `N chave(s) exportada(s), M de cache
      ignorada(s)` + botão baixar JSON (nome
@@ -154,7 +162,9 @@ Padrões de `routes/scripts.py`: `Depends(get_aes_key)` (401), Pydantic
     estados;
   - bundle: `export_bundle` contendo `addons/<addon-id>.json`;
 - `tests/test_ui_static.py`: asserts no padrão da casa (aba "Add-ons" no
-  Dashboard, componente `AddonsView`, métodos da store presentes);
+  Dashboard, componente `AddonsView`, métodos da store presentes) +
+  `test_addons_cards_catalog_ui` (catálogo em cards, Voltar, seleção na
+  store, dropdown secundário — A7);
 - gates: `ruff` + `pytest` completos (baseline atual: 491 passed).
 
 ### D-6 · Docs
