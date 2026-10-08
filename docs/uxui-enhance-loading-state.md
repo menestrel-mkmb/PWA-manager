@@ -2,6 +2,11 @@
 
 > **Status: EXECUTADO** — gates do repo verdes (`ruff`, `mypy`, 385 testes,
 > `node --check`); deploy realizado.
+> **Delta (docs/sidebar-reimagined.md)**: a barra de abas engloba agora
+> sidebar + contêiner e a aba "Estado Atual" virou **página** da seção
+> Personas (entrada fixa no menu lateral com badge de pendências); os toggles
+> de instalação/cifra saíram do header para a toolbar da seção Personas.
+> Os trechos abaixo foram ajustados para o estado pós-delta.
 > Origem: teste pós-deploy do fix OOM (`fix-oom-crypt.md`) — em 2026-10-01 o
 > clique em "desligar modo instalação" não exibiu **nenhuma** indicação de
 > processamento; a reconciliação executou-se silenciosamente (77 → 67 perfis)
@@ -58,9 +63,10 @@
    erro).
 2. Progresso **durável**: marcador no `runtime_state` + leitura em
    `/status` + polling leve da UI — sobrevive a F5/restart do serviço.
-3. Aba **Estado Atual** (antes "Resultante") no content-card: sub-abas
-   *Estado atual* (oculta no modo instalação) e *Pendentes* (criptografia /
-   descriptografia, com Tentar novamente / Fechar / Forçar fechar).
+3. Página **Estado Atual** (antes aba; ex-"Resultante") na seção Personas:
+   sub-abas *Estado atual* (oculta no modo instalação) e *Pendentes*
+   (criptografia / descriptografia, com Tentar novamente / Fechar /
+   Forçar fechar).
 4. Cobertura de testes dos contratos de §2 e §3 (§4).
 
 ### Limites (não pertencem a este subsistema)
@@ -113,7 +119,7 @@ progress_cb(done, total, message, extra)
 
 **c) `effective_view()`**
 
-Fonte único da aba Estado Atual:
+Fonte único da página Estado Atual:
 
 - `state = compute_effective_state()` — a inferência **é** a regra por
   personas (com balde `all`); em modo instalação a aba fica oculta
@@ -223,14 +229,18 @@ Payload:
   - As seções reagem ao ref `store.resultante`, atualizado pelo
     progresso/complete do apply.
   - Vazio: "Nada pendente — estado convergido".
-- **`Dashboard.js`**: barra de abas **Personas | Estado Atual** no topo do
-  content-card (Bootstrap `nav-tabs`), oculta em modo edição; monta
-  `ResultanteView`. O badge da aba soma as duas pendências. A aba **Estado
-  Atual é a inicial** (`mainTab = "resultante"`): Personas abre no balde
-  `all`, que incluiria personas desativadas — o estado efetivo é a visão
+- **`Dashboard.js`**: barra de abas **Personas | Scripts | Add-ons** ACIMA
+  do `.body`, englobando menu lateral + contêiner (Bootstrap `nav-tabs`,
+  oculta em modo edição); monta `ResultanteView` quando a seção Personas
+  está na página **Estado atual** (`mainTab = "personas"` +
+  `personaPage = "estado"` — a página inicial da seção, que substituiu a
+  antiga aba "Estado Atual"). O badge de pendências mora na entrada fixa do
+  menu lateral de personas; a toolbar da seção exibe os toggles de
+  instalação/cifra (antes no header global). Personas abre no balde `all`,
+  que incluiria personas desativadas — o estado efetivo é a visão
   confiável de casa.
 - **`PendingPanel.js`**: banner + modal de pendências; o botão "Ver todas"
-  também leva à aba Estado Atual/Pendentes (o modal continua existindo);
+  também leva à página Estado Atual/Pendentes (o modal continua existindo);
   as ações por item vêm de `PendingActions.js`.
 
 ---

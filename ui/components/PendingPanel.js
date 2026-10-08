@@ -30,10 +30,12 @@ export default {
             return item.in_use ? "em uso" : "obsoleto";
         }
 
-        // "Ver todas": mantém o modal E leva à aba Resultante/Pendentes
+        // "Ver todas": mantém o modal E leva à página Estado Atual da
+        // seção Personas (docs/sidebar-reimagined.md, D2)
         function showAll() {
             showModal.value = true;
-            store.mainTab = "resultante";
+            store.mainTab = "personas";
+            store.personaPage = "estado";
             store.loadResultante();
         }
 

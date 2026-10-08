@@ -1,6 +1,9 @@
-# Sidebar reimaginada — navegação por seção (plano)
+# Sidebar reimaginada — navegação por seção
 
-> **Status:** plano (não implementado).
+> **Status: EXECUTADO (2026-10-08)** — gates verdes (`ruff`, `pytest`
+> completo, `node --check` na UI). Plano original abaixo; deltas aplicados
+> nos docs `uxui-enhance-loading-state.md`, `addon-tab.md` e
+> `scripts-tab-enhanced-v2.md`.
 > **Objetivo:** a barra de abas deixa de viver dentro do contêiner principal e
 > passa a englobar menu lateral + contêiner; o menu lateral fica "inteligente",
 > mudando de lista conforme a seção ativa (Personas | Scripts | Add-ons).

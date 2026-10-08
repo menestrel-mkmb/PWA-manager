@@ -18,6 +18,11 @@
 > **A2** = import em **lote** (vários perfis de uma vez, como o apply de
 > scripts); **A3** = envelope do add-on entra no **bundle rescue**
 > (`addons/<addon-id>.json`).
+>
+> **Delta (docs/sidebar-reimagined.md, 2026-10-08)**: o menu lateral ficou
+> inteligente — a seção Add-ons tem a sua própria `AddonsSidebar` (entrada
+> fixa "Catálogo" + lista) e o `<select>` secundário do detalhe (A7) foi
+> **deprecado**: card e menu lateral mudam a MESMA ref (`selectedAddonId`).
 
 ## Contexto
 
@@ -66,7 +71,7 @@ problemas práticos:
 | A4 | **Sem confirmação destrutiva além do dialog.confirm da casa**: o backup raw automático (A1 do v2) + rollback por divergência são a garantia; UI mostra o aviso "sobrescreve a config atual (com backup automático)". |
 | A5 | `AddonError` → 400 e `LookupError` → 404 na API (espelho de `ScriptError` em `adapter/routes/scripts.py:52`); CLI inalterada. |
 | A6 | Presença de addon "lite" na UI: lista de perfis derivada de `prefs.js` (`extensions.webextensions.uuids`) — **não** é a fase futura de presença (XPI/policies); só o que o Plano A já usa. |
-| A7 | **Catálogo em cards** (Etapa 8 de `docs/scripts-tab-enhanced-v2.md`, espelho do E6 da aba Scripts): sem seleção = grade de cards (nome + badge de nº de perfis + linha de resumo "X de Y instalado(s) · N em uso"); clique no card = detalhe (Voltar + lista de perfis). A seleção mora na store (`selectedAddonId` + `closeAddonDetail`, espelho de `selectedScriptId`); o `<select>` de add-ons **permanece no detalhe como seletor secundário** — deixa de ser a única forma de trocar de add-on. |
+| A7 | **Catálogo em cards** (Etapa 8 de `docs/scripts-tab-enhanced-v2.md`, espelho do E6 da aba Scripts): sem seleção = grade de cards (nome + badge de nº de perfis + linha de resumo "X de Y instalado(s) · N em uso"); clique no card = detalhe (Voltar + lista de perfis). A seleção mora na store (`selectedAddonId` + `closeAddonDetail`, espelho de `selectedScriptId`); o `<select>` de add-ons que era o seletor secundário do detalhe foi **deprecado** pelo menu lateral inteligente (`AddonsSidebar`, `docs/sidebar-reimagined.md` D6) — card e item do menu mudam a mesma ref. |
 
 ## Escopo
 
@@ -125,8 +130,10 @@ Padrões de `routes/scripts.py`: `Depends(get_aes_key)` (401), Pydantic
    - **Catálogo em cards (A7)**: sem seleção = grade
      `row-cols-1/md-2/xl-3` de `addon-card` (título + badge de nº de perfis
      + resumo "X de Y instalado(s) · N em uso"); clique = detalhe com
-     botão **Voltar**; o dropdown de add-ons fica no detalhe como seletor
-     secundário; Capturar/Baixar/Carregar só aparecem no detalhe;
+     botão **Voltar**; a troca de add-on no detalhe é feita pelo menu
+     lateral (o dropdown secundário foi removido no delta
+     `docs/sidebar-reimagined.md`, D6); Capturar/Baixar/Carregar só
+     aparecem no detalhe;
    - **Captura**: select do perfil de referência (perfis `installed`) +
      botão "Capturar config" → resumo `N chave(s) exportada(s), M de cache
      ignorada(s)` + botão baixar JSON (nome
@@ -143,9 +150,11 @@ Padrões de `routes/scripts.py`: `Depends(get_aes_key)` (401), Pydantic
      backups `ts` disponíveis) + histórico (últimas transições) em
      `<details>` por linha;
    - zero `alert/confirm/prompt` nativo (regra `NATIVE_DIALOG`).
-3. `ui/components/Dashboard.js`: aba no `<ul class="nav nav-tabs">` (`:127`)
-   + `<AddonsView v-else-if="store.mainTab === 'addons'" />` (`:155`);
-   `mainTab` default inalterado.
+3. `ui/components/Dashboard.js`: aba no `<ul class="nav nav-tabs">` (hoje
+   ACIMA do `.body`, englobando sidebar + contêiner) +
+   `<AddonsView v-else-if="store.mainTab === 'addons'" />`;
+   `mainTab` virou a SEÇÃO ativa (default `"personas"` — ver
+   `docs/sidebar-reimagined.md`).
 
 ### D-5 · Testes
 
@@ -164,7 +173,8 @@ Padrões de `routes/scripts.py`: `Depends(get_aes_key)` (401), Pydantic
 - `tests/test_ui_static.py`: asserts no padrão da casa (aba "Add-ons" no
   Dashboard, componente `AddonsView`, métodos da store presentes) +
   `test_addons_cards_catalog_ui` (catálogo em cards, Voltar, seleção na
-  store, dropdown secundário — A7);
+  store; **dropdown secundário removido** — A7 + `docs/sidebar-reimagined.md`
+  D6) + `test_smart_sidebar_switches_by_section`;
 - gates: `ruff` + `pytest` completos (baseline atual: 491 passed).
 
 ### D-6 · Docs

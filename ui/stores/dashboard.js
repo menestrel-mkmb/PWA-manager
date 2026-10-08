@@ -67,10 +67,11 @@ export const useDashboardStore = defineStore("dashboard", () => {
     // 3-mode state machine: runtime | edit | install
     const currentMode = ref("runtime");
     const editingPersonaId = ref(null);
-    // Aba do content-card: Personas | Estado Atual (pendências/estado).
-    // Inicia no Estado Atual: a aba Personas abre em 'all', que mostra
-    // personas desativadas — o estado efetivo é a visão confiável de casa.
-    const mainTab = ref("resultante");
+    // Seção ativa (docs/sidebar-reimagined.md, D1-D3): o menu lateral e o
+    // contêiner mudam juntos por seção. A página DENTRO da seção Personas
+    // mora em personaPage — 'estado' é a página inicial (pendências/estado).
+    const mainTab = ref("personas");
+    const personaPage = ref("estado"); // "estado" | "lista"
 
     // Log
     const log = ref([]);
@@ -297,6 +298,8 @@ export const useDashboardStore = defineStore("dashboard", () => {
         currentMode.value = "edit";
         editingPersonaId.value = personaId;
         activePersonaId.value = personaId;
+        mainTab.value = "personas";
+        personaPage.value = "lista";
         addLog(`Editando persona '${p.name}'...`);
     }
 
@@ -352,6 +355,12 @@ export const useDashboardStore = defineStore("dashboard", () => {
 
     function selectPersona(id) {
         activePersonaId.value = id;
+        personaPage.value = "lista";
+    }
+
+    // Entrada fixa "Estado atual" do menu lateral (página inicial de Personas)
+    function selectEstadoAtual() {
+        personaPage.value = "estado";
     }
 
     // Fase 11 (F11-E1): opcional "criptografar tudo ao encerrar"
@@ -536,6 +545,14 @@ export const useDashboardStore = defineStore("dashboard", () => {
     function closeScriptDetail() {
         selectedScriptId.value = null;
         scriptStatus.value = null;
+    }
+
+    // Seleção compartilhada: card da grade e item do menu lateral
+    // (docs/sidebar-reimagined.md §5.2) mudam a MESMA ref — o contêiner
+    // só reage ("mudou a ref da store, atualiza").
+    function selectScript(id) {
+        selectedScriptId.value = id;
+        loadScriptStatus(id);
     }
 
     function _scriptTitle(id) {
@@ -731,6 +748,11 @@ export const useDashboardStore = defineStore("dashboard", () => {
         selectedAddonId.value = null;
     }
 
+    // Espelho de selectScript: card e menu lateral compartilham a ref
+    function selectAddon(id) {
+        selectedAddonId.value = id;
+    }
+
     function _addonSummary(r) {
         const n = Object.keys(r.keys || {}).length;
         const skipped = (r.skipped || []).length;
@@ -864,7 +886,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
 
     return {
         personas, sites, activePersonaId, installMode, lockOnLogout,
-        loaded, error, log, pending, resultante, mainTab,
+        loaded, error, log, pending, resultante, mainTab, personaPage,
         currentMode, editingPersonaId,
         activity, toasts, reconcilePending, firefoxpwaOk,
         sortedPersonas, activePersona, editingPersona, sitesForActivePersona, sortedSitesForEdit,
@@ -872,11 +894,14 @@ export const useDashboardStore = defineStore("dashboard", () => {
         addonsList, addonCapture, selectedAddonId,
         load, addLog, togglePersona, createPersona, renamePersona, deletePersona,
         enterEditMode, exitEditMode, savePersonaSites,
-        setInstallMode, setLockOnLogout, selectPersona, retryPending, closePending,
+        setInstallMode, setLockOnLogout, selectPersona, selectEstadoAtual,
+        retryPending, closePending,
         runApply, runLock, syncSites, pushToast, loadResultante,
-        loadScripts, loadScriptStatus, closeScriptDetail, applyScript, removeScript,
+        loadScripts, loadScriptStatus, selectScript, closeScriptDetail,
+        applyScript, removeScript,
         createScript, updateScript, deleteScript, exportScripts, importScripts,
-        loadAddons, closeAddonDetail, captureAddon, applyAddons, verifyAddon,
+        loadAddons, selectAddon, closeAddonDetail, captureAddon, applyAddons,
+        verifyAddon,
         rollbackAddon, downloadAddonEnvelope,
     };
 });

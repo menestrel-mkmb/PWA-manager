@@ -69,9 +69,10 @@ export default {
 
         watch(() => store.selectedScriptId, () => { selected.value = []; });
 
+        // card da grade e item do menu lateral compartilham a MESMA ref
+        // (docs/sidebar-reimagined.md, §5.2): o contêiner só atualiza
         function select(id) {
-            store.selectedScriptId = id;
-            store.loadScriptStatus(id);
+            store.selectScript(id);
         }
 
         function closeDetail() {

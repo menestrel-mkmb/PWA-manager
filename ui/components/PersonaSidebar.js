@@ -1,5 +1,5 @@
 // Sidebar de personas com CRUD completo: criar, renomear (inline), toggle, excluir
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
 import ActivityIndicator from "./ActivityIndicator.js";
 
@@ -11,6 +11,12 @@ export default {
         const newName = ref("");
         const editingId = ref(null);
         const editName = ref("");
+
+        // Badge da entrada fixa "Estado atual" (movido da barra de abas)
+        const pendingCount = computed(() => {
+            const s = store.resultante?.summary;
+            return s ? s.pending_encrypt + s.pending_decrypt : 0;
+        });
 
         function startRename(p) {
             if (p.id === 'all') return;
@@ -31,7 +37,8 @@ export default {
             newName.value = "";
         }
 
-        return { store, newName, editingId, editName, startRename, saveRename, create };
+        return { store, newName, editingId, editName, pendingCount,
+                 startRename, saveRename, create };
     },
     template: `
       <div class="d-flex flex-column h-100">
@@ -49,9 +56,20 @@ export default {
         </div>
 
         <div class="flex-grow-1 overflow-auto px-2 pb-2">
+          <!-- Página inicial da seção Personas (docs/sidebar-reimagined.md, D2) -->
+          <div class="persona-item"
+               :class="{ active: store.personaPage === 'estado' }"
+               @click="store.selectEstadoAtual()">
+            <i class="bi bi-speedometer2"></i>
+            <span class="persona-name">Estado atual</span>
+            <span v-if="pendingCount" class="badge bg-warning text-dark">
+              {{ pendingCount }}
+            </span>
+          </div>
+
           <div v-for="p in store.sortedPersonas" :key="p.id"
                class="persona-item"
-               :class="{ active: store.activePersonaId === p.id, disabled: !p.enabled && store.currentMode === 'runtime' }"
+               :class="{ active: store.personaPage === 'lista' && store.activePersonaId === p.id, disabled: !p.enabled && store.currentMode === 'runtime' }"
                @click="store.selectPersona(p.id)">
 
             <input v-if="store.currentMode === 'runtime'" class="form-check-input"

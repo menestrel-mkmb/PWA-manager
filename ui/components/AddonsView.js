@@ -2,7 +2,9 @@
 // captura do envelope no perfil de referência + import em lote nos perfis
 // alvos (backup raw automático, verify e rollback; docs/addon-tab.md).
 // Sem seleção = catálogo de cards; clique = detalhe (Etapa 8,
-// docs/scripts-tab-enhanced-v2.md); dropdown no detalhe = seletor secundário.
+// docs/scripts-tab-enhanced-v2.md); a troca de add-on é feita pelo menu
+// lateral inteligente (docs/sidebar-reimagined.md, D6 — o dropdown
+// secundário do detalhe foi deprecado).
 // Estados: never | exported | exported (partial) | verified | failed | rolled-back.
 import { computed, onMounted, ref, watch } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
@@ -68,10 +70,11 @@ export default {
             },
         });
 
-        // card do catálogo e dropdown do detalhe compartilham o handler;
-        // id órfão é limpo pela store em loadAddons()
+        // card do catálogo e item do menu lateral compartilham a MESMA ref
+        // (docs/sidebar-reimagined.md, §5.3); id órfão é limpo pela store
+        // em loadAddons()
         function selectAddon(id) {
-            store.selectedAddonId = id;
+            store.selectAddon(id);
         }
 
         function closeDetail() {
@@ -271,15 +274,7 @@ export default {
                       :disabled="running" @click="closeDetail">
                 <i class="bi bi-arrow-left me-1"></i>Voltar
               </button>
-              <!-- seletor secundário: a via principal é o catálogo de cards -->
-              <select v-if="store.addonsList.length > 1"
-                      class="form-select form-select-sm" style="width:auto;"
-                      :value="item.addon_id" @change="selectAddon($event.target.value)">
-                <option v-for="a in store.addonsList" :key="a.addon_id" :value="a.addon_id">
-                  {{ a.addon_name }}
-                </option>
-              </select>
-              <span v-else class="small fw-semibold text-truncate">
+              <span class="small fw-semibold text-truncate">
                 <i class="bi bi-puzzle me-1"></i>{{ item.addon_name }}
               </span>
             </div>

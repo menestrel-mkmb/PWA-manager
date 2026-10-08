@@ -180,19 +180,36 @@ def test_pending_actions_extracted_and_shared() -> None:
     assert "PendingActions" in panel, "PendingPanel não usa o componente"
     assert "PendingActions" in view, "Resultante não usa o componente"
     assert "COOLDOWN_SECONDS" not in panel, "cooldown duplicado no modal"
-    # 'Ver todas' também leva à aba Resultante (§3.2)
-    assert 'store.mainTab = "resultante"' in panel
+    # 'Ver todas' também leva à página Estado Atual de Personas (§3.2)
+    assert 'store.personaPage = "estado"' in panel
+    assert 'store.mainTab = "personas"' in panel
 
 
 def test_dashboard_has_personas_resultante_tabs() -> None:
+    """Aba Personas + página Estado Atual (docs/sidebar-reimagined.md, D2):
+    a barra de abas engloba sidebar + contêiner e a aba "Estado Atual" virou
+    uma PÁGINA da seção Personas (entrada no menu lateral)."""
     src = DASHBOARD_JS.read_text(encoding="utf-8")
+    side = (UI / "components" / "PersonaSidebar.js").read_text(encoding="utf-8")
 
-    assert "ResultanteView" in src, "aba Resultante não montada"
+    assert "ResultanteView" in src, "página Resultante não montada"
     assert ">Personas</button>" in src, "aba Personas ausente"
-    assert "selectTab('resultante')" in src
-    assert "store.loadResultante()" in src, "refresh ao abrir a aba ausente"
-    # a aba some no modo edição (guarda de edição preservada)
+    assert ">Estado Atual</button>" not in src, (
+        "a aba Estado Atual deveria virar página de Personas"
+    )
+    assert "store.personaPage === 'estado'" in src, (
+        "switch da página Estado Atual ausente"
+    )
+    assert "store.loadResultante()" in src, "refresh ao abrir a página ausente"
+    # a barra de abas some no modo edição (guarda de edição preservada)
     assert "v-if=\"store.currentMode !== 'edit'\"" in src
+    # a abas vive ACIMA do .body: engloba menu lateral + contêiner (D1)
+    assert src.index("nav-tabs") < src.index('class="body"'), (
+        "a barra de abas deve englobar sidebar + contêiner"
+    )
+    # entrada fixa "Estado atual" no menu lateral de personas
+    assert "selectEstadoAtual" in side, "entrada 'Estado atual' ausente na sidebar"
+    assert "Estado atual" in side
 
 
 def test_store_polls_status_and_loads_effective_state() -> None:
@@ -470,8 +487,9 @@ def test_addons_view_no_underscore_prefixed_template_props() -> None:
 
 def test_addons_cards_catalog_ui() -> None:
     """Etapa 8 (docs/scripts-tab-enhanced-v2.md): catálogo de cards ->
-    detalhe com Voltar; seleção na store; dropdown do detalhe preservado
-    como seletor secundário."""
+    detalhe com Voltar; seleção na store; o dropdown secundário do detalhe
+    foi deprecado pelo menu lateral inteligente (docs/sidebar-reimagined.md,
+    D6)."""
     view = ADDONS_VIEW.read_text(encoding="utf-8")
     store = DASHBOARD_STORE.read_text(encoding="utf-8")
     html = (UI / "index.html").read_text(encoding="utf-8")
@@ -487,11 +505,62 @@ def test_addons_cards_catalog_ui() -> None:
     assert "selectedAddonId" in store
     assert "store.selectedAddonId" in view
 
-    # dropdown mantido no detalhe como seletor secundário
-    assert "form-select" in view, "dropdown secundário do detalhe removido"
+    # dropdown do detalhe deprecado: a troca é pelo menu lateral (D6)
+    assert "form-select" not in view, "dropdown secundário do detalhe voltou"
 
     # estado vazio + CSS do card
     assert "Nenhum add-on com storage encontrado" in view
     assert ".addon-card" in html
 
     assert not NATIVE_DIALOG.search(view), "diálogo nativo em AddonsView.js"
+
+
+# ------------------ sidebar inteligente (docs/sidebar-reimagined.md) --------
+
+SCRIPTS_SIDEBAR = UI / "components" / "ScriptsSidebar.js"
+ADDONS_SIDEBAR = UI / "components" / "AddonsSidebar.js"
+
+
+def test_smart_sidebar_switches_by_section() -> None:
+    """D1/D5: a barra de abas engloba sidebar + contêiner e o menu lateral
+    muda de lista por seção, com entrada fixa de página inicial."""
+    src = DASHBOARD_JS.read_text(encoding="utf-8")
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    # troca de componente de sidebar por seção
+    for comp in ("PersonaSidebar", "ScriptsSidebar", "AddonsSidebar"):
+        assert f"<{comp} v-" in src, f"troca de sidebar por seção ausente ({comp})"
+        assert f"./components/{comp}.js" in html, f"{comp} fora do index.html"
+
+    # modelo de estado: seção + página dentro de Personas (D2/D3)
+    assert 'const mainTab = ref("personas")' in store, "mainTab não virou seção"
+    assert 'const personaPage = ref("estado")' in store, "personaPage ausente"
+    for fn in ("function selectEstadoAtual", "function selectScript",
+               "function selectAddon"):
+        assert fn in store, f"{fn} ausente na store"
+
+    # entrada fixa "Catálogo" = página inicial das seções Scripts/Add-ons
+    scripts_side = SCRIPTS_SIDEBAR.read_text(encoding="utf-8")
+    addons_side = ADDONS_SIDEBAR.read_text(encoding="utf-8")
+    assert "Catálogo" in scripts_side and "closeScriptDetail" in scripts_side
+    assert "Catálogo" in addons_side and "closeAddonDetail" in addons_side
+    # lista = mesmos itens do catálogo, apontando para a MESMA ref da store
+    assert "store.selectScript(" in scripts_side
+    assert "store.selectAddon(" in addons_side
+    assert "ActivityIndicator" in scripts_side
+    assert "ActivityIndicator" in addons_side
+
+
+def test_persona_toggles_move_to_section_toolbar() -> None:
+    """D4: Normal/Instalação e cifra ao sair saem do header global e viram
+    toolbar da seção Personas (visível em todas as páginas de Personas)."""
+    src = DASHBOARD_JS.read_text(encoding="utf-8")
+
+    header = src.split("</nav>")[0]
+    assert "<InstallModeToggle />" not in header, "toggle ainda no header"
+    assert "<LockOnLogoutToggle />" not in header, "toggle ainda no header"
+    assert "<InstallModeToggle />" in src, "toggle fora da toolbar"
+    assert "<LockOnLogoutToggle />" in src, "toggle fora da toolbar"
+    assert ("store.mainTab === 'personas' && store.currentMode !== 'edit'"
+            in src), "toolbar sem guarda de seção/edição"

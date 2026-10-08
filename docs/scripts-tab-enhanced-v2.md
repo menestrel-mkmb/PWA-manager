@@ -9,6 +9,10 @@
 > **Etapa 8 — Add-ons em cards (catálogo → detalhe)**: implementado
 > (2026-10-08); ver seção "Etapa 8" abaixo (decisão A7 em
 > `docs/addon-tab.md`).
+> **Delta (docs/sidebar-reimagined.md, 2026-10-08)**: menu lateral por
+> seção — `AddonsSidebar`/`ScriptsSidebar` com entrada fixa "Catálogo"; o
+> dropdown secundário do detalhe de add-on foi **removido** (trechos da
+> Etapa 8 ajustados abaixo).
 
 ## Contexto
 
@@ -250,16 +254,16 @@ blob original — garante equivalência canônica, verificada pela re-leitura
 | 5 | A-3: backup raw + encoder + verify + rollback + estados | ciclo de vida completo |
 | 6 | API (opcional, ver "Abertos") + testes de A | paridade com família script |
 | 7 | Docs (este doc → implementado; ponteiros em `scripts-tab.md` e `scripts-tab-enhanced.md`) + gates (`ruff`/`mypy`/`pytest`/`validate_phase4.sh`) + deploy | ship |
-| 8 | **8-1…8-5**: Add-ons em cards (catálogo → detalhe) | aba Add-ons no mesmo padrão da aba Scripts; dropdown do detalhe vira seletor secundário |
+| 8 | **8-1…8-5**: Add-ons em cards (catálogo → detalhe) | aba Add-ons no mesmo padrão da aba Scripts; troca de add-on pelo menu lateral (dropdown do detalhe deprecado — `docs/sidebar-reimagined.md`) |
 
 ## Etapa 8 — Add-ons em cards (catálogo → detalhe) — implementado (2026-10-08)
 
 > Espelha o padrão E6 da aba Scripts (`docs/scripts-tab-enhanced.md`): sem
 > seleção = grade de cards; clique no card = tela de detalhe com a lista de
-> sites/perfis. O `<select>` de add-ons do detalhe **permanece** como
-> seletor secundário — hoje ele é a única forma de trocar de add-on e para
-> um usuário novo quase não aparece; com o catálogo em cards ele vira
-> apenas um atalho dentro do detalhe.
+> sites/perfis. O `<select>` de add-ons do detalhe era o seletor secundário
+> previsto aqui — com o menu lateral inteligente
+> (`docs/sidebar-reimagined.md`, D6) ele foi **removido**: a `AddonsSidebar`
+> lista os mesmos add-ons e mexe na mesma ref (`selectedAddonId`).
 
 ### 8-1 · Store (`ui/stores/dashboard.js`)
 
@@ -284,11 +288,13 @@ blob original — garante equivalência canônica, verificada pela re-leitura
      só com a contagem (`N add-on(s)`) — Capturar/Baixar/Carregar exigem
      add-on selecionado e ficam no detalhe;
   3. `item` → **detalhe**: botão `Voltar` (`closeDetail()` →
-     `store.closeAddonDetail()`) + header atual (dropdown secundário quando
-     `addonsList.length > 1`, botões de captura/import, resumo do envelope)
-     + lista de perfis **inalterada**;
-- `selectAddon(id)` passa a gravar `store.selectedAddonId` (card e dropdown
-  compartilham o handler) e limpar checkboxes + envelope importado;
+     `store.closeAddonDetail()`) + header com o nome do add-on (o dropdown
+     secundário foi removido no delta `docs/sidebar-reimagined.md`, D6),
+     botões de captura/import, resumo do envelope + lista de perfis
+     **inalterada**;
+- `selectAddon(id)` passa a gravar `store.selectedAddonId` — hoje delegado a
+  `store.selectAddon()` (card e `AddonsSidebar` compartilham a MESMA ref) e
+  limpar checkboxes + envelope importado;
 - watcher local de id ófão em `addonsList` sai (a store já faz a limpeza);
 - `onMounted` ganha o mesmo espelho do ScriptsView (recarrega se a store
   estiver fria).
@@ -304,7 +310,8 @@ blob original — garante equivalência canônica, verificada pela re-leitura
 - novo `test_addons_cards_ui` (espelho de
   `test_scripts_v11_cards_and_portability_ui`): `"addon-card"`,
   `"row-cols"`, `"Voltar"`, `closeAddonDetail` (view + `function` na store),
-  `selectedAddonId` na store, dropdown preservado (`form-select`),
+  `selectedAddonId` na store, **ausência** do dropdown secundário
+  (`form-select not in view` — delta `docs/sidebar-reimagined.md` D6),
   `.addon-card` em `index.html`, zero `NATIVE_DIALOG`;
 - asserts existentes da aba Add-ons (`test_addons_view_wired_to_store`,
   `test_addons_view_no_underscore_prefixed_template_props`) seguem
@@ -314,8 +321,9 @@ blob original — garante equivalência canônica, verificada pela re-leitura
 ### 8-5 · Docs
 
 - `docs/addon-tab.md`: nova decisão **A7** + nota na D-4 — catálogo em
-  cards, seleção na store (`selectedAddonId`), dropdown relegado a
-  seletor secundário.
+  cards, seleção na store (`selectedAddonId`); o dropdown secundário foi
+  depois deprecado pelo menu lateral inteligente
+  (`docs/sidebar-reimagined.md`, D6).
 
 ## Riscos / verificações
 
