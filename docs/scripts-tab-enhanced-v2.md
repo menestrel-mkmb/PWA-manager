@@ -6,6 +6,9 @@
 > Pré-requisitos: v1 (aba Scripts,
 > `docs/scripts-tab.md`) e v1.1 (portabilidade + cards,
 > `docs/scripts-tab-enhanced.md`) já implementadas.
+> **Próximo passo (planejado, não implementado)**: Etapa 8 — aba Add-ons em
+> cards (catálogo → detalhe), espelhando o padrão E6 da aba Scripts; ver
+> seção "Etapa 8" abaixo.
 
 ## Contexto
 
@@ -247,6 +250,72 @@ blob original — garante equivalência canônica, verificada pela re-leitura
 | 5 | A-3: backup raw + encoder + verify + rollback + estados | ciclo de vida completo |
 | 6 | API (opcional, ver "Abertos") + testes de A | paridade com família script |
 | 7 | Docs (este doc → implementado; ponteiros em `scripts-tab.md` e `scripts-tab-enhanced.md`) + gates (`ruff`/`mypy`/`pytest`/`validate_phase4.sh`) + deploy | ship |
+| 8 | **8-1…8-5**: Add-ons em cards (catálogo → detalhe) | aba Add-ons no mesmo padrão da aba Scripts; dropdown do detalhe vira seletor secundário |
+
+## Etapa 8 — Add-ons em cards (catálogo → detalhe) — planejado (sem implementação)
+
+> Espelha o padrão E6 da aba Scripts (`docs/scripts-tab-enhanced.md`): sem
+> seleção = grade de cards; clique no card = tela de detalhe com a lista de
+> sites/perfis. O `<select>` de add-ons do detalhe **permanece** como
+> seletor secundário — hoje ele é a única forma de trocar de add-on e para
+> um usuário novo quase não aparece; com o catálogo em cards ele vira
+> apenas um atalho dentro do detalhe.
+
+### 8-1 · Store (`ui/stores/dashboard.js`)
+
+- novo ref `selectedAddonId` (ao lado de `addonsList`, `:709`);
+- `loadAddons()` limpa `selectedAddonId` se o id sumir da lista (espelho
+  da guarda em `loadScripts`, `:516-520`);
+- nova função `closeAddonDetail()` (espelho de `closeScriptDetail`,
+  `:536`); `selectedAddonId` + `closeAddonDetail` entram no return da
+  store (`:859`/`:866`) — seleção sobrevive a troca de abas, como em
+  Scripts.
+
+### 8-2 · UI (`ui/components/AddonsView.js`)
+
+- remover o ref local `selectedAddonId` e o fallback `addonsList[0]` do
+  computed `item` → sem seleção, `item = null` e o catálogo renderiza;
+- template em 3 ramos (mesma estrutura da `ScriptsView`):
+  1. `!store.addonsList.length` → empty state atual (inalterado);
+  2. `!item` → **grade de cards** `row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3`:
+     card `<button class="card addon-card h-100 text-start w-100">` com
+     **título (`addon_name`) + badge (`profiles.length`) + linha de resumo**
+     (`"3 de 5 instalado(s) · 1 em uso"`, helper `cardSummary(a)`); header
+     só com a contagem (`N add-on(s)`) — Capturar/Baixar/Carregar exigem
+     add-on selecionado e ficam no detalhe;
+  3. `item` → **detalhe**: botão `Voltar` (`closeDetail()` →
+     `store.closeAddonDetail()`) + header atual (dropdown secundário quando
+     `addonsList.length > 1`, botões de captura/import, resumo do envelope)
+     + lista de perfis **inalterada**;
+- `selectAddon(id)` passa a gravar `store.selectedAddonId` (card e dropdown
+  compartilham o handler) e limpar checkboxes + envelope importado;
+- watcher local de id ófão em `addonsList` sai (a store já faz a limpeza);
+- `onMounted` ganha o mesmo espelho do ScriptsView (recarrega se a store
+  estiver fria).
+
+### 8-3 · CSS (`ui/index.html`)
+
+- nova classe `.addon-card` espelhando `.script-card` (`:62-69`), incluindo
+  clamp de 2 linhas para a linha de resumo; `.script-card` intacta (está
+  fixada por teste).
+
+### 8-4 · Testes (`tests/test_ui_static.py`)
+
+- novo `test_addons_cards_ui` (espelho de
+  `test_scripts_v11_cards_and_portability_ui`): `"addon-card"`,
+  `"row-cols"`, `"Voltar"`, `closeAddonDetail` (view + `function` na store),
+  `selectedAddonId` na store, dropdown preservado (`form-select`),
+  `.addon-card` em `index.html`, zero `NATIVE_DIALOG`;
+- asserts existentes da aba Add-ons (`test_addons_view_wired_to_store`,
+  `test_addons_view_no_underscore_prefixed_template_props`) seguem
+  passando: todos os literais pinados migram para o ramo de detalhe,
+  nenhum é removido.
+
+### 8-5 · Docs
+
+- `docs/addon-tab.md`: nova decisão **A7** + nota na D-4 — catálogo em
+  cards, seleção na store (`selectedAddonId`), dropdown relegado a
+  seletor secundário.
 
 ## Riscos / verificações
 
