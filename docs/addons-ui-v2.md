@@ -2,9 +2,12 @@
 
 > Status: **PLANO (2026-10-08) — não implementado.** Escreve o contrato de UX
 > e o delta técnico sobre o que já existe (`docs/addon-tab.md`, v2.1
-> implementado). Decisões D1–D11 confirmadas com o usuário em 2026-10-08.
-> Nada abaixo foi codado; a implementação futura atualiza este doc para
-> `implementado` e aplica deltas em `docs/addon-tab.md`.
+> implementado). Decisões D1–D11 confirmadas com o usuário em 2026-10-08;
+> **revisão (2026-10-08)**: análise do plano achou 4 falhas (F1–F4) que geraram
+> as decisões D12–D13, o critério de aceite manual da Etapa 1 e hardening no
+> seed (detalhes marcados com 〔F#〕 no corpo). Nada abaixo foi codado; a
+> implementação futura atualiza este doc para `implementado` e aplica deltas
+> em `docs/addon-tab.md`.
 
 ## 1 · Contexto (estado atual e por que muda)
 
@@ -51,6 +54,15 @@ de perfis do add-on selecionado, com:
 | `_write_keys` grava `file_ids = NULL` (`pwm/addons.py:819-829`) ⇒ os triggers **não disparam** em imports normais | leitura do código |
 | ts do backup tem resolução de **1 s** (`pwm/addons.py:494`, `%Y%m%dT%H%M%SZ`) — duas ações no mesmo perfil no mesmo segundo colidem (`base.mkdir` falharia) | leitura do código |
 
+### Falhas achadas na revisão do plano (2026-10-08, já incorporadas)
+
+| # | Falha | Onde o plano corrige |
+|---|---|---|
+| **F1** | O slot de captura (`store.addonCapture`) **vaza entre add-ons**: o `watch(selectedAddonId)` (`AddonsView.js:85-88`) limpa `importedEnvelope` mas não a captura — trocar de add-on deixava os botões "Injetar" ativos com o envelope do add-on anterior; e `_apply_batch` hoje ignora `body.addon_id` (usa `env["addon_id"]`, `pwm/addons.py:869-872`). | D12 + §4.2 (validação no route) + §5 (limpeza no watch) |
+| **F2** | O baseline (grupos + stage 0) pode nascer **stale**: `onMounted` só recarrega se `selectedAddonId` já está setado (`AddonsView.js:203-208`) — trocar de add-on não recarrega o overview; após ações, os grupos do cache estão velhos. | D13 + §5 (reload na entrada do detalhe) |
+| **F3** | Merge do `prefs.js` sem backup do arquivo: um erro de escape **corrompe o mapa de uuids de todos os add-ons** do perfil, sem caminho de volta (o uninstall só remove a nossa entrada). | §4.1 passo 4: snapshot do pref dentro do marker `seeded` + restauro no uninstall |
+| **F4** | O seed (D6) pressupõe que a Gecko adota um store criado por nós — não há teste de unidade que prove; só a abertura real confirma. | Critério de aceite **manual** da Etapa 1 (§7): perfil copiado/descartável aberto no Firefox com o store semeado; sem confirmação, D6 não avança |
+
 ## 2 · Decisões (confirmadas com o usuário, 2026-10-08)
 
 | # | Decisão |
@@ -66,6 +78,8 @@ de perfis do add-on selecionado, com:
 | D9 | **`Verify` sai da UI** (rota fica para CLI/testes); `Baixar JSON` / `Carregar JSON` / badges de estado / `<details>` ficam como informação secundária. |
 | D10 | A injeção envia o **envelope capturado** (snapshot) no `apply`, não re-exporta a origem na hora da ação. |
 | D11 | Linhas de perfis sem site (ULID) continuam aparecendo (R6 de `docs/addon-tab.md`). |
+| D12 | 〔F1〕 O slot de config (captura **ou** arquivo carregado) é **válido por add-on**: trocar de add-on no catálogo/sidebar **zera o slot** (`addonCapture` na store + `importedEnvelope` na view) e, sem slot, os botões de injeção somem; o backend **valida** `envelope.addon_id == body.addon_id` (400 caso contrário) — a UI nunca vira canal do add-on errado. |
+| D13 | 〔F2〕 O baseline (grupos + stage 0) é calculado do overview **recarregado na entrada** do detalhe (`loadAddons()` ao abrir). O congelamento de D1/D8 vale **só durante a sessão** (nenhum reload depois da primeira ação). |
 
 ## 3 · Contrato de UX (detalhe do add-on)
 
@@ -103,11 +117,20 @@ indicador abaixo:
 | Grupo 2, instalação (com ou sem config) OK nesta sessão | `seededInSession[pid] = true` | `POST /uninstall` ⇒ remove XPI/pref/store criados pelo seed = "não instalado" do momento da entrada |
 | Nenhuma ação nesta sessão | — | botão **não aparece** (mesmo com backups antigos) |
 | Rollback executado com sucesso | marker apagado | botão **some** (stage 0 = de novo) |
-| Re-entrar na página (trocar de aba/add-on) | refs zeradas (`watch(selectedAddonId)`) | baseline nova, recalculada do overview |
+| Re-entrar na página (trocar de aba/add-on) | refs zeradas (`watch(selectedAddonId)`) + **`loadAddons()` na entrada** (D13) | baseline nova, recarregada do disco (estado real, não o cache) |
 
-- Grupos são congelados por sessão: **não** chamar `loadAddons()` no meio da
-  sessão; badges são atualizados localmente a partir das respostas.
-  Recarregar ao re-entrar é o que move a linha instalada para o grupo 1.
+- Grupos são congelados **após** a entrada: `loadAddons()` roda **uma vez**
+  ao abrir o detalhe (D13, baseline fresca do disco) e **nenhuma vez**
+  depois da primeira ação; badges são atualizados localmente a partir das
+  respostas (state/reason **e** `backup_ts` empurrado para `row.backups`,
+  para o `<details>` refletir a última ação). Recarregar ao re-entrar é o
+  que move a linha instalada para o grupo 1.
+- **Contagens por grupo** (D7): `Selecionar todos (N)` conta só linhas
+  **acionáveis** do grupo — `!in_use && !archived` e, no grupo 1, também
+  `has_store`; checkboxes idem (senão in_use/cifrado inflam o N e o lote
+  termina todo em `skipped`).
+- **Slot de config é por add-on** (D12): trocar de add-on zera a captura e o
+  arquivo carregado; o indicador nunca sobrevive à troca de catálogo.
 - `in_use` / `archived`: botões disabled + alerta de aviso existente
   (guards do backend continuam autoritativos — `guard_profile`,
   `pwm/addons.py:674-681`).
@@ -138,18 +161,25 @@ indicador abaixo:
      `created_extensions_dir` quando o dir foi criado por nós;
   4. **merge** do uuid na linha existente de
      `extensions.webextensions.uuids` (parse do mapa JSON → add → re-escape
-     do literal prefs.js; `prefs.js` ausente ⇒ criar) — é o ponto sem volta:
-     falha anterior ⇒ rmtree do que foi criado;
+     do literal prefs.js; `prefs.js` ausente ⇒ criar), com **snapshot do
+     texto original do pref dentro do marker `seeded`** 〔F3〕 — o restauro
+     do uninstall é **byte a byte da linha original** (mais seguro que o
+     merge reverso: um escape errado no merge não pode corromper o mapa dos
+     outros add-ons); o próprio merge é escrito atomicamente
+     (`tempfile` + `os.replace`) e é o ponto sem volta: falha anterior ⇒
+     rmtree do que foi criado;
   5. `record_state(..., "installed", seeded={uuid, xpi_copied,
-     created_extensions_dir, prev_entry})` (`record_state` já aceita
-     `**extra`, `pwm/addons.py:608-633`).
+     created_extensions_dir, prefs_snapshot, prev_entry})` (`record_state`
+     já aceita `**extra`, `pwm/addons.py:608-633`).
 - **`uninstall_seed(profile_id, addon_id)`**: exige o marker `seeded` (sem
-  ele ⇒ `AddonError("instalação não foi feita por este gerenciador")`); remove
-  o uuid do pref (merge reverso), rmtree de `moz-extension+++<uuid>*`, apaga o
-  XPI / `extensions/` se fomos nós que criamos, **restaura `prev_entry`**
-  (ou apaga a entrada ⇒ badge volta a `sem ciclo` = stage 0).
+  ele ⇒ `AddonError("instalação não foi feita por este gerenciador")`); com
+  marker, **restaura o texto original do pref do snapshot** 〔F3〕 (não faz
+  merge reverso), rmtree de `moz-extension+++<uuid>*`, apaga o XPI /
+  `extensions/` se fomos nós que criamos, **restaura `prev_entry`** (ou
+  apaga a entrada ⇒ badge volta a `sem ciclo` = stage 0).
 - **`overview()`** (`:1066`): ganha `has_store` por linha (barato: existe
-  `idb/*.sqlite`).
+  `idb/*.sqlite`); só é computado para perfis **não-cifrados** (dir nem
+  existe quando o perfil está em `.aes`).
 - **Hardening**:
   - ts de backup colisão (`:494`): se o dir existir, sufixar `-1`, `-2`… (o
     rollback recebe o nome exato, então sufixo é compatível);
@@ -163,8 +193,8 @@ indicador abaixo:
 
 | Rota | Body | Comportamento |
 |---|---|---|
-| `POST /install` **(nova)** | `{addon_id, targets[]}` | espelho de `_apply_batch` (`:68-97`): `seed_install` por alvo ⇒ `{installed:[{profile_id, uuid, xpi}], skipped, failed}` |
-| `POST /apply` (muda) | + `install: bool = false` | por alvo: se `install` e sem uuid ⇒ `seed_install` antes do import; `applied`/`failed` passam a carregar **`backup_ts`** (basename do dir de backup) |
+| `POST /install` **(nova)** | `{addon_id, targets[]}` | por alvo: **uuid já presente ⇒ `skipped {reason: "já instalado"}`** (não `failed` — install é re-executável); fechado e sem uuid ⇒ `seed_install`; perfil em uso/cifrado/ausente ⇒ `skipped` (guard); outro `AddonError` ⇒ `failed` ⇒ `{installed:[{profile_id, uuid, xpi}], skipped, failed}` |
+| `POST /apply` (muda) | + `install: bool = false` | **validação nova 〔F1〕**: `body.envelope` presente com `envelope.addon_id != body.addon_id` ⇒ **400** (o slot da UI nunca injeta o add-on errado); por alvo: se `install` e sem uuid ⇒ `seed_install` antes do import; `applied`/`failed` passam a carregar **`backup_ts`** (basename do dir de backup) |
 | `POST /uninstall` **(nova)** | `{addon_id, targets[]}` | `uninstall_seed` por alvo ⇒ `{restored, skipped, failed}` |
 | `capture` / `verify` / `rollback` | inalteradas | `verify` fica para CLI/testes — só o botão da UI some (elimina o 400 do usuário) |
 
@@ -172,21 +202,32 @@ indicador abaixo:
 
 - `applyAddons(addonId, targets, {envelope, install})` — envia o **envelope
   capturado** (snapshot, D10); retorna `backup_ts` por alvo;
-- novos `installAddons(addonId, targets)` e `uninstallAddons(addonId, targets)`;
+- novos `installAddons(addonId, targets)` e `uninstallAddons(addonId, targets)`
+  — todos com o progresso da casa (`activity` `{running, phase: "addons"}`,
+  espelho de `captureAddon`/`applyAddons` existentes);
+- `selectAddon(id)` **zera `addonCapture`** 〔F1〕 (o slot de config é por
+  add-on, D12) — sem isso, os botões de injeção do próximo add-on nascem
+  "habilitados" com o envelope do anterior;
 - `verifyAddon` permanece na store (teste estático `tests/test_ui_static.py:466`
   exige) — só a UI para de chamar.
 
 ## 5 · UI — `ui/components/AddonsView.js` (rework principal)
 
+- **Entrada do detalhe = baseline fresca** 〔F2〕: `loadAddons()` roda ao
+  abrir o detalhe (watch de `selectedAddonId` ou `onMounted`); os grupos são
+  computados da resposta e **congelados** para a sessão (D13);
 - Refs de sessão: `selInstalled`, `selNotInstalled` (seleção por grupo, D7),
   `stage0Backup = {}`, `seededInSession = {}`, `importedEnvelope` — zeradas no
-  `watch(() => store.selectedAddonId)` (`:85`);
+  `watch(() => store.selectedAddonId)` (`:85`), que também **zera o slot de
+  config** (D12/F1: sem captura recém-feita e sem arquivo carregado, nenhum
+  botão de injeção aparece);
 - computeds `groupInstalled` / `groupNotInstalled` a partir de `profiles`
-  (sem reload no meio da sessão ⇒ congelados por construção);
+  (nunca recalculados no meio da sessão);
 - `capture(p)` por linha → `store.captureAddon(addon_id, p.profile_id)`;
   indicador mapeia `source_profile` → `site_name` (fallback ULID);
 - handlers por linha + lote com `dialog.confirm`, `:disabled="running"` e
-  atualização local do badge a partir da resposta;
+  atualização local do badge a partir da resposta (`state`/`reason` +
+  `backup_ts` em `row.backups`);
 - **removido** `doVerify`; mantidos badges, `<details>`, catálogo em cards,
   input de arquivo oculto, `cardSummary`, `profileLabel`;
 - comentários de cabeçalho do arquivo (`:1-8`) reescritos com o novo ciclo.
@@ -198,12 +239,16 @@ indicador abaixo:
   grupo, `Instalar add-on`, `Injetar config`, texto do indicador) + assert de
   **ausência** de `Verify`/`doVerify` na view; os asserts de store
   (`function verifyAddon`, `Api.post("/addons/verify"`) continuam válidos;
+  asserts novos: `loadAddons()` no watch/onMounted de entrada 〔F2〕,
+  `addonCapture = null` (ou equivalente) no `selectAddon` 〔F1〕;
 - `tests/test_addons.py` — unidade: merge do pref roundtrip (add/remove,
   preserva outros addons, `prefs.js` ausente), `seed_install` →
   `resolve_store` acha o store → roundtrip de `import_addon`,
-  `uninstall_seed` desfaz tudo + restaura `prev_entry`, sufixo de ts
-  colidido;
+  `uninstall_seed` desfaz tudo + restaura `prev_entry`, **restauração
+  byte a byte da linha original do pref** 〔F3〕, sufixo de ts colidido;
 - `tests/test_addons_api.py` — 401/400/404 de `/install` e `/uninstall`;
+  **400 quando `envelope.addon_id != body.addon_id`** 〔F1〕;
+  **`/install` em alvo já instalado ⇒ `skipped` (não `failed`)**;
   `apply` com `install:true`; `backup_ts` presente em `applied`; ciclo
   completo: install → apply(com config) → rollback(uninstall) → overview de
   volta a `installed:false`;
@@ -214,10 +259,11 @@ indicador abaixo:
 
 | # | Etapa | Entrega |
 |---|---|---|
-| 1 | Backend seed (`seed_install`/`uninstall_seed` + schema constante + merge de pref) + testes de unidade | instalação real possível pela CLI/código |
-| 2 | Rotas `POST /install`, `POST /uninstall`, `apply.install` + `backup_ts` + `has_store` no overview + testes de API | superfície HTTP completa |
-| 3 | Store (`installAddons`/`uninstallAddons`/assino de `applyAddons`) | prontidão da UI |
-| 4 | `AddonsView.js` (dois grupos, indicador, ações, stage 0) + `test_ui_static` | ciclo completo pela tela |
+| 1 | Backend seed (`seed_install`/`uninstall_seed` + schema constante + merge de pref **com snapshot** 〔F3〕) + testes de unidade | instalação real possível pela CLI/código |
+| 1.5 | **Aceite manual (bloqueia as próximas)** 〔F4〕: copiar um perfil descartável, rodar `seed_install` + `import_addon` nele e **abrir o PWA no Firefox/LibreWolf** — confirmar que a Gecko adota o store semeado (config visível no add-on, uuid preservado, sem recreate do db). Falha ⇒ repensar o seed antes de expor na UI |
+| 2 | Rotas `POST /install`, `POST /uninstall`, `apply.install` + `backup_ts` + `has_store` no overview + validação de `envelope.addon_id` 〔F1〕 + testes de API | superfície HTTP completa |
+| 3 | Store (`installAddons`/`uninstallAddons`/assino de `applyAddons`/zero de `addonCapture` em `selectAddon`) | prontidão da UI |
+| 4 | `AddonsView.js` (dois grupos, indicador, ações, stage 0, reload na entrada 〔F2〕) + `test_ui_static` | ciclo completo pela tela |
 | 5 | Gates + deltas nos docs (`addon-tab.md`, nota em `scripts-tab-enhanced-v2.md`) + este doc → `implementado` | ship |
 
 ## 8 · Riscos / verificações
@@ -241,7 +287,19 @@ indicador abaixo:
 - **R5 — ts de backup em 1 s**: corrigir na etapa 1 senão duas injeções
   rápidas no mesmo alvo quebram com `FileExistsError` (verificado no código).
 - **R6 — `has_store` barato** (só checa `idb/*.sqlite`), o backend continua
-  sendo o autoritativo (`resolve_store`) no momento da ação.
+  sendo o autoritativo (`resolve_store`) no momento da ação; só é computado
+  para perfis não-cifrados.
+- **R7 — corrupção do `prefs.js` no merge** 〔F3〕: um escape errado no
+  literal destruiria o mapa de uuids de **todos** os add-ons do perfil.
+  Mitigado em dupla camada: o pref original vai no snapshot do marker
+  `seeded` (restaurável byte a byte pelo uninstall) e o merge é escrito
+  atomicamente + testado por roundtrip; o pref é o ponto sem volta, por isso
+  qualquer falha anterior é limpa (rmtree).
+- **R8 — install abandonado fica sem undo pela UI**: consequência
+  **intencional** do D8 (rollback só de ações da sessão). Quem instala e
+  sai da página sem rollback não desinstala mais pela UI (só CLI/manual,
+  via marker `seeded` em `addon-state.json`). Explicitado aqui para não ser
+  confundido com bug.
 
 ## 9 · Fora de escopo (deste plano)
 
