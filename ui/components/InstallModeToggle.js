@@ -21,7 +21,7 @@ export default {
       <div class="form-check form-switch text-white mb-0">
         <input class="form-check-input" type="checkbox" role="switch"
                :checked="store.installMode"
-               :disabled="store.currentMode === 'edit' || store.activity.running"
+               :disabled="store.activity.running"
                @change="onChange" id="installSwitch">
         <label class="form-check-label small" for="installSwitch">
           <span v-if="store.activity.running"

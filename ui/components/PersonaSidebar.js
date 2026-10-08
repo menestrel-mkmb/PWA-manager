@@ -94,7 +94,7 @@ export default {
                         style="background:none;border:none;">
                   <i class="bi bi-pencil" style="font-size:0.8rem;"></i>
                 </button>
-                <button v-if="editingId !== p.id && !p.enabled" class="btn btn-sm p-0 text-info"
+                <button v-if="editingId !== p.id" class="btn btn-sm p-0 text-info"
                         title="Editar apps" @click.stop="store.enterEditMode(p.id)"
                         style="background:none;border:none;">
                   <i class="bi bi-list-check" style="font-size:0.8rem;"></i>

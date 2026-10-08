@@ -5,7 +5,10 @@ ao `user.js`. A fonte da verdade é o arquivo no disco (D4): o status é lido
 do `user.js` de cada site e toda mutação é idempotente.
 
 Alvos (D1): perfis reais dos sites + linha fixa do template do firefoxpwa.
-Indisponíveis (D2): perfil cifrado/ausente/em uso são pulados com razão.
+Indisponíveis (D2): perfil cifrado/ausente são pulados com razão. Perfil em
+USO não bloqueia mais (docs/refactor-async-life-cycles.md, §2.3): `user.js` só
+é lido na inicialização do Firefox, então gravar com o PWA aberto é seguro —
+o efeito chega no reinício. O status expõe `in_use` só para a UI avisar.
 """
 from __future__ import annotations
 
@@ -86,9 +89,10 @@ def _prefs_map(script: dict) -> dict[str, Any]:
 
 
 def list_scripts() -> list[dict]:
+    """Lista A→Z por título (case-insensitive); `sort_order` é legacy."""
     with get_connection() as conn:
         rows = conn.execute(
-            "SELECT * FROM scripts ORDER BY sort_order, title"
+            "SELECT * FROM scripts ORDER BY title COLLATE NOCASE, sort_order"
         ).fetchall()
     return [_to_script(r) for r in rows]
 
@@ -305,7 +309,11 @@ def import_scripts(payload: Any, *, replace: bool = False) -> dict:
 
 
 def site_status(profile_id: str, prefs: dict[str, Any]) -> tuple[str, str]:
-    """`(status, reason)` de um site. Motivo de indisponível em pt-BR."""
+    """`(status, reason)` de um site. Motivo de indisponível em pt-BR.
+
+    Perfil em uso NÃO é indisponível (docs/refactor-async-life-cycles.md,
+    §2.3): a escrita em `user.js` é segura com o PWA aberto.
+    """
     if not profile_id:
         return "unavailable", "sem profile"
     d = profiles_io.profile_path(profile_id)
@@ -313,8 +321,6 @@ def site_status(profile_id: str, prefs: dict[str, Any]) -> tuple[str, str]:
         if profiles_io.archive_path(profile_id).exists():
             return "unavailable", "criptografado"
         return "unavailable", "perfil ausente"
-    if profiles_io.is_profile_in_use(profile_id):
-        return "unavailable", "em uso"
     st = status_prefs(d / "user.js", prefs)
     return (STATUS_MISSING if st == STATUS_NO_FILE else st), ""
 
@@ -344,6 +350,10 @@ def script_status(script: dict) -> dict:
             "profile_id": r["profile_id"],
             "status": status,
             "reason": reason,
+            "in_use": bool(
+                r["profile_id"]
+                and profiles_io.is_profile_in_use(r["profile_id"])
+            ),
         })
     return {"items": items, "template": template_status(prefs)}
 
@@ -361,7 +371,7 @@ def _mutate(
     """Aplica (ou remove) as prefs do script nos alvos selecionados.
 
     Retorna `{applied, skipped, failed, template}` — cada skipped tem o
-    motivo em pt-BR (criptografado/em uso/…). Idempotente: alvo já no estado
+    motivo em pt-BR (cifrado/ausente/…). Idempotente: alvo já no estado
     desejado é contado como aplicado sem tocar nos bytes.
     """
     prefs = _prefs_map(script)

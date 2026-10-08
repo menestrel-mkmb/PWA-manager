@@ -1107,4 +1107,14 @@ def overview() -> dict:
             })
         items.append({"addon_id": aid, "addon_name": addon_names.get(aid, aid),
                       "profiles": profiles})
+    # A→Z por nome exibido (docs/refactor-async-life-cycles.md, §1.2): a ordem
+    # anterior era por UUID da extensão; linhas de perfil por ULID.
+    items.sort(key=lambda i: str(i["addon_name"]).casefold())
+    for item in items:
+        item["profiles"].sort(
+            key=lambda p: (
+                p["site_name"] is None,
+                str(p["site_name"] or "").casefold(),
+            )
+        )
     return {"items": items}

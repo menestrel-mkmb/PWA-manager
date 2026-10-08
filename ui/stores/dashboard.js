@@ -141,10 +141,15 @@ export const useDashboardStore = defineStore("dashboard", () => {
             pending.value = pend.items || [];
             reconcilePending.value = !!st.reconcile_pending;
             firefoxpwaOk.value = st.firefoxpwa_ok !== false;
-            if (im.enabled) {
-                currentMode.value = "install";
-            } else if (currentMode.value === "install") {
-                currentMode.value = "runtime";
+            // Modo edição não é sobrescrito pelo estado do modo instalação
+            // (docs/refactor-async-life-cycles.md, §2.2): alternar o toggle
+            // durante a edição chamaria load() e derrubaria o edit silencioso.
+            if (!editingPersonaId.value) {
+                if (im.enabled) {
+                    currentMode.value = "install";
+                } else if (currentMode.value === "install") {
+                    currentMode.value = "runtime";
+                }
             }
 
             // Decisão 2: apply em andamento (F5/restart/outro cliente) não
@@ -291,10 +296,6 @@ export const useDashboardStore = defineStore("dashboard", () => {
         const p = personas.value.find(x => x.id === personaId);
         if (!p) return;
         if (personaId === 'all') { addLog("A persona 'All' não pode ser editada."); return; }
-        if (p.enabled) {
-            addLog(`Desative a persona '${p.name}' antes de editar.`);
-            return;
-        }
         currentMode.value = "edit";
         editingPersonaId.value = personaId;
         activePersonaId.value = personaId;
@@ -325,10 +326,6 @@ export const useDashboardStore = defineStore("dashboard", () => {
     }
 
     async function setInstallMode(enabled) {
-        if (currentMode.value === "edit") {
-            addLog("Saia do modo de edição antes de entrar no modo instalação.");
-            return;
-        }
         if (activity.value.running) return; // reentrada (toggle ficava clicável)
         addLog("Alternando modo instalação...");
         try {

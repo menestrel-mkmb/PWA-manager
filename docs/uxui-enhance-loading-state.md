@@ -209,7 +209,8 @@ Payload:
 ### 3.2 Componentes
 
 - **`InstallModeToggle.js`**:
-  - `:disabled="store.currentMode === 'edit' || store.activity.running"`;
+  - `:disabled="store.activity.running"` (guard de modo edição retirado —
+    `docs/refactor-async-life-cycles.md` §2.2);
   - spinner no label enquanto `activity.running`;
   - erro via `store.pushToast(...)` com revert do `checked` (sem `alert`).
 - **`ResultanteView.js`** — sub-abas:

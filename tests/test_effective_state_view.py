@@ -106,6 +106,55 @@ def test_view_active_encrypted_profile_pending_decrypt(app_env):
     assert view["summary"]["encrypted"] == 1
 
 
+def _seed_site(app_id: str, name: str) -> str:
+    """Site + profile dir de verdade; devolve o profile_id."""
+    add_site(app_id, name=name)
+    pid = f"profile-{app_id}"
+    d = profiles_io.profile_path(pid)
+    d.mkdir(parents=True)
+    (d / "user.js").write_text("x")
+    return pid
+
+
+def test_view_sites_and_pending_encrypt_sorted_az(app_env):
+    """A→Z por nome nos sites e nos pendentes de cripto
+    (docs/refactor-async-life-cycles.md, §1.2)."""
+    init_db()
+    add_persona("off", enabled=False)
+    for app_id, name in [
+        ("app.zebra", "Zebra"),
+        ("app.apple", "Apple"),
+        ("app.mango", "Mango"),
+        ("app.banana", "Banana"),
+    ]:
+        _seed_site(app_id, name)
+        assign("off", app_id)
+
+    view = effective_view()
+
+    assert [s["name"] for s in view["sites"]] == ["Apple", "Banana", "Mango", "Zebra"]
+    assert [p["label"] for p in view["pending_encrypt"]] == [
+        "Apple", "Banana", "Mango", "Zebra",
+    ]
+
+
+def test_view_pending_decrypt_sorted_az(app_env):
+    """Grupos cripto/descripto separados; A→Z dentro do grupo de descripto."""
+    init_db()
+    add_persona("on", enabled=True)
+    key = derive_vault_key(b"pw")
+    for app_id, name in [("app.zulu", "Zulu"), ("app.apple", "Apple")]:
+        pid = _seed_site(app_id, name)
+        assign("on", app_id)
+        lock_profile(pid, key, force=True)
+        assert not profiles_io.profile_path(pid).exists()
+
+    view = effective_view()
+
+    assert [p["label"] for p in view["pending_decrypt"]] == ["Apple", "Zulu"]
+    assert view["pending_encrypt"] == []
+
+
 def test_view_orphan_only_in_all_bucket(app_env):
     """Órfão (só balde `all`) é ativo quando `all` está habilitada."""
     init_db()

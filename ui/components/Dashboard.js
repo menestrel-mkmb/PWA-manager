@@ -158,8 +158,9 @@ export default {
           <div class="main-area">
             <div class="content-card d-flex flex-column" style="overflow:hidden;">
               <!-- Toolbar da seção Personas: toggles que antes viviam no
-                   header global (docs/sidebar-reimagined.md, D4) -->
-              <div v-if="store.mainTab === 'personas' && store.currentMode !== 'edit'"
+                   header global (docs/sidebar-reimagined.md, D4). Visível
+                   também em modo edição (docs/refactor-async-life-cycles.md, §2.2). -->
+              <div v-if="store.mainTab === 'personas'"
                    class="px-3 py-2 border-bottom d-flex align-items-center gap-3 flex-shrink-0">
                 <InstallModeToggle />
                 <LockOnLogoutToggle />

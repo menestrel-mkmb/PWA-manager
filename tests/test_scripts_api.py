@@ -63,6 +63,25 @@ async def test_list_includes_seeds(client):
         assert s["title"] and isinstance(s["prefs"], list)
 
 
+async def test_list_sorted_az_by_title(client):
+    """A→Z por título, independente da ordem de criação
+    (docs/refactor-async-life-cycles.md, §1.2)."""
+    init_db()
+    await _auth(client)
+    await _create_script(client, title="Zebra script")
+    await _create_script(client, title="apple script")
+    await _create_script(client, title="Mango script")
+
+    titles = [s["title"] for s in (await client.get("/api/scripts")).json()]
+
+    assert titles == sorted(titles, key=str.casefold)
+    assert (
+        titles.index("apple script")
+        < titles.index("Mango script")
+        < titles.index("Zebra script")
+    )
+
+
 async def test_create_validation_errors(client):
     init_db()
     await _auth(client)
@@ -144,13 +163,16 @@ async def test_status_per_site_and_template(client, api_env, monkeypatch):
     assert by_id["gone"]["reason"] == "perfil ausente"
     # fora do lock o perfil aparece normal; em uso é detectado via flock
     assert by_id["inuse"]["status"] == "missing"
+    assert by_id["inuse"]["in_use"] is False
     assert body["template"]["status"] == "missing"
 
     with InUse(in_use_dir):
         body = (await client.get(f"/api/scripts/{sid}/status")).json()
         by_id = {i["app_id"]: i for i in body["items"]}
-        assert by_id["inuse"]["status"] == "unavailable"
-        assert by_id["inuse"]["reason"] == "em uso"
+        # perfil em uso NÃO fica indisponível (docs/refactor-async-life-cycles.md, §2.3)
+        assert by_id["inuse"]["status"] == "missing"
+        assert by_id["inuse"]["in_use"] is True
+        assert by_id["inuse"]["reason"] == ""
         assert by_id["ok"]["status"] == "applied"
 
     # sem template: razão explícita na linha fixa
@@ -197,10 +219,10 @@ async def test_apply_batch_skips_unavailable_and_is_idempotent(
     body = resp.json()
 
     assert resp.status_code == 200
-    assert body["applied"] == ["ok"]
+    # perfil em uso é gravado normalmente (docs/refactor-async-life-cycles.md, §2.3)
+    assert body["applied"] == ["ok", "inuse"]
     reasons = {s["id"]: s["reason"] for s in body["skipped"]}
     assert reasons == {
-        "inuse": "em uso",
         "enc": "criptografado",
         "ghost": "site desconhecido",
     }
@@ -210,6 +232,10 @@ async def test_apply_batch_skips_unavailable_and_is_idempotent(
     content = applied_file.read_text()
     assert 'user_pref("browser.cache.disk.capacity", 51200);' in content
     assert 'user_pref("keep", 1);' in content  # linhas antigas ficam
+    # alvo em uso recebeu a gravação mesmo com o PWA aberto
+    in_use_content = (real / "profile-inuse" / "user.js").read_text()
+    assert 'user_pref("browser.cache.disk.capacity", 51200);' in in_use_content
+    assert 'user_pref("keep", 1);' in in_use_content
     assert 'user_pref("browser.cache.disk.capacity", 51200);' in (
         template / "user.js"
     ).read_text()

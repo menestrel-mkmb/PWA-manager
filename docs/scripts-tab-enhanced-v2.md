@@ -109,7 +109,9 @@
 1. Resolver store: ler `extensions.webextensions.uuids` do perfil de
    referência → `<UUID>` do addon → `storage/default/moz-extension+++<UUID>/`;
 2. perfil deve existir e **não estar em uso** (`profiles_io.is_profile_in_use`
-   — regra D2/F11 já usada pelos scripts); em uso ⇒ erro claro;
+   — guarda dos add-ons; os scripts deixaram de usá-lo, veja
+   `docs/refactor-async-life-cycles.md` §2.3); em uso ⇒ erro claro
+   (o Firefox pode reescrever `extensions.json` ao fechar);
 3. abrir `idb/*.sqlite` em `mode=ro&immutable=1` (nunca escrever no store de
    origem); decodificar `object_data`: chave = bytes −1, valor = structured
    clone (subconjunto A4); `file_ids != ''` ⇒ vai para `skipped` (A2);

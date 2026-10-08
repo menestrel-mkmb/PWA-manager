@@ -356,6 +356,8 @@ def get_pending() -> list[dict]:
             item["label"] = meta["label"]
         item["in_use"] = profiles_io.is_profile_in_use(item["id"])
         enriched.append(item)
+    # A→Z por rótulo humano (docs/refactor-async-life-cycles.md, §1.2).
+    enriched.sort(key=lambda i: str(i.get("label") or i["id"]).casefold())
     return enriched
 
 
@@ -847,6 +849,9 @@ def effective_view() -> dict:
         }
         for app_id in sorted(state.site_profiles)
     ]
+    # A→Z por nome (docs/refactor-async-life-cycles.md, §1.2): a lista anterior
+    # vinha ordenada por app_id (hex) — invisível para o usuário.
+    sites.sort(key=lambda s: str(s["name"]).casefold())
 
     pending_encrypt = []
     for pid in plan.encrypt_profiles:
@@ -866,6 +871,9 @@ def effective_view() -> dict:
         {"profile_id": pid, **_profile_meta(state, pid)}
         for pid in plan.decrypt_profiles
     ]
+    # Grupos cripto/descripto separados (UI), A→Z dentro de cada grupo.
+    pending_encrypt.sort(key=lambda r: str(r["label"]).casefold())
+    pending_decrypt.sort(key=lambda r: str(r["label"]).casefold())
 
     last = last_apply()
     summary = {

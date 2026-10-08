@@ -89,7 +89,8 @@ div.body
   └ div.main-area
       ├ div.content-card
       │   ├ toolbar Personas (NOVO): InstallModeToggle + LockOnLogoutToggle
-      │   │   v-if="mainTab === 'personas' && currentMode !== 'edit'"
+      │   │   v-if="mainTab === 'personas'"  (também em edição —
+      │   │   docs/refactor-async-life-cycles.md §2.2)
       │   └ switch:
       │        AppChecklist   se edit || (personas && personaPage === 'lista')
       │        ResultanteView se personas && personaPage === 'estado'

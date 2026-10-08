@@ -9,7 +9,6 @@ import { useDialogStore } from "../stores/dialog.js";
 
 const UNAVAILABLE_LABEL = {
     criptografado: "cifrado",
-    "em uso": "em uso",
     "perfil ausente": "sem perfil",
     "sem profile": "sem profile",
     "sem template": "sem template",
@@ -57,7 +56,7 @@ export default {
             },
         });
         const inUseItems = computed(
-            () => items.value.filter(i => i.reason === "em uso")
+            () => items.value.filter(i => i.in_use)
         );
         // B2 do v2: seleção com ≥1 site que já tem outra config (divergente)
         const conflictSelected = computed(() =>
@@ -86,7 +85,6 @@ export default {
                 case "missing": return "bg-secondary";
                 default:
                     if (it.reason === "criptografado") return "bg-dark";
-                    if (it.reason === "em uso") return "bg-danger";
                     return "bg-secondary";
             }
         }
@@ -426,11 +424,12 @@ export default {
               </div>
             </div>
 
-            <!-- D2: alvos em uso são pulados — orientação p/ o usuário -->
-            <div v-if="inUseItems.length" class="alert alert-warning py-2 small mb-2">
-              <i class="bi bi-exclamation-triangle-fill me-1"></i>
-              {{ inUseItems.length }} site(s) estão em uso e serão pulados.
-              Feche e reabra o PWA (reinicie o app) para que as prefs tenham efeito.
+            <!-- Perfil em uso não bloqueia a gravação: user.js só é lido na
+                 inicialização (docs/refactor-async-life-cycles.md, §2.3) -->
+            <div v-if="inUseItems.length" class="alert alert-info py-2 small mb-2">
+              <i class="bi bi-info-circle-fill me-1"></i>
+              {{ inUseItems.length }} site(s) estão com o PWA aberto — as prefs
+              serão gravadas e terão efeito ao reiniciar o app.
             </div>
 
             <div v-if="!items.length" class="text-center text-secondary py-5">
@@ -442,6 +441,9 @@ export default {
               <span class="app-name">{{ it.name }}</span>
               <span class="badge" :class="badgeFor(it)"
                     style="font-size:0.65rem;">{{ labelFor(it) }}</span>
+              <span v-if="it.in_use" class="badge bg-info text-dark"
+                    style="font-size:0.65rem;"
+                    title="Perfil em uso: efeito ao reiniciar o app">em uso</span>
               <span v-if="it.reason && it.status === 'unavailable'"
                     class="small text-secondary">
                 {{ it.reason }}

@@ -89,6 +89,29 @@ def test_pending_carries_human_label(app_env):
     assert pending[0]["profile_id"] == "P1"
 
 
+def test_get_pending_sorted_az_by_label(app_env):
+    """A→Z por rótulo humano (docs/refactor-async-life-cycles.md, §1.2)."""
+    init_db()
+    add_persona("p", enabled=False)
+    add_site("app.zulu", name="Zulu App")
+    add_site("app.alpha", name="Alpha App")
+    assign("p", "app.zulu")
+    assign("p", "app.alpha")
+    dirs = []
+    for app_id in ("app.zulu", "app.alpha"):
+        d = profiles_io.profile_path(f"profile-{app_id}")
+        d.mkdir(parents=True)
+        (d / "user.js").write_text('pref("x", 1);\n')
+        dirs.append(d)
+    key = derive_vault_key(b"pw")
+
+    with InUse(dirs[0]), InUse(dirs[1]):
+        report = apply_state(vault_key=key)
+
+    assert len(report.pending) == 2
+    assert [p["label"] for p in get_pending()] == ["Alpha App", "Zulu App"]
+
+
 def test_retry_after_app_closed_locks(app_env):
     d = _setup(app_env, enabled=False)
     from pwm.desktop import APPS_DIR

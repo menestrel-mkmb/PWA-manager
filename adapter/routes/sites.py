@@ -33,7 +33,7 @@ async def list_sites(
             WHERE ps.persona_id = ?
         """
         params.append(persona_id)
-    query += " ORDER BY name"
+    query += " ORDER BY name COLLATE NOCASE"
 
     with get_connection() as conn:
         rows = conn.execute(query, params).fetchall()

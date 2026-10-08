@@ -4,6 +4,9 @@ Rotas em `adapter/routes/addons.py`; serviços reusados do Plano A
 (`pwm.addons`) com o store IDB sintético de `tests/addons_fixtures.py`.
 """
 import base64
+import json
+
+from db_helpers import add_site, init_db
 
 from pwm import profiles_io
 from tests.addons_fixtures import (
@@ -109,3 +112,50 @@ async def test_addons_cycle_capture_apply_verify_rollback(api_env, client):
     states = {p["profile_id"]: p["state"] for p in addon["profiles"]}
     assert states[TARGET] == "rolled-back"
     assert all(p["installed"] for p in addon["profiles"] if p["profile_id"] in states)
+
+
+def _write_az_profile(pid: str, addons: dict[str, str]) -> None:
+    """Perfil sintético: prefs.js com uuids + extensions.json com nomes."""
+    d = profiles_io.profile_path(pid)
+    d.mkdir(parents=True)
+    inner = json.dumps({aid: f"uuid-{n}" for n, aid in enumerate(addons)})
+    (d / "prefs.js").write_text(
+        'user_pref("extensions.webextensions.uuids", ' + json.dumps(inner) + ");\n",
+        encoding="utf-8",
+    )
+    (d / "extensions.json").write_text(
+        json.dumps(
+            {
+                "addons": [
+                    {"id": aid, "defaultLocale": {"name": name}}
+                    for aid, name in addons.items()
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+async def test_addons_overview_sorted_az(api_env, client):
+    """A→Z por nome do add-on e por nome de site nas linhas de perfil
+    (docs/refactor-async-life-cycles.md, §1.2)."""
+    init_db()
+    await _auth(client)
+
+    # ids em ordem alfabética OPPOSTA aos nomes exibidos: se a lista
+    # ordenasse por UUID (comportamento antigo), a asserção abaixo falharia
+    zulu_id = "aaa@x.com"
+    alpha_id = "zzz@x.com"
+    names = {zulu_id: "Zulu Block", alpha_id: "Alpha Guard"}
+    add_site("app.zulu", name="Zulu Site")
+    add_site("app.apple", name="Apple Site")
+    _write_az_profile("profile-app.zulu", names)
+    _write_az_profile("profile-app.apple", names)
+    # perfil real sem site vinculado -> site_name None -> por último
+    _write_az_profile("profile-solo", {zulu_id: "Zulu Block"})
+
+    items = (await client.get("/api/addons")).json()["items"]
+
+    assert [i["addon_name"] for i in items] == ["Alpha Guard", "Zulu Block"]
+    rows = [p["site_name"] for p in items[1]["profiles"]]
+    assert rows == ["Apple Site", "Zulu Site", None]

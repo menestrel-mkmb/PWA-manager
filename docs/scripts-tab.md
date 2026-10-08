@@ -48,7 +48,7 @@ verdade (idempotência).
 | # | Decisão |
 |---|---|
 | D1 | Alvo da escrita: **perfis reais dos sites**; o **template** entra como **linha fixa** na lista de sites (não participa do checkbox em lote). |
-| D2 | Site com perfil **cifrado** (`.aes` sem dir), **ausente** ou **em uso** → status "indisponível", **pulado** no batch, com motivo no resumo. Sem destravar/recifrar e sem tabela de intenção. |
+| D2 | Site com perfil **cifrado** (`.aes` sem dir) ou **ausente** → status "indisponível", **pulado** no batch, com motivo no resumo. Sem destravar/recifrar e sem tabela de intenção. **Perfil em uso não bloqueia** (revisado em `docs/refactor-async-life-cycles.md` §2.3): `user.js` só é lido na inicialização do Firefox, então a gravação é feita com o PWA aberto e o efeito chega no reinício — o status expõe `in_use` só para a UI avisar. |
 | D3 | Modelo de script **v1 = só prefs** (`user.js`). O caso "dicionário/addOn" (cópia de XPI em `extensions/`) fica **fora** do escopo. |
 | D4 | Fonte da verdade = **arquivo no disco** (leitura ⇒ status; escrita ⇒ idempotente). Sem tabela declarativa script×site no DB. Persistência: arquivo + template (D1). |
 
@@ -118,18 +118,18 @@ Router `APIRouter(prefix="/api/scripts", tags=["scripts"])`, todos com
 
 | Endpoint | Body | Retorna |
 |---|---|---|
-| `GET /scripts` | — | `[{id,title,description,prefs,sort_order}]` |
+| `GET /scripts` | — | `[{id,title,description,prefs,sort_order}]` (A→Z por título, case-insensitive; `sort_order` é legacy) |
 | `POST /scripts` | `{title,description,prefs}` | script criado (400 em dados inválidos) |
 | `PUT /scripts/{id}` | idem | script atualizado |
 | `DELETE /scripts/{id}` | — | `{deleted:true}` |
-| `GET /scripts/{id}/status` | — | `{items:[{app_id,name,profile_id,status,reason}], template:{status,reason}}` |
+| `GET /scripts/{id}/status` | — | `{items:[{app_id,name,profile_id,status,reason,in_use}], template:{status,reason}}` |
 | `POST /scripts/{id}/apply` | `{targets:[app_id...], include_template:bool}` | `{applied:[], skipped:[{id,reason}], failed:[{id,error}]}` |
 | `POST /scripts/{id}/remove` | idem | idem |
 
 - `status` lê os `user.js` dos sites em `asyncio.to_thread` (65 arquivos).
 - Motivos de `skipped`: `criptografado` (dir ausente + `.aes` presente),
-  `perfil ausente`, `em uso` (`profiles_io.is_profile_in_use`),
-  `sem template`.
+  `perfil ausente`, `sem template`. Perfil **em uso** não é motivo de skip
+  (D2 revisado); o item traz `in_use=true` para exibição.
 - Paridade CLI (CLI-First): `pwm script list|show|create|delete|apply|remove`
   em `pwm/cli.py` (recomendado do plano + `show` p/ status resumido) — saída
   curta com resumo aplicados/pulados/falhos.
@@ -153,14 +153,15 @@ Router `APIRouter(prefix="/api/scripts", tags=["scripts"])`, todos com
   bool/int/str). **Nada de `alert/confirm/prompt` nativos** (banidos por
   `tests/test_ui_static.py`).
 - **Status dos sites**: checkbox por linha, badge de estado
-  (`aplicado` · `ausente` · `divergente` · `cifrado` · `em uso`), "selecionar
-  todos", contagem por ação no rótulo do botão (`Adicionar aos selecionados (n)`).
+  (`aplicado` · `ausente` · `divergente` · `cifrado` · `sem perfil`),
+  badge informativo `em uso` (efeito no reinício) quando `in_use`,
+  "selecionar todos", contagem por ação no rótulo do botão
+  (`Adicionar aos selecionados (n)`).
 - **Linha fixa "Template — perfis novos"** acima da lista, com botões próprios
   Adicionar/Remover (fora do lote; D1).
 - Botões desabilitados quando `store.activity.running` (guarda anti reentrada).
-- Aviso "reinicie o PWA para efeito" quando houver alvo `em uso`; dica de
-  fechar o PWA (mecanismo `closePending` já existe) quando o resumo reportar
-  muitos `em uso`.
+- Aviso "as prefs serão gravadas e terão efeito ao reiniciar o app" quando
+  houver alvo `em uso` (D2 revisado: nada é pulado por estar em uso).
 - Estados vazios: sem scripts / nenhum site disponível.
 
 ### `ui/components/Dashboard.js`
@@ -178,7 +179,7 @@ Router `APIRouter(prefix="/api/scripts", tags=["scripts"])`, todos com
 - `tests/test_scripts_api.py` (padrão `tests/test_phase4_api.py::_auth` +
   fixtures `conftest.py` que já monkeypatcham `profiles_io.REAL_PROFILES_DIR`):
   CRUD + validação 400; status a partir de dirs temporários; apply escreve o
-  `user.js`; skip de cifrado/ausente/em uso com reason; alvo template; 401 sem
+  `user.js`; skip de cifrado/ausente com reason; alvo template; 401 sem
   sessão.
 - `tests/test_ui_static.py`: novo teste afirmando `selectTab('scripts')`,
   `ScriptsView` montada, `store.loadScripts()`, ausência de modais nativos.
@@ -193,7 +194,9 @@ Router `APIRouter(prefix="/api/scripts", tags=["scripts"])`, todos com
 
 - **Nomes de prefs de permissão** precisam de confirmação no Firefox antes do
   seed (Etapa 3); prefs não confirmadas não entram.
-- Perfis **em uso** são pulados por decisão (D2) — a UI orienta fechar o PWA.
+- Perfis **em uso** são gravados normalmente (D2 revisado em
+  `docs/refactor-async-life-cycles.md` §2.3) — a UI orienta a reiniciar o PWA
+  para o efeito valer.
 - Batch não usa SSE (65 arquivos × 1 escrita é rápido); se virar gargalo, migrar
   para o padrão POST-fast + `Api.streamSSE` já existente.
 

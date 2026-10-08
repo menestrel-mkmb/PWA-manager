@@ -174,7 +174,8 @@ Duas telas dentro da aba, chaveadas por `current` (script selecionado):
   `scriptStatus = null`), título + descrição, **Editar · Excluir**
   (botões saem do grid para cá);
 - Corpo **inalterado**: linha fixa "Template — perfis novos" (D1 da v1),
-  seleção em lote, alerta de "em uso" (D2), lista de sites com badges;
+  seleção em lote, alerta informativo de "em uso" (D2 revisado: nada é
+  pulado; efeito ao reiniciar), lista de sites com badges;
 - manter os guards de `running` e os asserts estáticos existentes.
 
 ### 6c. Importar / Exportar

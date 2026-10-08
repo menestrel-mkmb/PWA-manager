@@ -1,6 +1,7 @@
 # Plano: Ordenação A→Z + liberação de restrições pós-assíncrono
 
-> Status: **plano aprovado, não implementado** (decisões confirmadas em 2026-10-08).
+> Status: **implementado** (decisões confirmadas em 2026-10-08; código, testes
+> e docs atualizados na mesma rodada).
 > Branch de contexto: `refactor/async-normalization-life-cycles`.
 
 ## 0. Contexto
@@ -260,17 +261,17 @@ neste doc que (b) é guarda de reentrância/OOM, não de perda.
 
 ## 4. Checklist de completude
 
-- [ ] Sites do "Estado atual" em A→Z por nome
-- [ ] Pendentes (cripto/descripto) em A→Z por label dentro de cada grupo
-- [ ] Painel/banner de pendências em A→Z por label
-- [ ] Scripts em A→Z por título (`COLLATE NOCASE`); `sort_order` legacy
-- [ ] Add-ons em A→Z por nome; linhas de perfil em A→Z por site
-- [ ] `/api/sites` com colação case-insensitive
-- [ ] Persona ativa editável (botão visível + store sem check; `'all'` proibida)
-- [ ] Toggle de modo instalação desbloqueado durante edição; guard
+- [x] Sites do "Estado atual" em A→Z por nome
+- [x] Pendentes (cripto/descripto) em A→Z por label dentro de cada grupo
+- [x] Painel/banner de pendências em A→Z por label
+- [x] Scripts em A→Z por título (`COLLATE NOCASE`); `sort_order` legacy
+- [x] Add-ons em A→Z por nome; linhas de perfil em A→Z por site
+- [x] `/api/sites` com colação case-insensitive
+- [x] Persona ativa editável (botão visível + store sem check; `'all'` proibida)
+- [x] Toggle de modo instalação desbloqueado durante edição; guard
       `activity.running` mantido; `load()` não derruba modo edit
-- [ ] Perfis em uso graváveis na aba Scripts com aviso "efeito ao reiniciar";
+- [x] Perfis em uso graváveis na aba Scripts com aviso "efeito ao reiniciar";
       skips de cifrado/ausente mantidos; guard de add-ons mantido
-- [ ] Testes novos de ordenação + testes atualizados (static/API)
-- [ ] Docs atualizados (scripts-tab D2, sidebar-reimagined, este arquivo)
-- [ ] `pytest` + `ruff` + `mypy` verdes
+- [x] Testes novos de ordenação + testes atualizados (static/API)
+- [x] Docs atualizados (scripts-tab D2, sidebar-reimagined, este arquivo)
+- [x] `pytest` + `ruff` + `mypy` verdes

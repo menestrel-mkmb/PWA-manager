@@ -297,6 +297,19 @@ async def test_sites_list_all_and_filtered(client):
     assert filtered[0]["name"] == "Alpha"
 
 
+async def test_sites_list_sorted_az_case_insensitive(client):
+    """A→Z case-insensitive por padrão (docs/refactor-async-life-cycles.md, §1.2)."""
+    init_db()
+    add_site("s1", name="apple")
+    add_site("s2", name="Zebra")
+    add_site("s3", name="Banana")
+
+    await _auth(client)
+
+    names = [s["name"] for s in (await client.get("/api/sites")).json()]
+    assert names == ["apple", "Banana", "Zebra"]
+
+
 # ------------------------------------------------------------------ system
 
 

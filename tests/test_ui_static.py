@@ -145,13 +145,33 @@ INSTALL_TOGGLE = UI / "components" / "InstallModeToggle.js"
 
 
 def test_install_mode_toggle_disabled_spinner_no_alert() -> None:
-    """Sem apply inline, o toggle trava durante a aplicação e avisa por toast."""
+    """Sem apply inline, o toggle trava durante a aplicação e avisa por toast.
+
+    Guard de modo edição foi retirado (docs/refactor-async-life-cycles.md, §2.2);
+    o guarda restante é reentrância/OOM (docs/fix-oom-crypt.md).
+    """
     src = INSTALL_TOGGLE.read_text(encoding="utf-8")
 
-    assert ":disabled=\"store.currentMode === 'edit' || store.activity.running\"" in src
+    assert ":disabled=\"store.activity.running\"" in src
+    assert "currentMode === 'edit'" not in src, "guard de edição de volta no toggle"
     assert "spinner-border" in src, "spinner durante activity ausente"
     assert "alert(" not in src, "alert() nativo ainda presente"
     assert "store.pushToast" in src, "toast de erro ausente"
+    # guarda de reentrada do apply continua (reconciliação é barata)
+    assert "activity.value.running" in DASHBOARD_STORE.read_text(encoding="utf-8")
+
+
+def test_persona_edit_released_and_install_edit_guard_removed() -> None:
+    """Persona ativa é editável e o modo instalação não é bloqueado pela
+    edição (docs/refactor-async-life-cycles.md, §2.1/§2.2)."""
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+    sidebar = (UI / "components" / "PersonaSidebar.js").read_text(encoding="utf-8")
+
+    assert "Desative a persona" not in store, "restrição de persona ativa de volta"
+    assert "Saia do modo de edição antes de entrar no modo instalação" not in store
+    # botão "Editar apps" visível para personas ativas (o `disabled:` de estilo
+    # da linha continua gated por !p.enabled — é só aparência)
+    assert "editingId !== p.id && !p.enabled" not in sidebar
 
 
 def test_resultante_view_sections_and_install_mode_hidden() -> None:
@@ -364,11 +384,13 @@ def test_scripts_view_wired_to_store() -> None:
 
 
 def test_scripts_view_orients_unavailable_targets() -> None:
-    """D2: alvo indisponível é pulado e a UI orienta fechar/reiniciar o PWA."""
+    """D2: cifrado/ausente são pulados; perfil em uso é gravado com aviso
+    de que o efeito chega no reinício (docs/refactor-async-life-cycles.md, §2.3)."""
     view = SCRIPTS_VIEW.read_text(encoding="utf-8")
 
     assert "em uso" in view
-    assert "Feche e reabra o PWA" in view
+    assert "ao reiniciar o app" in view
+    assert "serão pulados" not in view, "em uso voltou a ser skip"
     # guarda anti-reentrada: botões travam com activity em andamento
     assert ':disabled="running' in view
 
@@ -562,5 +584,6 @@ def test_persona_toggles_move_to_section_toolbar() -> None:
     assert "<LockOnLogoutToggle />" not in header, "toggle ainda no header"
     assert "<InstallModeToggle />" in src, "toggle fora da toolbar"
     assert "<LockOnLogoutToggle />" in src, "toggle fora da toolbar"
-    assert ("store.mainTab === 'personas' && store.currentMode !== 'edit'"
-            in src), "toolbar sem guarda de seção/edição"
+    # toolbar visível também em modo edição (docs/refactor-async-life-cycles.md, §2.2)
+    assert "store.mainTab === 'personas' && store.currentMode !== 'edit'" \
+        not in src, "toolbar escondida durante a edição de persona"
