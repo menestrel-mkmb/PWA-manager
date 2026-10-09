@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from pwm import config, external, profiles_io
+from pwm import config, external, policy, profiles_io
 from pwm.logging_config import get_logger
 from pwm.oplock import profile_ops
 
@@ -1248,11 +1248,12 @@ def _seed_store_db(profile_dir: Path, uuid: str) -> Path:
 def _copy_xpi(profile_dir: Path, addon_id: str, created: dict[str, bool]) -> bool:
     """Copia o XPI do template do firefoxpwa. Sem template = não fatal
     (a política `normal_installed` + AMO instalam na abertura do perfil)."""
-    tpl = external.template_dir()
-    src = tpl / "extensions" / f"{addon_id}.xpi" if tpl else None
-    if src is None or not src.is_file():
+    try:
+        src = resolve_xpi_source(addon_id)
+    except AddonError:
         log.warning(
-            "template sem XPI para '%s' — a política instalará na abertura",
+            "XPI indisponível para '%s' (template e perfis conhecidos) —"
+            " seed sem XPI: a Gecko não adota (docs/addons-ui-v2.md §0 E3)",
             addon_id,
         )
         return False
@@ -1262,6 +1263,370 @@ def _copy_xpi(profile_dir: Path, addon_id: str, created: dict[str, bool]) -> boo
         created["created_extensions_dir"] = True
     shutil.copy2(src, dest_dir / f"{addon_id}.xpi")
     return True
+
+
+# ------------------------------------------------------- instalação (D14)
+
+XPI_CACHE_NAME = "addon-xpi"
+
+
+def resolve_xpi_source(addon_id: str) -> Path:
+    """Fonte honesta do XPI: template do firefoxpwa → extensão de qualquer
+    perfil conhecido → `AddonError` (E3/E7 — nada de promessa falsa)."""
+    candidates: list[Path] = []
+    tpl = external.template_dir()
+    if tpl:
+        candidates.append(tpl / "extensions" / f"{addon_id}.xpi")
+    root = profiles_io.REAL_PROFILES_DIR
+    if root.is_dir():
+        for d in sorted(root.iterdir()):
+            candidates.append(d / "extensions" / f"{addon_id}.xpi")
+    for c in candidates:
+        if c.is_file():
+            return c
+    raise AddonError(
+        f"XPI indisponível para '{addon_id}' — não está no template do"
+        " firefoxpwa nem em nenhum perfil conhecido"
+    )
+
+
+def _xpi_cache_dir() -> Path:
+    return config.DATA_DIR / XPI_CACHE_NAME
+
+
+def ensure_xpi_cache(addon_id: str) -> Path:
+    """Copia o XPI resolvido para o cache do data dir (durável p/ file:// e
+    p/ a rota pública `/api/addons/xpi/`)."""
+    src = resolve_xpi_source(addon_id)
+    cache = _xpi_cache_dir()
+    try:
+        cache.mkdir(parents=True, exist_ok=True)
+        dest = cache / f"{addon_id}.xpi"
+        shutil.copy2(src, dest)
+    except OSError as e:
+        raise AddonError(f"Cache de XPI de '{addon_id}' falhou: {e}") from e
+    return dest
+
+
+def xpi_cache_path(addon_id: str) -> Path:
+    return _xpi_cache_dir() / f"{addon_id}.xpi"
+
+
+# -------------------------------------------------- estado de instalação
+
+_INSTALL_STATE_NAME = "addon-install.json"
+
+
+def _install_state_path() -> Path:
+    # lazy: com PWM_DATA_DIR sandboxed no import (testes), a constante
+    # hardened no import apontaria pro data dir real (anti-padrão ES)
+    return config.DATA_DIR / _INSTALL_STATE_NAME
+
+
+def _load_install_state() -> dict:
+    try:
+        return json.loads(
+            _install_state_path().read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return {"dialog": {}, "silent": {}}
+
+
+def _save_install_state(data: dict) -> None:
+    path = _install_state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write_text(
+        path,
+        json.dumps(data, indent=1, sort_keys=True) + "\n",
+        0o600,
+    )
+
+
+# ------------------------------------------------------- modo: diálogo
+
+def _launch_site(site_id: str, url: str) -> str:
+    """Lança o PWA na `url`. O1 = subprocess `firefoxpwa site launch --url`
+    (precisa de Display no env do serviço); O2 (fallback sem display) =
+    troca temporária de `start_url` do site (o próximo launch do usuário
+    abre na url). Retorna `"launch"` ou `"start-url"`."""
+    import subprocess
+
+    exe = shutil.which("firefoxpwa")
+    if exe and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        try:
+            subprocess.Popen(
+                [exe, "site", "launch", "--url", url, site_id],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            log.info("launch: firefoxpwa site launch --url %s %s", url, site_id)
+            return "launch"
+        except OSError as e:
+            log.warning("launch falhou (%s) — fallback start-url", e)
+    return _swap_start_url(site_id, url)
+
+
+def _site_of_profile(profile_id: str) -> tuple[str, dict] | None:
+    """(site_id, site) do catálogo para o perfil — o launch precisa dele."""
+    from pwm import firefoxpwa
+
+    sites = firefoxpwa.read_sites()
+    for sid, s in sites.items():
+        if s.get("profile") == profile_id:
+            return sid, s
+    return None
+
+
+def _swap_start_url(site_id: str, url: str) -> str:
+    """O2: `firefoxpwa site update --start-url <url>` (config-only, sem GUI)."""
+    import subprocess
+
+    exe = shutil.which("firefoxpwa")
+    if not exe:
+        raise AddonError("firefoxpwa não encontrado para o launch da instalação")
+    p = subprocess.run(
+        [exe, "site", "update", site_id, "--start-url", url],
+        capture_output=True, text=True, timeout=60,
+        check=False,
+    )
+    if p.returncode != 0:
+        raise AddonError(
+            f"site update --start-url falhou ({p.returncode}):"
+            f" {p.stderr.strip() or p.stdout.strip()}"
+        )
+    return "start-url"
+
+
+def _restore_start_url(site_id: str, original: str | None) -> None:
+    """Restaura `start_url` do site ao valor pré-swap (O2)."""
+    import subprocess
+
+    exe = shutil.which("firefoxpwa")
+    if not exe:
+        log.warning("firefoxpwa ausente — start_url de '%s' não restaurado", site_id)
+        return
+    argv = [exe, "site", "update", site_id, "--start-url"]
+    if original:
+        argv.append(original)
+    p = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False)
+    if p.returncode != 0:
+        log.warning(
+            "restauro de start_url de '%s' falhou (%s)", site_id, p.returncode
+        )
+
+
+def launch_dialog_install(profile_id: str, addon_id: str) -> dict:
+    """Modo padrão (D14): copia o XPI para o cache e lança o PWA na URL do
+    XPI ⇒ o Gecko mostra o diálogo "Adicionar X?" e a instalação é REAL
+    (extensions.json + prefs + store criados pelo próprio Firefox)."""
+    profile_dir = guard_profile(profile_id)
+    if _uuid_for_addon(profile_dir, addon_id):
+        raise AddonError(f"Addon '{addon_id}' já instalado em '{profile_id}'")
+    external.assert_writable(profiles_io.REAL_PROFILES_DIR)
+    cache_xpi = ensure_xpi_cache(addon_id)  # AddonError honesto se falha
+    found = _site_of_profile(profile_id)
+    if not found:
+        raise AddonError(
+            f"Perfil '{profile_id}' não tem site no catálogo — não dá para"
+            " abrir o PWA para confirmar a instalação"
+        )
+    site_id, site = found
+    url = cache_xpi.as_uri()
+    via = _launch_site(site_id, url)
+    original = (site.get("config") or {}).get("start_url")
+    pending = _load_install_state()
+    pending.setdefault("dialog", {}).setdefault(addon_id, {})[profile_id] = {
+        "site_id": site_id,
+        "original_start_url": original,
+        "via": via,
+        "ts": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+    _save_install_state(pending)
+    record_state(
+        profile_id,
+        addon_id,
+        "awaiting",
+        reason="aguardando confirmação no PWA",
+        via=via,
+    )
+    log.info(
+        "install-dialog: '%s' → '%s' via %s (xpi=%s)", addon_id, profile_id, via, url
+    )
+    return {"profile_id": profile_id, "site_id": site_id, "url": url, "via": via}
+
+
+# -------------------------------------------------------- modo: silencioso
+
+def _xpi_install_url(addon_id: str) -> str:
+    """URL local do XPI servida pelo adapter (dispensa AMO/rede; §0 E5 +
+    Q2). O Gecko baixa daqui para `normal_installed`."""
+    from urllib.parse import quote
+
+    port = os.environ.get("PWM_PORT", "8765")
+    return f"http://127.0.0.1:{port}/api/addons/xpi/{quote(addon_id, safe='')}"
+
+
+def install_silent(addon_id: str, targets: list[str]) -> dict:
+    """Modo silencioso (D14): registra a ENTRADA temporária na policy
+    `runtime/distribution/policies.json` — cada perfil (aqui e os demais
+    enquanto a entrada existir) instala o add-on ao abrir. Entrada é
+    removida quando todos os alvos forem detectados instalados."""
+    if not targets:
+        raise AddonError("Informe ao menos um alvo")
+    ensure_xpi_cache(addon_id)
+    url = _xpi_install_url(addon_id)
+    policy_state = policy.add_extension_setting(addon_id, install_url=url)
+    pending = _load_install_state()
+    sec = pending.setdefault("silent", {}).setdefault(
+        addon_id, {"targets": [], "ts": ""}
+    )
+    known = sec["targets"]
+    for pid in targets:
+        profile_dir = guard_profile(pid)
+        external.assert_writable(profiles_io.REAL_PROFILES_DIR)
+        if _uuid_for_addon(profile_dir, addon_id):
+            continue  # já instalado — nada a registrar
+        if pid not in known:
+            known.append(pid)
+        record_state(
+            pid,
+            addon_id,
+            "awaiting",
+            reason="registrado na policy — abra o PWA nas próximo abertura",
+            via="policy",
+        )
+    sec["ts"] = datetime.now(UTC).isoformat(timespec="seconds")
+    _save_install_state(pending)
+    log.info(
+        "install-silent: '%s' policy=%s alvos=%d", addon_id, policy_state, len(targets)
+    )
+    return {
+        "policy": policy_state,
+        "targets": known,
+        "install_url": url,
+    }
+
+
+def install_status(addon_id: str) -> dict:
+    """Detecção dos pendentes de install (diálogo × silencioso).
+
+    Per alvo: `installed` (uuid no prefs ⇒ prova em disco — D14) e `in_use`.
+    Perfis instalados saem do pendente e o estado vira `installed`. Sobres
+    silenciosos 100% detectados ⇒ remove a ENTRADA da policy (Q1 temporária)."""
+    data = _load_install_state()
+    changed = False
+
+    dlg = data.get("dialog", {}).get(addon_id, {})
+    dres: list[dict] = []
+    for pid, info in list(dlg.items()):
+        installed = installed_uuid(pid, addon_id) is not None
+        in_use = profiles_io.is_profile_in_use(pid)
+        if installed:
+            record_state(pid, addon_id, "installed", reason="confirmado no PWA")
+            original = info.get("original_start_url")
+            if info.get("via") == "start-url" and info.get("site_id"):
+                _restore_start_url(info["site_id"], original)
+            del dlg[pid]
+            changed = True
+        elif in_use:
+            if not info.get("seen_open"):
+                info["seen_open"] = True
+                changed = True
+            record_state(
+                pid,
+                addon_id,
+                "awaiting",
+                reason="PWA aberto — confirme o diálogo",
+                via="dialog",
+            )
+        elif info.get("seen_open"):
+            # abriu e fechou SEM instalar ⇒ recusado/expirado no PWA —
+            # cancela o pendente (a fila não fica presa no timeout, E1)
+            record_state(
+                pid,
+                addon_id,
+                "cancelled",
+                reason="PWA fechado sem confirmar a instalação",
+            )
+            if info.get("via") == "start-url" and info.get("site_id"):
+                _restore_start_url(info["site_id"], info.get("original_start_url"))
+            del dlg[pid]
+            changed = True
+        dres.append({"profile_id": pid, "installed": installed, "in_use": in_use})
+
+    sil = data.get("silent", {}).get(addon_id, {})
+    sres: list[dict] = []
+    for pid in list(sil.get("targets", [])):
+        installed = installed_uuid(pid, addon_id) is not None
+        in_use = profiles_io.is_profile_in_use(pid)
+        if installed:
+            record_state(pid, addon_id, "installed", reason="policy aplicada")
+            sil["targets"].remove(pid)
+            changed = True
+        sres.append({"profile_id": pid, "installed": installed, "in_use": in_use})
+    policy_removed = False
+    if sil.get("targets") == []:
+        policy_removed = policy.remove_extension_setting(addon_id)
+        data.get("silent", {}).pop(addon_id, None)
+        changed = True
+
+    if changed:
+        _save_install_state(data)
+    return {
+        "dialog": dres,
+        "silent": sres,
+        "policy_removed": policy_removed,
+        "pending": {"dialog": dlg, "silent": sil.get("targets", [])},
+    }
+
+
+def install_cancel(profile_id: str, addon_id: str) -> dict:
+    """Cancela um pendente (diálogo de um perfil OU todos os de silent).
+
+    Regras (D14/sandbox): pendente diálogo cancelado → estado `cancelled`
+    (e restauro start_url se aplicável); silencioso cancelado → remove a
+    entrada da policy e marca `cancelled` nos que ainda não instalaram.
+    Perfis já instalados continuam instalados (a remoção real é do Gecko —
+    about:addons / policy), e o pendente deles é só concluído."""
+    data = _load_install_state()
+    dlg = data.get("dialog", {}).get(addon_id, {})
+    sil = data.get("silent", {}).get(addon_id)
+
+    cancelled: list[str] = []
+    done: list[str] = []
+    if profile_id in dlg:
+        info = dlg[profile_id]
+        if installed_uuid(profile_id, addon_id) is None:
+            if info.get("via") == "start-url" and info.get("site_id"):
+                _restore_start_url(info["site_id"], info.get("original_start_url"))
+            record_state(profile_id, addon_id, "cancelled", reason="cancelado")
+            cancelled.append(profile_id)
+        else:
+            record_state(profile_id, addon_id, "installed", reason="confirmado no PWA")
+            done.append(profile_id)
+        del dlg[profile_id]
+        _save_install_state(data)
+
+    if sil:
+        for pid in list(sil.get("targets", [])):
+            if profile_id and pid != profile_id:
+                continue
+            sil["targets"].remove(pid)
+            if installed_uuid(pid, addon_id) is None:
+                record_state(pid, addon_id, "cancelled", reason="cancelado")
+                cancelled.append(pid)
+            else:
+                record_state(pid, addon_id, "installed", reason="policy aplicada")
+                done.append(pid)
+        if not sil.get("targets"):
+            policy.remove_extension_setting(addon_id)
+        _save_install_state(data)
+    log.info(
+        "install-cancel: '%s' perfil=%s cancelado=%d done=%d",
+        addon_id, profile_id, len(cancelled), len(done),
+    )
+    return {"cancelled": cancelled, "done": done}
 
 
 def _write_uuids_pref(

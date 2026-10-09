@@ -42,7 +42,7 @@ export default {
           <div class="pwm-modal-footer">
             <button v-if="dialog.mode !== 'alert'" type="button"
                     class="btn btn-outline-secondary"
-                    @click="dialog.cancel()">Cancelar</button>
+                    @click="dialog.cancel()">{{ dialog.cancelLabel }}</button>
             <button type="button" class="btn" ref="acceptBtn"
                     :class="dialog.danger ? 'btn-danger' : 'btn-primary'"
                     @click="dialog.accept()">{{ dialog.confirmLabel }}</button>

@@ -84,12 +84,46 @@ add-on com config" fica escondido até lá, pois depende do seed).
 
 ### Perguntas abertas (de onde paramos, 2026-10-09)
 
-| Q | Pergunta |
-|---|---|
-| Q1 | **Escopo da policy**: entrada **permanente** (todo perfil que abrir ganha o add-on — igual uBlock hoje) ou **temporária** (removida quando os selecionados forem detectados instalados, com janela de corrida para não-selecionados)? |
-| Q2 | Add-ons **fora da AMO** no modo silencioso: tentar `install_url` local ou cair no diálogo com aviso? |
-| Q3 | Lote no modo diálogo: fila guiada 1-a-1 (um PWA por vez) ou abrir todas as janelas e confirmar uma a uma? |
-| Q4 | Persistência do switch/consentimento: `localStorage` (por navegador) ou config do serviço? |
+| Q | Pergunta | Resposta do usuário (2026-10-09) |
+|---|---|---|
+| Q1 | **Escopo da policy**: entrada **permanente** (todo perfil que abrir ganha o add-on — igual uBlock hoje) ou **temporária** (removida quando os selecionados forem detectados instalados, com janela de corrida para não-selecionados)? | **Entrada temporária** (recomendada): removida quando TODOS os selecionados forem detectados instalados |
+| Q2 | Add-ons **fora da AMO** no modo silencioso (ex.: `redgifs-downloader`): tentar `install_url` local ou cair no diálogo com aviso? | **Servir `install_url` local** (`http://127.0.0.1:<port>/api/addons/xpi/<id>`, rota pública sem auth — bind localhost; o Gecko não manda credenciais). Obs.: add-ons próprios também podem ser assinados via **AMO unlisted** (submissão manual na web) e aí a policy por ID dispensa o `install_url` |
+| Q3 | Lote no modo diálogo: fila guiada 1-a-1 (um PWA por vez) ou abrir todas as janelas e confirmar uma a uma? | **Fila guiada 1-a-1** (recomendada) |
+| Q4 | Persistência do switch/consentimento: `localStorage` (por navegador) ou config do serviço? | **localStorage** (`pwm.addons.installMode` / `pwm.addons.silentConsent`) |
+
+### Status D14 (deliver 2026-10-09)
+
+**IMPLEMENTADO** (pytest 539, gates verdes):
+
+- `pwm/policy.py` (novo): merge/remoção idempotente de
+  `ExtensionSettings` em `runtime/distribution/policies.json` com backup
+  (`data/policy-backups/`), registro de entradas gerenciadas
+  (`data/addon-policy.json`) — entradas de terceiro (uBlock) **nunca**
+  tocadas/repassadas.
+- `pwm/addons.py`: `resolve_xpi_source` (template → perfis → erro honesto),
+  `ensure_xpi_cache` (`data/addon-xpi/`), `launch_dialog_install`
+  (O1 `site launch --url` com `DISPLAY`/`WAYLAND`; O2 fallback `--start-url`
+  com restauração registrada em `data/addon-install.json`),
+  `install_silent` (`install_url` local), `install_status` (prova em disco +
+  conclusão + auto-remoção da policy), `install_cancel`.
+- Rotas: `POST /api/addons/install` (`mode: dialog|silent|seed` — default
+  `seed` para compat CLI; **UI sempre passa o modo explícito**),
+  `POST /install-status`, `POST /install-cancel`,
+  `GET /xpi/{addon_id}` (pública, `application/x-xpinstall`).
+- UI: switch **Diálogo × Silenciosa** no header do detalhe; modal de
+  consentimento (texto verbatim + botões "Eu entendo e quero continuar" /
+  "Cancelar, voltar a autorização individual"); grupo 2 com ações por
+  modo, fila 1-a-1 no diálogo (polling de 2s no `/install-status`,
+  timeout 5min com cancelamento automático), **Cancelar pendente** para
+  awaiting; **"Injetar add-on com config" escondido** até a fase de config;
+  badges `aguardando`/`cancelado`.
+- Estados novos: `awaiting` (pendente, grupo 2), `cancelled`; migração
+  para INSTALADO só com prova em disco (uuid no prefs do perfil fechado).
+
+**Aceite manual pendente (como a Etapa 1.5):** (a) diálogo do Gecko aparece
+navegando o PWA para `file:///…add-on-xpi/<id>.xpi`; (b) policy com
+`install_url http://127.0.0.1` aceita pelo Gecko na abertura; (c) serviço
+tem DISPLAY/WAYLAND herdado (`systemctl --user show-environment`).
 
 ## 1 · Contexto (estado atual e por que muda)
 

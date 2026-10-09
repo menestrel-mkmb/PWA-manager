@@ -1,11 +1,10 @@
-// Aba Add-ons v2 (docs/addons-ui-v2.md): detalhe do add-on em DOIS GRUPOS
-// congelados na entrada da página — "Instalado" (captura por linha → injetar
-// config) e "Não instalado" (instalar add-on / injetar add-on com config).
-// Rollback = só ações desta sessão, sempre de volta ao stage 0 (estado em que
-// a página foi aberta): grupo 1 restaura o backup da 1ª ação; grupo 2 desfaz
-// o seed (uninstall). Sem seleção = catálogo de cards; a troca de add-on é
-// feita pelo menu lateral inteligente (docs/sidebar-reimagined.md, D6).
-// Estados: never | installed | exported | exported (partial) | verified |
+// Aba Add-ons (docs/addons-ui-v2.md): detalhe do add-on em DOIS GRUPOS —
+// "Instalado" (captura por linha → injetar config) e "Não instalado"
+// (instalação D14: modo padrão = diálogo 1-a-1 no Gecko; modo silencioso =
+// policy temporária com consentimento). A linha só migra de grupo com prova
+// em disco (uuid no prefs) — nunca por mutação de memória. Rollback de seed
+// legado segue (uninstall); pendentes de install têm Cancelar.
+// Estados: never | installed | awaiting | cancelled | exported | verified |
 // failed | rolled-back. Verify saiu da UI (D9 — o import já se auto-verifica).
 import { computed, onMounted, ref, watch } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
@@ -14,6 +13,8 @@ import { useDialogStore } from "../stores/dialog.js";
 const STATUS_LABEL = {
     never: "sem ciclo",
     installed: "instalado",
+    awaiting: "aguardando",
+    cancelled: "cancelado",
     exported: "exportado",
     "exported (partial)": "exportado (parcial)",
     verified: "verificado",
@@ -24,6 +25,8 @@ const STATUS_LABEL = {
 const STATUS_BADGE = {
     verified: "bg-success",
     installed: "bg-primary",
+    awaiting: "bg-info text-dark",
+    cancelled: "bg-secondary",
     exported: "bg-info text-dark",
     "exported (partial)": "bg-info text-dark",
     failed: "bg-danger",
@@ -60,14 +63,17 @@ export default {
         // grupos fixos por sessão
         const groupInstalled = computed(() => rows.value.filter(p => p.installed));
         const groupNew = computed(() => rows.value.filter(p => !p.installed));
-        // acionáveis por grupo: fechado, no disco e (grupo 1) com store
+        // acionáveis por grupo: fechado, no disco e (grupo 1) com store;
+        // pendentes de install (awaiting) não são re-acionáveis
         const instActionable = computed(() =>
             groupInstalled.value.filter(
                 p => !p.in_use && !p.archived && p.has_store !== false,
             )
         );
         const newActionable = computed(() =>
-            groupNew.value.filter(p => !p.in_use && !p.archived)
+            groupNew.value.filter(
+                p => !p.in_use && !p.archived && p.state !== "awaiting",
+            )
         );
         const allInstalled = computed({
             get: () =>
@@ -121,7 +127,8 @@ export default {
             store.closeAddonDetail();
         }
 
-        // entrada do detalhe = baseline fresca do disco (D13/F2): reload + snapshot
+        // entrada do detalhe = baseline fresca do disco (D13/F2): reload +
+        // snapshot + resolução de pendências persisted (D14: prova em disco)
         watch(
             () => store.selectedAddonId,
             async id => {
@@ -136,6 +143,9 @@ export default {
                 if (store.selectedAddonId !== id) return; // troca durante o fetch
                 const it = store.addonsList.find(a => a.addon_id === id);
                 rows.value = it ? it.profiles.map(p => ({ ...p })) : [];
+                if (rows.value.some(p => p.state === "awaiting")) {
+                    await reopenDetailStatus();
+                }
             },
             { immediate: true },
         );
@@ -186,18 +196,7 @@ export default {
             }
         }
 
-        function absorbInstall(r) {
-            if (!r) return;
-            for (const a of r.installed || []) {
-                // row permanece no grupo "Não instalado" (D1) — badge muda p/
-                // "instalado" e o Rollback (uninstall) aparece na linha
-                seededInSession.value[a.profile_id] = true;
-                updateRow(a.profile_id, { state: "installed", reason: null });
-            }
-        }
-
         // ------------------------------------------------------- ações
-
         async function captureRow(p) {
             const r = await store.captureAddon(item.value.addon_id, p.profile_id);
             if (r) importedEnvelope.value = null;
@@ -217,30 +216,132 @@ export default {
             absorbApply(r);
         }
 
-        async function installRow(p) {
-            const ok = await dialog.confirm(
-                `Instalar o add-on em '${profileLabel(p)}'? Copia o XPI do` +
-                " template, registra o uuid no perfil e cria o store (perfil" +
-                " fechado).",
-            );
-            if (!ok) return;
-            const r = await store.installAddons(item.value.addon_id, [p.profile_id]);
-            absorbInstall(r);
+        // ---------------------------------------------- instalação (D14)
+        // Modo padrão = diálogo 1-a-1 no Gecko (fila); silencioso = policy
+        // temporária com consentimento explícito (texto do usuário, §0.3).
+        // Migração de grupo só com prova em disco (uuid no prefs).
+        const SILENT_WARNING =
+            "A instalação silenciosa configura o policy AMO dos perfis para" +
+            " evitar aparecer 1 diálogo com sua autorização explícita por" +
+            " perfil, entenda que esse é o comportamento 'enterprise' e também" +
+            " é o comportamento 'bloatware' que softwares indesejados podem" +
+            " usar, ao ativar isso você entende que a instalação silenciosa" +
+            " pode ocorrer, e é preferível que você autorize 1 a 1 via diálogo.";
+
+        async function consentSilent() {
+            if (store.silentConsent) return true;
+            const ok = await dialog.confirm(SILENT_WARNING, {
+                danger: true,
+                label: "Eu entendo e quero continuar",
+                cancelLabel: "Cancelar, voltar a autorização individual",
+            });
+            if (!ok) return false;
+            store.setSilentConsent(true);
+            return true;
         }
 
-        async function injectWithConfigRow(p) {
-            if (!configSource.value) return;
+        function toggleMode(mode) {
+            if (mode === store.addonInstallMode) return;
+            if (mode === "dialog") {
+                store.setAddonInstallMode("dialog");
+                return;
+            }
+            consentSilent().then(ok => {
+                if (ok) store.setAddonInstallMode("silent");
+            });
+        }
+
+        function syncRows() {
+            // recarrega as rows do overview (prova em disco já validada);
+            // síncrono com item.value — chamado após ações concluídas
+            rows.value = item.value ?
+                item.value.profiles.map(p => ({ ...p })) : [];
+        }
+
+        async function installDialogRow(p) {
             const ok = await dialog.confirm(
-                `Instalar o add-on em '${profileLabel(p)}' e injetar a config` +
-                " capturada? Copia o XPI, registra o uuid, cria o store e aplica" +
-                " a config (backup automático; divergência ⇒ rollback).",
+                `Abrir o PWA '${profileLabel(p)}' para confirmar a instalação` +
+                " do add-on? O Firefox mostra o diálogo \u201CAdicionar X?\u201D —" +
+                " a instalação fica real (escrita pela própria Gecko).",
+                { label: "Abrir PWA e confirmar" },
             );
             if (!ok) return;
-            const r = await store.applyAddons(item.value.addon_id, [p.profile_id], {
-                envelope: configSource.value,
-                install: true,
-            });
-            absorbApply(r, { install: true });
+            await store.runDialogInstall(item.value.addon_id, [p.profile_id]);
+            syncRows();
+        }
+
+        async function installDialogSelected() {
+            if (!selNew.value.length) return;
+            const ok = await dialog.confirm(
+                `Abertura guiada de ${selNew.value.length} perfil(is): abre 1` +
+                " PWA por vez; confirme o diálogo \u201CAdicionar X?\u201D em cada" +
+                " janela antes da próxima (fila 1-a-1).",
+                { label: "Iniciar fila" },
+            );
+            if (!ok) return;
+            const alvo = [...selNew.value];
+            await store.runDialogInstall(item.value.addon_id, alvo);
+            selNew.value = [];
+            syncRows();
+        }
+
+        async function cancelRowPending(p) {
+            const ok = await dialog.confirm(
+                `Cancelar a instalação pendente em '${profileLabel(p)}'?` +
+                " Nada é instalado (policy removida do pendente; start_url" +
+                " temporário restaurado quando aplicável).",
+            );
+            if (!ok) return;
+            await store.cancelPendingInstall(item.value.addon_id, p.profile_id);
+            syncRows();
+        }
+
+        async function installSilentRow(p) {
+            if (!(await consentSilent())) return;
+            const ok = await dialog.confirm(
+                `Registrar '${item.value.addon_id}' na policy para` +
+                ` '${profileLabel(p)}'? Instala silenciosamente quando esse` +
+                " PWA abrir (entrada removida após a detecção).",
+                { label: "Registrar na policy" },
+            );
+            if (!ok) return;
+            const r = await store.installAddonsSilent(
+                item.value.addon_id,
+                [p.profile_id],
+            );
+            if (r) {
+                updateRow(p.profile_id, { state: "awaiting", reason: null });
+            }
+        }
+
+        async function installSilentSelected() {
+            if (!selNew.value.length) return;
+            if (!(await consentSilent())) return;
+            const ok = await dialog.confirm(
+                `Registrar na policy para ${selNew.value.length} perfil(is)?` +
+                " Entrada TEMPORÁRIA: removida quando todos os selecionados" +
+                " forem detectados — perfis abrir nesse meio-tempo também" +
+                " instalam (comportamento policy-global, aviso do modo).",
+                { label: "Registrar na policy" },
+            );
+            if (!ok) return;
+            const r = await store.installAddonsSilent(
+                item.value.addon_id,
+                [...selNew.value],
+            );
+            if (r) {
+                for (const pid of r.targets) {
+                    updateRow(pid, { state: "awaiting", reason: null });
+                }
+                selNew.value = [];
+            }
+        }
+
+        async function reopenDetailStatus() {
+            // pendências persistidas: resolve na entrada (ex.: instalou em
+            // outra sessão) — prova em disco; atualiza grupos
+            await store.refreshInstallStatus(item.value.addon_id);
+            syncRows();
         }
 
         async function injectSelectedInstalled() {
@@ -258,38 +359,6 @@ export default {
             );
             absorbApply(r);
             if (r && r.applied.length) selInstalled.value = [];
-        }
-
-        async function installSelected() {
-            if (!selNew.value.length) return;
-            const ok = await dialog.confirm(
-                `Instalar o add-on em ${selNew.value.length} perfil(is)? Copia o` +
-                " XPI do template, registra o uuid e cria o store (perfil fechado).",
-            );
-            if (!ok) return;
-            const r = await store.installAddons(
-                item.value.addon_id,
-                [...selNew.value],
-            );
-            absorbInstall(r);
-            if (r && r.installed.length) selNew.value = [];
-        }
-
-        async function injectWithConfigSelected() {
-            if (!selNew.value.length || !configSource.value) return;
-            const ok = await dialog.confirm(
-                `Instalar o add-on e injetar a config em ${selNew.value.length} perfil(is)? ` +
-                "Copia o XPI, registra o uuid, cria o store e aplica a config" +
-                " (backup automático; divergência ⇒ rollback).",
-            );
-            if (!ok) return;
-            const r = await store.applyAddons(
-                item.value.addon_id,
-                [...selNew.value],
-                { envelope: configSource.value, install: true },
-            );
-            absorbApply(r, { install: true });
-            if (r && r.applied.length) selNew.value = [];
         }
 
         async function rollbackRow(p) {
@@ -399,8 +468,12 @@ export default {
             configSource, hasConfig, configSummary, configIsPartial, sourceLabel,
             stage0Backup, seededInSession,
             selectAddon, closeDetail, cardSummary, installedCount,
-            captureRow, injectRow, installRow, injectWithConfigRow,
-            injectSelectedInstalled, installSelected, injectWithConfigSelected,
+            captureRow, injectRow,
+            injectSelectedInstalled,
+            toggleMode, reopenDetailStatus,
+            installDialogRow, installDialogSelected,
+            installSilentRow, installSilentSelected,
+            cancelRowPending,
             rollbackRow, pickImport, onImportFile,
             profileLabel, badgeFor, labelFor,
             STATUS_LABEL, STATUS_BADGE,
@@ -467,7 +540,27 @@ export default {
                 <i class="bi bi-puzzle me-1"></i>{{ item.addon_name }}
               </span>
             </div>
-            <div class="d-flex gap-2 flex-wrap">
+            <div class="d-flex gap-2 flex-wrap align-items-center">
+              <!-- Instalação: modo padrão (diálogo 1-a-1) × silencioso (policy) -->
+              <div class="btn-group btn-group-sm" role="group"
+                   aria-label="Modo de instalação">
+                <button type="button"
+                        class="btn"
+                        :class="store.addonInstallMode === 'dialog'
+                            ? 'btn-success' : 'btn-outline-success'"
+                        title="Instalação com autorização 1 a 1 no navegador"
+                        @click="toggleMode('dialog')">
+                  <i class="bi bi-window-dock me-1"></i>Diálogo
+                </button>
+                <button type="button"
+                        class="btn"
+                        :class="store.addonInstallMode === 'silent'
+                            ? 'btn-warning' : 'btn-outline-warning'"
+                        title="Enterprise/bloatware: policy instala na abertura"
+                        @click="toggleMode('silent')">
+                  <i class="bi bi-shield-lock me-1"></i>Silenciosa
+                </button>
+              </div>
               <button class="btn btn-sm btn-outline-success"
                       :disabled="running || !configSource"
                       @click="store.downloadAddonEnvelope()">
@@ -573,35 +666,53 @@ export default {
                          :disabled="running || !newActionable.length" />
                   Selecionar todos ({{ newActionable.length }})
                 </label>
-                <button class="btn btn-sm btn-outline-primary"
+                <!-- D14/Q3: lote por modo (fila 1-a-1 no diálogo; policy no
+                     silencioso). "Injetar add-on com config" sai até a fase
+                     de config do novo fluxo (decisão do usuário). -->
+                <button v-if="store.addonInstallMode === 'dialog'"
+                        class="btn btn-sm btn-primary"
                         :disabled="running || !selNew.length"
-                        @click="installSelected">
-                  Instalar add-on nos selecionados ({{ selNew.length }})
+                        @click="installDialogSelected">
+                  <i class="bi bi-window-dock me-1"></i>
+                  Instalar nos selecionados (fila 1-a-1: {{ selNew.length }})
                 </button>
-                <button v-if="hasConfig" class="btn btn-sm btn-primary"
+                <button v-else class="btn btn-sm btn-warning"
                         :disabled="running || !selNew.length"
-                        @click="injectWithConfigSelected">
-                  Injetar add-on com config nos selecionados ({{ selNew.length }})
+                        @click="installSilentSelected">
+                  <i class="bi bi-shield-lock me-1"></i>
+                  Registrar na policy ({{ selNew.length }})
                 </button>
               </div>
             </div>
 
             <div v-for="p in groupNew" :key="p.profile_id" class="app-row">
               <input type="checkbox" :value="p.profile_id" v-model="selNew"
-                     :disabled="running || p.in_use || p.archived" />
+                     :disabled="running || p.in_use || p.archived
+                         || p.state === 'awaiting'" />
               <span class="app-name" :title="p.profile_id">{{ profileLabel(p) }}</span>
               <span class="badge" :class="badgeFor(p)"
                     style="font-size:0.65rem;">{{ labelFor(p) }}</span>
               <span class="ms-auto d-flex gap-2">
-                <button class="btn btn-sm btn-outline-primary"
-                        :disabled="running || p.in_use || p.archived || seededInSession[p.profile_id]"
-                        @click="installRow(p)">
-                  <i class="bi bi-plus-square me-1"></i>Instalar add-on
-                </button>
-                <button v-if="hasConfig" class="btn btn-sm btn-primary"
-                        :disabled="running || p.in_use || p.archived"
-                        @click="injectWithConfigRow(p)">
-                  <i class="bi bi-box-arrow-in-down me-1"></i>Injetar add-on com config
+                <!-- D14: ação por modo (pergilinha guiada / policy).
+                     Pendente (awaiting): Cancelar em vez de instalar. -->
+                <template v-if="p.state !== 'awaiting'">
+                  <button v-if="store.addonInstallMode === 'dialog'"
+                          class="btn btn-sm btn-outline-primary"
+                          :disabled="running || p.in_use || p.archived"
+                          @click="installDialogRow(p)">
+                    <i class="bi bi-window-dock me-1"></i>
+                    Instalar (abre PWA p/ confirmar)
+                  </button>
+                  <button v-else
+                          class="btn btn-sm btn-outline-warning"
+                          :disabled="running || p.in_use || p.archived"
+                          @click="installSilentRow(p)">
+                    <i class="bi bi-shield-lock me-1"></i>Registrar na policy
+                  </button>
+                </template>
+                <button v-else class="btn btn-sm btn-outline-secondary"
+                        :disabled="running" @click="cancelRowPending(p)">
+                  <i class="bi bi-x-circle me-1"></i>Cancelar pendente
                 </button>
                 <button v-if="seededInSession[p.profile_id]"
                         class="btn btn-sm btn-outline-warning"

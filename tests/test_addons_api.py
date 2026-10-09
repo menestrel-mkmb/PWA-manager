@@ -274,3 +274,145 @@ async def test_addons_overview_sorted_az(api_env, client):
     assert [i["addon_name"] for i in items] == ["Alpha Guard", "Zulu Block"]
     rows = [p["site_name"] for p in items[1]["profiles"]]
     assert rows == ["Apple Site", "Zulu Site", None]
+
+
+# ---------------------------------------------------- install D14 (docs §0)
+
+
+def _make_site_for(pid: str, site_id: str) -> None:
+    """Sita sintético no catálogo do firefoxpwa (p/ o launch)."""
+    import os
+
+    from pwm import external, firefoxpwa
+
+    cfg_path = external.firefoxpwa_config_path()
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg = firefoxpwa.read_config(cfg_path)
+    cfg.setdefault("sites", {})[site_id] = {
+        "profile": pid,
+        "config": {"start_url": "https://site.example/"},
+    }
+    cfg.setdefault("profiles", {})[pid] = {"ulid": pid, "sites": [site_id]}
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    os.environ["PWM_FIREFOX_CONFIG"] = str(cfg_path)
+
+
+def _make_xpi_in_profile(pid: str, addon_id: str = ADDON) -> None:
+    d = profiles_io.profile_path(pid)
+    (d / "extensions").mkdir(parents=True, exist_ok=True)
+    (d / "extensions" / f"{addon_id}.xpi").write_bytes(b"xpi")
+
+
+async def test_install_dialog_two_targets_400(api_env, client):
+    profiles_io.profile_path(TARGET).mkdir(parents=True, exist_ok=True)
+    await _auth(client)
+    resp = await client.post(
+        "/api/addons/install",
+        json={
+            "addon_id": ADDON,
+            "targets": [TARGET, "01XYZ000000000000000000000000"],
+            "mode": "dialog",
+        },
+    )
+    assert resp.status_code == 400
+    assert "1 perfil por vez" in resp.json()["detail"]
+
+
+async def test_install_unknown_mode_400(api_env, client):
+    await _auth(client)
+    resp = await client.post(
+        "/api/addons/install",
+        json={"addon_id": ADDON, "targets": [TARGET], "mode": "magico"},
+    )
+    # alvo ausente → 400 (guard) antes do modo? Não: modo é validado primeiro
+    assert resp.status_code == 400
+    assert "Modo desconhecido" in resp.json()["detail"]
+
+
+async def test_install_dialog_launch_fila(api_env, client, monkeypatch):
+    profiles_io.profile_path(TARGET).mkdir(parents=True, exist_ok=True)
+    _make_xpi_in_profile(TARGET)
+    _make_site_for(TARGET, "01SITE0000000000000000000000000000")
+    await _auth(client)
+
+    resp = await client.post(
+        "/api/addons/install",
+        json={"addon_id": ADDON, "targets": [TARGET], "mode": "dialog"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["profile_id"] == TARGET
+    assert body["via"] in ("launch", "start-url")
+    from urllib.parse import quote as _q
+    assert body["url"].split("/")[-1] == _q(ADDON, safe="") + ".xpi"
+    # pendente registrado (install-status enxerga + estado awaiting)
+    resp = await client.post("/api/addons/install-status", json={"addon_id": ADDON})
+    assert resp.status_code == 200, resp.text
+    st = resp.json()
+    assert st["dialog"][0]["profile_id"] == TARGET
+    assert st["dialog"][0]["installed"] is False
+    # cancelamento: estado cancelled + pendente some
+    resp = await client.post(
+        "/api/addons/install-cancel",
+        json={"addon_id": ADDON, "profile_id": TARGET},
+    )
+    assert resp.status_code == 200, resp.text
+    st = resp.json()
+    assert st["cancelled"] == [TARGET]
+    resp = await client.post("/api/addons/install-status", json={"addon_id": ADDON})
+    assert resp.json()["pending"]["dialog"] == {}
+
+
+async def test_install_silent_and_status_cycle(api_env, client):
+    profiles_io.profile_path(TARGET).mkdir(parents=True, exist_ok=True)
+    _make_xpi_in_profile(TARGET)
+
+    import json as _j
+
+    from pwm import external
+
+    pol = external.runtime_dir() / "distribution" / "policies.json"
+    pol.parent.mkdir(parents=True, exist_ok=True)
+    pol.write_text(_j.dumps({"policies": {}}), encoding="utf-8")
+
+    await _auth(client)
+    resp = await client.post(
+        "/api/addons/install",
+        json={"addon_id": ADDON, "targets": [TARGET], "mode": "silent"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["policy"] == "added"
+    assert body["install_url"].startswith("http://127.0.0.1:")
+    pol_data = _j.loads(pol.read_text())
+    assert pol_data["policies"]["ExtensionSettings"][ADDON]["installation_mode"] == "normal_installed"
+
+    # status: pendente vivo
+    resp = await client.post("/api/addons/install-status", json={"addon_id": ADDON})
+    assert resp.json()["silent"][0]["installed"] is False
+
+    # prova em disco (o Gecko registra o uuid) → status conclui +
+    # remove a ENTRADA (Q1 temporária), deixando o resto intacto
+    d = profiles_io.profile_path(TARGET)
+    (d / "prefs.js").write_text(
+        'user_pref("extensions.webextensions.uuids",'
+        f' "{{\\"{ADDON}\\":\\"{UUID}\\"}}");\n'
+    )
+    resp = await client.post("/api/addons/install-status", json={"addon_id": ADDON})
+    st = resp.json()
+    assert st["policy_removed"] is True
+    pol_data = _j.loads(pol.read_text())
+    assert pol_data["policies"]["ExtensionSettings"] == {}
+
+
+async def test_addons_xpi_route_public(api_env, client):
+    """Rota pública do XPI (a policy da Gecko não passa credenciais)."""
+    _make_xpi_in_profile(TARGET)
+    await _auth(client)
+    resp = await client.get(f"/api/addons/xpi/{ADDON}")
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["content-type"].startswith("application/x-xpinstall")
+    # add-on inexistente → 404 honesto
+    resp = await client.get("/api/addons/xpi/nonexistent@x.com")
+    assert resp.status_code == 404
+    assert "XPI indisponível" in resp.json()["detail"]

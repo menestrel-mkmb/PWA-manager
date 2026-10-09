@@ -8,15 +8,21 @@ import asyncio
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from adapter.dependencies import get_aes_key
 from pwm.addons import (
     AddonError,
+    ensure_xpi_cache,
     export_addon,
     guard_profile,
     import_addon,
+    install_cancel,
+    install_silent,
+    install_status,
     installed_uuid,
+    launch_dialog_install,
     overview,
     rollback_addon,
     seed_install,
@@ -54,6 +60,9 @@ class RollbackIn(BaseModel):
 class InstallIn(BaseModel):
     addon_id: str
     targets: list[str] = []
+    # D14: "dialog" | "silent"; default = seed legado (CLI/testes — a UI
+    # sempre passa o modo explícito)
+    mode: str = "seed"
 
 
 class UninstallIn(BaseModel):
@@ -200,8 +209,65 @@ async def addons_apply_route(body: ApplyIn, _: bytes = Depends(get_aes_key)):
 
 @router.post("/install")
 async def addons_install_route(body: InstallIn, _: bytes = Depends(get_aes_key)):
-    """Seed de instalação por alvo (XPI do template + pref + store vazio)."""
-    return await asyncio.to_thread(_install_batch, body)
+    """Instalação D14: `dialog` = lança o PWA na URL do XPI (1 alvo — fila
+    1-a-1, UI enforça); `silent` = entrada temporária na policy; `seed` =
+    legado CLI (docs/addons-ui-v2.md §4.1)."""
+    if body.mode == "dialog":
+        if len(body.targets) != 1:
+            raise HTTPException(
+                400, "Modo diálogo é 1 perfil por vez (fila 1-a-1, D14/Q3)"
+            )
+        return await asyncio.to_thread(
+            _wrap_addon_error, launch_dialog_install, body.targets[0], body.addon_id
+        )
+    if body.mode == "silent":
+        return await asyncio.to_thread(
+            _wrap_addon_error, install_silent, body.addon_id, body.targets
+        )
+    if body.mode == "seed":
+        return await asyncio.to_thread(_install_batch, body)
+    raise HTTPException(400, f"Modo desconhecido: '{body.mode}'")
+
+
+class InstallStatusIn(BaseModel):
+    addon_id: str
+
+
+@router.post("/install-status")
+async def addons_install_status_route(
+    body: InstallStatusIn, _: bytes = Depends(get_aes_key)
+):
+    """Detecção dos pendentes (prova em disco) + conclusão: sai do pendente,
+    restaura `start_url` (O2) e remove a entrada da policy quando 100%."""
+    return await asyncio.to_thread(_wrap_addon_error, install_status, body.addon_id)
+
+
+class InstallCancelIn(BaseModel):
+    addon_id: str
+    profile_id: str | None = None  # diálogo: 1 perfil; None no soft: silent
+
+
+@router.post("/install-cancel")
+async def addons_install_cancel_route(
+    body: InstallCancelIn, _: bytes = Depends(get_aes_key)
+):
+    """Cancela pendente (restaura start_url, remove entrada da policy)."""
+    return await asyncio.to_thread(
+        _wrap_addon_error, install_cancel, body.profile_id or "", body.addon_id
+    )
+
+
+@router.get("/xpi/{addon_id}")
+async def addons_xpi_route(addon_id: str):
+    """XPI cacheado — SEM auth (a policy da Gecko não manda credenciais;
+    bind é 127.0.0.1 e o XPI já mora em perfis deste usuário)."""
+    try:
+        path = await asyncio.to_thread(ensure_xpi_cache, addon_id)
+    except AddonError as e:
+        raise HTTPException(404, str(e)) from e
+    return FileResponse(
+        path, media_type="application/x-xpinstall"
+    )
 
 
 @router.post("/uninstall")

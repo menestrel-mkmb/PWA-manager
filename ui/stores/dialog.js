@@ -21,6 +21,7 @@ export const useDialogStore = defineStore("dialog", () => {
     const placeholder = ref("");
     const danger = ref(false);
     const confirmLabel = ref("OK");
+    const cancelLabel = ref("Cancelar");
     let _resolve = null;
 
     function _show(nextMode, msg, opts = {}) {
@@ -35,6 +36,7 @@ export const useDialogStore = defineStore("dialog", () => {
         danger.value = Boolean(opts.danger);
         confirmLabel.value = opts.label
             ?? (nextMode === "confirm" ? "Confirmar" : "OK");
+        cancelLabel.value = opts.cancelLabel ?? "Cancelar";
         open.value = true;
         return new Promise(resolve => { _resolve = resolve; });
     }
@@ -70,7 +72,8 @@ export const useDialogStore = defineStore("dialog", () => {
     }
 
     return {
-        open, mode, title, icon, message, input, placeholder, danger, confirmLabel,
+        open, mode, title, icon, message, input, placeholder, danger,
+        confirmLabel, cancelLabel,
         alert, confirm, prompt, accept, cancel,
     };
 });

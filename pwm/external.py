@@ -121,6 +121,16 @@ def firefoxpwa_config_path() -> Path:
     return _override(ENV_FIREFOX_CONFIG, default)
 
 
+def runtime_dir() -> Path:
+    """ES-8: runtime (Firefox/LibreWolf binário + `distribution/`).
+
+    É aqui que vive `distribution/policies.json` — global a TODOS os perfis
+    do runtime (Firefox não lê policies.json por perfil; docs/addons-ui-v2.md
+    §0 E4).
+    """
+    return _data_home(external_home()) / "firefoxpwa" / "runtime"
+
+
 def apps_dir() -> Path:
     """ES-5: launchers `.desktop`/`.deskcrypt` do menu."""
     return _override(ENV_APPS_DIR, _data_home(external_home()) / "applications")

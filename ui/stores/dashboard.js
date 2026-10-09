@@ -726,6 +726,25 @@ export const useDashboardStore = defineStore("dashboard", () => {
     // cards; seleção na store (espelho de selectedScriptId) sobrevive à
     // troca de abas.
     const selectedAddonId = ref(null);
+    // Modos de instalação (docs/addons-ui-v2.md §0/D14): padrão = diálogo
+    // (autorização 1 a 1 no Gecko) × silencioso = policy (consentimento
+    // explícito, literal "bloatware"). Persistem em localStorage (Q4).
+    const addonInstallMode = ref(
+        localStorage.getItem("pwm.addons.installMode") || "dialog"
+    );
+    const silentConsent = ref(
+        localStorage.getItem("pwm.addons.silentConsent") === "1"
+    );
+
+    function setAddonInstallMode(mode) {
+        addonInstallMode.value = mode;
+        localStorage.setItem("pwm.addons.installMode", mode);
+    }
+
+    function setSilentConsent(ok) {
+        silentConsent.value = ok;
+        if (ok) localStorage.setItem("pwm.addons.silentConsent", "1");
+    }
 
     async function loadAddons() {
         try {
@@ -884,6 +903,203 @@ export const useDashboardStore = defineStore("dashboard", () => {
         }
     }
 
+    // ------------------------------------------------------ install D14
+    // docs/addons-ui-v2.md §0.4: modo padrão (diálogo 1-a-1 no Gecko, com
+    // prova em disco) × silencioso (policy temporária + status/cancel).
+
+    function _resolvedInstall(pid, r) {
+        const dlg = (r.dialog || []).find(x => x.profile_id === pid);
+        if (dlg && dlg.installed) return true;
+        const sil = (r.silent || []).find(x => x.profile_id === pid);
+        if (sil && sil.installed) return true;
+        const pd = (r.pending && r.pending.dialog) || {};
+        const ps = (r.pending && r.pending.silent) || [];
+        return !(pid in pd) && !ps.includes(pid);
+    }
+
+    async function _postTolerant(url, body) {
+        try {
+            return await Api.post(url, body);
+        } catch {
+            return null;
+        }
+    }
+
+    // Fila de detecção: pergunta o backend a cada 2 s até prova em disco
+    // (uuid no prefs do perfil fechado) ou timeout. loadAddons a cada giro
+    // mantém os grupos/badges ao vivo.
+    async function pollInstallStatus(addonId, profileIds, timeoutMs = 300000) {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+            await new Promise(s => setTimeout(s, 2000));
+            const r = await _postTolerant("/addons/install-status", {
+                addon_id: addonId,
+            });
+            if (!r) {
+                addLog("Falha ao consultar status de instalação.", false);
+                return null;
+            }
+            await loadAddons();
+            if (profileIds.every(pid => _resolvedInstall(pid, r))) return r;
+        }
+        return null;
+    }
+
+    // Modo padrão — fila guiada 1-a-1 (D14/Q3): lança 1 PWA, espera a
+    // detecção (confirmado ⇒ instalado; fechou sem confirmar ⇒ cancela o
+    // pendente), só então abre o próximo.
+    async function runDialogInstall(addonId, profileIds) {
+        if (!profileIds || !profileIds.length || activity.value.running) {
+            return null;
+        }
+        const total = profileIds.length;
+        let failures = 0;
+        for (let i = 0; i < total; i++) {
+            const pid = profileIds[i];
+            setActivity({
+                running: true, phase: "addons", current: i, total,
+                message:
+                    `Instalação ${i + 1}/${total}: aguardando confirmação` +
+                    ` no PWA (${pid === profileIds[0] ? profileIds[0] : pid})...`,
+            });
+            let r;
+            try {
+                r = await Api.post("/addons/install", {
+                    addon_id: addonId,
+                    targets: [pid],
+                    mode: "dialog",
+                });
+            } catch (e) {
+                addLog(`Falha ao abrir PWA de '${pid}': ${e.message}`, false);
+                pushToast(`Falha ao abrir PWA de '${pid}': ${e.message}`, "danger");
+                failures++;
+                continue;
+            }
+            if (r.via === "start-url") {
+                addLog(
+                    `start_url do site de '${pid}' trocado temporariamente ` +
+                    "para o XPI — abra o PWA pelo atalho e confirme.",
+                );
+                pushToast(
+                    "Sem display no serviço: abra o PWA pelo atalho — o" +
+                    " start_url dele agora abre o instalador.", "info"
+                );
+            } else {
+                addLog(`PWA de '${pid}' aberto — confirme "Adicionar X?"`);
+            }
+            const ok = await pollInstallStatus(addonId, [pid]);
+            if (!ok) {
+                await _postTolerant("/addons/install-cancel", {
+                    addon_id: addonId,
+                    profile_id: pid,
+                });
+                addLog(
+                    `Timeout aguardando confirmação em '${pid}' —` +
+                    " pendente cancelado.",
+                    false
+                );
+                pushToast(
+                    `Fila: confirmação não detectada em '${pid}' (cancelado).`,
+                    "warning"
+                );
+                failures++;
+            } else {
+                // resolvido ≠ sempre sucesso: fechou sem confirmar grava
+                // `cancelled` no estado (prova em disco)
+                const alegado = addonsList.value
+                    .find(a => a.addon_id === addonId)
+                    ?.profiles?.find(p => p.profile_id === pid);
+                if (alegado && alegado.state === "cancelled") {
+                    addLog(
+                        `Fila: '${pid}' fechou o PWA sem confirmar — pendente` +
+                        " cancelado.",
+                        false
+                    );
+                    pushToast(
+                        `Fila: '${pid}' não confirmou (pendente cancelado).`,
+                        "warning"
+                    );
+                    failures++;
+                }
+            }
+            await loadAddons();
+        }
+        pushToast(
+            failures ?
+                `Fila concluída com ${failures} problema(s) de ${total}.` :
+                `Instalação por diálogo concluída (${total}).`,
+            failures ? "warning" : "success"
+        );
+        setActivity({
+            running: false, phase: "", current: 0, total: 0, message: "",
+        });
+        await loadAddons();
+        return failures === 0;
+    }
+
+    // Modo silencioso (D14): entrada temporária na policy; a instalação
+    // acontece quando cada PWA abrir. Status resolvido por polling leve.
+    async function installAddonsSilent(addonId, targets) {
+        try {
+            const r = await Api.post("/addons/install", {
+                addon_id: addonId,
+                targets,
+                mode: "silent",
+            });
+            const word = { added: "entrada criada", "already-foreign": "entrada já existia (policy)", "already-managed": "registro atualizado" };
+            addLog(
+                `Policy: ${word[r.policy] || r.policy} para '${addonId}' ` +
+                `(${r.targets.length} alvo(s) aguardando abertura).`
+            );
+            pushToast(
+                `Instalação silenciosa registrada (${word[r.policy] || r.policy}) — abra os ${r.targets.length} PWA(s) para concluir.`,
+                "success"
+            );
+            await loadAddons();
+            return r;
+        } catch (e) {
+            addLog(`Falha na instalação silenciosa: ${e.message}`, false);
+            pushToast(`Falha na instalação silenciosa: ${e.message}`, "danger");
+            return null;
+        }
+    }
+
+    // Resolva pendentes na entrada da página (sem fila): se um perfil
+    // instalou entre sessões, os grupos se atualizam com a prova.
+    async function refreshInstallStatus(addonId) {
+        const r = await _postTolerant("/addons/install-status", {
+            addon_id: addonId,
+        });
+        if (r) {
+            await loadAddons();
+            if (r.policy_removed) {
+                pushToast(
+                    "Entrada da policy removida — instalação silenciosa" +
+                    " concluída.", "success"
+                );
+            }
+        }
+        return r;
+    }
+
+    async function cancelPendingInstall(addonId, profileId) {
+        const r = await _postTolerant("/addons/install-cancel", {
+            addon_id: addonId,
+            profile_id: profileId || null,
+        });
+        if (r) {
+            addLog(
+                `Instalação pendente cancelada (${r.cancelled.length} ` +
+                `cancelado(s), ${r.done.length} já instalado(s)).`
+            );
+            pushToast("Pendente de instalação cancelado.", "warning");
+            await loadAddons();
+        } else {
+            pushToast("Falha ao cancelar pendente.", "danger");
+        }
+        return r;
+    }
+
     // docs/addons-ui-v2.md D8: rollback de grupo 2 = desfazer o seed
     async function uninstallAddons(addonId, targets) {
         if (!targets.length || activity.value.running) return null;
@@ -959,6 +1175,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
         sortedPersonas, activePersona, editingPersona, sitesForActivePersona, sortedSitesForEdit,
         scripts, selectedScriptId, scriptStatus, scriptRun,
         addonsList, addonCapture, selectedAddonId,
+        addonInstallMode, silentConsent, setAddonInstallMode, setSilentConsent,
         load, addLog, togglePersona, createPersona, renamePersona, deletePersona,
         enterEditMode, exitEditMode, savePersonaSites,
         setInstallMode, setLockOnLogout, selectPersona, selectEstadoAtual,
@@ -969,6 +1186,8 @@ export const useDashboardStore = defineStore("dashboard", () => {
         createScript, updateScript, deleteScript, exportScripts, importScripts,
         loadAddons, selectAddon, closeAddonDetail, captureAddon, applyAddons,
         installAddons, uninstallAddons,
+        runDialogInstall, installAddonsSilent, refreshInstallStatus,
+        cancelPendingInstall, pollInstallStatus,
         verifyAddon,
         rollbackAddon, downloadAddonEnvelope,
     };

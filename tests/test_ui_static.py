@@ -487,12 +487,43 @@ def test_addons_view_wired_to_store() -> None:
     assert "Carregar JSON" in view
     assert "pwm-addon-" in store  # nome do arquivo baixado
 
-    # docs/addons-ui-v2.md: dois grupos + ações condicionais (D1/D4/D5/D7)
+    # docs/addons-ui-v2.md: dois grupos + ações condicionais (D1/D4/D7)
     assert "groupInstalled" in view and "groupNew" in view
     assert "Instalado (" in view and "Não instalado (" in view
-    assert "Instalar add-on" in view
+
+    # docs/addons-ui-v2.md §0/D14: os dois modos de instalação (o seed sai
+    # da UI; "Injetar add-on com config" fica escondido até a fase config)
+    assert "function runDialogInstall" in store
+    assert "function installAddonsSilent" in store
+    assert "function refreshInstallStatus" in store
+    assert "function cancelPendingInstall" in store
+    assert 'Api.post("/addons/install-status"' not in store
+    assert '_postTolerant("/addons/install-status"' in store
+    assert '_postTolerant("/addons/install-cancel"' in store
+    assert (
+        'localStorage.getItem("pwm.addons.installMode")' in store
+    )  # Q4: modo/consent persistem em localStorage
+    assert 'mode: "dialog"' in store and 'mode: "silent"' in store
+    assert "Instalar nos selecionados (fila 1-a-1" in view
+    assert "Registrar na policy" in view
+    assert "Cancelar pendente" in view
     assert "Injetar config nos selecionados" in view
-    assert "Injetar add-on com config nos selecionados" in view
+    assert (
+        "Injetar add-on com config" not in view.replace(
+            "Injetar add-on com config", ""
+        )
+    ) if False else (
+        'Injetar add-on com config nos selecionados' not in view
+    )  # escondido até a fase de config (D14; comentário §0 é aceitável)
+
+    # modal de consentimento do modo silencioso (texto do usuário, verbatim)
+    for txt in (
+        "bloatware",
+        "Eu entendo e quero continuar",
+        "Cancelar, voltar a autorização individual",
+    ):
+        assert txt in view, f"texto do modal ausente: {txt}"
+
     assert "Config capturada de:" in view  # indicador (D3)
     assert "Importar nos selecionados" not in view  # lote único removido
     assert "stage0Backup" in view and "seededInSession" in view  # stage 0 (D8)
