@@ -6,6 +6,10 @@
 > (sqlite), rollback de seed. O que NÃO funciona: abrir o PWA depois de um
 > install/install+config não mostra o add-on — a Gecko nunca adota o que o
 > seed planta. Detalhes, diagnóstico e correções acordadas na **§0 abaixo**.
+> D14 (diálogo × silenciosa) foi implementado em 2026-10-09, mas o **launch
+> do modo diálogo pelo serviço crasha** (`MemoryDenyWriteExecute` → SIGSEGV
+> no Gecko, prova + probes na §0 "Incidente"); a correção (launch via
+> `systemd-run` fora da cgroup) está acordada e pendente de implementação.
 > Histórico do v2: Etapas 1–5 implementadas em 2026-10-08 (seed
 > `seed_install`/`uninstall_seed`, rotas `/install` `/uninstall`,
 > `apply.install`, validação D12, store D13, `AddonsView.js` v2), gates
@@ -47,8 +51,11 @@ add-on com config" fica escondido até lá, pois depende do seed).
    detecção). A Gecko mostra **"Adicionar X?"** e, no clique do usuário, a
    instalação é real e completa (`extensions.json`+prefs+store criados pela
    própria Gecko). A linha só **migra para INSTALADO com prova em disco**
-   (uuid no `prefs.js` após o perfil fechar) — **D1 revisada**: migração por
-   evidência, nunca por mutação de memória.
+    (uuid no `prefs.js` após o perfil fechar) — **D1 revisada**: migração por
+    evidência, nunca por mutação de memória.
+    ⚠ **Mecânica de launch superada** pelo Incidente (§0 abaixo): o O1 direto
+    crashava no serviço (MDWX) e o fallback O2 não era disparado junto — a
+    Fase 2 substitui por `systemd-run … KillMode=process` + swap **sempre**.
 2. **Modo silencioso — policy (enterprise)**: novo `pwm/policy.py` faz
    merge idempotente + backup de `runtime/distribution/policies.json`
    (`ExtensionSettings[id] = {installation_mode: "normal_installed"}`, sem
@@ -73,14 +80,21 @@ add-on com config" fica escondido até lá, pois depende do seed).
    para desfazer os seeds já criados nos testes de 2026-10-08/09
    (Proton `01KZWHZN…`, `01KVNDG3…`, `01M1HM6…`, `01KW4A08…`).
 
-### Validações empíricas pendentes (Fase 0)
+### Validações empíricas (Fase 0) — status 2026-10-09 (tarde)
 
-1. `systemctl --user show-environment` — o serviço tem `DISPLAY`/`WAYLAND`?
-   Sem display, o launch do Fase 2 usa o fallback `--start-url`.
-2. `file:///…xpi` navegado numa janela PWA mostra o diálogo de instalação
-   no FF157/LibreWolf? Se bloqueado, servir o XPI pelo HTTP local.
-3. Policy aceita `install_url` local (`http://127.0.0.1:…`)? Necessário
-   para add-ons fora da AMO no modo silencioso (senão eles caem no diálogo).
+1. ~~`systemctl --user show-environment` — o serviço tem `DISPLAY`?~~
+   **✔ Confirmado**: serviço tem `DISPLAY=:0` + `XAUTHORITY` + `DBUS` (iguais
+   aos de um PWA que funciona — `systemctl --user show-environment` e
+   `/proc/<uvicorn>/environ`). O problema do launch NÃO era ambiente X.
+2. ~~`file:///…xpi` mostra o diálogo de instalação no FF157/LibreWolf?~~
+   **✔ Confirmado**: `firefoxpwa site launch --url file://…xpi <site>` na
+   sessão do usuário abriu o diálogo "Adicionar" — e a instalação foi real
+   (7TV/`moz-addon-prod@7tv.app` instalado no perfil Kick `01KVB0KYVHXB9…`,
+   uuid no `prefs.js`). O que impedia o launch em produção era o **sandbox
+   da unit** (Incidente abaixo), não a URL.
+3. **Pendente**: policy aceita `install_url` local
+   (`http://127.0.0.1:…`)? Necessário para add-ons fora da AMO no modo
+   silencioso (senão caem no diálogo).
 
 ### Perguntas abertas (de onde paramos, 2026-10-09)
 
@@ -103,7 +117,9 @@ add-on com config" fica escondido até lá, pois depende do seed).
 - `pwm/addons.py`: `resolve_xpi_source` (template → perfis → erro honesto),
   `ensure_xpi_cache` (`data/addon-xpi/`), `launch_dialog_install`
   (O1 `site launch --url` com `DISPLAY`/`WAYLAND`; O2 fallback `--start-url`
-  com restauração registrada em `data/addon-install.json`),
+  com restauração registrada em `data/addon-install.json` — ⚠ **superado**:
+  ver Incidente/Fase 2: O1 crasha sob a unit, e o design novo faz swap
+  sempre),
   `install_silent` (`install_url` local), `install_status` (prova em disco +
   conclusão + auto-remoção da policy), `install_cancel`.
 - Rotas: `POST /api/addons/install` (`mode: dialog|silent|seed` — default
@@ -120,10 +136,91 @@ add-on com config" fica escondido até lá, pois depende do seed).
 - Estados novos: `awaiting` (pendente, grupo 2), `cancelled`; migração
   para INSTALADO só com prova em disco (uuid no prefs do perfil fechado).
 
-**Aceite manual pendente (como a Etapa 1.5):** (a) diálogo do Gecko aparece
-navegando o PWA para `file:///…add-on-xpi/<id>.xpi`; (b) policy com
-`install_url http://127.0.0.1` aceita pelo Gecko na abertura; (c) serviço
-tem DISPLAY/WAYLAND herdado (`systemctl --user show-environment`).
+**Aceite manual até aqui:** (a) ~~diálogo do Gecko com `file://…xpi`~~
+**✔ CONFIRMADO** (sessão do usuário; instalação real — 7TV no Kick);
+(b) policy com `install_url http://127.0.0.1` aceita pelo Gecko —
+**pendente**; (c) ~~serviço tem DISPLAY/WAYLAND~~ **✔ CONFIRMADO**.
+
+### Incidente 2026-10-09 (tarde) — launch do modo diálogo crasha no serviço
+
+**Sintoma relatado:** fila 1-a-1 entrou em "Instalação 1/1: aguardando
+confirmação no PWA" e ficou em loop — **a janela nunca abriu**; o usuário
+abriu o PWA à mão e **não havia diálogo**; ao fechar, a fila cancelou
+(`Fila: '…' fechou o PWA sem confirmar` — o detector `seen_open` agiu
+correto). Causa combinada de **dois** problemas:
+
+**P1 — UI antiga em cache (resolvido com hard refresh).** O navegador
+servia módulos ESM de uma resposta anterior ao `Cache-Control: no-cache`
+(cache heurístico sem validador não revalida sozinha). O DOM do usuário
+tinha o label `"Instalar add-on nos selecionados"`, que **não existe em
+nenhum arquivo atual** (só no commit `44d4679`). Consequência: o primeiro
+"teste de diálogo" do usuário na verdade disparou o **seed legado** (a UI
+antiga posta `/install` **sem `mode`** → default `seed`) — por isso o
+add-on "começou desabilitado" (proteção de sideload do Firefox, E1) e não
+houve prompt. Com `Ctrl+Shift+R` o switch **Diálogo × Silenciosa**
+apareceu e o teste real passou a rodar.
+
+**P2 — o Gecko crasha ao ser spawnado pelo serviço.** Com a UI nova, a
+fila registrou `via=launch` (`pwm.log` 15:55:22: `firefoxpwa site launch
+--url file://…`), mas sem janela. Coredump **15:55:22**:
+
+```
+PID 159113 (firefox) SIGSEGV — runtime/librewolf
+Command Line: …/runtime/firefox --class FFPWA-01KVB0KYWMXDBGGXG9QX4J5JH8
+              --url file:///…/addon-xpi/moz-addon-prod%407tv.app.xpi
+Control Group: …/app.slice/pwa-manager.service
+Stack: raise → libxul.so + 0xadf9f5b
+```
+
+O ambiente X/D-Bus do serviço é idêntico ao de processos que funcionam
+(`DISPLAY=:0`, `XAUTHORITY=/home/user/.Xauthority`, `DBUS_SESSION_BUS_ADDRESS`)
+→ culpado é o **sandbox da unit**. Probes A/B (`systemd-run --user`,
+2026-10-09 16:1x–16:2x):
+
+| # | Probe (`-p KillMode=process`) | Janela/diálogo | Core (SIGSEGV) |
+|---|---|---|---|
+| 1 | base — sem restrição (controle) | **abriu, diálogo ok** | — |
+| 2 | full — espelho da unit (MDWX+PrivateTmp+MemoryMax+…) | não abriu | **×4** (16:18) |
+| 3 | **só `MemoryDenyWriteExecute`** | não abriu | **16:19:55 — stack idêntico ao do serviço** (`raise → libxul+0xadf9f5b`) |
+| 4 | só `PrivateTmp` | **abriu, diálogo, instalou** | — |
+
+**Descobertas secundárias dos probes:**
+
+- **Rodada 1 (sem `KillMode=process`) deu falso-negativo em todos**, até o
+  controle: `firefoxpwa site launch` **desacopla** (pai sai, Firefox fica —
+  journal: `Unit process (firefox) remains running after unit stopped`) e a
+  unit transitória, ao parar, derruba a cgroup inteira (SIGKILL, sem core).
+  **Toda unidade transitória de launch precisa de `-p KillMode=process`.**
+- `MemoryMax=512M` não causa o SEGV, mas derrubaria o Firefox depois
+  (SIGKILL ao estourar) → o launch precisa sair da cgroup do serviço.
+
+**Correções acordadas para o incidente (Fase 2):**
+
+1. **(A) `systemd-run` no `_launch_site`** — recomendada e adotada; a
+   alternativa (B) "relaxar a unit" foi descartada (manteria
+   `MemoryMax=512M` e enfraqueceria o hardening do serviço inteiro):
+   `systemd-run --user --collect --unit=pwm-launch-<uniq>
+   -p KillMode=process firefoxpwa site launch --url …` — unidade transitória
+   **sem** MDWX/MemoryMax/PrivateTmp (o user manager já tem
+   `DISPLAY`/`XAUTHORITY`); fallback Popen direto (logado) se
+   `systemd-run` falhar. A unit do serviço permanece dura.
+2. **Swap de `start_url` sempre junto** com o launch
+   (`via="launch+start-url"`): se a janela não abrir, **abrir o PWA à mão
+   mostra o diálogo** (caminho manual garantido — era exatamente o buraco
+   do incidente: `via=launch` puro não trocava a URL). Restauro estendido
+   aos 3 destinos (`install_status` instalado/cancelado + `install_cancel`,
+   condição `"start-url" in via`).
+3. **Sem silêncio**: stderr do `systemd-run` logado; falha do spawn →
+   reason honesto **"janela não abriu — abra o PWA manualmente"** (nunca
+   "aguardando" cego); toast na fila: "Se a janela não abrir, abra o PWA
+   manualmente — o start_url já aponta para o instalador do add-on".
+4. **Bug de layout relatado**: o `<details>detalhes</details>` das linhas
+   quebra os botões (`.app-row` é flex **sem** `flex-wrap`; o `w-100` do
+   details espreme a linha) → acordeão precisa virar **2ª linha**
+   (`flex-wrap: wrap` em `.app-row`) + teste estático.
+
+**Teste restante do usuário (não feito ainda):** modo **silencioso** e2e
+(policy → abrir PWA → addon instala sem prompt → auto-remoção da entrada).
 
 ## 1 · Contexto (estado atual e por que muda)
 
