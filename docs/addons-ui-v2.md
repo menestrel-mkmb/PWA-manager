@@ -1,35 +1,95 @@
 # Add-ons UI v2 — dois grupos (instalado / não instalado), captura → injeção, seed install, rollback de stage 0
 
-> Status: **implementado (2026-10-08) — COM EXCEÇÃO da Etapa 1.5 (aceite
-> manual), ainda PENDENTE.** Etapas 1–5 entregues: seed
-> (`seed_install`/`uninstall_seed`, schema Gecko real em `pwm/addons.py`),
-> rotas `POST /api/addons/install` e `/uninstall`, `apply.install` +
-> `backup_ts`/`seeded` na resposta, `has_store` no overview, validação
-> `envelope.addon_id` (F1), store (`installAddons`/`uninstallAddons`,
-> `selectAddon` zera a captura) e `AddonsView.js` v2 (dois grupos, captura
-> por linha, indicador, stage 0). Gates: `ruff` ok, `node --check` ok,
-> **pytest 525 passed** (baseline 500 + 25 novos).
-> **Delta pós-teste de campo (2026-10-08, bugs achados na sessão real):**
-> (a) `absorbInstall`/`absorbApply` mutavam `installed` na row congelada ⇒
-> a linha migrava de grupo na hora, a seção "Não instalado" SUMIA e o
-> Rollback ficava inacessível — corrigido: rows congeladas só recebem
-> state/reason/updated_at, instalado нa sessão fica no grupo de entrada
-> com badge "instalado" + Rollback (uninstall);
-> (b) chips de card e sidebar passam a contar **instalados**
-> (não `profiles.length`);
-> (c) o seed agora registra os origins do add-on no `storage.sqlite` do
-> perfil (linha réplica do que a Firefox escreve, `persisted=1` no
-> particionado) e cria o dir plain — sem o registro, a manutenção do
-> Firefox pode evitar o dir semeado (causa provável do "instalar não
-> funcionou" percebido). Fluxo completo revalidado por navegador num
-> sandbox (captura → indicador → injetar/verificado → rollback g1 →
-> instalar → badge/uninstall → inject com config). **O aceite manual da
-> Etapa 1.5 (abrir um perfil descortável semeado no Firefox/LibreWolf e
-> confirmar que a Gecko adota o store) NÃO rodou** — os botões do grupo 2
-> ("Instalar add-on" / "Injetar add-on com config") só devem ser usados em
-> massa depois dessa confirmação. Deltas aplicados em `docs/addon-tab.md`
-> e `docs/scripts-tab-enhanced-v2.md`; decisões D1–D11 do usuário em
-> 2026-10-08 + revisão (F1–F4 → D12–D13).
+> Status: **PARCIALMENTE FUNCIONAL — a instalação de add-on pelo seed NÃO
+> funciona de verdade (e2e reprovado pelo usuário em 2026-10-09).** O que
+> funciona: chips instalados, grupos congelados, captura/injeção mecânica
+> (sqlite), rollback de seed. O que NÃO funciona: abrir o PWA depois de um
+> install/install+config não mostra o add-on — a Gecko nunca adota o que o
+> seed planta. Detalhes, diagnóstico e correções acordadas na **§0 abaixo**.
+> Histórico do v2: Etapas 1–5 implementadas em 2026-10-08 (seed
+> `seed_install`/`uninstall_seed`, rotas `/install` `/uninstall`,
+> `apply.install`, validação D12, store D13, `AddonsView.js` v2), gates
+> verdes (pytest 525) e bugs de sessão corrigidos (rows congeladas,
+> chips, registro em `storage.sqlite`) — mas a hipótese central do seed
+> (F4/D6: "a Gecko adota store+XPI plantados") **provou-se falsa**.
+
+## 0 · Estado real: por que a instalação NÃO funciona (2026-10-09)
+
+Teste e2e do usuário (instalar → **abrir o PWA** → conferir o add-on na
+aplicação): falhou nos três add-ons testados, ambos os modos (install
+simples e install+config; config-only em perfis já instalados também).
+
+### Diagnóstico (evidências de logs/disco/pesquisa)
+
+| # | Fato | Evidência |
+|---|---|---|
+| E1 | **Sideload foi descontinuado no Firefox 74** (2020): XPI jogado no `extensions/` do perfil não é mais "instalado" — e com `extensions.startupScanScopes` default **0**, o Firefox 157 **nem escaneia** o local do perfil: o XPI dropado é **ignorado totalmente**, sem sequer registrar desabilitado | Mozilla Add-ons Blog "Firefox to discontinue sideloaded extensions"; Bugzilla 1602839/1602840; `XPIProvider.sys.mjs` (`scanForChanges` pula scopes fora de `startupScanScopes`) |
+| E2 | Perfil real de teste (`01KW4A08`) tinha `extensions/uBlock0@…xpi` (pelo seed) e **não tinha nenhuma entrada em `extensions.json`** (mtime intacto de antes do teste) — provando que a Gecko nunca registrou/adotou | inspeção do disco do perfil |
+| E3 | O template do firefoxpwa só tem XPI de **uBlock + langpacks**. Os testes do usuário com `enhancerforyoutube`, `redgifs-downloader` e `{b9db16a4-…}` logaram `template sem XPI … a política instalará na abertura` — e essa "política" **só existe para uBlock** (AMO). Resultado: nada foi copiado/instalado | `journalctl -u pwa-manager` (19:24, 19:31, 10:28) + `runtime/distribution/policies.json` |
+| E4 | A instalação **silenciosa via policy é global ao runtime**: `policies.json` só é lido em `distribution/` (não há policy por perfil). O uBlock presente em 67/68 sites vem **da policy pré-existente** (`normal_installed` + AMO), instalada na abertura de qualquer perfil | política oficial (`firefox-admin-docs.mozilla.org/guides/policies-configuration/`); config do runtime local |
+| E5 | FF153+: `install_url` é **opcional** em `ExtensionSettings` para add-ons da AMO — `{id: {installation_mode: "normal_installed"}}` basta | `firefox-admin-docs.mozilla.org/reference/policies/extensionsettings/` |
+| E6 | Config-only "falhou" sem nenhum log de import no serviço ⇒ provável `skipped` (perfil "em uso" — os PWAs estavam abertos no teste e2e) **silenciado na UI**: `absorbApply` ignora `r.skipped`; só o toast genérico informa "N pulado(s)", sem motivo na linha | journal + `AddonsView.js:162-187` |
+| E7 | XPIs assinados dos add-ons do catálogo **existem em outros perfis** (enhancer ×3, redgifs ×2) — o seed podia resolvê-los e não resolve (só olha o template) | varredura `profiles/*/extensions/*.xpi` |
+
+### Correções acordadas com o usuário (plano da próxima rodada)
+
+Decisão central (**D14**): instalação passa a ter **dois modos**, com um
+switch de configuração e prioridade de entrega em **fazer a instalação
+funcionar primeiro**; config reentra numa fase depois (o botão "Injetar
+add-on com config" fica escondido até lá, pois depende do seed).
+
+1. **Modo padrão — instalação via diálogo (simula a loja, autorização 1 a 1)**:
+   resolve o XPI (template → qualquer perfil conhecido → erro honesto
+   "XPI indisponível", ver E3/E7), copia para cache
+   (`PWM_DATA_DIR/addon-xpi/`) e lança o PWA na URL do XPI
+   (`firefoxpwa site launch --url file:///…xpi <site_id>`; fallback sem
+   display: `firefoxpwa site update --start-url` + restauração após
+   detecção). A Gecko mostra **"Adicionar X?"** e, no clique do usuário, a
+   instalação é real e completa (`extensions.json`+prefs+store criados pela
+   própria Gecko). A linha só **migra para INSTALADO com prova em disco**
+   (uuid no `prefs.js` após o perfil fechar) — **D1 revisada**: migração por
+   evidência, nunca por mutação de memória.
+2. **Modo silencioso — policy (enterprise)**: novo `pwm/policy.py` faz
+   merge idempotente + backup de `runtime/distribution/policies.json`
+   (`ExtensionSettings[id] = {installation_mode: "normal_installed"}`, sem
+   `install_url` para add-ons da AMO, E5). A instalação concreta acontece
+   quando cada PWA abrir — igual ao comportamento do uBlock hoje (E4).
+   Rollback silencioso = remover a entrada (fases de remoção via
+   `Extensions.Uninstall` a testar).
+3. **Switch de modo + modal de aviso** (texto do usuário, **verbatim**):
+   > "A instalação silenciosa configura o policy AMO dos perfis para evitar
+   > aparecer 1 diálogo com sua autorização explícita por perfil, entenda
+   > que esse é o comportamento 'enterprise' e também é o comportamento
+   > 'bloatware' que softwares indesejados podem usar, ao ativar isso você
+   > entende que a instalação silenciosa pode ocorrer, e é preferível que
+   > você autorize 1 a 1 via diálogo."
+   Botões: **"Eu entendo e quero continuar"** / **"Cancelar, voltar a
+   autorização individual"**.
+4. **Fonte de XPI honesta**: ordem template → perfis conhecidos → erro
+   claro, sem a promessa falsa de "política instalará na abertura" (E3).
+5. **Transparência de skipped/failed (E6)**: motivo na linha, antes da
+   fase de config.
+6. **Seed aposentado para novas instalações**; `uninstall_seed` permanece
+   para desfazer os seeds já criados nos testes de 2026-10-08/09
+   (Proton `01KZWHZN…`, `01KVNDG3…`, `01M1HM6…`, `01KW4A08…`).
+
+### Validações empíricas pendentes (Fase 0)
+
+1. `systemctl --user show-environment` — o serviço tem `DISPLAY`/`WAYLAND`?
+   Sem display, o launch do Fase 2 usa o fallback `--start-url`.
+2. `file:///…xpi` navegado numa janela PWA mostra o diálogo de instalação
+   no FF157/LibreWolf? Se bloqueado, servir o XPI pelo HTTP local.
+3. Policy aceita `install_url` local (`http://127.0.0.1:…`)? Necessário
+   para add-ons fora da AMO no modo silencioso (senão eles caem no diálogo).
+
+### Perguntas abertas (de onde paramos, 2026-10-09)
+
+| Q | Pergunta |
+|---|---|
+| Q1 | **Escopo da policy**: entrada **permanente** (todo perfil que abrir ganha o add-on — igual uBlock hoje) ou **temporária** (removida quando os selecionados forem detectados instalados, com janela de corrida para não-selecionados)? |
+| Q2 | Add-ons **fora da AMO** no modo silencioso: tentar `install_url` local ou cair no diálogo com aviso? |
+| Q3 | Lote no modo diálogo: fila guiada 1-a-1 (um PWA por vez) ou abrir todas as janelas e confirmar uma a uma? |
+| Q4 | Persistência do switch/consentimento: `localStorage` (por navegador) ou config do serviço? |
 
 ## 1 · Contexto (estado atual e por que muda)
 
@@ -93,8 +153,8 @@ de perfis do add-on selecionado, com:
 | D2 | **Captura por linha** no grupo 1 (`Capturar config` em qualquer perfil instalado e fechado). O botão global de captura do header sai. |
 | D3 | Indicador na tela após capturar: `Config capturada de: <site> · N chave(s)` — **a última captura vence** (captou site 1 e depois site 2 ⇒ mostra site 2). `Carregar JSON` de arquivos alimenta o mesmo slot (precedência do arquivo sobre a captura, como hoje em `AddonsView.js:137-159`). |
 | D4 | Grupo 1, **só depois de capturar**: aparece `Injetar config` por linha + lote `Injetar config nos selecionados`. |
-| D5 | Grupo 2: `Instalar add-on` por linha (sempre) + lote `Instalar add-on nos selecionados`; **só depois de capturar** aparece `Injetar add-on com config` por linha + lote `Injetar add-on com config nos selecionados`. |
-| D6 | **Instalação = seed completo** (D1 do Q&A): copiar o XPI do template + fazer merge do uuid em `extensions.webextensions.uuids` + criar o store IDB Gecko vazio ⇒ a linha fica instalada e injetável **na hora**. |
+| D5 | Grupo 2: `Instalar add-on` por linha (sempre) + lote `Instalar add-on nos selecionados`; **só depois de capturar** aparece `Injetar add-on com config` por linha + lote `Injetar add-on com config nos selecionados`. *(2026-10-09: a parte "Instalar" é revogada p/ D14; o `Injetar add-on com config` fica **escondido** até a fase de config do novo fluxo.)* |
+| D6 | ~~**Instalação = seed completo** (D1 do Q&A): copiar o XPI do template + fazer merge do uuid em `extensions.webextensions.uuids` + criar o store IDB Gecko vazio ⇒ a linha fica instalada e injetável **na hora**.~~ **REVOGADA em 2026-10-09 (§0)** — a Gecko não adota store/XPI plantados (E1/E2/E3); instalação agora é via **diálogo** ou **policy** (D14). |
 | D7 | **Seleção por grupo**: cada grupo tem o seu `Selecionar todos (N)` e os seus botões de lote (o lote age só no seu grupo). |
 | D8 | **Rollback = só ações desta sessão, sempre volta ao stage 0** (estado em que a página foi aberta). Botão some depois do rollback. Backups de sessões anteriores são ignorados. |
 | D9 | **`Verify` sai da UI** (rota fica para CLI/testes); `Baixar JSON` / `Carregar JSON` / badges de estado / `<details>` ficam como informação secundária. |
@@ -102,6 +162,8 @@ de perfis do add-on selecionado, com:
 | D11 | Linhas de perfis sem site (ULID) continuam aparecendo (R6 de `docs/addon-tab.md`). |
 | D12 | 〔F1〕 O slot de config (captura **ou** arquivo carregado) é **válido por add-on**: trocar de add-on no catálogo/sidebar **zera o slot** (`addonCapture` na store + `importedEnvelope` na view) e, sem slot, os botões de injeção somem; o backend **valida** `envelope.addon_id == body.addon_id` (400 caso contrário) — a UI nunca vira canal do add-on errado. |
 | D13 | 〔F2〕 O baseline (grupos + stage 0) é calculado do overview **recarregado na entrada** do detalhe (`loadAddons()` ao abrir). O congelamento de D1/D8 vale **só durante a sessão** (nenhum reload depois da primeira ação). |
+| D14 | **Dois modos de instalação com switch** (2026-10-09, revoga D6): **padrão = diálogo** (simula loja, autorização 1 a 1 por perfil — o Gecko registra de verdade) e **silencioso = policy** AMO/`ExtensionSettings`
+ (`normal_installed`, comportamento enterprise — e também o usado por bloatware: modal de aviso com consentimento explícito, texto em §0.3). Linha migra de grupo **só com prova em disco**. Instalação tem prioridade; config reentra depois. Perguntas abertas Q1–Q4 (§0). |
 
 ## 3 · Contrato de UX (detalhe do add-on)
 
@@ -123,6 +185,11 @@ indicador abaixo:
   `Injetar config nos selecionados (n)` (só após captura).
 
 ### 3.3 Grupo 2 — `Não instalado (M)`
+
+> ⚠️ **Superseded por §0/D14**: os botões abaixo (baseados em seed) saem;
+> o grupo 2 passa a ter as ações dos **dois modos de instalação**
+> (diálogo / policy-escolhido) por linha + lote, com migração para o
+> grupo 1 só com prova em disco. Mantido por referência histórica.
 
 - **Linha**: checkbox · nome · badge · `Instalar add-on` (some/fica
   disabled ao instalar nesta sessão) · `Injetar add-on com config` (só após
@@ -165,6 +232,13 @@ indicador abaixo:
 ## 4 · Backend
 
 ### 4.1 `pwm/addons.py`
+
+> **Aposentado para novas instalações (2026-10-09, §0/D14)**: o mecanismo
+> abaixo segue no código **apenas** para (a) desfazer os seed existentes
+> (`uninstall_seed`) e (b) suportar o import de config (store/uuid debris).
+> As descrições mantêm o texto original por referência histórica. O passo 3
+> "a política + AMO instalam na abertura" era **falso** para add-ons fora
+> do template (E3).
 
 - **`seed_install(profile_id, addon_id) -> dict`** — dentro de
   `guard_profile` + `with profile_ops():` + `external.assert_writable`
