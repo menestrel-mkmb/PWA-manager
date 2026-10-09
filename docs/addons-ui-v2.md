@@ -243,7 +243,10 @@ addon instala sem prompt → auto-remoção da entrada); policy com
 `install_url http://127.0.0.1` (validação Fase 0 nº 3);
 **consentimento pós-limpeza** (após a correção do ciclo: limpar
 localStorage ⇒ clique em "Silenciosa" reabre o modal mesmo sem reload, e
-o login rebaixa modo divergente para Diálogo).
+o login rebaixa modo divergente para Diálogo);
+**"Remover policy AMO"** (registrar policy → botão aparece no grupo 2 →
+remove só a entrada, add-on instalado permanece, rows pendentes viram
+cancelado).
 
 ### Bug do ciclo de consentimento (2026-10-09 noite) — limpeza de localStorage silencia o modal
 
@@ -292,10 +295,45 @@ volta a aparecer; no login, estado divergente volta ao default seguro
 (Diálogo). Para **rever o texto do aviso** sem esperar limpeza: basta
 remover a chave `pwm.addons.silentConsent`.
 
-**Status: IMPLEMENTADO 2026-10-09 noite (pytest 549, gates verdes) —
+**Status: IMPLEMENTADO 2026-10-09 noite (pytest 554, gates verdes) —
 testes `test_addon_install_mode_sync_invariant`,
 `test_addon_mode_synced_at_login_and_before_decisions`,
 `test_silent_mode_only_set_after_consent_path`.**
+
+### Remoção manual da policy — "Remover policy AMO" (2026-10-09 noite)
+
+**Pergunta do usuário:** como remover add-ons instalados via policy?
+(hoje a entrada só saía automática quando 100% dos alvos detectados —
+Q1 — ou via "Cancelar pendente" por row; não existia forma explícita de
+derrubar a entrada à mão.)
+
+**Semântica acordada e implementada — remover policy ≠ desinstalar:**
+
+- **`remove_policy_entry(addon_id)`** (`pwm/addons.py`): remove da
+  `runtime/distribution/policies.json` **somente entradas gerenciadas
+  por nós** (`data/addon-policy.json` — uBlock e afins intactos);
+  **add-ons já instalados permanecem instalados** no perfil; pendentes
+  silenciosos ainda não instalados viram `cancelled` (motivo "policy
+  removida pelo usuário (sem desinstalar)") — os já instalados ficam
+  `done`/`installed`.
+- **Rota**: `POST /api/addons/policy-remove` `{addon_id}` →
+  `{policy_removed, cancelled, done}`.
+- **`install_status`** agora expõe **`policy_active`**
+  (`policy.managed_entry(...)`): a UI sabe quando a entrada está viva.
+- **UI**: botão **"Remover policy AMO"** (`btn-outline-danger`,
+  `bi-shield-x`) na barra de ações do grupo 2, visível enquanto
+  `policyActive` (em qualquer modo — resolve o caso "Registrar na
+  policy ficou inacionável/`disabled`"); confirmação com o texto acima;
+  o detalhe agora **sempre** sincroniza o status na abertura (antes só
+  quando havia row `awaiting`) para casar `policy_active`.
+- **Desinstalar de verdade** continua sendo about:addons (não faz parte
+  deste escopo; a policy removida destrava qualquer travamento).
+
+**Testes:** `test_remove_policy_entry_only_removes_managed`,
+`test_remove_policy_entry_keeps_installed`,
+`test_remove_policy_entry_foreign_untouched` (serviço),
+`test_policy_remove_route` (API), `test_remove_policy_button_and_action`
+(UI estática).
 
 ## 1 · Contexto (estado atual e por que muda)
 
