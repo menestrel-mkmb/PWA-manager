@@ -353,9 +353,10 @@ export default {
         async function removePolicyEntry() {
             const ok = await dialog.confirm(
                 `Remover a entrada da policy de '${item.value.addon_id}'?` +
-                    " Só a política sai do runtime — add-ons já instalados" +
-                    " permanecem; perfis pendentes (não instalados) são" +
-                    " cancelados e poderiam instalar pelo modo diálogo.",
+                    " AÇÃO GLOBAL (a policy vale para TODOS os perfis do" +
+                    " runtime) — add-ons já instalados permanecem;" +
+                    " perfis pendentes (não instalados) são cancelados e" +
+                    " poderiam instalar pelo modo diálogo.",
                 { label: "Remover policy AMO", danger: true },
             );
             if (!ok) return;
@@ -645,6 +646,15 @@ export default {
                         @click="injectSelectedInstalled">
                   Injetar config nos selecionados ({{ selInstalled.length }})
                 </button>
+                <!-- Remoção da entrada (D14): ação global — visível também
+                     no grupo instalado (pedido do usuário 2026-10-09). -->
+                <button v-if="policyActive"
+                        class="btn btn-sm btn-outline-danger"
+                        :disabled="running"
+                        title="Remove só a entrada da policy — o add-on instalado permanece"
+                        @click="removePolicyEntry">
+                  <i class="bi bi-shield-x me-1"></i>Remover policy AMO
+                </button>
               </div>
             </div>
 
@@ -669,6 +679,13 @@ export default {
                         class="btn btn-sm btn-outline-warning"
                         :disabled="running || p.archived" @click="rollbackRow(p)">
                   <i class="bi bi-arrow-counterclockwise me-1"></i>Rollback
+                </button>
+                <button v-if="policyActive"
+                        class="btn btn-sm btn-outline-danger"
+                        :disabled="running"
+                        title="Remove só a entrada da policy — o add-on instalado permanece"
+                        @click="removePolicyEntry">
+                  <i class="bi bi-shield-x me-1"></i>Remover policy AMO
                 </button>
               </span>
               <details v-if="p.reason || (p.backups && p.backups.length) || !p.has_store"
@@ -758,6 +775,13 @@ export default {
                         class="btn btn-sm btn-outline-warning"
                         :disabled="running || p.archived" @click="rollbackRow(p)">
                   <i class="bi bi-arrow-counterclockwise me-1"></i>Rollback
+                </button>
+                <button v-if="policyActive"
+                        class="btn btn-sm btn-outline-danger"
+                        :disabled="running"
+                        title="Remove a entrada da policy (global) — este perfil não é desinstalado"
+                        @click="removePolicyEntry">
+                  <i class="bi bi-shield-x me-1"></i>Remover policy AMO
                 </button>
               </span>
               <details v-if="p.reason || (p.backups && p.backups.length)"

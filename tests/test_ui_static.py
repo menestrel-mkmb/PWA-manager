@@ -748,12 +748,27 @@ def test_silent_mode_only_set_after_consent_path() -> None:
 
 
 def test_remove_policy_button_and_action() -> None:
-    """"Remover policy AMO": botão condicionado a policy_active + store com
-    a rota /addons/policy-remove (remoção sem desinstalar)."""
+    """"Remover policy AMO": ação global em 4 pontos (cabeçalho+linha do
+    grupo Instalado, cabeçalho+linha do grupo Não instalado), todos
+    condicionados a policyActive; confirmação deixa o efeito GLOBAL
+    explícito; store com a rota /addons/policy-remove."""
     view = _addons_view_src()
-    assert "Remover policy AMO" in view, "botão ausente"
-    assert 'v-if="policyActive"' in view, "botão não condicionado à entrada"
-    assert '@click="removePolicyEntry"' in view
+    # 4 pontos de exibição (pedido do usuário 2026-10-09 noite)
+    assert view.count('@click="removePolicyEntry"') == 4, (
+        "esperava 4 botões (cabeçalho+linha × 2 grupos)"
+    )
+    assert view.count('v-if="policyActive"') == 4, (
+        "todos os botões condicionados à entrada viva"
+    )
+    # cabeçalho do grupo 1 (lote) vem antes da primeira linha
+    # (template p/ ignorar o label do confirm no setup)
+    tmpl = view.split("template: `", 1)[1]
+    g1_header = tmpl.index("Injetar config nos selecionados")
+    assert g1_header < tmpl.index("Remover policy AMO"), (
+        "botão de lote do grupo instalado ausente"
+    )
+    # ação é global — confirmação avisa (policy é por runtime, não por perfil)
+    assert "AÇÃO GLOBAL" in view
     # detalhe sempre sincroniza policy_active (abre sem row awaiting também)
     assert "policyActive.value = !!(r && r.policy_active)" in view
 
