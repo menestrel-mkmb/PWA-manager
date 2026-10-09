@@ -12,6 +12,9 @@
 > (2026-10-09 noite): launch via `systemd-run` fora da cgroup +
 > `KillMode=process`, swap de `start_url` sempre, reason/toast honestos e
 > acordeão em 2ª linha — pendente de **restart do serviço + aceite manual**.
+> Bug do **ciclo de consentimento** relatado na sequência (limpeza de
+> localStorage silencia o modal; re-validação no login acordada) — ver
+> seção própria abaixo, **ainda PLANEJADO**.
 > Histórico do v2: Etapas 1–5 implementadas em 2026-10-08 (seed
 > `seed_install`/`uninstall_seed`, rotas `/install` `/uninstall`,
 > `apply.install`, validação D12, store D13, `AddonsView.js` v2), gates
@@ -106,7 +109,7 @@ add-on com config" fica escondido até lá, pois depende do seed).
 | Q1 | **Escopo da policy**: entrada **permanente** (todo perfil que abrir ganha o add-on — igual uBlock hoje) ou **temporária** (removida quando os selecionados forem detectados instalados, com janela de corrida para não-selecionados)? | **Entrada temporária** (recomendada): removida quando TODOS os selecionados forem detectados instalados |
 | Q2 | Add-ons **fora da AMO** no modo silencioso (ex.: `redgifs-downloader`): tentar `install_url` local ou cair no diálogo com aviso? | **Servir `install_url` local** (`http://127.0.0.1:<port>/api/addons/xpi/<id>`, rota pública sem auth — bind localhost; o Gecko não manda credenciais). Obs.: add-ons próprios também podem ser assinados via **AMO unlisted** (submissão manual na web) e aí a policy por ID dispensa o `install_url` |
 | Q3 | Lote no modo diálogo: fila guiada 1-a-1 (um PWA por vez) ou abrir todas as janelas e confirmar uma a uma? | **Fila guiada 1-a-1** (recomendada) |
-| Q4 | Persistência do switch/consentimento: `localStorage` (por navegador) ou config do serviço? | **localStorage** (`pwm.addons.installMode` / `pwm.addons.silentConsent`) |
+| Q4 | Persistência do switch/consentimento: `localStorage` (por navegador) ou config do serviço? | **localStorage** (`pwm.addons.installMode` / `pwm.addons.silentConsent`) — com **re-validação no login** e invariante regenerativo ("silenciosa exige consentimento em disco", senão rebaixa para diálogo), ver seção "Bug do ciclo de consentimento" abaixo |
 
 ### Status D14 (deliver 2026-10-09)
 
@@ -236,7 +239,59 @@ fila 1-a-1 **pelo serviço** (janela + diálogo aparecem sem crash; se a
 janela faltar, o toast leva ao fallback manual via `start_url`); acordeão
 do grupo 2 em 2ª linha; modo **silencioso** e2e (policy → abrir PWA →
 addon instala sem prompt → auto-remoção da entrada); policy com
-`install_url http://127.0.0.1` (validação Fase 0 nº 3).
+`install_url http://127.0.0.1` (validação Fase 0 nº 3);
+**consentimento pós-limpeza** (após a correção do ciclo: limpar
+localStorage ⇒ clique em "Silenciosa" reabre o modal mesmo sem reload, e
+o login rebaixa modo divergente para Diálogo).
+
+### Bug do ciclo de consentimento (2026-10-09 noite) — limpeza de localStorage silencia o modal
+
+**Sintoma relatado:** usuário testou diálogo (ok) e silencioso (ok, modal
+aceito); quis **rever o texto do aviso** e limpou o localStorage — o modal
+**não reapareceu** ao voltar para o modo silencioso. Risco declarado:
+após uma limpeza de cache/dados locais o usuário troca diálogo →
+silencioso **sem o modal de aviso**, e o ciclo deixa de ser previsível.
+
+**Diagnóstico (evidências):**
+
+| # | Fato | Evidência |
+|---|---|---|
+| C1 | `addonInstallMode` e `silentConsent` são lidos do localStorage **uma única vez**, na criação da store — limpar com a SPA aberta não mexe nos refs em memória | `ui/stores/dashboard.js:732-737` |
+| C2 | O guard do modal é o ref **em memória**: `if (store.silentConsent) return true` → ainda `true` ⇒ sem modal | `ui/components/AddonsView.js:232` |
+| C3 | Caminho 2 do bug: com o modo `"silent"` **velho** em memória, o clique em "Silenciosa" é *early-return* (`mode === store.addonInstallMode`) — nem chega no consentimento | `ui/components/AddonsView.js:244` |
+| C4 | `dialog.confirm` não tem persistência (o "não reapareceu" NÃO é o modal; é o guard) | `ui/stores/dialog.js:48` |
+| C5 | Ninguém ressincroniza nem valida invariante no login/boot/session-expired; `load()` só busca dados do **servidor** | `ui/components/Dashboard.js:33` (`onMounted → load`) |
+| C6 | Limpar **e recarregar** a página mostraria o modal no clique (refs relidos do disco) — o buraco real é confiar na memória + não regenerar no login | fluxo de C1 |
+
+**Correção acordada com o usuário (2026-10-09 noite) — decisão de UX:
+rebaixar para Diálogo (não interromper o login com modal):**
+
+1. **`syncAddonInstallMode()` novo em `ui/stores/dashboard.js`** — fonte de
+   verdade é o disco: lê `pwm.addons.installMode` +
+   `pwm.addons.silentConsent` na hora; **invariante regenerativo**: modo
+   `silent` sem consentimento `==="1"` ⇒ **rebaixa para `"dialog"`**
+   (corrige o localStorage, idempotente); atualiza os refs; retorna
+   `{ mode, consent, corrected }` (log via `addLog` quando corrigiu).
+2. **Check no login**: chamada no **topo de `load()`** (síncrono, antes do
+   `Promise.all`) — `load()` roda em todo `onMounted` do Dashboard, ou
+   seja, em toda entrada pós-login/unlock/expiração de sessão (o
+   `currentView` do auth troca o componente ⇒ remonta).
+3. **Decisão sempre com dado fresco** em `ui/components/AddonsView.js`:
+   `toggleMode()` sincroniza **antes** do early-return de igualdade ( mata
+   C3 ) e `consentSilent()` sincroniza **antes** do guard ( mata C2;
+   cobre também as instalações `:300`/`:319` ).
+4. **Testes estáticos** (`tests/test_ui_static.py`): helper existe com a
+   regressão do invariante; `load()`/`toggleMode`/`consentSilent`
+   sincronizam antes de decidir; `setAddonInstallMode("silent")` só é
+   chamado após consentimento.
+
+**Efeito prático:** limpar dados locais a qualquer momento (com ou sem
+reload) ⇒ a próxima decisão de modo revalida do disco ⇒ o modal verbatim
+volta a aparecer; no login, estado divergente volta ao default seguro
+(Diálogo). Para **rever o texto do aviso** sem esperar limpeza: basta
+remover a chave `pwm.addons.silentConsent`.
+
+**Status: PLANEJADO (não implementado ainda).**
 
 ## 1 · Contexto (estado atual e por que muda)
 
