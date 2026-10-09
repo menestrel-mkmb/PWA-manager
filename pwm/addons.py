@@ -1112,9 +1112,116 @@ def _seed_store(profile_dir: Path, uuid: str) -> Path:
     WAL, auto_vacuum incremental, UTF-8. Uma linha `object_store`
     `storage-local-data`; sem chaves (o import preenche).
     """
+    # dir PLAIN + dir particionado: a Gecko mantém os dois (o store fica no
+    # particionado; o plain fica vazio até o addon rodar)
+    for name in (f"moz-extension+++{uuid}", f"moz-extension+++{uuid}{_GECKO_SUFFIX}"):
+        (profile_dir / "storage" / "default" / name / "idb").mkdir(
+            parents=True, exist_ok=True
+        )
+    return _seed_store_db(profile_dir, uuid)
+
+
+_STORAGE_DB_USER_VERSION = 131075  # storage.sqlite real (LibreWolf, 2026-10-08)
+
+_STORAGE_DB_SCHEMA = """
+CREATE TABLE cache( valid INTEGER NOT NULL DEFAULT 0, build_id TEXT NOT NULL DEFAULT '');
+CREATE TABLE database( cache_version INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE repository( id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE origin( repository_id INTEGER NOT NULL, suffix TEXT, group_ TEXT NOT NULL, origin TEXT NOT NULL, client_usages TEXT NOT NULL, usage INTEGER NOT NULL, last_access_time INTEGER NOT NULL, last_maintenance_date INTEGER NOT NULL, accessed INTEGER NOT NULL, persisted INTEGER NOT NULL, PRIMARY KEY (repository_id, origin), FOREIGN KEY (repository_id) REFERENCES repository(id) );
+"""
+
+
+def _storage_origin_rows(profile_dir: Path, uuid: str | None = None) -> list[tuple]:
+    """Linhas de origins de add-on no storage.sqlite (p/ testes e status)."""
+    path = profile_dir / "storage.sqlite"
+    if not path.is_file():
+        return []
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        if not con.execute(
+            "SELECT name FROM sqlite_master WHERE name='origin'"
+        ).fetchone():
+            return []
+        if uuid:
+            return con.execute(
+                "SELECT suffix, persisted, group_ FROM origin"
+                " WHERE group_ IN (?, ?) ORDER BY suffix",
+                (uuid, f"{uuid}{_GECKO_SUFFIX}"),
+            ).fetchall()
+        return con.execute(
+            "SELECT suffix, persisted, group_ FROM origin"
+            " WHERE origin LIKE 'moz-extension://%' ORDER BY suffix"
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        con.close()
+
+
+def _register_storage_origins(profile_dir: Path, uuid: str) -> bool:
+    """Registra os origins do add-on no `storage.sqlite` (quotas da Gecko).
+
+    Sem o registro, a manutenção do Firefox pode tratar os dirs semeados
+    como órfãos e EVITÁ-LOS — quebra a adoção do seed (Etapa 1.5). Linhas
+    replicadas de store real (repository 2 = 'default', persisted=1 no
+    particionado, onde vive a config do store).
+    """
+    path = profile_dir / "storage.sqlite"
+    con = sqlite3.connect(path)
+    try:
+        if not con.execute(
+            "SELECT name FROM sqlite_master WHERE name='origin'"
+        ).fetchone():
+            con.executescript(_STORAGE_DB_SCHEMA)
+            con.execute(f"PRAGMA user_version = {_STORAGE_DB_USER_VERSION}")
+        for rid, name in ((0, "persistent"), (1, "temporary"),
+                          (2, "default"), (3, "private")):
+            if not con.execute(
+                "SELECT 1 FROM repository WHERE id = ?", (rid,)
+            ).fetchone():
+                con.execute(
+                    "INSERT INTO repository (id, name) VALUES (?, ?)", (rid, name)
+                )
+        now_us = int(datetime.now(UTC).timestamp() * 1_000_000)
+        for suffix, persisted in (("", 0), (_GECKO_SUFFIX, 1)):
+            origin = f"moz-extension://{uuid}{suffix}"
+            con.execute(
+                "INSERT OR REPLACE INTO origin (repository_id, suffix, group_,"
+                " origin, client_usages, usage, last_access_time,"
+                " last_maintenance_date, accessed, persisted)"
+                " VALUES (2, ?, ?, ?, 'I0', 0, ?, 0, 1, ?)",
+                (suffix, f"{uuid}{suffix}", origin, now_us, persisted),
+            )
+        con.commit()
+    finally:
+        con.close()
+    return path.is_file()
+
+
+def _unregister_storage_origins(profile_dir: Path, uuid: str) -> None:
+    """Remove os origins registrados pelo seed (best-effort, uninstall)."""
+    path = profile_dir / "storage.sqlite"
+    if not path.is_file():
+        return
+    try:
+        con = sqlite3.connect(path)
+        try:
+            con.execute(
+                "DELETE FROM origin WHERE group_ IN (?, ?)",
+                (uuid, f"{uuid}{_GECKO_SUFFIX}"),
+            )
+            con.commit()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        pass
+
+
+def _seed_store_db(profile_dir: Path, uuid: str) -> Path:
+    """Cria o db do store (idb) no diretório particionado."""
     d = profile_dir / "storage" / "default" / f"moz-extension+++{uuid}{_GECKO_SUFFIX}"
     idb = d / "idb"
-    idb.mkdir(parents=True)
+    idb.mkdir(parents=True, exist_ok=True)
     db_path = idb / GECKO_DB_NAME
     con = sqlite3.connect(db_path)
     try:
@@ -1263,10 +1370,12 @@ def seed_install(profile_id: str, addon_id: str) -> dict:
         external.assert_writable(profiles_io.REAL_PROFILES_DIR)
         try:
             _seed_store(profile_dir, uuid)
+            _register_storage_origins(profile_dir, uuid)
             created["copied_xpi"] = _copy_xpi(profile_dir, addon_id, created)
             snapshot = _write_uuids_pref(profile_dir, addon_id, uuid, created)
         except (AddonError, OSError, sqlite3.Error, ValueError) as e:
             _cleanup_seed(profile_dir, addon_id, uuid, created)
+            _unregister_storage_origins(profile_dir, uuid)
             raise AddonError(
                 f"Seed de '{addon_id}' em '{profile_id}' falhou: {e}"
             ) from e
@@ -1316,6 +1425,7 @@ def uninstall_seed(profile_id: str, addon_id: str) -> dict:
         external.assert_writable(profiles_io.REAL_PROFILES_DIR)
         for d in _storage_dirs(profile_dir, uuid):
             shutil.rmtree(d, ignore_errors=True)
+        _unregister_storage_origins(profile_dir, uuid)
         _restore_uuids_pref(
             profile_dir,
             addon_id,

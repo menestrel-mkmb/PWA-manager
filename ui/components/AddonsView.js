@@ -164,12 +164,10 @@ export default {
             for (const a of r.applied || []) {
                 const row = rows.value.find(p => p.profile_id === a.profile_id);
                 if (install || (row && !row.installed)) {
+                    // seed nesta sessão ⇒ undo = uninstall; a row NÃO migra
+                    // de grupo (D1: grupos congelados) — só o badge muda
                     seededInSession.value[a.profile_id] = true;
-                    updateRow(a.profile_id, {
-                        installed: true,
-                        has_store: true,
-                        state: a.state,
-                    });
+                    updateRow(a.profile_id, { state: a.state, reason: null });
                 } else {
                     markStage0(a.profile_id, a.backup_ts);
                     updateRow(a.profile_id, { state: a.state, reason: null });
@@ -178,11 +176,7 @@ export default {
             for (const f of r.failed || []) {
                 if (f.seeded) {
                     seededInSession.value[f.profile_id] = true;
-                    updateRow(f.profile_id, {
-                        installed: true,
-                        has_store: true,
-                        state: "failed",
-                    });
+                    updateRow(f.profile_id, { state: "failed" });
                 } else if (f.backup_ts) {
                     // falha com backup criado (auto-restaurado) ⇒ rollback
                     // disponível p/ limpar o badge de falha
@@ -195,13 +189,10 @@ export default {
         function absorbInstall(r) {
             if (!r) return;
             for (const a of r.installed || []) {
+                // row permanece no grupo "Não instalado" (D1) — badge muda p/
+                // "instalado" e o Rollback (uninstall) aparece na linha
                 seededInSession.value[a.profile_id] = true;
-                updateRow(a.profile_id, {
-                    installed: true,
-                    has_store: true,
-                    state: "installed",
-                    reason: null,
-                });
+                updateRow(a.profile_id, { state: "installed", reason: null });
             }
         }
 
@@ -325,9 +316,9 @@ export default {
                 const r = await store.uninstallAddons(item.value.addon_id, [p.profile_id]);
                 if (r && r.restored.length) {
                     delete seededInSession.value[p.profile_id];
+                    // row permanece no grupo de entrada (D1) — só o badge volta
+                    // ao estado pré-seed (stage 0)
                     updateRow(p.profile_id, {
-                        installed: false,
-                        has_store: false,
                         state: r.restored[0].state || "never",
                         reason: null,
                     });
@@ -373,12 +364,16 @@ export default {
             return p.site_name || p.profile_id;
         }
 
-        // linha de resumo do card no catálogo (Etapa 8)
+        // linha de resumo do card no catálogo (Etapa 8); chip = instalados
+        // dentre os descriptografados (feedback do usuário, 2026-10-08)
+        function installedCount(a) {
+            return (a.profiles || []).filter(p => p.installed).length;
+        }
+
         function cardSummary(a) {
             const list = a.profiles || [];
-            const installed = list.filter(p => p.installed).length;
             const inUse = list.filter(p => p.installed && p.in_use).length;
-            let s = `${installed} de ${list.length} instalado(s)`;
+            let s = `${installedCount(a)} de ${list.length} instalado(s)`;
             if (inUse) s += ` · ${inUse} em uso`;
             return s;
         }
@@ -403,7 +398,7 @@ export default {
             allInstalled, allNew, selInstalled, selNew,
             configSource, hasConfig, configSummary, configIsPartial, sourceLabel,
             stage0Backup, seededInSession,
-            selectAddon, closeDetail, cardSummary,
+            selectAddon, closeDetail, cardSummary, installedCount,
             captureRow, injectRow, installRow, injectWithConfigRow,
             injectSelectedInstalled, installSelected, injectWithConfigSelected,
             rollbackRow, pickImport, onImportFile,
@@ -446,7 +441,7 @@ export default {
                   <div class="d-flex justify-content-between align-items-start gap-2">
                     <h6 class="card-title mb-1 text-truncate">{{ a.addon_name }}</h6>
                     <span class="badge bg-secondary flex-shrink-0">
-                      {{ a.profiles.length }}
+                      {{ installedCount(a) }}
                     </span>
                   </div>
                   <p class="card-text small text-secondary addon-desc mb-0">

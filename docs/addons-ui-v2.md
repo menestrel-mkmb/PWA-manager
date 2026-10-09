@@ -8,7 +8,22 @@
 > `envelope.addon_id` (F1), store (`installAddons`/`uninstallAddons`,
 > `selectAddon` zera a captura) e `AddonsView.js` v2 (dois grupos, captura
 > por linha, indicador, stage 0). Gates: `ruff` ok, `node --check` ok,
-> **pytest 525 passed** (baseline 500 + 25 novos). **O aceite manual da
+> **pytest 525 passed** (baseline 500 + 25 novos).
+> **Delta pós-teste de campo (2026-10-08, bugs achados na sessão real):**
+> (a) `absorbInstall`/`absorbApply` mutavam `installed` na row congelada ⇒
+> a linha migrava de grupo na hora, a seção "Não instalado" SUMIA e o
+> Rollback ficava inacessível — corrigido: rows congeladas só recebem
+> state/reason/updated_at, instalado нa sessão fica no grupo de entrada
+> com badge "instalado" + Rollback (uninstall);
+> (b) chips de card e sidebar passam a contar **instalados**
+> (não `profiles.length`);
+> (c) o seed agora registra os origins do add-on no `storage.sqlite` do
+> perfil (linha réplica do que a Firefox escreve, `persisted=1` no
+> particionado) e cria o dir plain — sem o registro, a manutenção do
+> Firefox pode evitar o dir semeado (causa provável do "instalar não
+> funcionou" percebido). Fluxo completo revalidado por navegador num
+> sandbox (captura → indicador → injetar/verificado → rollback g1 →
+> instalar → badge/uninstall → inject com config). **O aceite manual da
 > Etapa 1.5 (abrir um perfil descortável semeado no Firefox/LibreWolf e
 > confirmar que a Gecko adota o store) NÃO rodou** — os botões do grupo 2
 > ("Instalar add-on" / "Injetar add-on com config") só devem ser usados em

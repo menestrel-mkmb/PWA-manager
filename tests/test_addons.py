@@ -409,6 +409,14 @@ def test_seed_install_pref_store_import_uninstall(app_env):
     seeded = entry["seeded"]
     assert seeded["uuid"] and not seeded["xpi_copied"]  # sandbox sem template
     assert addons._uuid_for_addon(target, ADDON) == seeded["uuid"]
+    # registrou os origins no storage.sqlite (adoção pelo Firefox, Etapa 1.5)
+    rows = addons._storage_origin_rows(target)
+    assert rows == [
+        ("", 0, seeded["uuid"]),
+        (addons._GECKO_SUFFIX, 1, f"{seeded['uuid']}{addons._GECKO_SUFFIX}"),
+    ]
+    # dir plain também criado (a Gecko mantém os dois)
+    assert (target / "storage" / "default" / f"moz-extension+++{seeded['uuid']}").is_dir()
     # store semeado: schema/origin/object_store baterem com o que a Gecko espera
     db, _sid = addons.resolve_store(target, ADDON)
     assert db.name == addons.GECKO_DB_NAME

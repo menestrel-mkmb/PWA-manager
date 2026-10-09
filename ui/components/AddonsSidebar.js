@@ -35,7 +35,9 @@ export default {
                :class="{ active: store.selectedAddonId === a.addon_id }"
                @click="store.selectAddon(a.addon_id)">
             <span class="persona-name">{{ a.addon_name }}</span>
-            <span class="badge bg-secondary">{{ a.profiles.length }}</span>
+            <span class="badge bg-secondary">
+              {{ (a.profiles || []).filter(p => p.installed).length }}
+            </span>
           </div>
 
           <div v-if="!store.addonsList.length" class="text-center text-secondary py-4">
