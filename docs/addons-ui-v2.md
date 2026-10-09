@@ -244,9 +244,10 @@ addon instala sem prompt → auto-remoção da entrada); policy com
 **consentimento pós-limpeza** (após a correção do ciclo: limpar
 localStorage ⇒ clique em "Silenciosa" reabre o modal mesmo sem reload, e
 o login rebaixa modo divergente para Diálogo);
-**"Remover policy AMO"** (registrar policy → botão aparece no grupo 2 →
-remove só a entrada, add-on instalado permanece, rows pendentes viram
-cancelado).
+**"Remover policy AMO"** (registrar policy → botão nos **4 pontos**:
+cabeçalho e linha do grupo Instalado, cabeçalho e linha do grupo Não
+instalado → remove a entrada global, add-on instalado permanece, rows
+pendentes viram cancelado).
 
 ### Bug do ciclo de consentimento (2026-10-09 noite) — limpeza de localStorage silencia o modal
 
@@ -320,20 +321,36 @@ derrubar a entrada à mão.)
   `{policy_removed, cancelled, done}`.
 - **`install_status`** agora expõe **`policy_active`**
   (`policy.managed_entry(...)`): a UI sabe quando a entrada está viva.
-- **UI**: botão **"Remover policy AMO"** (`btn-outline-danger`,
-  `bi-shield-x`) na barra de ações do grupo 2, visível enquanto
-  `policyActive` (em qualquer modo — resolve o caso "Registrar na
-  policy ficou inacionável/`disabled`"); confirmação com o texto acima;
-  o detalhe agora **sempre** sincroniza o status na abertura (antes só
-  quando havia row `awaiting`) para casar `policy_active`.
+- **UI (acordado com o usuário em 2026-10-09 noite, após ele ver o
+  botão só no grupo pendente): 4 pontos de exibição**, todos
+  condicionados a `policyActive` e todos disparando a MESMA ação
+  global:
+  1. **Grupo 1 (Instalado) — cabeçalho/lote** ("Remover policy AMO"
+     ao lado de "Injetar config nos selecionados"; único, sem depender
+     dos checkboxes — a remoção é global);
+  2. **Grupo 1 — linha** (ao lado de Capturar/Injetar/Rollback,
+     `:disabled="running"` — não depende de `in_use`/`archived`, não
+     toca o perfil);
+  3. **Grupo 2 — linha** (ao lado de "Registrar na policy"/"Cancelar
+     pendente");
+  4. **Grupo 2 — cabeçalho** (já existente).
+  Botão `btn-outline-danger` + `bi-shield-x`; confirmação deixa
+  explícito que a ação é **GLOBAL (todos os perfis)**; o detalhe
+  **sempre** sincroniza o status na abertura (antes só quando havia
+  row `awaiting`) para casar `policy_active`.
+  **Nota de escopo:** `policies.json` é lido por TODOS os perfis do
+  runtime (Firefox não aceita policy por perfil — limitação oficial) —
+  "remover do perfil X" não existe; o botão é individual na linha,
+  mas o efeito é o da entrada única do add-on.
 - **Desinstalar de verdade** continua sendo about:addons (não faz parte
-  deste escopo; a policy removida destrava qualquer travamento).
+  deste escopo — decisão explícita do usuário: só remover a policy;
+  a policy removida destrava qualquer travamento).
 
 **Testes:** `test_remove_policy_entry_only_removes_managed`,
 `test_remove_policy_entry_keeps_installed`,
 `test_remove_policy_entry_foreign_untouched` (serviço),
 `test_policy_remove_route` (API), `test_remove_policy_button_and_action`
-(UI estática).
+(UI estática — 4 pontos de exibição + rota na store).
 
 ## 1 · Contexto (estado atual e por que muda)
 
