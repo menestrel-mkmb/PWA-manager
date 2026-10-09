@@ -124,6 +124,16 @@ export const useDashboardStore = defineStore("dashboard", () => {
 
     // Actions
     async function load() {
+        // Regeneração pós-limpeza de dados locais: roda em toda entrada no
+        // dashboard (login/unlock/expiração de sessão — Dashboard remonta).
+        const sync = syncAddonInstallMode();
+        if (sync.corrected) {
+            addLog(
+                "Modo 'Silenciosa' sem consentimento registrado (dados locais" +
+                " limpos) — voltando para o modo Diálogo.",
+                false,
+            );
+        }
         error.value = "";
         try {
             const [p, s, im, lol, pend, st] = await Promise.all([
@@ -736,6 +746,24 @@ export const useDashboardStore = defineStore("dashboard", () => {
         localStorage.getItem("pwm.addons.silentConsent") === "1"
     );
 
+    // Ciclo regenerativo (docs/addons-ui-v2.md "Bug do ciclo de
+    // consentimento"): as chaves são relidas a cada decisão de modo e no
+    // login — limpeza de dados locais nunca silencia o modal nem deixa o
+    // modo silencioso sem consentimento em disco.
+    function syncAddonInstallMode() {
+        const mode = localStorage.getItem("pwm.addons.installMode") || "dialog";
+        const consent = localStorage.getItem("pwm.addons.silentConsent") === "1";
+        // Invariante: silenciosa exige consentimento em disco; divergência
+        // (limpeza parcial) rebaixa para o default seguro.
+        const saneado = mode === "silent" && !consent ? "dialog" : mode;
+        if (saneado !== mode) {
+            localStorage.setItem("pwm.addons.installMode", saneado);
+        }
+        addonInstallMode.value = saneado;
+        silentConsent.value = consent;
+        return { mode: saneado, consent, corrected: saneado !== mode };
+    }
+
     function setAddonInstallMode(mode) {
         addonInstallMode.value = mode;
         localStorage.setItem("pwm.addons.installMode", mode);
@@ -1184,7 +1212,8 @@ export const useDashboardStore = defineStore("dashboard", () => {
         sortedPersonas, activePersona, editingPersona, sitesForActivePersona, sortedSitesForEdit,
         scripts, selectedScriptId, scriptStatus, scriptRun,
         addonsList, addonCapture, selectedAddonId,
-        addonInstallMode, silentConsent, setAddonInstallMode, setSilentConsent,
+        addonInstallMode, silentConsent, syncAddonInstallMode,
+        setAddonInstallMode, setSilentConsent,
         load, addLog, togglePersona, createPersona, renamePersona, deletePersona,
         enterEditMode, exitEditMode, savePersonaSites,
         setInstallMode, setLockOnLogout, selectPersona, selectEstadoAtual,

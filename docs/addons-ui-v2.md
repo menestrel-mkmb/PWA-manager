@@ -13,8 +13,8 @@
 > `KillMode=process`, swap de `start_url` sempre, reason/toast honestos e
 > acordeão em 2ª linha — pendente de **restart do serviço + aceite manual**.
 > Bug do **ciclo de consentimento** relatado na sequência (limpeza de
-> localStorage silencia o modal; re-validação no login acordada) — ver
-> seção própria abaixo, **ainda PLANEJADO**.
+> localStorage silencia o modal; re-validação no login) — **CORRIGIDO**
+> (sync no disco + invariante no login; ver seção própria abaixo).
 > Histórico do v2: Etapas 1–5 implementadas em 2026-10-08 (seed
 > `seed_install`/`uninstall_seed`, rotas `/install` `/uninstall`,
 > `apply.install`, validação D12, store D13, `AddonsView.js` v2), gates
@@ -72,7 +72,8 @@ add-on com config" fica escondido até lá, pois depende do seed).
 3. **Switch de modo + modal de aviso** (texto do usuário, **verbatim**):
    > "A instalação silenciosa configura o policy AMO dos perfis para evitar
    > aparecer 1 diálogo com sua autorização explícita por perfil, entenda
-   > que esse é o comportamento 'enterprise' e também é o comportamento
+   > que esse é o comportamento 'enterprise', que impede a remoção do add-on
+   > por considerar como 'uma regra corporativa', esse também é o comportamento
    > 'bloatware' que softwares indesejados podem usar, ao ativar isso você
    > entende que a instalação silenciosa pode ocorrer, e é preferível que
    > você autorize 1 a 1 via diálogo."
@@ -291,7 +292,10 @@ volta a aparecer; no login, estado divergente volta ao default seguro
 (Diálogo). Para **rever o texto do aviso** sem esperar limpeza: basta
 remover a chave `pwm.addons.silentConsent`.
 
-**Status: PLANEJADO (não implementado ainda).**
+**Status: IMPLEMENTADO 2026-10-09 noite (pytest 549, gates verdes) —
+testes `test_addon_install_mode_sync_invariant`,
+`test_addon_mode_synced_at_login_and_before_decisions`,
+`test_silent_mode_only_set_after_consent_path`.**
 
 ## 1 · Contexto (estado atual e por que muda)
 
