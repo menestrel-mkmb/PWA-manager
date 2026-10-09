@@ -8,8 +8,10 @@
 > seed planta. Detalhes, diagnóstico e correções acordadas na **§0 abaixo**.
 > D14 (diálogo × silenciosa) foi implementado em 2026-10-09, mas o **launch
 > do modo diálogo pelo serviço crasha** (`MemoryDenyWriteExecute` → SIGSEGV
-> no Gecko, prova + probes na §0 "Incidente"); a correção (launch via
-> `systemd-run` fora da cgroup) está acordada e pendente de implementação.
+> no Gecko, prova + probes na §0 "Incidente"). **Fase 2 IMPLEMENTADA**
+> (2026-10-09 noite): launch via `systemd-run` fora da cgroup +
+> `KillMode=process`, swap de `start_url` sempre, reason/toast honestos e
+> acordeão em 2ª linha — pendente de **restart do serviço + aceite manual**.
 > Histórico do v2: Etapas 1–5 implementadas em 2026-10-08 (seed
 > `seed_install`/`uninstall_seed`, rotas `/install` `/uninstall`,
 > `apply.install`, validação D12, store D13, `AddonsView.js` v2), gates
@@ -55,7 +57,8 @@ add-on com config" fica escondido até lá, pois depende do seed).
     evidência, nunca por mutação de memória.
     ⚠ **Mecânica de launch superada** pelo Incidente (§0 abaixo): o O1 direto
     crashava no serviço (MDWX) e o fallback O2 não era disparado junto — a
-    Fase 2 substitui por `systemd-run … KillMode=process` + swap **sempre**.
+    **Fase 2 (implementada 2026-10-09)** substitui por `systemd-run …
+    KillMode=process` + swap **sempre** (`via=launch+start-url`).
 2. **Modo silencioso — policy (enterprise)**: novo `pwm/policy.py` faz
    merge idempotente + backup de `runtime/distribution/policies.json`
    (`ExtensionSettings[id] = {installation_mode: "normal_installed"}`, sem
@@ -116,10 +119,9 @@ add-on com config" fica escondido até lá, pois depende do seed).
   tocadas/repassadas.
 - `pwm/addons.py`: `resolve_xpi_source` (template → perfis → erro honesto),
   `ensure_xpi_cache` (`data/addon-xpi/`), `launch_dialog_install`
-  (O1 `site launch --url` com `DISPLAY`/`WAYLAND`; O2 fallback `--start-url`
-  com restauração registrada em `data/addon-install.json` — ⚠ **superado**:
-  ver Incidente/Fase 2: O1 crasha sob a unit, e o design novo faz swap
-  sempre),
+  (Fase 2: swap **sempre** + launch via `systemd-run` fora da cgroup —
+  `_spawn_launch`/`_launch_site` retornam `launch+start-url`|`launch`|
+  `start-url` com restauração registrada em `data/addon-install.json`),
   `install_silent` (`install_url` local), `install_status` (prova em disco +
   conclusão + auto-remoção da policy), `install_cancel`.
 - Rotas: `POST /api/addons/install` (`mode: dialog|silent|seed` — default
@@ -194,12 +196,13 @@ O ambiente X/D-Bus do serviço é idêntico ao de processos que funcionam
 - `MemoryMax=512M` não causa o SEGV, mas derrubaria o Firefox depois
   (SIGKILL ao estourar) → o launch precisa sair da cgroup do serviço.
 
-**Correções acordadas para o incidente (Fase 2):**
+**Correções do incidente (Fase 2) — IMPLEMENTADAS 2026-10-09 (pytest 546,
+gates verdes; deploy + restart pendentes):**
 
-1. **(A) `systemd-run` no `_launch_site`** — recomendada e adotada; a
+1. **(A) `systemd-run` no launch** — `pwm/addons.py:_spawn_launch`: a
    alternativa (B) "relaxar a unit" foi descartada (manteria
    `MemoryMax=512M` e enfraqueceria o hardening do serviço inteiro):
-   `systemd-run --user --collect --unit=pwm-launch-<uniq>
+   `systemd-run --user --collect --unit=pwm-launch-<uniq8>
    -p KillMode=process firefoxpwa site launch --url …` — unidade transitória
    **sem** MDWX/MemoryMax/PrivateTmp (o user manager já tem
    `DISPLAY`/`XAUTHORITY`); fallback Popen direto (logado) se
@@ -212,15 +215,28 @@ O ambiente X/D-Bus do serviço é idêntico ao de processos que funcionam
    condição `"start-url" in via`).
 3. **Sem silêncio**: stderr do `systemd-run` logado; falha do spawn →
    reason honesto **"janela não abriu — abra o PWA manualmente"** (nunca
-   "aguardando" cego); toast na fila: "Se a janela não abrir, abra o PWA
-   manualmente — o start_url já aponta para o instalador do add-on".
-4. **Bug de layout relatado**: o `<details>detalhes</details>` das linhas
-   quebra os botões (`.app-row` é flex **sem** `flex-wrap`; o `w-100` do
-   details espreme a linha) → acordeão precisa virar **2ª linha**
-   (`flex-wrap: wrap` em `.app-row`) + teste estático.
+   "aguardando" cego); toast na fila (`runDialogInstall`): "abra o PWA
+   pelo atalho — ele abre no instalador do add-on".
+4. **Bug de layout relatado**: `.app-row` em `ui/index.html` ganhou
+   `flex-wrap: wrap` + `.app-row > details { flex-basis: 100% }` → o
+   `<details>detalhes</details>` do grupo 2 vira **2ª linha** sem espremer
+   os botões; teste estático `test_app_row_wraps_details_to_second_line`.
 
-**Teste restante do usuário (não feito ainda):** modo **silencioso** e2e
-(policy → abrir PWA → addon instala sem prompt → auto-remoção da entrada).
+Testes novos: `test_launch_site_combinations`,
+`test_spawn_launch_uses_systemd_run_transit_unit`,
+`test_spawn_launch_falls_back_to_popen`,
+`test_dialog_install_restores_start_url_when_launch_and_swap` (restauro nos
+3 destinos), `test_dialog_install_manual_fallback_toast` — e
+`test_install_dialog_launch_fila` agora faz monkeypatch de `_spawn_launch`
+(nunca spawnar unit/binário real num teste).
+
+**Teste restante do usuário (não feito ainda):** **restart do serviço**
+(deploy Fase 2 já no venv? — ressincronizar `pip install "$PWD"` antes);
+fila 1-a-1 **pelo serviço** (janela + diálogo aparecem sem crash; se a
+janela faltar, o toast leva ao fallback manual via `start_url`); acordeão
+do grupo 2 em 2ª linha; modo **silencioso** e2e (policy → abrir PWA →
+addon instala sem prompt → auto-remoção da entrada); policy com
+`install_url http://127.0.0.1` (validação Fase 0 nº 3).
 
 ## 1 · Contexto (estado atual e por que muda)
 

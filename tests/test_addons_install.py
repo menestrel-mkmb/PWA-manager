@@ -147,12 +147,19 @@ def test_dialog_launch_pending_and_cancel(app_env, monkeypatch):
     assert r["via"] == "start-url"
     entry = addons._load_install_state()["dialog"][ADDON_ID][OTHER]
     assert entry["original_start_url"] == "https://x/"
-    assert addons.get_state(OTHER, ADDON_ID)["state"] == "awaiting"
+    st = addons.get_state(OTHER, ADDON_ID)
+    assert st["state"] == "awaiting"
+    # launch falhou ⇒ motivo honesto (janela não abriu; só a reserva)
+    assert "abra o PWA manualmente" in st["reason"]
 
-    monkeypatch.setattr(addons, "_restore_start_url", lambda sid, o: None)
+    restored = []
+    monkeypatch.setattr(
+        addons, "_restore_start_url", lambda sid, o: restored.append((sid, o))
+    )
     c = addons.install_cancel(OTHER, ADDON_ID)
     assert c["cancelled"] == [OTHER]
     assert addons.get_state(OTHER, ADDON_ID)["state"] == "cancelled"
+    assert restored == [("01SITE", "https://x/")]
     assert OTHER not in addons._load_install_state()["dialog"][ADDON_ID]
 
 
@@ -165,16 +172,165 @@ def test_dialog_install_status_proof(app_env, monkeypatch):
         lambda pid: ("01SITE", {"config": {"start_url": None}}),
     )
     addons.launch_dialog_install(OTHER, ADDON_ID)
-    # start-url NÃO foi trocado no modo launch — pendente existe sem
-    # start_url salvo
     entry = addons._load_install_state()["dialog"][ADDON_ID][OTHER]
     assert entry["via"] == "launch"
     assert entry["original_start_url"] is None
+    # swap falhou (via="launch") ⇒ nada a restaurar na confirmação
+    monkeypatch.setattr(
+        addons,
+        "_restore_start_url",
+        lambda *a: pytest.fail("swap falhou — não deve restaurar"),
+    )
     _install_proof(OTHER)
     st = addons.install_status(ADDON_ID)
     assert st["dialog"][0]["installed"] is True
     assert OTHER not in st["pending"]["dialog"]
     assert addons.get_state(OTHER, ADDON_ID)["state"] == "installed"
+
+
+def test_dialog_install_restores_start_url_when_launch_and_swap(
+    app_env, monkeypatch
+):
+    """via="launch+start-url" (design pós-Incidente): swap SEMPRE junto e
+    restauração nos 3 destinos (instalado, cancelado, cancel explícito)."""
+    _make_profile_dir(OTHER, with_xpi=True)
+    monkeypatch.setattr(addons, "_launch_site", lambda sid, url: "launch+start-url")
+    monkeypatch.setattr(
+        addons,
+        "_site_of_profile",
+        lambda pid: ("01SITE", {"config": {"start_url": "https://x/"}}),
+    )
+    addons.launch_dialog_install(OTHER, ADDON_ID)
+    assert addons.get_state(OTHER, ADDON_ID)["reason"] == (
+        "aguardando confirmação no PWA"
+    )
+    restored = []
+    monkeypatch.setattr(
+        addons, "_restore_start_url", lambda sid, o: restored.append((sid, o))
+    )
+    # destino 1: confirmado (prova em disco)
+    _install_proof(OTHER)
+    addons.install_status(ADDON_ID)
+    assert restored == [("01SITE", "https://x/")]
+    assert addons.get_state(OTHER, ADDON_ID)["state"] == "installed"
+
+    # destino 2: cancel explícito
+    restored.clear()
+    _make_profile_dir(OTHER, with_xpi=True)  # prefs zerado (sem uuid)
+    addons.launch_dialog_install(OTHER, ADDON_ID)
+    addons.install_cancel(OTHER, ADDON_ID)
+    assert restored == [("01SITE", "https://x/")]
+
+    # destino 3: visto aberto e fechado sem confirmar (seen_open)
+    restored.clear()
+    addons.launch_dialog_install(OTHER, ADDON_ID)
+    data = addons._load_install_state()
+    data["dialog"][ADDON_ID][OTHER]["seen_open"] = True
+    addons._save_install_state(data)
+    addons.install_status(ADDON_ID)
+    assert restored == [("01SITE", "https://x/")]
+    assert addons.get_state(OTHER, ADDON_ID)["state"] == "cancelled"
+
+
+# ------------------------------------------- launch (Incidente 2026-10-09) ---
+
+
+def test_launch_site_combinations(app_env, monkeypatch):
+    """swap SEMPRE; via codifica launch/swap; nada funcionou ⇒ erro honesto."""
+    calls = {}
+
+    def swap(sid, url):
+        calls["swap"] = (sid, url)
+
+    monkeypatch.setattr(addons, "_swap_start_url", swap)
+    monkeypatch.setattr(addons, "_spawn_launch", lambda sid, url: True)
+    assert addons._launch_site("01SITE", "file:///x.xpi") == "launch+start-url"
+    assert calls["swap"] == ("01SITE", "file:///x.xpi")
+
+    monkeypatch.setattr(addons, "_spawn_launch", lambda sid, url: False)
+    assert addons._launch_site("01SITE", "file:///x.xpi") == "start-url"
+
+    def boom(sid, url):
+        raise addons.AddonError("site update falhou")
+
+    monkeypatch.setattr(addons, "_swap_start_url", boom)
+    monkeypatch.setattr(addons, "_spawn_launch", lambda sid, url: True)
+    assert addons._launch_site("01SITE", "file:///x.xpi") == "launch"
+    monkeypatch.setattr(addons, "_spawn_launch", lambda sid, url: False)
+    with pytest.raises(addons.AddonError, match="nem consegui trocar"):
+        addons._launch_site("01SITE", "file:///x.xpi")
+
+
+def test_spawn_launch_uses_systemd_run_transit_unit(app_env, monkeypatch):
+    """Fora da cgroup: unit transitória com KillMode=process (Incidente §0)."""
+    import subprocess
+
+    seen = {}
+
+    class R:
+        returncode = 0
+        stdout = "Running as unit: pwm-launch-x"
+        stderr = ""
+
+    def fake_run(argv, **kw):
+        seen["argv"] = argv
+        seen["kw"] = kw
+        return R()
+
+    monkeypatch.setattr(
+        addons.shutil,
+        "which",
+        lambda n: {n: "/usr/bin/" + n}.get(n),
+    )
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert addons._spawn_launch("01SITE", "file:///x.xpi") is True
+    argv = seen["argv"]
+    assert argv[0] == "/usr/bin/systemd-run"
+    assert "--user" in argv and "--collect" in argv
+    assert "-p" in argv and "KillMode=process" in argv
+    unit = next(a for a in argv if a.startswith("--unit=pwm-launch-"))
+    assert len(unit) > len("--unit=pwm-launch-")
+    assert argv[-6:] == [
+        "/usr/bin/firefoxpwa", "site", "launch",
+        "--url", "file:///x.xpi", "01SITE",
+    ]
+    assert seen["kw"]["timeout"] == 30
+
+
+def test_spawn_launch_falls_back_to_popen(app_env, monkeypatch):
+    """systemd-run ausente/falhando ⇒ Popen direto; sem DISPLAY ⇒ False."""
+    import subprocess
+
+    popped = {}
+
+    class R:
+        returncode = 1
+        stdout = ""
+        stderr = "Failed to start unit"
+
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setattr(
+        addons.shutil, "which", lambda n: "/usr/bin/firefoxpwa" if n == "firefoxpwa" else None
+    )
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **k: pytest.fail("sem systemd-run — run não deve ser chamado"),
+    )
+
+    def fake_popen(argv, **kw):
+        popped["argv"] = argv
+        return object()
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    assert addons._spawn_launch("01SITE", "file:///x.xpi") is True
+    assert popped["argv"][0] == "/usr/bin/firefoxpwa"
+
+    # rodando sem systemd-run E sem display ⇒ honesto (False)
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    assert addons._spawn_launch("01SITE", "file:///x.xpi") is False
+
 
 
 # ------------------------------------------------------------- silencioso

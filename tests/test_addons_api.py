@@ -8,7 +8,7 @@ import json
 
 from db_helpers import add_site, init_db
 
-from pwm import profiles_io
+from pwm import addons, profiles_io
 from tests.addons_fixtures import (
     ADDON,
     PROFILE,
@@ -334,6 +334,10 @@ async def test_install_dialog_launch_fila(api_env, client, monkeypatch):
     _make_xpi_in_profile(TARGET)
     _make_site_for(TARGET, "01SITE0000000000000000000000000000")
     await _auth(client)
+    # nunca spawnar binário/unit transitória real no teste (Incidente §0)
+    monkeypatch.setattr(
+        addons, "_spawn_launch", lambda sid, url: True
+    )
 
     resp = await client.post(
         "/api/addons/install",
@@ -342,7 +346,8 @@ async def test_install_dialog_launch_fila(api_env, client, monkeypatch):
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["profile_id"] == TARGET
-    assert body["via"] in ("launch", "start-url")
+    # swap falha no site sintético (id inválido p/ firefoxpwa) ⇒ só launch
+    assert body["via"] == "launch"
     from urllib.parse import quote as _q
     assert body["url"].split("/")[-1] == _q(ADDON, safe="") + ".xpi"
     # pendente registrado (install-status enxerga + estado awaiting)

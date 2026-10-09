@@ -53,11 +53,15 @@
         .persona-item .persona-actions { display: flex; gap: 0.15rem; opacity: 0; transition: opacity 0.15s; }
         .persona-item:hover .persona-actions { opacity: 1; }
 
-        .app-row { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0;
+        .app-row { display: flex; flex-wrap: wrap; align-items: center;
+                   gap: 0.5rem; padding: 0.5rem 0;
                    border-bottom: 1px solid var(--bs-border-color); }
         .app-row:last-child { border-bottom: none; }
         .app-row .app-name { flex: 1; font-weight: 500; }
         .app-row .app-url { color: var(--bs-secondary-color); font-size: 0.82rem; }
+        /* <details> do grupo 2 de add-ons (Incidente §0): sempre na 2ª
+           linha — sem flex-wrap os botões do topo eram espremidos. */
+        .app-row > details { flex-basis: 100%; width: 100%; }
 
         /* v1.1 Scripts: grade de cards (docs/scripts-tab-enhanced.md, E6) */
         .script-card { cursor: pointer; text-align: left;

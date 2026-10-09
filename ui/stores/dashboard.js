@@ -975,14 +975,23 @@ export const useDashboardStore = defineStore("dashboard", () => {
                 failures++;
                 continue;
             }
-            if (r.via === "start-url") {
+            if ((r.via || "").includes("start-url")) {
+                const manual = r.via === "start-url";
                 addLog(
-                    `start_url do site de '${pid}' trocado temporariamente ` +
-                    "para o XPI — abra o PWA pelo atalho e confirme.",
+                    manual
+                        ? `PWA de '${pid}' não abriu — start_url trocado:` +
+                            " abra o PWA pelo atalho e confirme."
+                        : `PWA de '${pid}' aberto + start_url como reserva —` +
+                            ` confirme "Adicionar X?" (se a janela faltar,` +
+                            " abra pelo atalho).",
                 );
                 pushToast(
-                    "Sem display no serviço: abra o PWA pelo atalho — o" +
-                    " start_url dele agora abre o instalador.", "info"
+                    manual
+                        ? "Não consegui abrir a janela: abra o PWA pelo" +
+                            " atalho — ele abre no instalador do add-on."
+                        : "Confirme \"Adicionar X?\" no PWA. Se a janela" +
+                            " não abrir, abra o PWA pelo atalho (reserva).",
+                    manual ? "warning" : "info",
                 );
             } else {
                 addLog(`PWA de '${pid}' aberto — confirme "Adicionar X?"`);

@@ -632,3 +632,39 @@ def test_persona_toggles_move_to_section_toolbar() -> None:
     # toolbar visível também em modo edição (docs/refactor-async-life-cycles.md, §2.2)
     assert "store.mainTab === 'personas' && store.currentMode !== 'edit'" \
         not in src, "toolbar escondida durante a edição de persona"
+
+
+# ------------------- layout: <details> do grupo 2 (Incidente §0, bug de
+# espremimento) — .app-row precisa quebrar linha e empurrar o <details>
+# para a 2ª linha ---------------------------------------------------------------
+
+
+def test_app_row_wraps_details_to_second_line() -> None:
+    import re
+
+    html = (UI / "index.html").read_text(encoding="utf-8")
+    m = re.search(r"\.app-row\s*\{[^}]*\}", html)
+    assert m, "regra .app-row ausente em index.html"
+    assert "flex-wrap: wrap" in m.group(0), (
+        ".app-row sem flex-wrap: o <details> w-100 espreme os botões"
+    )
+    assert re.search(r"\.app-row\s*>\s*details\s*\{[^}]*flex-basis: 100%", html), (
+        "<details> filho de .app-row sem flex-basis 100% (2ª linha)"
+    )
+
+    # AddonsView: os dois <details> do grupo 2 continuam w-100
+    view = (UI / "components" / "AddonsView.js").read_text(encoding="utf-8")
+    assert view.count('class="small text-secondary w-100"') == 2
+
+
+def test_dialog_install_manual_fallback_toast() -> None:
+    """Pós-Incidente: a fila avisa o fallback manual quando a janela não
+    abrir (via contém start-url) e só celebra o launch puro sem reserva."""
+    src = DASHBOARD_STORE.read_text(encoding="utf-8")
+    assert 'r.via || "").includes("start-url")' in src.replace("(", "").replace(
+        '(r.via || "").includes', '(r.via || "").includes'
+    ) or 'includes("start-url")' in src, "branch de reserva ausente"
+    assert "abra o PWA pelo atalho" in src, "toast do fallback manual ausente"
+    assert "start_url como reserva" in src, "log do launch+start-url ausente"
+    # mensagem antiga (prejudicada pelo incidente) não deve voltar
+    assert "Sem display no serviço" not in src

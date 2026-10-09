@@ -1344,27 +1344,89 @@ def _save_install_state(data: dict) -> None:
 
 # ------------------------------------------------------- modo: diálogo
 
-def _launch_site(site_id: str, url: str) -> str:
-    """Lança o PWA na `url`. O1 = subprocess `firefoxpwa site launch --url`
-    (precisa de Display no env do serviço); O2 (fallback sem display) =
-    troca temporária de `start_url` do site (o próximo launch do usuário
-    abre na url). Retorna `"launch"` ou `"start-url"`."""
+def _spawn_launch(site_id: str, url: str) -> bool:
+    """Abre o PWA na `url` **fora da cgroup do serviço**.
+
+    Prioridade: unidade transitória
+    `systemd-run --user --collect -p KillMode=process` — o sandbox da unit
+    (`MemoryDenyWriteExecute`) dá SIGSEGV no Gecko e `KillMode=process`
+    evita que a unit derrube o Firefox quando o `site launch` desacopla
+    (Incidente 2026-10-09, docs/addons-ui-v2.md §0). O user manager já
+    fornece `DISPLAY`/`XAUTHORITY`. Fallback: Popen direto (só sobrevive
+    se a unit estiver relaxada)."""
     import subprocess
 
     exe = shutil.which("firefoxpwa")
-    if exe and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+    if not exe:
+        log.warning("firefoxpwa ausente — launch pulado")
+        return False
+    argv = [exe, "site", "launch", "--url", url, site_id]
+    runner = shutil.which("systemd-run")
+    if runner:
+        unit = f"pwm-launch-{uuid4().hex[:8]}"
         try:
-            subprocess.Popen(
-                [exe, "site", "launch", "--url", url, site_id],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
+            p = subprocess.run(
+                [runner, "--user", "--collect", f"--unit={unit}",
+                 "-p", "KillMode=process", *argv],
+                capture_output=True, text=True, timeout=30, check=False,
             )
-            log.info("launch: firefoxpwa site launch --url %s %s", url, site_id)
-            return "launch"
-        except OSError as e:
-            log.warning("launch falhou (%s) — fallback start-url", e)
-    return _swap_start_url(site_id, url)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            log.warning("systemd-run indisponível (%s) — Popen direto", e)
+        else:
+            if p.returncode == 0:
+                log.info("launch via systemd-run unit=%s url=%s", unit, url)
+                return True
+            log.warning(
+                "systemd-run falhou (%s): %s — Popen direto",
+                p.returncode, p.stderr.strip() or p.stdout.strip() or "-",
+            )
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        log.warning("launch direto pulado — sem DISPLAY no serviço")
+        return False
+    try:
+        subprocess.Popen(
+            argv,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError as e:
+        log.warning("launch direto falhou (%s)", e)
+        return False
+    log.info("launch direto: %s", " ".join(argv))
+    return True
+
+
+def _launch_site(site_id: str, url: str) -> str:
+    """Prepara e abre o PWA na `url` do XPI (modo diálogo).
+
+    Sempre troca o `start_url` do site para a `url` — **reserva manual**:
+    se a janela não abrir, o usuário abre o PWA pelo atalho e o diálogo
+    aparece (o `via=launch` puro foi exatamente o buraco do Incidente) —
+    e tenta abrir a janela em seguida. Retorna:
+
+    - `"launch+start-url"` — janela tentada E reserva trocada;
+    - `"start-url"`        — só a reserva (launch falhou);
+    - `"launch"`           — só a janela (swap falhou; sem restauração).
+
+    Falha com `AddonError` se nada funcionar (erro honesto na UI)."""
+    swapped = False
+    try:
+        _swap_start_url(site_id, url)
+        swapped = True
+    except AddonError as e:
+        log.warning("swap de start_url de '%s' falhou (%s)", site_id, e)
+    launched = _spawn_launch(site_id, url)
+    if launched and swapped:
+        return "launch+start-url"
+    if launched:
+        return "launch"
+    if swapped:
+        return "start-url"
+    raise AddonError(
+        "não abri o PWA nem consegui trocar o start_url — instale o add-on "
+        "manualmente (about:addons) ou tente de novo"
+    )
 
 
 def _site_of_profile(profile_id: str) -> tuple[str, dict] | None:
@@ -1443,13 +1505,12 @@ def launch_dialog_install(profile_id: str, addon_id: str) -> dict:
         "ts": datetime.now(UTC).isoformat(timespec="seconds"),
     }
     _save_install_state(pending)
-    record_state(
-        profile_id,
-        addon_id,
-        "awaiting",
-        reason="aguardando confirmação no PWA",
-        via=via,
+    why = (
+        "aguardando confirmação no PWA"
+        if "launch" in via
+        else "janela não abriu — abra o PWA manualmente (start_url trocado)"
     )
+    record_state(profile_id, addon_id, "awaiting", reason=why, via=via)
     log.info(
         "install-dialog: '%s' → '%s' via %s (xpi=%s)", addon_id, profile_id, via, url
     )
@@ -1525,7 +1586,7 @@ def install_status(addon_id: str) -> dict:
         if installed:
             record_state(pid, addon_id, "installed", reason="confirmado no PWA")
             original = info.get("original_start_url")
-            if info.get("via") == "start-url" and info.get("site_id"):
+            if "start-url" in (info.get("via") or "") and info.get("site_id"):
                 _restore_start_url(info["site_id"], original)
             del dlg[pid]
             changed = True
@@ -1549,7 +1610,7 @@ def install_status(addon_id: str) -> dict:
                 "cancelled",
                 reason="PWA fechado sem confirmar a instalação",
             )
-            if info.get("via") == "start-url" and info.get("site_id"):
+            if "start-url" in (info.get("via") or "") and info.get("site_id"):
                 _restore_start_url(info["site_id"], info.get("original_start_url"))
             del dlg[pid]
             changed = True
@@ -1598,7 +1659,7 @@ def install_cancel(profile_id: str, addon_id: str) -> dict:
     if profile_id in dlg:
         info = dlg[profile_id]
         if installed_uuid(profile_id, addon_id) is None:
-            if info.get("via") == "start-url" and info.get("site_id"):
+            if "start-url" in (info.get("via") or "") and info.get("site_id"):
                 _restore_start_url(info["site_id"], info.get("original_start_url"))
             record_state(profile_id, addon_id, "cancelled", reason="cancelado")
             cancelled.append(profile_id)
