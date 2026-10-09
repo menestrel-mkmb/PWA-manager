@@ -24,6 +24,7 @@ from pwm.addons import (
     installed_uuid,
     launch_dialog_install,
     overview,
+    remove_policy_entry,
     rollback_addon,
     seed_install,
     uninstall_seed,
@@ -254,6 +255,22 @@ async def addons_install_cancel_route(
     """Cancela pendente (restaura start_url, remove entrada da policy)."""
     return await asyncio.to_thread(
         _wrap_addon_error, install_cancel, body.profile_id or "", body.addon_id
+    )
+
+
+class PolicyRemoveIn(BaseModel):
+    addon_id: str
+
+
+@router.post("/policy-remove")
+async def addons_policy_remove_route(
+    body: PolicyRemoveIn, _: bytes = Depends(get_aes_key)
+):
+    """Remove SÓ a entrada gerenciada da policy ("Remover policy AMO") —
+    add-ons já instalados permanecem; pendentes não instalados → cancelled.
+    Nunca toca em entradas de terceiros (uBlock)."""
+    return await asyncio.to_thread(
+        _wrap_addon_error, remove_policy_entry, body.addon_id
     )
 
 

@@ -362,6 +362,61 @@ def test_silent_lifecycle(app_env):
     assert addons.get_state(OTHER, ADDON_ID)["state"] == "installed"
 
 
+# ------------------------------------------ remoção manual da policy (D14) ---
+
+
+def test_remove_policy_entry_only_removes_managed(app_env):
+    """"Remover policy AMO": tira só a nossa entrada, pendente vira
+    cancelled, add-on NÃO é tocado (sem desinstalar)."""
+    _make_profile_dir(OTHER, with_xpi=True)
+    _write_policies(_base_policies())
+    assert addons.install_silent(ADDON_ID, [OTHER])["policy"] == "added"
+    st = addons.install_status(ADDON_ID)
+    assert st["policy_active"] is True
+
+    out = addons.remove_policy_entry(ADDON_ID)
+    assert out == {"policy_removed": True, "cancelled": [OTHER], "done": []}
+    loaded = json.loads(_policy_path().read_text())
+    assert ADDON_ID not in loaded["policies"]["ExtensionSettings"]
+    # terceiro (uBlock) intacto
+    assert "uBlock0@raymondhill.net" in loaded["policies"]["ExtensionSettings"]
+    assert policy.managed_entry(ADDON_ID) is None
+    # pendente cancelado com motivo honesto; nada escrito no perfil
+    stt = addons.get_state(OTHER, ADDON_ID)
+    assert stt["state"] == "cancelled"
+    assert "policy removida" in stt["reason"]
+    assert addons.installed_uuid(OTHER, ADDON_ID) is None
+    assert ADDON_ID not in addons._load_install_state()["silent"]
+    after = addons.install_status(ADDON_ID)
+    assert after["policy_active"] is False
+    assert after["pending"]["silent"] == []
+
+
+def test_remove_policy_entry_keeps_installed(app_env):
+    """Sem desinstalar: alvo já instalado vira `done` e o uuid permanece."""
+    _make_profile_dir(OTHER, with_xpi=True)
+    _write_policies(_base_policies())
+    addons.install_silent(ADDON_ID, [OTHER])
+    _install_proof(OTHER)  # Gecko registrou o uuid
+    out = addons.remove_policy_entry(ADDON_ID)
+    assert out["done"] == [OTHER] and out["cancelled"] == []
+    assert addons.get_state(OTHER, ADDON_ID)["state"] == "installed"
+    assert addons.installed_uuid(OTHER, ADDON_ID) is not None
+
+
+def test_remove_policy_entry_foreign_untouched(app_env):
+    """Entrada que não registramos (fora do manager) é preservada."""
+    base = _base_policies()
+    base["policies"]["ExtensionSettings"][ADDON_ID] = {
+        "installation_mode": "normal_installed",
+    }
+    _write_policies(base)
+    out = addons.remove_policy_entry(ADDON_ID)
+    assert out["policy_removed"] is False
+    loaded = json.loads(_policy_path().read_text())
+    assert ADDON_ID in loaded["policies"]["ExtensionSettings"]
+
+
 def test_install_state_is_lazy(app_env, monkeypatch):
     """Anti-ES: caminho do estado resolvido na chamada (data dir pode ser
     remapeado depois do import — sandbox de testes)."""

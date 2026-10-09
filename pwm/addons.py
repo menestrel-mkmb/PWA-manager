@@ -1638,7 +1638,48 @@ def install_status(addon_id: str) -> dict:
         "dialog": dres,
         "silent": sres,
         "policy_removed": policy_removed,
+        "policy_active": policy.managed_entry(addon_id) is not None,
         "pending": {"dialog": dlg, "silent": sil.get("targets", [])},
+    }
+
+
+def remove_policy_entry(addon_id: str) -> dict:
+    """Remove SÓ a entrada gerenciada da policy (D14/Q1 + pedido do usuário
+    de 2026-10-09: "remover policy AMO" sem desinstalar).
+
+    - A entrada `ExtensionSettings[id]` sai de `policies.json` (somente as
+      que NÓS criamos — terceiros como uBlock intactos); **add-ons já
+      instalados permanecem instalados** (remover policy ≠ desinstalar).
+    - Pendentes silenciosos ainda não instalados viram `cancelled` (motivo
+      honesto); os já instalados ficam `installed`."""
+    removed = policy.remove_extension_setting(addon_id)
+    data = _load_install_state()
+    cancelled: list[str] = []
+    done: list[str] = []
+    sil = data.get("silent", {}).get(addon_id)
+    if sil:
+        for pid in list(sil.get("targets", [])):
+            if installed_uuid(pid, addon_id) is not None:
+                record_state(pid, addon_id, "installed", reason="policy aplicada")
+                done.append(pid)
+            else:
+                record_state(
+                    pid,
+                    addon_id,
+                    "cancelled",
+                    reason="policy removida pelo usuário (sem desinstalar)",
+                )
+                cancelled.append(pid)
+        data["silent"].pop(addon_id, None)
+        _save_install_state(data)
+    log.info(
+        "policy-remove: '%s' removed=%s cancelled=%d installed=%d",
+        addon_id, removed, len(cancelled), len(done),
+    )
+    return {
+        "policy_removed": removed,
+        "cancelled": cancelled,
+        "done": done,
     }
 
 

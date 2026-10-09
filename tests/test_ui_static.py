@@ -745,3 +745,19 @@ def test_silent_mode_only_set_after_consent_path() -> None:
     assert src.index("consentSilent().then(") < src.index(
         'setAddonInstallMode("silent")'
     )
+
+
+def test_remove_policy_button_and_action() -> None:
+    """"Remover policy AMO": botão condicionado a policy_active + store com
+    a rota /addons/policy-remove (remoção sem desinstalar)."""
+    view = _addons_view_src()
+    assert "Remover policy AMO" in view, "botão ausente"
+    assert 'v-if="policyActive"' in view, "botão não condicionado à entrada"
+    assert '@click="removePolicyEntry"' in view
+    # detalhe sempre sincroniza policy_active (abre sem row awaiting também)
+    assert "policyActive.value = !!(r && r.policy_active)" in view
+
+    store = _dashboard_store_src()
+    assert "async function removeAddonPolicy(" in store
+    assert '"/addons/policy-remove"' in store
+    assert "permanecem" in store  # toast honesto: não desinstala

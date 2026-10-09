@@ -1137,6 +1137,36 @@ export const useDashboardStore = defineStore("dashboard", () => {
         return r;
     }
 
+    // "Remover policy AMO" (docs/addons-ui-v2.md): tira SÓ a entrada
+    // gerenciada da policy — add-on já instalado permanece instalado;
+    // pendentes não instalados viram cancelled.
+    async function removeAddonPolicy(addonId) {
+        try {
+            const r = await Api.post("/addons/policy-remove", {
+                addon_id: addonId,
+            });
+            addLog(
+                `Policy removida para '${addonId}': ${r.policy_removed ? "entrada retirada" : "não era nossa (preservada)"}` +
+                ` — ${r.cancelled.length} pendente(s) cancelado(s),` +
+                ` ${r.done.length} já instalado(s) (intactos).`,
+                r.policy_removed,
+            );
+            pushToast(
+                r.policy_removed
+                    ? "Entrada da policy removida — add-ons instalados" +
+                        " permanecem instalados."
+                    : "Entrada da policy não é nossa (preservada).",
+                r.policy_removed ? "success" : "info",
+            );
+            await loadAddons();
+            return r;
+        } catch (e) {
+            addLog(`Falha ao remover policy: ${e.message}`, false);
+            pushToast(`Falha ao remover policy: ${e.message}`, "danger");
+            return null;
+        }
+    }
+
     // docs/addons-ui-v2.md D8: rollback de grupo 2 = desfazer o seed
     async function uninstallAddons(addonId, targets) {
         if (!targets.length || activity.value.running) return null;
@@ -1225,6 +1255,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
         loadAddons, selectAddon, closeAddonDetail, captureAddon, applyAddons,
         installAddons, uninstallAddons,
         runDialogInstall, installAddonsSilent, refreshInstallStatus,
+        removeAddonPolicy,
         cancelPendingInstall, pollInstallStatus,
         verifyAddon,
         rollbackAddon, downloadAddonEnvelope,

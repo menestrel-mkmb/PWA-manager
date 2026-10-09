@@ -410,6 +410,42 @@ async def test_install_silent_and_status_cycle(api_env, client):
     assert pol_data["policies"]["ExtensionSettings"] == {}
 
 
+async def test_policy_remove_route(api_env, client):
+    """"Remover policy AMO": POST /addons/policy-remove tira só a entrada —
+    pendente cancelado, perfil intocado, status vira policy_active=False."""
+    import json as _j
+
+    from pwm import external
+
+    profiles_io.profile_path(TARGET).mkdir(parents=True, exist_ok=True)
+    _make_xpi_in_profile(TARGET)
+    pol = external.runtime_dir() / "distribution" / "policies.json"
+    pol.parent.mkdir(parents=True, exist_ok=True)
+    pol.write_text(_j.dumps({"policies": {}}), encoding="utf-8")
+
+    await _auth(client)
+    resp = await client.post(
+        "/api/addons/install",
+        json={"addon_id": ADDON, "targets": [TARGET], "mode": "silent"},
+    )
+    assert resp.status_code == 200, resp.text
+
+    resp = await client.post(
+        "/api/addons/policy-remove", json={"addon_id": ADDON}
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["policy_removed"] is True
+    assert body["cancelled"] == [TARGET]
+    assert body["done"] == []
+    assert _j.loads(pol.read_text())["policies"]["ExtensionSettings"] == {}
+    # pendente some e status reporta sem entrada ativa
+    resp = await client.post("/api/addons/install-status", json={"addon_id": ADDON})
+    st = resp.json()
+    assert st["policy_active"] is False
+    assert st["pending"]["silent"] == []
+
+
 async def test_addons_xpi_route_public(api_env, client):
     """Rota pública do XPI (a policy da Gecko não passa credenciais)."""
     _make_xpi_in_profile(TARGET)

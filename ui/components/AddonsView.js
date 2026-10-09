@@ -57,6 +57,9 @@ export default {
         const selNew = ref([]);
         const stage0Backup = ref({}); // pid → ts do backup da 1ª ação da sessão (D8)
         const seededInSession = ref({}); // pid → true quando o seed foi nesta sessão
+        // Entrada GERENCIADA da policy viva (install-status → policy_active);
+        // habilita o botão "Remover policy AMO".
+        const policyActive = ref(false);
 
         const running = computed(() => store.activity.running);
 
@@ -143,9 +146,9 @@ export default {
                 if (store.selectedAddonId !== id) return; // troca durante o fetch
                 const it = store.addonsList.find(a => a.addon_id === id);
                 rows.value = it ? it.profiles.map(p => ({ ...p })) : [];
-                if (rows.value.some(p => p.state === "awaiting")) {
-                    await reopenDetailStatus();
-                }
+                // sempre: resolve pendências na entrada E sincroniza
+                // policy_active (botão "Remover policy AMO", D14)
+                await reopenDetailStatus();
             },
             { immediate: true },
         );
@@ -301,7 +304,7 @@ export default {
             );
             if (!ok) return;
             await store.cancelPendingInstall(item.value.addon_id, p.profile_id);
-            syncRows();
+            await reopenDetailStatus(); // policy_active pode ter caído no último
         }
 
         async function installSilentRow(p) {
@@ -319,6 +322,7 @@ export default {
             );
             if (r) {
                 updateRow(p.profile_id, { state: "awaiting", reason: null });
+                policyActive.value = true;
             }
         }
 
@@ -342,13 +346,31 @@ export default {
                     updateRow(pid, { state: "awaiting", reason: null });
                 }
                 selNew.value = [];
+                policyActive.value = true;
+            }
+        }
+
+        async function removePolicyEntry() {
+            const ok = await dialog.confirm(
+                `Remover a entrada da policy de '${item.value.addon_id}'?` +
+                    " Só a política sai do runtime — add-ons já instalados" +
+                    " permanecem; perfis pendentes (não instalados) são" +
+                    " cancelados e poderiam instalar pelo modo diálogo.",
+                { label: "Remover policy AMO", danger: true },
+            );
+            if (!ok) return;
+            const r = await store.removeAddonPolicy(item.value.addon_id);
+            if (r) {
+                policyActive.value = false;
+                syncRows();
             }
         }
 
         async function reopenDetailStatus() {
             // pendências persistidas: resolve na entrada (ex.: instalou em
-            // outra sessão) — prova em disco; atualiza grupos
-            await store.refreshInstallStatus(item.value.addon_id);
+            // outra sessão) — prova em disco; atualiza grupos + policy_active
+            const r = await store.refreshInstallStatus(item.value.addon_id);
+            policyActive.value = !!(r && r.policy_active);
             syncRows();
         }
 
@@ -482,6 +504,7 @@ export default {
             installDialogRow, installDialogSelected,
             installSilentRow, installSilentSelected,
             cancelRowPending,
+            policyActive, removePolicyEntry,
             rollbackRow, pickImport, onImportFile,
             profileLabel, badgeFor, labelFor,
             STATUS_LABEL, STATUS_BADGE,
@@ -689,6 +712,15 @@ export default {
                         @click="installSilentSelected">
                   <i class="bi bi-shield-lock me-1"></i>
                   Registrar na policy ({{ selNew.length }})
+                </button>
+                <!-- Remoção explícita da entrada (D14): some sozinha quando
+                     100% instalado; aqui o usuário derruba à mão. -->
+                <button v-if="policyActive"
+                        class="btn btn-sm btn-outline-danger"
+                        :disabled="running"
+                        title="Remove só a entrada da policy — o add-on instalado permanece"
+                        @click="removePolicyEntry">
+                  <i class="bi bi-shield-x me-1"></i>Remover policy AMO
                 </button>
               </div>
             </div>
