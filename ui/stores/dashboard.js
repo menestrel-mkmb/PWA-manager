@@ -847,9 +847,15 @@ export const useDashboardStore = defineStore("dashboard", () => {
         URL.revokeObjectURL(url);
     }
 
-    function downloadAddonEnvelope() {
-        const r = addonCapture.value;
-        if (!r) return;
+    // `payload` = envelope a baixar (ex.: configSource da view, que cobre
+    // tanto a captura da sessão quanto o JSON carregado de arquivo);
+    // sem payload, usa a última captura da sessão.
+    function downloadAddonEnvelope(payload) {
+        const r = payload || addonCapture.value;
+        if (!r) {
+            pushToast("Nenhuma config para baixar: capture ou carregue um envelope.", "warning");
+            return;
+        }
         const d = new Date();
         const stamp = [
             d.getFullYear(),

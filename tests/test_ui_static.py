@@ -487,6 +487,14 @@ def test_addons_view_wired_to_store() -> None:
     assert "Carregar JSON" in view
     assert "pwm-addon-" in store  # nome do arquivo baixado
 
+    # hover explicativo (pedido do usuário 2026-10-13): linha inteira +
+    # botão de download sem config
+    assert "Capture a configuração de um site para exportá-la" in view
+    assert "Store ausente — abra o PWA uma vez" in view
+    assert "Perfil em uso — feche o PWA" in view
+    assert "add-on sem storage" in view
+    assert "storageless" in view
+
     # docs/addons-ui-v2.md: dois grupos + ações condicionais (D1/D4/D7)
     assert "groupInstalled" in view and "groupNew" in view
     assert "Instalado (" in view and "Não instalado (" in view

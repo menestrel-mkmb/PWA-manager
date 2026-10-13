@@ -491,6 +491,40 @@ export default {
             return STATUS_LABEL[p.state] || p.state;
         }
 
+        // Hover explica POR QUE a linha está acionável ou não (pedido do
+        // usuário 2026-10-13); vazio = tooltip nativa desnecessária.
+        function rowHint(p) {
+            if (p.in_use) {
+                return "Perfil em uso — feche o PWA do site para liberar a linha.";
+            }
+            if (p.archived) {
+                return "Perfil criptografado — descriptografe a persona para usar este perfil.";
+            }
+            if (!p.has_store && p.installed) {
+                return item.value?.storageless === true
+                    ? "Add-on sem storage: ele não grava nada no perfil — não há config a capturar/exportar."
+                    : "Store ausente — abra o PWA uma vez para o add-on gravar a config.";
+            }
+            return "";
+        }
+
+        // Hover do próprio botão "Capturar config" (sobrepõe o da linha ao
+        // passar direto sobre o botão).
+        function catchHint(p) {
+            if (p.in_use) {
+                return "Perfil em uso — feche o PWA do site para capturar.";
+            }
+            if (p.archived) {
+                return "Perfil criptografado — descriptografe a persona para capturar.";
+            }
+            if (!p.has_store) {
+                return item.value?.storageless === true
+                    ? "Add-on sem storage — nada a capturar."
+                    : "Store ausente — abra o PWA uma vez para o add-on gravar a config.";
+            }
+            return "Lê a config atual do add-on neste perfil e a deixa pronta para exportar/injetar.";
+        }
+
         return {
             store, dialog, importInput, importedEnvelope,
             item, rows, running,
@@ -507,7 +541,7 @@ export default {
             cancelRowPending,
             policyActive, removePolicyEntry,
             rollbackRow, pickImport, onImportFile,
-            profileLabel, badgeFor, labelFor,
+            profileLabel, badgeFor, labelFor, rowHint, catchHint,
             STATUS_LABEL, STATUS_BADGE,
         };
     },
@@ -595,7 +629,10 @@ export default {
               </div>
               <button class="btn btn-sm btn-outline-success"
                       :disabled="running || !configSource"
-                      @click="store.downloadAddonEnvelope()">
+                      :title="configSource
+                          ? 'Baixa o envelope da config atual como JSON'
+                          : 'Capture a configuração de um site para exportá-la'"
+                      @click="store.downloadAddonEnvelope(configSource)">
                 <i class="bi bi-download me-1"></i>Baixar JSON
               </button>
               <button class="btn btn-sm btn-outline-secondary"
@@ -658,7 +695,8 @@ export default {
               </div>
             </div>
 
-            <div v-for="p in groupInstalled" :key="p.profile_id" class="app-row">
+            <div v-for="p in groupInstalled" :key="p.profile_id" class="app-row"
+                 :title="rowHint(p)">
               <input type="checkbox" :value="p.profile_id" v-model="selInstalled"
                      :disabled="running || p.in_use || p.archived || !p.has_store" />
               <span class="app-name" :title="p.profile_id">{{ profileLabel(p) }}</span>
@@ -667,6 +705,7 @@ export default {
               <span class="ms-auto d-flex gap-2">
                 <button class="btn btn-sm btn-outline-primary"
                         :disabled="running || p.in_use || p.archived || !p.has_store"
+                        :title="catchHint(p)"
                         @click="captureRow(p)">
                   <i class="bi bi-camera me-1"></i>Capturar config
                 </button>
@@ -692,7 +731,9 @@ export default {
                        class="small text-secondary w-100">
                 <summary>detalhes</summary>
                 <div v-if="!p.has_store" class="text-warning">
-                  store ausente — abra o PWA uma vez
+                  {{ item && item.storageless
+                      ? "add-on sem storage — ele não grava nada no perfil"
+                      : "store ausente — abra o PWA uma vez" }}
                 </div>
                 <div v-if="p.reason">motivo: {{ p.reason }}</div>
                 <div>backups: {{ (p.backups || []).join(", ") || "nenhum" }}</div>
@@ -742,7 +783,8 @@ export default {
               </div>
             </div>
 
-            <div v-for="p in groupNew" :key="p.profile_id" class="app-row">
+            <div v-for="p in groupNew" :key="p.profile_id" class="app-row"
+                 :title="rowHint(p)">
               <input type="checkbox" :value="p.profile_id" v-model="selNew"
                      :disabled="running || p.in_use || p.archived
                          || p.state === 'awaiting'" />

@@ -30,6 +30,7 @@ import shutil
 import sqlite3
 import struct
 import tempfile
+import zipfile
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1917,6 +1918,47 @@ def uninstall_seed(profile_id: str, addon_id: str) -> dict:
 
 # ------------------------------------------------------------------ overview (D-3)
 
+_STORAGELESS_CACHE: dict[str, tuple[int, bool]] = {}
+# Window localStorage de página de extensão persiste no mesmo originDir do
+# armazenamento do add-on, então também conta. False positivo (referência
+# em content script) só deixa de rotular — seguro (mantém a mensagem de
+# store ausente).
+_STORAGE_PAT = re.compile(
+    r"browser\.storage|chrome\.storage|\bindexedDB\b|\blocalStorage\b|\bsessionStorage\b"
+)
+
+
+def addon_storageless(addon_id: str) -> bool | None:
+    """Verdadeiramente **sem** storage: o XPI não usa nem pode usar API de
+    armazenamento — não há (e nunca haverá) config a capturar. `None`
+    quando não é possível decidir (XPI ausente/ilegível)."""
+    xpi = config.DATA_DIR / "addon-xpi" / f"{addon_id}.xpi"
+    if not xpi.is_file():
+        return None
+    try:
+        sig = xpi.stat().st_mtime_ns
+    except OSError:
+        return None
+    hit = _STORAGELESS_CACHE.get(addon_id)
+    if hit and hit[0] == sig:
+        return hit[1]
+    storageless = True
+    try:
+        with zipfile.ZipFile(xpi) as zf:
+            for name in zf.namelist():
+                if not name.lower().endswith((".js", ".json")):
+                    continue
+                if "/META-INF/" in name or name.startswith("META-INF/"):
+                    continue  # assinatura, não código
+                text = zf.read(name).decode("utf-8", errors="replace")
+                if _STORAGE_PAT.search(text):
+                    storageless = False
+                    break
+    except (zipfile.BadZipFile, OSError, UnicodeError):
+        return None
+    _STORAGELESS_CACHE[addon_id] = (sig, storageless)
+    return storageless
+
 
 def addons_installed(profile_dir: Path) -> dict[str, str]:
     """Todos os add-ons com UUID no `prefs.js` deste perfil (presença-lite)."""
@@ -2001,6 +2043,7 @@ def overview() -> dict:
                 "backups": backup_list(pid, aid) if not archived else [],
             })
         items.append({"addon_id": aid, "addon_name": addon_names.get(aid, aid),
+                      "storageless": addon_storageless(aid),
                       "profiles": profiles})
     # A→Z por nome exibido (docs/refactor-async-life-cycles.md, §1.2): a ordem
     # anterior era por UUID da extensão; linhas de perfil por ULID.

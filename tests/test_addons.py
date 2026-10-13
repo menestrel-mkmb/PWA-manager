@@ -563,3 +563,38 @@ def test_import_failed_carries_backup_ts(app_env, monkeypatch):
     assert (
         config.BACKUP_DIR / "addon-store" / PROFILE / ADDON.replace("/", "_") / ts
     ).is_dir()
+
+
+# ------------------------------------------------------- storageless (XPI)
+
+
+def test_addon_storageless_detected_by_xpi_content(app_env):
+    """XPI sem nenhum uso de storage ⇒ storageless True; com uso ⇒ False."""
+    import zipfile
+
+    root = app_env
+
+    def write_xpi(addon_id: str, code: str) -> None:
+        base = root / "addon-xpi"
+        base.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(base / f"{addon_id}.xpi", "w") as zf:
+            zf.writestr("manifest.json", json.dumps({"name": "x"}))
+            zf.writestr("background.js", code)
+            zf.writestr("META-INF/manifest.mf", "assinatura")
+
+    stateless = "stateless@x"
+    write_xpi(stateless, "chrome.downloads.download({url});")
+    assert addons.addon_storageless(stateless) is True
+
+    persisting = "memoria@x"
+    write_xpi(persisting, "browser.storage.local.set({k: v});")
+    assert addons.addon_storageless(persisting) is False
+
+    # mimetype assinatura ignorado; formato inválido ⇒ desconhecido
+    base = root / "addon-xpi"
+    (base / "quebrado@x.xpi").write_bytes(b"nao-e-zip")
+    assert addons.addon_storageless("quebrado@x") is None
+
+    # sem XPI ⇒ desconhecido (UI mantém a mensagem de store ausente)
+    addons._STORAGELESS_CACHE.clear()
+    assert addons.addon_storageless("desconhecido@x") is None
