@@ -230,12 +230,12 @@ export default {
         // temporária com consentimento explícito (texto do usuário, §0.3).
         // Migração de grupo só com prova em disco (uuid no prefs).
         const SILENT_WARNING =
-            "A instalação silenciosa configura o policy AMO dos perfis para" +
-            " evitar aparecer 1 diálogo com sua autorização explícita por" +
-            " perfil, entenda que esse é o comportamento 'enterprise' e também" +
-            " é o comportamento 'bloatware' que softwares indesejados podem" +
-            " usar, ao ativar isso você entende que a instalação silenciosa" +
-            " pode ocorrer, e é preferível que você autorize 1 a 1 via diálogo.";
+            "A instalação silenciosa configura o policy AMO e instala a extensão" +
+            " para TODOS os PWAs que você abrir enquanto ela estiver ativa, por" +
+            " isso, é recomendado usar o modo padrão. Se está ciente disso e quer" +
+            " continuar, saiba que a extensão com política ativa não pode ser" +
+            " removida. Esse é um comportamento enterprise, que pode ser confundido" +
+            " com o comportamento de bloatware, se estiver de acordo, continue.";
 
         async function consentSilent() {
             // Fonte da verdade é o disco (limpeza de localStorage no meio da

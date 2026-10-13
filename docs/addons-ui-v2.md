@@ -70,13 +70,12 @@ add-on com config" fica escondido até lá, pois depende do seed).
    Rollback silencioso = remover a entrada (fases de remoção via
    `Extensions.Uninstall` a testar).
 3. **Switch de modo + modal de aviso** (texto do usuário, **verbatim**):
-   > "A instalação silenciosa configura o policy AMO dos perfis para evitar
-   > aparecer 1 diálogo com sua autorização explícita por perfil, entenda
-   > que esse é o comportamento 'enterprise', que impede a remoção do add-on
-   > por considerar como 'uma regra corporativa', esse também é o comportamento
-   > 'bloatware' que softwares indesejados podem usar, ao ativar isso você
-   > entende que a instalação silenciosa pode ocorrer, e é preferível que
-   > você autorize 1 a 1 via diálogo."
+   > "A instalação silenciosa configura o policy AMO e instala a extensão
+   > para TODOS os PWAs que você abrir enquanto ela estiver ativa, por
+   > isso, é recomendado usar o modo padrão. Se está ciente disso e quer
+   > continuar, saiba que a extensão com política ativa não pode ser
+   > removida. Esse é um comportamento enterprise, que pode ser confundido
+   > com o comportamento de bloatware, se estiver de acordo, continue."
    Botões: **"Eu entendo e quero continuar"** / **"Cancelar, voltar a
    autorização individual"**.
 4. **Fonte de XPI honesta**: ordem template → perfis conhecidos → erro
