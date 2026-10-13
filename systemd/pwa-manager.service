@@ -23,6 +23,7 @@ After=network.target
 # e o verify do systemd avisa "Unknown key name".
 StartLimitIntervalSec=60
 StartLimitBurst=3
+After=graphical-session.target
 
 [Service]
 Type=simple
@@ -91,4 +92,4 @@ MemoryMax=512M
 CPUQuota=80%
 
 [Install]
-WantedBy=default.target
+WantedBy=graphical-session.target
