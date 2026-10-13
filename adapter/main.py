@@ -1,0 +1,168 @@
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+
+from adapter.dependencies import get_session_store
+from adapter.routes import (
+    actions,
+    addons,
+    auth,
+    effective,
+    personas,
+    recovery,
+    scripts,
+    sites,
+    system,
+)
+from pwm.db import initialize_db
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    from pwm.logging_config import setup_logging
+
+    setup_logging()
+    print("🔐 PWA Manager Adapter iniciando...")
+    # Idempotente: garante schema p/ runtime_state (crypto_salt, install_mode)
+    initialize_db()
+
+    # Importa sites do config.json do firefoxpwa (idempotente)
+    try:
+        from adapter.routes.system import _import_sites_from_config
+        result = _import_sites_from_config()
+        imported = result.get("imported", 0)
+        if imported:
+            print(f"📦 {imported} sites importados do firefoxpwa")
+    except Exception as e:  # noqa: BLE001 — importação nunca deve derrubar o server
+        print(f"⚠️  Importação de sites falhou: {e}")
+
+    # Sincroniza config vivo com o DB (evita config_drift no primeiro boot)
+    try:
+        from adapter.routes.system import _sync_live_config
+        _sync_live_config()
+        print("🔄 Config vivo sincronizado")
+    except Exception as e:  # noqa: BLE001 — sincronização nunca deve derrubar o boot
+        print(f"⚠️  Sincronização de config falhou: {e}")
+
+    # Fase 10 (F10-D4): sem chave não dá para descriptografar; sinaliza que há
+    # perfis ativos criptografados para a UI reconciliar no unlock.
+    try:
+        from pwm.effective import has_encrypted_active_profiles, set_reconcile_pending
+        pending = has_encrypted_active_profiles()
+        set_reconcile_pending(pending)
+        if pending:
+            print("🔐 Perfis ativos criptografados: reconciliação pendente no unlock")
+    except Exception as e:  # noqa: BLE001 — nunca bloquear o boot
+        print(f"⚠️  Checagem de reconciliação falhou: {e}")
+
+    # docs/uxui-enhance-loading-state.md §2.3: a task do apply morre com o
+    # processo — sem isto o marcador ficaria "em uso" eterno e a UI só
+    # esperaria polling que nunca termina.
+    try:
+        from pwm.db import set_runtime_state
+        from pwm.effective import APPLY_PROGRESS_KEY
+        set_runtime_state(APPLY_PROGRESS_KEY, {"running": False})
+    except Exception as e:  # noqa: BLE001 — nunca bloquear o boot
+        print(f"⚠️  Reset do marcador de apply falhou: {e}")
+
+    # Inicia watcher se modo instalação estava ativo no último boot
+    try:
+        from adapter.routes.system import _read_install_mode, _start_watcher
+        if _read_install_mode():
+            _start_watcher()
+            print("👁️  Watcher de sites iniciado (modo instalação ativo)")
+    except Exception as e:  # noqa: BLE001 — watcher é otimização, nunca bloqueia boot
+        print(f"⚠️  Watcher falhou ao iniciar: {e}")
+
+    yield
+
+    # Para watcher se estiver rodando
+    try:
+        from adapter.routes.system import _stop_watcher
+        _stop_watcher()
+    except Exception:  # noqa: BLE001, S110
+        # Watcher é best-effort: falha no shutdown não deve travar a máquina
+        pass
+
+    # Shutdown: lock de emergência com a chave EM RAM. "pwm lock no ExecStop"
+    # (doc original) é inviável — systemd não tem TTY nem deveria ter segredos;
+    # lock_all usa a CHAVE da sessão (Fase 7: cobre os profiles REAIS).
+    #
+    # Fase 8 (F8-D4): force=False — apps AINDA ABERTOS ficam pending. Nunca
+    # faz rmtree do diretório de um app rodando (corrompia/perdia dados).
+    store = get_session_store()
+    key = store.any_key()
+    if key is not None:
+        # Fase 11 (F11-E1): "criptografar tudo ao encerrar" é opcional.
+        # Sem estado gravado (ou se a leitura falhar) -> criptografa (padrão).
+        try:
+            from adapter.routes.system import _read_lock_on_logout
+
+            encrypt_on_logout = _read_lock_on_logout()
+        except Exception as e:  # noqa: BLE001 — default seguro = cifrar
+            print(f"⚠️  lock_on_logout ilegível ({e}): criptografando por padrão")
+            encrypt_on_logout = True
+
+        if not encrypt_on_logout:
+            print("🔓 lock_on_logout desligado: profiles mantidos em disco em claro")
+        else:
+            print("🔒 Shutdown com sessão aberta: lock global de emergência (25s)...")
+            try:
+                from pwm.effective import lock_all
+
+                results = lock_all(key, force=False, deadline_seconds=25)
+                print(f"   {len(results['encrypted'])} perfis, "
+                      f"{len(results['failed'])} falhas, "
+                      f"{len(results['skipped'])} pendentes")
+            except Exception as e:  # noqa: BLE001 — nunca segurar o shutdown da máquina
+                print(f"⚠️  Lock de emergência falhou: {e}")
+
+    wiped = store.wipe()
+    print(f"🧹 Shutdown: {wiped} sessões wiped da RAM")
+
+
+app = FastAPI(title="PWA Manager v2 API", lifespan=lifespan)
+
+# CORS restrito a localhost (armadilha nº 6: nunca "*" com credentials)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",  # Vite dev server (Fase 4)
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Registra rotas
+app.include_router(auth.router)
+app.include_router(personas.router)
+app.include_router(actions.router)
+app.include_router(system.router)
+app.include_router(recovery.router)
+app.include_router(sites.router)
+app.include_router(effective.router)
+app.include_router(scripts.router)
+app.include_router(addons.router)
+
+# Serve UI estática (Fase 4 consome; mount por último para não sombrear /api)
+ui_dir = Path(__file__).parent.parent / "ui"
+
+
+class NoCacheStaticFiles(StaticFiles):
+    """Revalida a cada load: módulos ESM sem `Cache-Control` entram no cache
+    heurístico do navegador e a UI "para de atualizar" (tag de contagem,
+    badges etc.) mesmo com o arquivo novo no disco."""
+
+    def file_response(self, *args, **kwargs):
+        resp = super().file_response(*args, **kwargs)
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+
+if ui_dir.exists():
+    app.mount("/", NoCacheStaticFiles(directory=str(ui_dir), html=True), name="ui")

@@ -1,0 +1,353 @@
+import json
+import os
+import stat
+
+from db_helpers import add_persona, add_site, init_db, make_profile
+from typer.testing import CliRunner
+
+from pwm import config
+from pwm import desktop as desktop_mod
+from pwm.cli import app
+
+runner = CliRunner()
+
+
+def test_init_fresh_bootstraps_everything(app_env):
+    result = runner.invoke(app, ["init"], input="admin-pass\nadmin-pass\n")
+    assert result.exit_code == 0, result.output
+    env_file = app_env.parent / ".env"
+    assert "ADMIN_PASSWORD_HASH=$2b$" in env_file.read_text()
+    assert (app_env / "persona_manager.db").exists()
+
+
+def test_init_env_owner_only(app_env):
+    """Hash bcrypt é alvo de brute-force offline: .env deve ficar 0600."""
+    runner.invoke(app, ["init"], input="admin-pass\nadmin-pass\n")
+    env_file = app_env.parent / ".env"
+    assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
+
+
+def test_init_hardens_preexisting_loose_env(app_env):
+    """Self-healing: init deve endurecer .env pré-existente permissivo."""
+    env_file = app_env.parent / ".env"
+    env_file.write_text("ADMIN_PASSWORD_HASH=$2b$12$fixedhash\n")
+    os.chmod(env_file, 0o664)
+    config.get_settings.cache_clear()
+
+    result = runner.invoke(app, ["init"])  # NÃO deve perguntar senha de novo
+    assert result.exit_code == 0, result.output
+    assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
+    assert env_file.read_text() == "ADMIN_PASSWORD_HASH=$2b$12$fixedhash\n"
+
+
+def test_init_second_run_preserves_hash(app_env):
+    env_file = app_env.parent / ".env"
+    env_file.write_text("ADMIN_PASSWORD_HASH=$2b$12$fixedhash\n")
+    config.get_settings.cache_clear()
+
+    result = runner.invoke(app, ["init"])  # NÃO deve perguntar senha de novo
+    assert result.exit_code == 0, result.output
+    assert "Defina a senha" not in result.output
+    assert env_file.read_text() == "ADMIN_PASSWORD_HASH=$2b$12$fixedhash\n"
+
+
+def test_crypto_command_smoke():
+    result = runner.invoke(app, ["crypto-test"])
+    assert result.exit_code == 0, result.output
+    assert "OK" in result.output
+
+
+# ------------------------------------------------------------------ Fase 2
+
+
+def test_merge_command_smoke(app_env):
+    init_db()
+    add_persona("p1")
+
+    result = runner.invoke(app, ["merge"])
+
+    assert result.exit_code == 0, result.output
+    out = app_env / "config.complete.json"
+    assert out.exists()
+    assert '"personas"' in out.read_text()
+
+
+def test_sync_command_consistent(app_env):
+    init_db()
+
+    result = runner.invoke(app, ["sync"])
+
+    assert result.exit_code == 0, result.output
+    assert "consistente" in result.output.lower()
+
+
+def test_sync_command_reports_anomaly(app_env):
+    init_db()
+    make_profile(app_env / "profiles", "unmanaged")
+
+    result = runner.invoke(app, ["sync"])
+
+    assert "unmanaged_decrypted" in result.output
+
+
+def test_desktop_toggle_cli(app_env):
+    init_db()
+    add_site("app.x")
+    (desktop_mod.APPS_DIR / "app.x.desktop").write_text("[Desktop Entry]\n")
+
+    result = runner.invoke(app, ["desktop", "toggle", "app.x"])
+
+    assert result.exit_code == 0, result.output
+    assert (desktop_mod.APPS_DIR / "app.x.deskcrypt").exists()
+
+
+def test_profile_edit_cli_set_pref(app_env):
+    init_db()
+    make_profile(app_env / "profiles", "p1")
+
+    result = runner.invoke(
+        app,
+        ["profile", "edit", "p1", "--set", "browser.foo=true", "--set", "title=Olá"],
+    )
+
+    assert result.exit_code == 0, result.output
+    content = (app_env / "profiles" / "p1" / "user.js").read_text()
+    assert 'user_pref("browser.foo", true);' in content
+    assert 'user_pref("title", "Olá");' in content
+
+
+def test_lock_cli_encrypts_profiles(app_env):
+    from db_helpers import add_site
+
+    from pwm import profiles_io
+    from pwm.db import get_connection
+
+    init_db()
+    # Fase 7: lock global opera nos profiles reais
+    for pid in ("p1", "p2"):
+        d = profiles_io.profile_path(pid)
+        d.mkdir(parents=True)
+        (d / "user.js").write_text(f'pref("{pid}", 1);\n')
+        add_site(pid)
+    with get_connection() as conn:
+        conn.execute("UPDATE sites SET profile_id = app_id")
+
+    result = runner.invoke(app, ["lock"], input="pw123\n")
+
+    assert result.exit_code == 0, result.output
+    assert (app_env / "real-profiles" / "p1.aes").exists()
+    assert (app_env / "real-profiles" / "p2.aes").exists()
+    assert not profiles_io.profile_path("p1").exists()
+    assert "criptografados" in result.output
+
+
+# ------------------------------------------------------------------ Aba Scripts
+
+
+def test_script_list_cli_seeds(app_env):
+    init_db()
+
+    result = runner.invoke(app, ["script", "list"])
+
+    assert result.exit_code == 0, result.output
+    assert "seed-permissoes" in result.output
+    assert "seed-cache-50mb" in result.output
+
+
+def test_script_create_and_show_cli(app_env):
+    init_db()
+
+    result = runner.invoke(
+        app,
+        [
+            "script",
+            "create",
+            "Meu script",
+            "--description",
+            "descrição",
+            "--pref",
+            "browser.cache.disk.capacity=51200",
+            "--pref",
+            "media.autoplay.default=5",
+            "--pref",
+            "dom.security.https_only_mode=true",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "Script criado" in result.output
+
+    sid = result.output.split()[-1]
+    result = runner.invoke(app, ["script", "show", sid])
+    assert result.exit_code == 0, result.output
+    assert "template:" in result.output
+
+
+def test_script_create_cli_rejects_invalid_pref(app_env):
+    init_db()
+
+    result = runner.invoke(
+        app, ["script", "create", "Bad", "--pref", "k=notanumber=also"]
+    )
+
+    # key com '=' vira pref com chave 'k' e valor texto: aceito (pref é texto)
+    assert result.exit_code == 0, result.output
+
+    result = runner.invoke(app, ["script", "create", "Sem pref"])
+
+    assert result.exit_code == 1
+    assert "ao menos uma pref" in result.output
+
+
+def test_script_apply_remove_cli(app_env):
+    from db_helpers import add_site
+
+    from pwm import profiles_io
+
+    init_db()
+    make_profile(profiles_io.REAL_PROFILES_DIR, "profile-site1")
+    add_site("site1", name="Site 1")
+
+    sid = runner.invoke(
+        app, ["script", "create", "X", "--pref", "browser.k.k=1"]
+    ).output.split()[-1]
+
+    result = runner.invoke(app, ["script", "apply", sid, "--site", "site1"])
+    assert result.exit_code == 0, result.output
+    assert "Aplicado: 1 site(s)" in result.output
+    content = (profiles_io.REAL_PROFILES_DIR / "profile-site1" / "user.js").read_text()
+    assert 'user_pref("browser.k.k", 1);' in content
+
+    # alvo desconhecido é pulado com razão, sem derrubar o lote
+    result = runner.invoke(app, ["script", "apply", sid, "--site", "ghost"])
+    assert result.exit_code == 0, result.output
+    assert "site desconhecido" in result.output
+
+    result = runner.invoke(app, ["script", "remove", sid, "--all"])
+    assert result.exit_code == 0, result.output
+    assert "browser.k.k" not in (
+        profiles_io.REAL_PROFILES_DIR / "profile-site1" / "user.js"
+    ).read_text()
+
+    result = runner.invoke(app, ["script", "delete", sid])
+    assert result.exit_code == 0, result.output
+    result = runner.invoke(app, ["script", "delete", sid])
+    assert result.exit_code == 1
+    assert "não encontrado" in result.output
+
+
+def test_script_apply_cli_requires_target(app_env):
+    init_db()
+    sid = runner.invoke(
+        app, ["script", "create", "X", "--pref", "a.b=1"]
+    ).output.split()[-1]
+
+    result = runner.invoke(app, ["script", "apply", sid])
+
+    assert result.exit_code == 1
+    assert "--site/--all" in result.output
+
+
+def test_script_export_import_cli_roundtrip(app_env, tmp_path):
+    init_db()
+    out = tmp_path / "scripts.json"
+
+    result = runner.invoke(app, ["script", "export", str(out)])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["format"] == "pwm-scripts"
+    assert {s["id"] for s in payload["scripts"]} == {
+        "seed-permissoes", "seed-cache-50mb",
+    }
+
+    runner.invoke(app, ["script", "delete", "seed-permissoes"])
+    runner.invoke(app, ["script", "delete", "seed-cache-50mb"])
+    result = runner.invoke(app, ["script", "import", str(out)])
+    assert result.exit_code == 0, result.output
+    assert "criados=2" in result.output
+
+    # merge idempotente: segunda importação só atualiza
+    result = runner.invoke(app, ["script", "import", str(out)])
+    assert result.exit_code == 0, result.output
+    assert "criados=0" in result.output and "atualizados=2" in result.output
+
+
+def test_script_export_stdout_cli(app_env):
+    init_db()
+
+    result = runner.invoke(app, ["script", "export", "-"])
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["format"] == "pwm-scripts"
+    assert len(payload["scripts"]) == 2
+
+
+def test_script_import_replace_cli(app_env, tmp_path):
+    init_db()
+    out = tmp_path / "scripts.json"
+    runner.invoke(app, ["script", "export", str(out)])
+    runner.invoke(app, ["script", "create", "Extra", "--pref", "a.b=1"])
+
+    result = runner.invoke(app, ["script", "import", str(out), "--replace"])
+
+    assert result.exit_code == 0, result.output
+    assert "removidos=1" in result.output
+    from pwm.scripts import list_scripts
+
+    assert {s["id"] for s in list_scripts()} == {
+        "seed-permissoes", "seed-cache-50mb",
+    }
+
+
+def test_script_import_errors_cli(app_env, tmp_path):
+    init_db()
+
+    result = runner.invoke(app, ["script", "import", str(tmp_path / "nope.json")])
+    assert result.exit_code == 1
+    assert "não encontrado" in result.output
+
+    bad = tmp_path / "bad.json"
+    bad.write_text("{nao é json", encoding="utf-8")
+    result = runner.invoke(app, ["script", "import", str(bad)])
+    assert result.exit_code == 1
+    assert "JSON inválido" in result.output
+
+    invalid = tmp_path / "invalid.json"
+    invalid.write_text(
+        json.dumps(
+            {
+                "format": "pwm-scripts",
+                "version": 1,
+                "scripts": [{"title": "", "prefs": [{"key": "a", "value": 1}]}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = runner.invoke(app, ["script", "import", str(invalid)])
+    assert result.exit_code == 1
+    assert "título" in result.output
+
+
+def test_script_doctor_cli_exit_codes(app_env):
+    from pwm import profiles_io
+
+    root = profiles_io.REAL_PROFILES_DIR
+    prof = root / "PROF1"
+    prof.mkdir()
+    (prof / "user.js").write_text('user_pref("a", 1);\n', encoding="utf-8")
+
+    result = runner.invoke(app, ["script", "doctor"])
+    assert result.exit_code == 0, result.output
+    assert "Nenhum conflito" in result.output
+
+    (prof / "user.js").write_text(
+        'user_pref("a", 1);\nuser_pref("a", 2);\n', encoding="utf-8"
+    )
+    result = runner.invoke(app, ["script", "doctor"])
+    assert result.exit_code == 1, result.output
+    assert "PROF1" in result.output and "chave(s) conflituosa(s)" in result.output
+
+    # filtro: perfil que não existe = limpo (template fora com --profile)
+    result = runner.invoke(app, ["script", "doctor", "--profile", "NAOEXISTE"])
+    assert result.exit_code == 0, result.output

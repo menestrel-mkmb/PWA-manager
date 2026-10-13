@@ -1,0 +1,964 @@
+import os
+from pathlib import Path
+
+import bcrypt
+import typer
+from rich.console import Console
+from rich.panel import Panel
+
+from pwm import firefoxpwa
+from pwm.config import ENV_FILE, ensure_directories, get_settings
+from pwm.crypto import decrypt_profile, encrypt_profile
+from pwm.db import initialize_db
+from pwm.logging_config import setup_logging
+from pwm.recovery import run_full_scan
+
+app = typer.Typer(help="PWA Manager v2 CLI", no_args_is_help=True)
+console = Console()
+
+# Contorno documentado para caixas sem o runtime. VIVE só no ambiente do
+# processo (Environment= da unit) — NUNCA no .env: Settings é extra="forbid"
+# e qualquer chave desconhecida ali derruba o boot (RP-10 / docs).
+SKIP_DEP_ENV = "PWM_SKIP_DEP_FIREFOXPWA"
+FIREFOXPWA_INSTALL_URL = "https://pwasforfirefox.filips.si/installation"
+
+
+@app.callback()
+def _cli_main(
+    log_level: str = typer.Option(
+        None, "--log-level", envvar="PWM_LOG_LEVEL", help="DEBUG/INFO/WARNING"
+    ),
+):
+    """PWA Manager v2."""
+    setup_logging(log_level)
+
+
+@app.command()
+def init():
+    """Inicializa estrutura, DB e gera hash admin se não existir."""
+    ensure_directories()
+    initialize_db()
+
+    settings = get_settings()
+    if not settings.admin_password_hash:
+        console.print("[yellow]⚠️  ADMIN_PASSWORD_HASH não encontrado no .env[/]")
+        pwd = typer.prompt(
+            "Defina a senha de admin", hide_input=True, confirmation_prompt=True
+        )
+        hashed = bcrypt.hashpw(pwd.encode(), bcrypt.gensalt()).decode()
+
+        with open(ENV_FILE, "w") as f:
+            f.write(f"ADMIN_PASSWORD_HASH={hashed}\n")
+        console.print("[green]✅ Hash gerado e salvo em .env[/]")
+    else:
+        console.print("[green]✅ .env já configurado[/]")
+
+    # Hash bcrypt é alvo de brute-force offline: restrito ao dono,
+    # inclusive em .env pré-existentes com permissão frouxa
+    os.chmod(ENV_FILE, 0o600)
+
+    console.print(Panel("🏗️  Foundation inicializada com sucesso!", border_style="blue"))
+
+
+@app.command(name="crypto-test")
+def crypto_test():
+    """Valida ciclo completo de criptografia em memória."""
+    test_data = b"PWMv2 Foundation Test Data"
+    test_pass = b"test-password-123"
+    test_file = Path("/tmp/pwm-test.aes")
+
+    try:
+        encrypt_profile(test_data, test_pass, test_file)
+        decrypted = decrypt_profile(test_file, test_pass)
+        assert decrypted == test_data
+        console.print("[green]✅ Crypto round-trip OK[/]")
+    except Exception as e:  # noqa: BLE001 — comando de diagnóstico deve reportar qualquer falha
+        console.print(f"[red]❌ Crypto FAILED: {e}[/]")
+        raise typer.Exit(1)
+    finally:
+        if test_file.exists():
+            test_file.unlink()
+
+
+@app.command(name="deps-check")
+def deps_check():
+    """Verifica dependências externas obrigatórias (runtime firefoxpwa).
+
+    Duas travas, ambas com exit 1 (FG-D1 e ES-D7):
+
+    - **stores externos do host**: imprime os 4 caminhos resolvidos e recusa
+      o boot enquanto o host não estiver autorizado — `PWM_EXTERNAL_HOME`
+      declarado ou `PWM_HOST_STORES=1` na `Environment=` da unit;
+    - **binário `firefoxpwa` no PATH**: sem ele o manager sobe, mas
+      Sync/Apply viram no-op silencioso (`PWM_SKIP_DEP_FIREFOXPWA=1`).
+    """
+    from pwm import external
+
+    st = external.status()
+    for name, info in st["stores"].items():
+        mark = "✓" if info["writable"] else "✗"
+        console.print(f"  {mark} {name}: {info['path']}")
+    if not st["authorized"]:
+        console.print("[red]✗ stores externos do host sem autorização[/]")
+        console.print(
+            f"  opção A: {external.EXTERNAL_HOME_ENV}=$HOME  (raiz única dos 4 stores)"
+        )
+        console.print(
+            f"  opção B: {external.HOST_STORES_ENV}=1"
+            " na Environment= da unit do systemd"
+        )
+        raise typer.Exit(1)
+    console.print("[green]✓ stores externos liberados[/]")
+
+    if os.environ.get(SKIP_DEP_ENV) == "1":
+        console.print(f"[yellow]⚠️  deps-check pulado ({SKIP_DEP_ENV}=1)[/]")
+        return
+
+    if firefoxpwa.cli_path() is None:
+        console.print("[red]✗ firefoxpwa não encontrado no PATH[/]")
+        console.print(f"  Instale o PWAsForFirefox: {FIREFOXPWA_INSTALL_URL}")
+        console.print(f"  Contorno: {SKIP_DEP_ENV}=1 na unit do systemd")
+        raise typer.Exit(1)
+
+    # config.json ausente NÃO bloqueia: é criado no 1º uso do firefoxpwa
+    if firefoxpwa.find_config_path() is None:
+        console.print(
+            "[yellow]⚠️  config.json do firefoxpwa ainda não existe "
+            "(esperado na 1ª execução)[/]"
+        )
+    console.print("[green]✓ firefoxpwa ok[/]")
+
+
+@app.command()
+def recovery(
+    full_scan: bool = typer.Option(False, "--full-scan"),
+    strict: bool = typer.Option(
+        False,
+        "--strict",
+        help="Exit 1 se a integridade do DB falhar (anomalias normais só warnam)",
+    ),
+):
+    """Executa verificação de integridade e reconciliação."""
+    if full_scan:
+        manifest = run_full_scan(strict=strict)
+        console.print_json(data=manifest)
+    else:
+        console.print("Use --full-scan para execução completa.")
+
+
+# ------------------------------------------------------------------
+# Fase 5: Resilience — db / lock timeout / resolve offline
+# ------------------------------------------------------------------
+
+db_app = typer.Typer(help="Operações do banco de dados")
+app.add_typer(db_app, name="db")
+
+
+@db_app.command("verify-integrity")
+def db_verify_integrity():
+    """PRAGMA quick_check + foreign_key_check + schema version."""
+    from pwm.db import verify_integrity
+
+    report = verify_integrity()
+    console.print_json(data=report)
+    if not report["ok"]:
+        raise typer.Exit(1)
+
+
+@db_app.command("backup")
+def db_backup(
+    dest: Path | None = typer.Option(None, "--dest", help="Default: data/backups/"),
+):
+    """Cópia consistente do DB (sqlite backup API)."""
+    from pwm.db import backup_db
+
+    path = backup_db(dest)
+    console.print(f"[green]✅ Backup criado:[/] {path}")
+
+
+@db_app.command("rebuild-from-snapshot")
+def db_rebuild_from_snapshot(snapshot: Path = typer.Argument(...)):
+    """Recria personas/sites/vínculos a partir de um config JSON salvo."""
+    from pwm.sync import rebuild_db_from_snapshot
+
+    try:
+        n = rebuild_db_from_snapshot(snapshot)
+    except FileNotFoundError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    console.print(f"[green]✅ {n} personas importadas de {snapshot}[/]")
+
+
+# ------------------------------------------------------------------
+# Fase 2: Core Logic
+# ------------------------------------------------------------------
+
+
+profile_app = typer.Typer(help="Operações sobre perfis")
+desktop_app = typer.Typer(help="Integração com Desktop Environment")
+catalog_app = typer.Typer(help="Catálogo do firefoxpwa (catalog lock reversível)")
+script_app = typer.Typer(help="Scripts declarativos (user.js em lote)")
+addon_app = typer.Typer(help="Storage de add-ons (v2 Plano A)")
+app.add_typer(profile_app, name="profile")
+app.add_typer(desktop_app, name="desktop")
+app.add_typer(catalog_app, name="catalog")
+app.add_typer(script_app, name="script")
+app.add_typer(addon_app, name="addon")
+
+
+@catalog_app.command("status")
+def catalog_status():
+    """Mostra o caminho do catálogo e se há backup de suspensão."""
+    from pwm import catalog
+
+    path = catalog.catalog_path()
+    bak = catalog.backup_path(path)
+    console.print_json(
+        data={
+            "config": str(path) if path else None,
+            "backup": str(bak) if bak and bak.exists() else None,
+            "exists": bool(path and path.exists()),
+        }
+    )
+
+
+@catalog_app.command("restore")
+def catalog_restore():
+    """Restaura o catálogo integral do backup (config.json.pwm.bak)."""
+    from pwm import catalog
+
+    if catalog.restore_catalog():
+        console.print("[green]✅ Catálogo restaurado do backup.[/]")
+    else:
+        console.print("[yellow]Nada a restaurar (sem backup).[/]")
+
+
+@app.command()
+def merge(
+    output: Path | None = typer.Option(None, "--output", "-o"),
+    backup: bool = typer.Option(True, "--backup/--no-backup"),
+):
+    """Gera config.json ordenado e deduplicado a partir do DB."""
+    from pwm.config import DATA_DIR
+    from pwm.merge import write_config
+
+    out_path = output or (DATA_DIR / "config.complete.json")
+    bak_path = DATA_DIR / "config.last_valid.json" if backup else None
+
+    write_config(out_path, bak_path)
+    console.print(f"[green]✅ Config gerado: {out_path}[/]")
+
+
+@app.command()
+def sync():
+    """Executa reconciliação tripartite (read-only)."""
+    from pwm.sync import run_sync
+
+    report = run_sync()
+
+    if report.requires_resolution:
+        console.print("[yellow]⚠️  Anomalias detectadas:[/]")
+        for a in report.anomalies:
+            # \[ escapado: tipo de anomalia não pode ser confundido com markup
+            console.print(f"  • \\[{a['type']}] {a['entity_id']}: {a['details']}")
+        console.print("\nResolução guiada chega na Fase 3 (adapter/UI).")
+    else:
+        console.print("[green]✅ Sistema consistente[/]")
+
+
+@app.command()
+def lock(
+    force: bool = typer.Option(False, "--force", help="Ignora .lock files"),
+    timeout: float = typer.Option(
+        None,
+        "--timeout",
+        help="Deadline global em segundos (perfis restantes = skipped)",
+    ),
+):
+    """Encerra sessão segura: criptografa profiles reais e limpa estado."""
+    from pwm.effective import lock_all
+    from pwm.vault import derive_vault_key
+
+    pwd = typer.prompt("Master Password", hide_input=True).encode()
+    key = derive_vault_key(pwd)
+
+    def progress(current: int, total: int, msg: str) -> None:
+        console.print(f"[{current + 1}/{total}] {msg}")
+
+    results = lock_all(key, progress_cb=progress, force=force, deadline_seconds=timeout)
+
+    if results["failed"]:
+        console.print(f"[red]❌ {len(results['failed'])} perfis falharam[/]")
+        for f in results["failed"]:
+            console.print(f"  • {f['id']}: {f['error']}")
+        raise typer.Exit(1)
+    console.print(
+        f"[green]✅ {len(results['encrypted'])} perfis criptografados. "
+        f"Sessão encerrada.[/]"
+    )
+    if results["skipped"]:
+        console.print(
+            f"[yellow]⏸️  {len(results['skipped'])} pendente(s) (em uso/deadline). "
+            "Rode 'pwm retry' após fechar os apps.[/]"
+        )
+
+
+@profile_app.command("edit")
+def profile_edit(
+    profile_id: str,
+    set_values: list[str] = typer.Option(
+        None, "--set", help="Pref no formato key=value (replicável)"
+    ),
+):
+    """Edita user.js do perfil com backup e rollback automáticos."""
+    from pwm.profiles import set_pref
+
+    if not set_values:
+        console.print("[red]Nada a fazer: informe --set key=value[/]")
+        raise typer.Exit(1)
+
+    for pair in set_values:
+        key, _, value = pair.partition("=")
+        set_pref(profile_id, key.strip(), value.strip())
+        console.print(f"[green]✅ {key.strip()} definido[/]")
+
+
+# ------------------------------------------------------------------
+# Aba Scripts: prefs declarativas em lote (docs/scripts-tab.md)
+# ------------------------------------------------------------------
+
+
+def _coerce_pref_value(raw: str):
+    """'true'/'false' -> bool; inteiro -> int; resto -> str."""
+    lowered = raw.lower()
+    if lowered in ("true", "false"):
+        return lowered == "true"
+    try:
+        return int(raw)
+    except ValueError:
+        return raw
+
+
+def _print_batch(result: dict, verb: str) -> None:
+    console.print(f"[green]✅ {verb}: {len(result['applied'])} site(s)[/]")
+    for s in result["skipped"]:
+        console.print(f"[yellow]⏸️  {s['id']}: {s['reason']}[/]")
+    for f in result["failed"]:
+        console.print(f"[red]❌ {f['id']}: {f['error']}[/]")
+    t = result.get("template")
+    if t is not None:
+        if t.get("status") == "ok":
+            console.print("[green]✅ template[/]")
+        else:
+            console.print(f"[yellow]template: {t.get('reason') or t.get('status')}[/]")
+    if result["failed"]:
+        raise typer.Exit(1)
+
+
+@script_app.command("list")
+def script_list():
+    """Lista os scripts cadastrados (título, id, nº de prefs)."""
+    from pwm.scripts import list_scripts
+
+    rows = list_scripts()
+    if not rows:
+        console.print("[yellow]Nenhum script cadastrado[/]")
+        return
+    for s in rows:
+        console.print(f"[cyan]{s['id']}[/] {s['title']} — {len(s['prefs'])} pref(s)")
+
+
+@script_app.command("show")
+def script_show(script_id: str):
+    """Detalhe do script + contagem de sites por status."""
+    from collections import Counter
+
+    from pwm.scripts import get_script, script_status
+
+    script = get_script(script_id)
+    if script is None:
+        console.print(f"[red]Script '{script_id}' não encontrado[/]")
+        raise typer.Exit(1)
+    console.print_json(data=script)
+    status = script_status(script)
+    counts = Counter(i["status"] for i in status["items"])
+    console.print(dict(counts))
+    console.print(f"template: {status['template']}")
+
+
+@script_app.command("create")
+def script_create(
+    title: str,
+    description: str = typer.Option("", "--description"),
+    pref: list[str] = typer.Option(
+        None, "--pref", help="Pref no formato key=value (repetível)"
+    ),
+):
+    """Cria um script (prefs aceitam bool/int/texto)."""
+    from pwm.scripts import ScriptError, create_script
+
+    prefs = []
+    for pair in pref or []:
+        key, _, value = pair.partition("=")
+        prefs.append({"key": key.strip(), "value": _coerce_pref_value(value)})
+    try:
+        script = create_script(title, description, prefs)
+    except ScriptError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    console.print(f"[green]✅ Script criado:[/] {script['id']}")
+
+
+@script_app.command("delete")
+def script_delete(script_id: str):
+    """Remove um script do catálogo (não mexe nos user.js)."""
+    from pwm.scripts import delete_script
+
+    try:
+        delete_script(script_id)
+    except LookupError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    console.print(f"[green]✅ Script {script_id} removido[/]")
+
+
+def _batch_targets(site: list[str] | None, all_sites: bool) -> list[str]:
+    if all_sites:
+        from pwm.scripts import all_site_ids
+
+        return all_site_ids()
+    return list(site or [])
+
+
+@script_app.command("apply")
+def script_apply(
+    script_id: str,
+    site: list[str] = typer.Option(None, "--site", help="app_id (repetível)"),
+    all_sites: bool = typer.Option(False, "--all", help="Todos os sites"),
+    template: bool = typer.Option(False, "--template", help="Inclui o template"),
+):
+    """Aplica as prefs do script nos sites/template selecionados."""
+    from pwm.scripts import ScriptError, apply_script, get_script
+
+    script = get_script(script_id)
+    if script is None:
+        console.print(f"[red]Script '{script_id}' não encontrado[/]")
+        raise typer.Exit(1)
+    targets = _batch_targets(site, all_sites)
+    if not targets and not template:
+        console.print("[red]Informe --site/--all e/ou --template[/]")
+        raise typer.Exit(1)
+    try:
+        result = apply_script(script, targets, template)
+    except ScriptError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    _print_batch(result, "Aplicado")
+
+
+@script_app.command("remove")
+def script_remove(
+    script_id: str,
+    site: list[str] = typer.Option(None, "--site", help="app_id (repetível)"),
+    all_sites: bool = typer.Option(False, "--all", help="Todos os sites"),
+    template: bool = typer.Option(False, "--template", help="Inclui o template"),
+):
+    """Remove as prefs do script dos sites/template selecionados."""
+    from pwm.scripts import get_script, remove_from_script
+
+    script = get_script(script_id)
+    if script is None:
+        console.print(f"[red]Script '{script_id}' não encontrado[/]")
+        raise typer.Exit(1)
+    targets = _batch_targets(site, all_sites)
+    if not targets and not template:
+        console.print("[red]Informe --site/--all e/ou --template[/]")
+        raise typer.Exit(1)
+    _print_batch(remove_from_script(script, targets, template), "Removido")
+
+
+@script_app.command("export")
+def script_export(
+    dest: str = typer.Argument(
+        "scripts.json", help="Arquivo de destino ('-' = stdout)"
+    ),
+):
+    """Exporta a lista de scripts como JSON (conteúdo não sensível)."""
+    import json
+
+    from pwm.scripts import export_scripts
+
+    payload = export_scripts()
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    if dest == "-":
+        typer.echo(text)
+        return
+    path = Path(dest)
+    path.write_text(text + "\n", encoding="utf-8")
+    console.print(
+        f"[green]✅ {len(payload['scripts'])} script(s) exportados[/] -> {path}"
+    )
+
+
+@script_app.command("import")
+def script_import(
+    src: str = typer.Argument(..., help="Arquivo JSON exportado ('-' = stdin)"),
+    replace: bool = typer.Option(
+        False,
+        "--replace/--merge",
+        help="replace: remove os scripts não listados no arquivo (default: merge)",
+    ),
+):
+    """Importa scripts de um JSON (merge por id; --replace remove os demais)."""
+    import json
+    import sys
+
+    from pwm.scripts import ScriptError, import_scripts
+
+    if src == "-":
+        raw = sys.stdin.read()
+    else:
+        path = Path(src)
+        if not path.exists():
+            console.print(f"[red]Arquivo não encontrado: {src}[/]")
+            raise typer.Exit(1)
+        raw = path.read_text(encoding="utf-8")
+    try:
+        payload = json.loads(raw)
+    except ValueError as e:
+        console.print(f"[red]JSON inválido: {e}[/]")
+        raise typer.Exit(1)
+    try:
+        result = import_scripts(payload, replace=replace)
+    except ScriptError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    console.print(
+        f"[green]✅ import[/] criados={result['created']}"
+        f" atualizados={result['updated']} removidos={result['removed']}"
+    )
+
+
+@script_app.command("doctor")
+def script_doctor(
+    profile: str | None = typer.Option(
+        None, "--profile", help="Só este perfil (ULID; template fica de fora)"
+    ),
+):
+    """Varre todas as chaves de user.js (perfis + template) por conflitos."""
+    from pwm.scripts import doctor
+
+    report = doctor(profile)
+    if not report:
+        console.print("[green]✅ Nenhum conflito de user.js[/]")
+        return
+    for entry in report:
+        console.print(f"[red bold]✗ {entry['where']}[/]")
+        for conflict in entry["conflicts"]:
+            console.print(f"  [red]{conflict['key']}[/]")
+            for oc in conflict["occurrences"]:
+                console.print(f"    linha {oc['line']}: {oc['raw']}")
+    keys = sum(len(e["conflicts"]) for e in report)
+    console.print(
+        f"[red]✗ {keys} chave(s) conflituosa(s) em {len(report)} perfil(s)[/]"
+    )
+    raise typer.Exit(1)
+
+
+# ------------------------------------------------------------------
+# v2 Plano A: storage de add-ons (docs/scripts-tab-enhanced-v2.md)
+# ------------------------------------------------------------------
+
+ADDON_UBLOCK = "uBlock0@raymondhill.net"
+
+
+@addon_app.command("export")
+def addon_export(
+    addon_id: str = typer.Argument(ADDON_UBLOCK, help="ID do addon"),
+    profile: str | None = typer.Option(
+        None, "--profile", help="Perfil de referência (ULID)"
+    ),
+    output: str | None = typer.Option(
+        None,
+        "-o",
+        "--output",
+        help="Arquivo destino ('-' = stdout); default ./<addon-id>.json",
+    ),
+):
+    """Exporta a config do addon (storage.local) como envelope JSON."""
+    import json
+
+    from pwm.addons import AddonError, export_addon
+
+    try:
+        envelope = export_addon(addon_id, profile)
+    except AddonError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    text = json.dumps(envelope, ensure_ascii=False, indent=2)
+    dest = output or f"{addon_id}.json"
+    if dest == "-":
+        typer.echo(text)
+        return
+    path = Path(dest)
+    path.write_text(text + "\n", encoding="utf-8")
+    skipped = envelope["skipped"]
+    console.print(
+        f"[green]✅ {len(envelope['keys'])} chave(s) exportada(s)[/]"
+        f" (cache ignorada: {len(skipped)}) -> {path}"
+    )
+
+
+@addon_app.command("import")
+def addon_import(
+    src: str = typer.Argument(..., help="Envelope JSON exportado ('-' = stdin)"),
+    profile: str = typer.Option(..., "--profile", help="Perfil alvo (ULID)"),
+):
+    """Importa config no storage do addon (backup raw + verify + rollback)."""
+    import json
+    import sys
+
+    from pwm.addons import AddonError, import_addon
+
+    if src == "-":
+        raw = sys.stdin.read()
+    else:
+        path = Path(src)
+        if not path.exists():
+            console.print(f"[red]Arquivo não encontrado: {src}[/]")
+            raise typer.Exit(1)
+        raw = path.read_text(encoding="utf-8")
+    try:
+        envelope = json.loads(raw)
+    except ValueError as e:
+        console.print(f"[red]JSON inválido: {e}[/]")
+        raise typer.Exit(1)
+    try:
+        entry = import_addon(
+            envelope,
+            profile,
+            envelope_path=None if src == "-" else os.path.abspath(src),
+        )
+    except AddonError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    console.print(
+        f"[green]✅ import[/] {entry['state']}"
+        f" escritas={entry.get('written', 0)} intocadas={entry.get('kept', 0)}"
+    )
+
+
+@addon_app.command("rollback")
+def addon_rollback(
+    profile: str = typer.Option(..., "--profile", help="Perfil alvo (ULID)"),
+    addon_id: str = typer.Argument(ADDON_UBLOCK, help="ID do addon"),
+    to: str | None = typer.Option(
+        None, "--to", help="Timestamp do backup (default: último)"
+    ),
+):
+    """Restaura o backup raw do store do addon (bytes exatos)."""
+    from pwm.addons import AddonError, rollback_addon
+
+    try:
+        entry = rollback_addon(profile, addon_id, to=to)
+    except AddonError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    console.print(
+        f"[green]✅ rollback[/] {entry['state']} ({entry.get('restored_files', 0)}"
+        f" arquivo(s)) -> {entry.get('backup')}"
+    )
+
+
+@addon_app.command("verify")
+def addon_verify(
+    profile: str = typer.Option(..., "--profile", help="Perfil alvo (ULID)"),
+    addon_id: str = typer.Argument(ADDON_UBLOCK, help="ID do addon"),
+    envelope: str | None = typer.Option(
+        None, "--envelope", help="Envelope JSON (default: o do último import)"
+    ),
+):
+    """Re-lê o store e compara canonicamente contra o envelope."""
+    from pwm.addons import AddonError, verify_addon
+
+    try:
+        result = verify_addon(profile, addon_id, envelope_path=envelope)
+    except AddonError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    console.print(f"[green]✅ verify[/] {result['state']} ({result['keys']} chave(s))")
+
+
+@addon_app.command("status")
+def addon_status():
+    """Estados do ciclo de vida por perfil × addon."""
+    from pwm.addons import status_rows
+
+    rows = status_rows()
+    if not rows:
+        console.print(
+            "[yellow]Nenhum estado registrado (export/import ainda não rodou)[/]"
+        )
+        return
+    for e in rows:
+        extra = f" — {e['reason']}" if e.get("reason") else ""
+        console.print(
+            f"• {e['addon']} [{e['profile']}]:"
+            f" [bold]{e['state']}[/]{extra} ({e['updated_at']})"
+        )
+
+
+@desktop_app.command("toggle")
+def desktop_toggle(
+    app_id: str,
+    hide: bool = typer.Option(True, "--hide/--show"),
+):
+    """Renomeia .desktop <-> .deskcrypt idempotentemente."""
+    from pwm.desktop import toggle_visibility
+
+    result_path = toggle_visibility(app_id, hide)
+    state = "oculto (.deskcrypt)" if hide else "visível (.desktop)"
+    console.print(f"[green]✅ {app_id}: {state}[/] -> {result_path}")
+
+
+@app.command()
+def resolve(
+    anomaly_type: str = typer.Option(..., "--type", help="ex.: orphan_archive"),
+    entity_id: str = typer.Option(..., "--id"),
+    action: str = typer.Option(...),
+    target: str | None = typer.Option(
+        None, "--target", help="dir p/ relink (missing/relink)"
+    ),
+):
+    """Resolve uma anomalia offline (mesmas ações da RecoveryView)."""
+    from pwm import sync as sync_mod
+
+    try:
+        result_msg = ""
+
+        if anomaly_type == "config_drift" and action == "regenerate":
+            result_msg = f"regenerado -> {sync_mod.regenerate_config()}"
+        elif anomaly_type == "config_drift" and action == "restore_snapshot":
+            result_msg = f"restaurado -> {sync_mod.restore_snapshot()}"
+        elif anomaly_type == "unmanaged_decrypted" and action == "import":
+            pid = sync_mod.resolve_unmanaged_import(target or entity_id)
+            result_msg = f"persona '{pid}' criada"
+        elif anomaly_type == "unmanaged_decrypted" and action == "archive":
+            from pwm.session import archive_profile
+            from pwm.vault import derive_vault_key
+
+            pwd = typer.prompt("Master Password", hide_input=True).encode()
+            path = archive_profile(entity_id, derive_vault_key(pwd))
+            result_msg = f"arquivado -> {path}"
+
+        elif anomaly_type == "orphan_archive" and action == "archive":
+            path = sync_mod.resolve_orphan_archive(entity_id)
+            result_msg = f"movido -> {path}"
+        elif anomaly_type == "missing_profile" and action == "forget":
+            sync_mod.resolve_missing_forget(entity_id)
+            result_msg = f"persona '{entity_id}' esquecida"
+        elif anomaly_type == "missing_profile" and action == "relink":
+            if not target:
+                console.print("[red]relink exige --target (nome atual da pasta)[/]")
+                raise typer.Exit(1)
+            path = sync_mod.resolve_missing_relink(entity_id, target)
+            result_msg = f"relinkado -> {path}"
+        elif anomaly_type == "missing_profile" and action == "restore_archive":
+            path = sync_mod.resolve_missing_restore_archive(entity_id)
+            result_msg = f".aes restaurado -> {path}"
+        elif anomaly_type == "pending_decrypt" and action == "complete":
+            from pwm.vault import derive_vault_key
+
+            pwd = typer.prompt("Master Password", hide_input=True).encode()
+            path = sync_mod.resolve_pending_complete(entity_id, derive_vault_key(pwd))
+            result_msg = f"ciclo concluído -> {path}"
+        elif anomaly_type == "pending_decrypt" and action == "discard":
+            path = sync_mod.resolve_pending_discard(entity_id)
+            result_msg = f"dir descartado; mantido {path}"
+        elif anomaly_type == "desktop_visibility_drift" and action == "reapply":
+            from pwm.desktop import reapply_visibility
+
+            path = reapply_visibility(entity_id)
+            result_msg = f"visibilidade reaplicada -> {path}"
+        elif anomaly_type == "real_pending_decrypt" and action == "complete":
+            path = sync_mod.resolve_real_pending_complete(entity_id)
+            result_msg = f"ciclo concluído (dir mantido) -> {path}"
+        elif anomaly_type == "real_pending_decrypt" and action == "discard":
+            path = sync_mod.resolve_real_pending_discard(entity_id)
+            result_msg = f"dir descartado; mantido {path}"
+        elif anomaly_type == "catalog_drift" and action == "reapply":
+            result = sync_mod.resolve_catalog_reapply()
+            result_msg = f"catálogo reaplicado -> {result.get('suspended', [])}"
+        else:
+            console.print(f"[red]Combinação não suportada: {anomaly_type}/{action}[/]")
+            raise typer.Exit(1)
+
+        console.print(f"[green]✅ {result_msg}[/]")
+    except (FileNotFoundError, FileExistsError, PermissionError) as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+
+
+# ------------------------------------------------------------------
+# Fase 6: cofre portátil — restore e export/import
+# ------------------------------------------------------------------
+
+vault_app = typer.Typer(help="Export/import do cofre portátil (rescue)")
+app.add_typer(vault_app, name="vault")
+
+
+@app.command()
+def restore(
+    profile_id: str = typer.Argument(None, help="ID do perfil (.aes) a restaurar"),
+    restore_all_flag: bool = typer.Option(
+        False, "--all", help="Restaura todos os .aes"
+    ),
+):
+    """Descriptografa .aes de volta para diretórios utilizáveis.
+
+    Considera os profiles reais (data/real-profiles/) e as cópias do manager
+    (data/profiles/). `--all` restaura ambos os namespaces.
+    """
+    from pwm.session import restore_all, restore_one
+    from pwm.vault import derive_vault_key
+
+    if not restore_all_flag and not profile_id:
+        console.print("[red]Informe um <profile_id> ou use --all[/]")
+        raise typer.Exit(1)
+
+    pwd = typer.prompt("Master Password", hide_input=True).encode()
+    key = derive_vault_key(pwd)
+
+    if restore_all_flag:
+        results = restore_all(key)
+    else:
+        try:
+            origin = restore_one(profile_id, key)
+            console.print(f"[green]✅ restaurado ({origin}): {profile_id}[/]")
+            return
+        except Exception as e:  # noqa: BLE001 — CLI reporta e sai
+            console.print(f"[red]❌ {profile_id}: {e}[/]")
+            raise typer.Exit(1)
+
+    for pid in results["restored"]:
+        console.print(f"[green]✅ restaurado: {pid}[/]")
+    for f in results["failed"]:
+        console.print(f"[red]❌ {f['id']}: {f['error']}[/]")
+    if results["failed"]:
+        raise typer.Exit(1)
+
+
+@vault_app.command("export")
+def vault_export(dest: Path = typer.Argument(..., help="Destino do .tar.gz")):
+    """Empacota profiles/ + vault.json + README para resgate/troca de máquina."""
+    from pwm.vault import export_bundle
+
+    path = export_bundle(dest)
+    console.print(f"[green]✅ Bundle exportado: {path}[/]")
+
+
+@vault_app.command("import")
+def vault_import(src: Path = typer.Argument(..., help="Bundle .tar.gz a restaurar")):
+    """Restaura profiles/ e vault.json a partir de um bundle."""
+    from pwm.vault import import_bundle
+
+    try:
+        import_bundle(src)
+    except FileNotFoundError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    console.print("[green]✅ Bundle importado em data/[/]")
+
+
+# ------------------------------------------------------------------
+# Fase 6: pendências de lock (apps em uso) + retry
+# ------------------------------------------------------------------
+
+
+@app.command()
+def pending():
+    """Lista locks adiados porque o app estava em uso."""
+    from pwm.effective import get_pending
+
+    items = get_pending()
+    if not items:
+        console.print("[green]✅ Nenhuma pendência de lock.[/]")
+        return
+    console.print(
+        f"[yellow]⚠️  {len(items)} pendência(s) — feche os apps e rode 'pwm retry':[/]"
+    )
+    for it in items:
+        label = it.get("label") or it["id"]
+        status = "em uso" if it.get("in_use") else "obsoleto"
+        console.print(
+            f"  • [{it['kind']}] {label} — {it['reason']} ({status}, desde {it['since']})"
+        )
+
+
+@app.command()
+def retry(
+    force: bool = typer.Option(False, "--force", help="Criptografa mesmo se em uso"),
+):
+    """Reaplica o estado efetivo nas pendências (após fechar o app)."""
+    from pwm.effective import get_pending, retry_pending
+    from pwm.vault import derive_vault_key
+
+    if not get_pending():
+        console.print("[green]✅ Nenhuma pendência de lock.[/]")
+        return
+
+    pwd = typer.prompt("Master Password", hide_input=True).encode()
+    report = retry_pending(derive_vault_key(pwd), force=force)
+
+    for pid in report.locked:
+        console.print(f"[green]✅ criptografado: {pid}[/]")
+    for app_id in report.hidden:
+        console.print(f"[green]✅ oculto no menu: {app_id}[/]")
+    for it in report.pending:
+        label = it.get("label") or it["id"]
+        console.print(f"[yellow]⏸️  ainda em uso: {label}[/]")
+    for f in report.failed:
+        console.print(f"[red]❌ {f['id']}: {f['error']}[/]")
+
+    if report.pending:
+        raise typer.Exit(2)
+
+
+@app.command()
+def kill(
+    target: str = typer.Argument(..., help="app_id ou profile_id"),
+    force: bool = typer.Option(False, "--force", help="SIGKILL se não fechar"),
+):
+    """Encerra o PWA (SIGTERM; --force = SIGKILL) e reaplica o lock (F9-D6)."""
+    from pwm import profiles_io
+    from pwm.db import get_connection
+    from pwm.effective import get_pending, retry_pending
+    from pwm.vault import derive_vault_key
+
+    profile_id = target
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT profile_id FROM sites WHERE app_id = ?", (target,)
+        ).fetchone()
+    if row and row["profile_id"]:
+        profile_id = row["profile_id"]
+
+    result = profiles_io.terminate_profile(profile_id, force=force)
+    if not result["pids"]:
+        console.print("[yellow]Nenhum processo encontrado para esse PWA.[/]")
+    else:
+        acao = "Forçado" if result["forced"] else "Encerrado"
+        console.print(f"[green]✅ {acao}: pids {result['pids']}[/]")
+
+    if get_pending():
+        pwd = typer.prompt("Master Password", hide_input=True).encode()
+        report = retry_pending(derive_vault_key(pwd), force=force)
+        for p in report.pending:
+            label = p.get("label") or p["id"]
+            console.print(f"[yellow]⏸️  ainda em uso: {label}[/]")
+        if report.locked:
+            console.print(f"[green]✅ {len(report.locked)} criptografado(s).[/]")
+
+
+if __name__ == "__main__":
+    app()

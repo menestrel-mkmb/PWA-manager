@@ -1,0 +1,301 @@
+================================================================
+ PWA MANAGER v2 - GUIA DE COMANDOS
+ Fase 1: Foundation
+================================================================
+
+REQUISITOS DE SISTEMA
+---------------------
+- Linux com Python >= 3.11        (verifique: python3 --version)
+- firefoxpwa (PWAsForFirefox)      OBRIGATORIO: sem ele o servico NAO sobe
+                                   (ExecStartPre deps-check bloqueia o start)
+                                   verifique: command -v firefoxpwa
+                                   instalar:   https://pwasforfirefox.filips.si/installation
+                                   contorno:   Environment=PWM_SKIP_DEP_FIREFOXPWA=1 na unit
+                                   (NUNCA no .env — Settings e extra="forbid", RP-10)
+- jq (opcional, usado apenas pelo script de validacao)
+
+
+================================================================
+1. PRIMEIRA EXECUCAO (setup do ambiente)
+================================================================
+
+# 1.1 Criar o ambiente virtual (apenas uma vez, na raiz do projeto)
+python3 -m venv .venv
+
+# 1.2 Ativar o venv
+source .venv/bin/activate
+
+# 1.3 Instalar o projeto em modo editavel + dependencias de dev
+pip install -e ".[dev]"
+
+# 1.4 Inicializar a fundacao
+#     Cria data/, DB SQLite e .env.
+#     Vai pedir para definir a senha de admin (duas vezes).
+pwm init
+
+O que a primeira execucao gera (tudo fora do git):
+  data/persona_manager.db   -> banco SQLite (fonte de verdade)
+  data/profiles/            -> perfis (permissoes 0700)
+  .env                      -> hash bcrypt da senha admin
+
+Nota: sem ativar o venv, use os binarios diretos:
+  .venv/bin/pwm ...          .venv/bin/pytest
+
+
+================================================================
+2. EXECUTANDO A APLICACAO LOCALMENTE
+================================================================
+
+# Ativar o venv (necessario em cada nova sessao de terminal)
+source .venv/bin/activate
+
+# Comandos disponiveis da CLI:
+pwm --help                  # lista todos os comandos
+pwm init                    # idempotente; nao sobrescreve .env existente
+pwm crypto-test             # valida o ciclo completo encrypt/decrypt AES-GCM
+pwm recovery --full-scan    # scan de integridade + manifesto JSON das anomalias
+
+# Fase 2 (Core Logic):
+pwm merge                   # gera data/config.complete.json ordenado e dedup
+pwm merge --no-backup       # sem backup em config.last_valid.json
+pwm sync                    # reconciliacao tripartite (somente diagnostico)
+pwm lock                    # secure lock: criptografa perfis e limpa estado
+pwm lock --force            # ignora .lock files (perfis em uso)
+pwm profile edit <id> --set key=value [--set k2=v2]
+                            # edita user.js com backup+rollback automaticos
+pwm desktop toggle <app_id> --hide|--show
+                            # renomeia .desktop <-> .deskcrypt (idempotente)
+
+# Fase 3 (Adapter + Auth):
+uvicorn adapter.main:app --host 127.0.0.1 --port 8765
+                            # sobe a API (localhost-only); /docs tem OpenAPI
+./scripts/validate_phase3.sh
+                            # E2E: login -> unlock -> SSE lock -> revogacao
+
+# Fase 4 (UI Flux-Based): a UI e servida pelo PROPRIO adapter
+uvicorn adapter.main:app --host 127.0.0.1 --port 8765
+# abra http://127.0.0.1:8765/ no navegador:
+#   1) Login com a senha admin do .env
+#   2) Unlock com a master password (deriva PBKDF2 no browser,
+#      usando salt/iteracoes de /api/config/crypto-params)
+#   3) Se houver anomalias -> RecoveryView com acoes contextuais
+#   4) Dashboard: personas/sites, modo instalacao, log de atividades
+#   5) "Encerrar sessao segura" -> progresso SSE -> volta ao login
+
+./scripts/validate_phase4.sh
+                            # E2E UI: arquivos, sintaxe JS, serving + fluxo API
+
+# Fluxo de auth manual (curl):
+# 1) login:  POST /api/auth/login  {"password": "..."}   -> cookie JWT httponly
+# 2) unlock: POST /api/auth/unlock {"aes_key_b64": "<b64 de 32 bytes>"}
+# 3) usar endpoints protegidos (GET /api/personas, GET /api/sync)
+# 4) lock:   POST /api/actions/lock (SSE: progress -> complete -> wiped)
+
+# Validacao completa por fase:
+./scripts/validate_phase1.sh
+./scripts/validate_phase2.sh
+./scripts/validate_phase3.sh
+./scripts/validate_phase4.sh
+
+# Fase 5 (Resilience + Polish):
+systemd/pwa-manager.service     # template — NAO copiar na mao
+./scripts/install-service.sh    # renderiza paths reais; servico de usuario
+./scripts/install-service.sh --uninstall
+
+pwm recovery --full-scan --strict   # exit 1 so se INTEGRIDADE do DB falhar
+pwm db verify-integrity             # quick_check + FKs + schema version
+pwm db backup                       # copia consistente em data/backups/
+pwm db rebuild-from-snapshot data/config.last_valid.json
+                                    # reconstrui metadados pos-DB quebrado
+pwm resolve --type <tipo> --id <id> --action <acao> [--target <dir>]
+                                    # resolucoes offline (mesmas da RecoveryView)
+
+python scripts/benchmark_phase5.py  # 75 perfis: batch-edit + lock (<30s)
+./scripts/smoke-test.sh             # pos-deploy (degrada sem systemd)
+PWM_LOG_LEVEL=DEBUG ...             # override de nivel de log
+
+# Modo instalacao: ao ativar, um watcher (polling 3s) importa sites novos
+# do config.json do firefoxpwa automaticamente; todas as personas entram
+# no config derivado enquanto ativo (ver tests/test_install_mode.py).
+
+# Fase 6 (Cofre portatil + restore):
+pwm restore <profile_id>            # descriptografa um .aes -> diretorio
+pwm restore --all                   # restaura todos os .aes (pede master password)
+pwm vault export rescue.tar.gz      # bundle: profiles/ + vault.json + README
+pwm vault import rescue.tar.gz      # restaura o bundle em data/
+
+# Resgate pos-formatacao (objetivo macro #3):
+#   1) guarde o bundle (ou profiles/ + real-profiles/ + data/vault.json)
+#   2) apos formatar/reinstalar: pwm init; pwm vault import rescue.tar.gz
+#   3) pwm restore --all  (mesma master password) -> pwm sync
+#   data/vault.json e' NAO-secreto (salt/KDF); a senha nunca e' salva.
+#   Fase 7: data/real-profiles/<profile_id>.aes guarda os profiles REAIS;
+#   o bundle inclui esse diretorio.
+
+# Fase 6 (Estado efetivo + pendencias):
+#   Regra: site ativo se QUALQUER persona habilitada o contem (persona 'all'
+#   nao conta). Cripto e' por profile real do firefoxpwa; so cai quando todos
+#   os sites daquele profile caem. App em uso -> pendencia visivel + retry.
+pwm pending                         # lista locks adiados (app em uso)
+pwm retry                           # reaplica apos fechar o app (exit 2 se ainda aberto)
+#   API: GET /api/actions/pending | POST /api/actions/retry
+
+# Desktop (Fase 6): recarga de menu usa 'update-desktop-database' em todos os DEs.
+#   Se 'firefoxpwa site update' recriar um .desktop oculto, o sync reporta
+#   'desktop_visibility_drift' e a resolucao e' reapply:
+pwm resolve --type desktop_visibility_drift --id <app_id> --action reapply
+
+# Fase 7 (integracao real com o firefoxpwa):
+#   - Entradas de menu reais sao FFPWA-<app_id>.desktop (resolvido automatico).
+#   - pwm lock / "Encerrar sessao" criptografam os profiles REAIS e ocultam
+#     todos os PWAs do menu (apps em uso -> pendencia + 'pwm retry').
+#   - Store real reconciliado no boot:
+pwm resolve --type real_pending_decrypt --id <profile_id> --action complete|discard
+#   (real_missing_profile e' reportado; recupere via 'pwm restore --all')
+
+# Docs da fase 5:
+#   docs/troubleshooting.md   - fluxos de recuperacao validados
+#   docs/poc-validation.md    - criterios PoC com status/evidencias
+
+# Fase 9 (catalogo real + pendencias acionaveis + fallback):
+#   - Catalog lock reversivel: sites inativos saem do config.json do firefoxpwa
+#     (backup integral config.json.pwm.bak + escrita atomica), fazendo a lista
+#     dentro do Firefox PWA e o 'firefoxpwa profile list' convergirem.
+pwm catalog status                  # mostra config/backup do catalogo
+pwm catalog restore                 # restaura o catalogo do backup (rollback)
+pwm resolve --type catalog_drift --id <app_id> --action reapply
+                                    # firefoxpwa site update recriou entrada suspensa
+#   - Pendencias legiveis e acionaveis (nome humano + in_use):
+pwm pending                         # mostra 'em uso' vs 'obsoleto'
+pwm kill <app_id|profile_id>        # SIGTERM no PWA + retry do lock
+pwm kill <id> --force               # SIGKILL se nao fechar (risco de estado)
+#   API: POST /api/actions/close {app_id|profile_id, force}
+#   UI: banner limitado + modal com "Fechar" (cooldown 3s) e "Forcar fechar".
+#   - Fallback de perfil recriado (real_pending_decrypt): descartar a pasta nova
+#     e manter o .aes; recusa se o profile estiver em uso:
+pwm resolve --type real_pending_decrypt --id <profile_id> --action discard
+
+# Fase 10 (reconciliacao, atividade visivel, guarda anti-overwrite):
+#   - NUNCA sobrescreve .aes existente (dir + .aes = real_pending_decrypt):
+#     lock_profile retorna 'conflict' e vira pendencia (salvo force).
+#   - 'Encerrar sessao' e 'Sync Sites' reconciliam o estado:
+#     POST /api/sites/sync            # importa + apply_state (default)
+#     POST /api/sites/sync?reconcile=false  # so importa (UI usa SSE depois)
+#     POST /api/actions/apply         # SSE: progress -> complete
+#     GET  /api/status                # {reconcile_pending, pending}
+#   - Boot sem chave marca reconcile_pending; a UI reconcilia no unlock.
+#   - Progresso X/total na sidebar (ActivityIndicator), toaster global e log.
+#   - catalog_drift agora e agregado (entity_id='*'):
+pwm resolve --type catalog_drift --id '*' --action reapply
+
+# Reset completo do estado local (volta ao zero e reinicializa):
+rm -rf data .env && pwm init
+
+
+================================================================
+2.1 PRODUCAO (systemd --user + linger)  [docs/runtime-production.md]
+        Guia passo a passo de maquina nova: [docs/fresh-start.md]
+        Guards + modal de sessao:           [docs/firefoxpwa-guard-and-fresh-start.md]
+================================================================
+
+# Instalacao (preflight -> porta -> senha admin -> venv fora do checkout
+#             -> pwm init -> unit -> linger -> shim -> smoke-test):
+./scripts/install-service.sh
+./scripts/install-service.sh --yes        # nao-interativo (defaults XDG)
+./scripts/install-service.sh --dev        # unit aponta pro .venv do checkout
+./scripts/install-service.sh --offline    # usa ./wheelhouse (sem rede)
+./scripts/install-service.sh --uninstall  # remove servico + shim (mantem dados)
+./scripts/install-service.sh --help
+# O installer ja roda `pwm init` (idempotente): em maquina fresca o DB e
+# criado sozinho — sem ele o ExecStartPre --strict abortava o start.
+
+# Prefixos (defaults XDG; o instalador aceita --data-dir= --env-file= --port=):
+#   codigo   ~/.local/lib/pwa-manager/venv
+#   dados    ~/.local/share/pwa-manager/       (PWM_DATA_DIR)
+#   env      ~/.config/pwa-manager/.env        (PWM_ENV_FILE, 0600)
+#   unit     ~/.config/systemd/user/pwa-manager.service
+#   shim     ~/.local/bin/pwm
+
+# Operacao diaria:
+systemctl --user status pwa-manager
+systemctl --user restart pwa-manager
+systemctl --user stop pwa-manager
+journalctl --user -u pwa-manager -f          # logs
+systemctl --user disable pwa-manager          # desliga o auto-start
+# SO ESCALA linger via `sudo loginctl enable-linger <outro-user>` (RP-D7):
+loginctl show-user "$USER" -p Linger
+loginctl enable-linger "$USER"               # feito pelo instalador
+
+# Porta/dados vivem na UNIT (Environment=), NAO no .env:
+#   PWM_PORT / PWM_DATA_DIR / PWM_ENV_FILE / PWM_LOG_LEVEL
+#   ExecStart termina em: --port $PWM_PORT   (nunca hardcode a porta)
+grep -E '^(Environment|ReadWritePaths)=' ~/.config/systemd/user/pwa-manager.service
+# ARMADILHA RP-10: chave extra em .env derruba o boot (extra='forbid').
+#   Diagnostico: journalctl --user -u pwa-manager -n 20 | grep -i fora
+#   Correcao: tire a chave do .env e ponha Environment= na unit
+systemd-analyze --user verify ~/.config/systemd/user/pwa-manager.service
+
+# CLI global (mesmo servico, mesma base de dados):
+~/.local/bin/pwm pending
+~/.local/bin/pwm db verify-integrity
+
+# Dependencias externas (ExecStartPre = deps-check; Parte A do plano):
+~/.local/bin/pwm deps-check             # exit 1 se `firefoxpwa` fora do PATH
+# Contorno pontual (env de PROCESSO, so na unit — nunca no .env):
+#   Environment=PWM_SKIP_DEP_FIREFOXPWA=1
+systemctl --user show pwa-manager -p ExecStartPre
+
+# Dev sem tocar no servico (mesmos dados de producao, porta alternativa):
+PWM_PORT=8770 ./scripts/dev.sh
+
+# Smoke test (herda porta/dados da unit instalada):
+./scripts/smoke-test.sh
+PWM_TEST_PASSWORD='<senha admin>' ./scripts/smoke-test.sh   # + login 200
+
+# Voltar pro fluxo de dev (producao -> checkout):
+#   REPO_DIR/data  <- ~/.local/share/pwa-manager
+#   REPO_DIR/.env  <- ~/.config/pwa-manager/.env
+#   ./scripts/install-service.sh --uninstall
+
+
+================================================================
+3. TESTES (GUARDAS DE IMPLEMENTACAO)
+================================================================
+
+# Suite completa (com o venv ativado)
+pytest
+
+# Com cobertura de codigo (meta >= 85%)
+pytest --cov=pwm --cov-report=term-missing
+
+# Um arquivo especifico
+pytest tests/test_crypto.py
+
+# Filtrar testes por nome
+pytest -k password
+
+# Sem ativar o venv
+.venv/bin/pytest
+
+Regras da casa:
+- Suíte verde é PRE-CONDICAO para qualquer commit/tag (v0.1.0-foundation).
+- Bug encontrado = guarda criado ANTES do fix (regression guard).
+
+
+================================================================
+4. QUALIDADE (LINT + TYPE CHECK) [opcional]
+================================================================
+
+ruff check .                # linter (use --fix para corrigir sozinho)
+mypy pwm/                   # type checking estrito nos modulos core
+
+
+================================================================
+TROUBLESHOOTING RAPIDO
+================================================================
+- "command not found: pwm"     -> venv nao ativado (item 1.2)
+- "ImportError: pydantic_settings" -> refaca o passo 1.3
+- "ADMIN_PASSWORD_HASH não encontrado" -> rode pwm init
+- Perda de senha admin         -> rm .env && pwm init (define nova senha;
+                                  perfis criptografados dependem da master
+                                  password, nao desta)

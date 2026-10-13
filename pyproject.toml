@@ -1,0 +1,58 @@
+[project]
+name = "pwa-manager"
+version = "0.1.0"
+description = "PWA Manager v2 - CLI Core"
+requires-python = ">=3.11"
+dependencies = [
+    "typer[all]>=0.9.0",         # CLI framework
+    "cryptography>=42.0.0",      # AES-GCM, PBKDF2
+    "python-dotenv>=1.0.0",      # .env loading
+    "bcrypt>=4.1.0",             # Admin password hashing
+    "pydantic>=2.5.0",           # Validação de dados/config
+    "pydantic-settings>=2.1.0",  # BaseSettings (pacote separado desde o Pydantic v2)
+    "rich>=13.7.0",              # Output bonito no terminal
+    "fastapi>=0.110.0",          # Adapter HTTP thin (Fase 3)
+    "uvicorn>=0.29.0",           # Servidor ASGI localhost-only
+    "pyjwt>=2.8.0",              # Sessão JWT (cookie assinado)
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-cov>=4.1.0",
+    "pytest-asyncio>=0.23.0",    # Testes async do adapter
+    "httpx>=0.27.0",             # AsyncClient para testes de integração
+    "ruff>=0.2.0",
+    "mypy>=1.8.0",
+]
+
+[project.scripts]
+pwm = "pwm.cli:app"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+asyncio_mode = "auto"
+
+[tool.mypy]
+plugins = ["pydantic.mypy"]
+
+[tool.ruff.lint.per-file-ignores]
+# typer.Option / fastapi Depends em defaults são os padrões idiomáticos
+"pwm/cli.py" = ["B008"]
+"adapter/**/*.py" = ["B008"]
+
+[tool.hatch.build.targets.wheel]
+# Runtime de produção (docs/runtime-production.md, F1.2): o wheel precisa
+# embutir o adapter (API) e a UI — senão `pip install .` fora do checkout
+# sobe servidor sem rotas e sem index.html.
+packages = ["pwm", "adapter"]
+
+[tool.hatch.build.targets.wheel.force-include]
+# `adapter/main.py` resolve a UI como Path(__file__).parent.parent / "ui":
+# no checkout isso é <repo>/ui, no wheel vira <site-packages>/ui.
+"ui" = "ui"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

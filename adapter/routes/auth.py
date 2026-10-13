@@ -1,0 +1,145 @@
+import asyncio
+import base64
+from datetime import UTC, datetime, timedelta
+
+import bcrypt
+import jwt
+from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import BaseModel, field_validator
+
+from adapter.dependencies import get_session_id, get_session_store
+from adapter.session_store import SecureSessionStore
+from pwm.config import get_settings
+
+router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+SESSION_COOKIE = "pwm_session"
+JWT_TTL_MINUTES = 15
+COOKIE_MAX_AGE_SECONDS = JWT_TTL_MINUTES * 60
+
+# 409 do /unlock no fluxo automático (auto-unlock pós-login) quando ainda não
+# existe sentinel: o usuário confirma a senha mestre UMA vez na tela dedicada
+# e o canário nasce com a chave certa. Texto aprovado pelo usuário —
+# docs/misc-one-pass-tp-rule-them-all.md §3.3.
+FIRST_RUN_CONFIRM_MESSAGE = (
+    "Por favor, reinsira a senha para teste de criptografia. Antes de "
+    "criptografar os arquivos de configuração e seus dados de navegação."
+    "OBS.: isso garante que você não perca seus dados, e só será "
+    "requisitada nessa primeira execução."
+)
+
+
+class LoginRequest(BaseModel):
+    password: str
+
+
+class UnlockRequest(BaseModel):
+    aes_key_b64: str
+    # false = fluxo automático pós-login (senha única); true = confirmação
+    # explícita na tela de unlock (é o que pode criar o sentinel).
+    confirmed: bool = True
+
+    @field_validator("aes_key_b64")
+    @classmethod
+    def validate_key(cls, v: str) -> str:
+        try:
+            key = base64.b64decode(v, validate=True)
+            if len(key) != 32:
+                raise ValueError
+        except Exception:  # noqa: BLE001 — qualquer falha de b64/tamanho = chave inválida
+            raise ValueError("Chave AES inválida: deve ser base64 de 32 bytes")
+        return v
+
+
+@router.post("/login")
+async def login(body: LoginRequest, response: Response):
+    settings = get_settings()
+
+    if not settings.admin_password_hash:
+        raise HTTPException(500, "ADMIN_PASSWORD_HASH não configurado. Rode 'pwm init'.")
+
+    try:
+        valid = bcrypt.checkpw(
+            body.password.encode(),
+            settings.admin_password_hash.encode(),
+        )
+    except Exception:  # noqa: BLE001 — hash malformado nunca deve derrubar o server
+        valid = False
+
+    if not valid:
+        raise HTTPException(401, "Senha incorreta")
+
+    store = get_session_store()
+    session_id = store.create_session()
+
+    # Fase 6: segredo dedicado (aleatório, no runtime_state) em vez do hash admin
+    from pwm.security import get_jwt_secret
+
+    token = jwt.encode(
+        {
+            "sub": session_id,
+            "exp": datetime.now(UTC) + timedelta(minutes=JWT_TTL_MINUTES),
+        },
+        get_jwt_secret(),
+        algorithm="HS256",
+    )
+
+    response.set_cookie(
+        SESSION_COOKIE,
+        token,
+        httponly=True,
+        samesite="strict",
+        secure=False,  # secure=True em prod com HTTPS
+        max_age=COOKIE_MAX_AGE_SECONDS,
+        path="/",
+    )
+    return {"status": "ok"}
+
+
+@router.post("/unlock")
+async def unlock(
+    body: UnlockRequest,
+    session_id: str = Depends(get_session_id),
+    store: SecureSessionStore = Depends(get_session_store),
+):
+    """Armazena a chave AES derivada no browser (senha única — §2.2 do doc).
+
+    Usa get_session_id (JWT only): neste ponto a chave AINDA não existe no
+    store. A chave só é gravada após passar pelo sentinel:
+
+    - sentinel existe  → verify ok: grava/204; falha: 401 (não grava);
+    - sem sentinel     → confirmed: PROVA a chave contra os `.aes` existentes
+                         e só então cria o sentinel + grava/204;
+                         automático: 409 com a mensagem de primeira execução.
+
+    docs/fix-vault-key-mismatch.md §2: o sentinel se valida contra ele mesmo,
+    então a confirmação explícita é o único momento em que dá para recusar
+    uma senha que não abre o cofre — e ela recusa ANTES de `create_sentinel`
+    e ANTES de `store.set_key` (nem sentinel envenenado, nem chave errada
+    na RAM). Sem `.aes` (instalação nova) o fluxo é o de sempre.
+    """
+    from pwm.vault import (
+        ARCHIVE_KEY_MISMATCH,
+        archived_profiles,
+        create_sentinel,
+        key_opens_any_archive,
+        sentinel_exists,
+        verify_sentinel,
+    )
+
+    aes_key = base64.b64decode(body.aes_key_b64)
+    if await asyncio.to_thread(sentinel_exists):
+        if not await asyncio.to_thread(verify_sentinel, aes_key):
+            raise HTTPException(401, "Senha mestre incorreta.")
+    elif body.confirmed:
+        archives = await asyncio.to_thread(archived_profiles)
+        if archives and not await asyncio.to_thread(
+            key_opens_any_archive, aes_key, archives
+        ):
+            raise HTTPException(409, ARCHIVE_KEY_MISMATCH)
+        await asyncio.to_thread(create_sentinel, aes_key)
+    else:
+        raise HTTPException(409, FIRST_RUN_CONFIRM_MESSAGE)
+
+    store.set_key(session_id, aes_key)
+    return Response(status_code=204)

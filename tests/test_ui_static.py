@@ -1,0 +1,790 @@
+"""Guard da origem da API na UI (docs/runtime-production.md F1.1).
+
+A UI precisa falar **same-origin** com o adapter: a instância pode rodar em
+qualquer `PWM_PORT` (multi-user / porta alternativa). Um fallback fixo para
+`127.0.0.1:8765` faria a UI de um usuário falar com a instância de OUTRO
+usuário na 8765.
+"""
+import re
+from pathlib import Path
+
+API_JS = Path(__file__).resolve().parents[1] / "ui" / "lib" / "api.js"
+
+
+def test_api_js_runtime_is_same_origin() -> None:
+    src = API_JS.read_text(encoding="utf-8")
+
+    assert 'window.location.port === "5173"' in src, (
+        "fallback de dev (Vite :5173) ausente"
+    )
+    assert '"/api"' in src, "BASE_URL precisa ser same-origin"
+    # Porta de produção fixa = bug de isolamento entre instâncias
+    assert '=== "8765"' not in src, "checagem de porta fixa de produção no api.js"
+
+    # A única URL absoluta é a do branch do Vite dev (nunca em runtime)
+    assert src.count("http://127.0.0.1:8765/api") == 1
+    assert src.index('window.location.port === "5173"') < src.index(
+        "http://127.0.0.1:8765/api"
+    )
+
+
+# ------------------------------------- modal de sessão expirada (Parte C) ---
+
+UI = Path(__file__).resolve().parents[1] / "ui"
+AUTH_JS = UI / "stores" / "auth.js"
+APP_JS = UI / "app.js"
+EXPIRED_MODAL = UI / "components" / "SessionExpiredModal.js"
+DASHBOARD_JS = UI / "components" / "Dashboard.js"
+DASHBOARD_STORE = UI / "stores" / "dashboard.js"
+
+
+def test_api_js_emits_session_expired_signal() -> None:
+    """401 tem que ser detectável e anunciável ANTES do throw, tanto no
+    request() quanto no streamSSE (o caminho que nem passa pelo emitLog)."""
+    src = API_JS.read_text(encoding="utf-8")
+
+    assert "export function onSessionExpired" in src, "barramento ausente"
+    assert "maybeSessionExpired" in src, "helper ausente"
+    # status preservado no erro lançado (401 vs 500 no catch do chamador)
+    assert "err.status = status" in src
+    # senha errada no login NÃO é expiração de sessão
+    assert 'path.startsWith("/auth/login")' in src
+    # streamSSE é um caminho paralelo: precisa do mesmo gatilho
+    assert src.count("maybeSessionExpired(") >= 3
+
+
+def test_auth_store_handles_session_expiry() -> None:
+    src = AUTH_JS.read_text(encoding="utf-8")
+
+    assert "onSessionExpired" in src, "store não assina o sinal"
+    assert "sessionExpired" in src, "ref do modal ausente"
+    assert "ackSessionExpired" in src, "handler do OK ausente"
+    # o estado só vira login no OK, não na hora do 401
+    assert "state.value = \"login\"" in src
+
+
+def test_session_expired_modal_is_mounted_at_root() -> None:
+    """Precisa viver na RAIZ (app.js), senão some junto com o Dashboard."""
+    assert EXPIRED_MODAL.exists(), "SessionExpiredModal.js não criado"
+
+    app_src = APP_JS.read_text(encoding="utf-8")
+    assert "SessionExpiredModal" in app_src
+    assert "<SessionExpiredModal />" in app_src
+
+    html = (UI / "index.html").read_text(encoding="utf-8")
+    assert "./components/SessionExpiredModal.js" in html
+
+
+def test_session_expired_modal_texts() -> None:
+    """Texto pedido pelo usuário (2026-09-29)."""
+    src = EXPIRED_MODAL.read_text(encoding="utf-8")
+
+    assert "Sua sessão expirou" in src
+    assert "Por favor, entre novamente" in src
+    assert "ackSessionExpired()" in src
+    # sem dismiss no backdrop: só o OK fecha
+    assert "@click.self" not in src
+
+
+def test_firefoxpwa_banner_on_dashboard() -> None:
+    comp = DASHBOARD_JS.read_text(encoding="utf-8")
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+
+    assert "firefoxpwaOk" in comp, "banner ausente no Dashboard"
+    assert "firefoxpwaOk" in store, "estado ausente no store"
+    assert "firefoxpwa_ok" in store, "campo da /status não lido"
+
+
+def test_error_log_entries_are_red() -> None:
+    """G13: addLog de falha tem que sair vermelho, não verde."""
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+
+    assert "function addLog(message, ok = true)" in store
+    assert store.count(", false);") >= 10, "faltam call sites marcados como erro"
+
+
+# ------------------------------------- foco automático nas telas de auth ----
+
+LOGIN_VIEW = UI / "components" / "LoginView.js"
+UNLOCK_VIEW = UI / "components" / "UnlockView.js"
+
+
+def test_login_view_focuses_input_on_mount() -> None:
+    """O input tem que ganhar foco no mount: a view é montada dinamicamente
+    (troca de view), então `autofocus` sozinho não garante — e sem foco o
+    Enter não dispara o submit do form."""
+    src = LOGIN_VIEW.read_text(encoding="utf-8")
+
+    assert "onMounted(() => field.value?.focus())" in src, "foco no mount ausente"
+    assert 'ref="field"' in src, "template ref ausente"
+    assert "autofocus" in src, "atributo autofocus ausente"
+    # Enter = submit nativo do <form @submit.prevent>
+    assert '@submit.prevent="submit"' in src
+    assert 'type="submit"' in src
+    # o ref precisa ser exposto pelo setup para o binding do template funcionar
+    assert "return { auth, password, busy, submit, field };" in src
+
+
+def test_unlock_view_focuses_input_on_mount() -> None:
+    src = UNLOCK_VIEW.read_text(encoding="utf-8")
+
+    assert "onMounted(() => field.value?.focus())" in src, "foco no mount ausente"
+    assert 'ref="field"' in src, "template ref ausente"
+    assert "autofocus" in src, "atributo autofocus ausente"
+    assert '@submit.prevent="submit"' in src
+    assert 'type="submit"' in src
+    assert "return { auth, masterPassword, busy, phase, submit, field };" in src
+
+
+# ------------- indicadores de reconciliação + aba Resultante (plano UX) ------
+
+RESULTANTE_VIEW = UI / "components" / "ResultanteView.js"
+PENDING_ACTIONS = UI / "components" / "PendingActions.js"
+PENDING_PANEL = UI / "components" / "PendingPanel.js"
+INSTALL_TOGGLE = UI / "components" / "InstallModeToggle.js"
+
+
+def test_install_mode_toggle_disabled_spinner_no_alert() -> None:
+    """Sem apply inline, o toggle trava durante a aplicação e avisa por toast.
+
+    Guard de modo edição foi retirado (docs/refactor-async-life-cycles.md, §2.2);
+    o guarda restante é reentrância/OOM (docs/fix-oom-crypt.md).
+    """
+    src = INSTALL_TOGGLE.read_text(encoding="utf-8")
+
+    assert ":disabled=\"store.activity.running\"" in src
+    assert "currentMode === 'edit'" not in src, "guard de edição de volta no toggle"
+    assert "spinner-border" in src, "spinner durante activity ausente"
+    assert "alert(" not in src, "alert() nativo ainda presente"
+    assert "store.pushToast" in src, "toast de erro ausente"
+    # guarda de reentrada do apply continua (reconciliação é barata)
+    assert "activity.value.running" in DASHBOARD_STORE.read_text(encoding="utf-8")
+
+
+def test_persona_edit_released_and_install_edit_guard_removed() -> None:
+    """Persona ativa é editável e o modo instalação não é bloqueado pela
+    edição (docs/refactor-async-life-cycles.md, §2.1/§2.2)."""
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+    sidebar = (UI / "components" / "PersonaSidebar.js").read_text(encoding="utf-8")
+
+    assert "Desative a persona" not in store, "restrição de persona ativa de volta"
+    assert "Saia do modo de edição antes de entrar no modo instalação" not in store
+    # botão "Editar apps" visível para personas ativas (o `disabled:` de estilo
+    # da linha continua gated por !p.enabled — é só aparência)
+    assert "editingId !== p.id && !p.enabled" not in sidebar
+
+
+def test_resultante_view_sections_and_install_mode_hidden() -> None:
+    """Sub-abas e labels da conferência (decisão 1: oculta em instalação)."""
+    src = RESULTANTE_VIEW.read_text(encoding="utf-8")
+
+    assert "Estado atual" in src
+    assert "Pendentes de criptografia" in src
+    assert "Pendentes de descriptografia" in src
+    assert "v-if=\"!store.installMode\"" in src, (
+        "sub-aba 'Estado atual' não some no modo instalação"
+    )
+    assert "Nada pendente — estado convergido" in src
+    assert "sem persona" in src, "badge de órfão ausente"
+
+
+def test_pending_actions_extracted_and_shared() -> None:
+    """Cooldown SIGTERM/SIGKILL vive só no PendingActions (compartilhado)."""
+    actions = PENDING_ACTIONS.read_text(encoding="utf-8")
+    panel = PENDING_PANEL.read_text(encoding="utf-8")
+    view = RESULTANTE_VIEW.read_text(encoding="utf-8")
+
+    assert "COOLDOWN_SECONDS" in actions, "cooldown não extraído"
+    assert "Forçar fechar" in actions
+    assert "Tentar novamente" in actions
+    assert "PendingActions" in panel, "PendingPanel não usa o componente"
+    assert "PendingActions" in view, "Resultante não usa o componente"
+    assert "COOLDOWN_SECONDS" not in panel, "cooldown duplicado no modal"
+    # 'Ver todas' também leva à página Estado Atual de Personas (§3.2)
+    assert 'store.personaPage = "estado"' in panel
+    assert 'store.mainTab = "personas"' in panel
+
+
+def test_dashboard_has_personas_resultante_tabs() -> None:
+    """Aba Personas + página Estado Atual (docs/sidebar-reimagined.md, D2):
+    a barra de abas engloba sidebar + contêiner e a aba "Estado Atual" virou
+    uma PÁGINA da seção Personas (entrada no menu lateral)."""
+    src = DASHBOARD_JS.read_text(encoding="utf-8")
+    side = (UI / "components" / "PersonaSidebar.js").read_text(encoding="utf-8")
+
+    assert "ResultanteView" in src, "página Resultante não montada"
+    assert ">Personas</button>" in src, "aba Personas ausente"
+    assert ">Estado Atual</button>" not in src, (
+        "a aba Estado Atual deveria virar página de Personas"
+    )
+    assert "store.personaPage === 'estado'" in src, (
+        "switch da página Estado Atual ausente"
+    )
+    assert "store.loadResultante()" in src, "refresh ao abrir a página ausente"
+    # a barra de abas some no modo edição (guarda de edição preservada)
+    assert "v-if=\"store.currentMode !== 'edit'\"" in src
+    # a abas vive ACIMA do .body: engloba menu lateral + contêiner (D1)
+    assert src.index("nav-tabs") < src.index('class="body"'), (
+        "a barra de abas deve englobar sidebar + contêiner"
+    )
+    # entrada fixa "Estado atual" no menu lateral de personas
+    assert "selectEstadoAtual" in side, "entrada 'Estado atual' ausente na sidebar"
+    assert "Estado atual" in side
+
+
+def test_store_polls_status_and_loads_effective_state() -> None:
+    """Decisão 2: apply externo (F5/restart) reacende o indicador via /status."""
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+
+    assert 'Api.get("/effective/state")' in store, "loadResultante ausente"
+    assert "function startExternalPolling" in store
+    assert "phase: \"externo\"" in store, "fase externa do indicador ausente"
+    assert "}, 2500);" in store, "polling de 2,5s ausente"
+    assert "function stopExternalPolling" in store
+    # POST rápido + runApply com título customizado (toggle/persona/sites)
+    assert "function runApply(opts = {})" in store
+    assert "await runApply({" in store
+    assert "Modo instalação ATIVADO — descriptografando perfis" in store
+    # marcador lido no load()
+    assert "st.apply" in store
+
+
+# ------------- senha única: login + unlock em um passo (misc-one-pass) ------
+
+def test_auth_store_auto_unlock_one_password() -> None:
+    """docs/misc-one-pass-tp-rule-them-all.md: auto-unlock pós-login com a
+    mesma senha; falha (409/401) cai na tela de unlock dedicada."""
+    src = AUTH_JS.read_text(encoding="utf-8")
+
+    # login tenta o unlock automático com a MESMA senha (confirmed=false)
+    assert "postDerivedKey(password, false)" in src, "auto-unlock ausente"
+    # confirmação explícita da tela de unlock (única capaz de criar o sentinel)
+    assert "postDerivedKey(masterPassword, true)" in src, "unlock explícito ausente"
+    assert "confirmed," in src, "campo confirmed não vai no payload"
+    # sem sentinel / senha divergente → estado "unlock" com a msg do servidor
+    assert 'state.value = "unlock"' in src
+    # pós-unlock compartilhado (recovery ou dashboard)
+    assert "function finishUnlock()" in src
+    # "Voltar" limpa a mensagem da tentativa anterior (não vaza pro login)
+    assert "backToLogin" in src
+
+
+def test_unlock_view_renders_server_message_and_back() -> None:
+    """A mensagem de primeira execução (409) chega pelo errorMessage do store."""
+    src = UNLOCK_VIEW.read_text(encoding="utf-8")
+
+    assert "auth.errorMessage" in src, "mensagem do servidor não renderizada"
+    assert "auth.backToLogin()" in src, "Voltar não limpa o estado"
+
+
+# ------------- diálogos internos vs nativos do navegador (styled-modals) ----
+
+DIALOG_STORE = UI / "stores" / "dialog.js"
+DIALOG_MODAL = UI / "components" / "DialogModal.js"
+RECOVERY_VIEW = UI / "components" / "RecoveryView.js"
+# Nativo = chamada SEM objeto antes (dlg.alert( não conta; window.prompt é
+# pego à parte). É essa chamada nu que dispara o aviso de "bloquear caixas
+# de diálogos adicionais" do navegador.
+NATIVE_DIALOG = re.compile(r"(?<![\w.])(alert|confirm|prompt)\(")
+
+
+def test_dialog_modal_mounted_at_root() -> None:
+    """DialogModal na RAIZ: precisa funcionar no Recovery e no Dashboard."""
+    src = APP_JS.read_text(encoding="utf-8")
+
+    assert 'import DialogModal from "./components/DialogModal.js"' in src
+    assert "<DialogModal />" in src
+
+
+def test_dialog_store_promise_api() -> None:
+    src = DIALOG_STORE.read_text(encoding="utf-8")
+
+    for fn in ("function alert", "function confirm", "function prompt",
+               "function accept", "function cancel"):
+        assert fn in src, f"{fn} ausente"
+    assert "new Promise" in src, "a API precisa devolver Promise"
+    # alert só fecha no OK (não cancela no Esc/backdrop)
+    assert 'if (mode.value === "alert") return;' in src
+
+
+def test_no_native_dialogs_at_migrated_call_sites() -> None:
+    for rel in ("stores/dashboard.js", "components/RecoveryView.js",
+                "components/LockOnLogoutToggle.js"):
+        src = (UI / rel).read_text(encoding="utf-8")
+        assert not NATIVE_DIALOG.search(src), f"diálogo nativo em {rel}"
+
+    # ...e as chamadas migradas usam a store interna
+    dash = DASHBOARD_STORE.read_text(encoding="utf-8")
+    assert "useDialogStore().confirm(" in dash, "deletePersona não migrou"
+    rec = RECOVERY_VIEW.read_text(encoding="utf-8")
+    assert "dialog.prompt(" in rec, "prompt de relink não migrou"
+    assert "dialog.alert(" in rec, "alerts de falha não migraram"
+    lock = (UI / "components" / "LockOnLogoutToggle.js").read_text(encoding="utf-8")
+    assert "pushToast" in lock, "erro do toggle deve virar toast (estilo InstallMode)"
+
+
+def test_no_window_dialogs_anywhere() -> None:
+    files = [
+        APP_JS, AUTH_JS, DIALOG_STORE, DIALOG_MODAL,
+        *sorted((UI / "components").glob("*.js")),
+        *sorted((UI / "stores").glob("*.js")),
+        *sorted((UI / "lib").glob("*.js")),
+    ]
+    for f in files:
+        src = f.read_text(encoding="utf-8")
+        for native in ("window.prompt", "window.alert", "window.confirm"):
+            assert native not in src, f"{native} em {f.name}"
+
+
+# ------------------------------------------ aba Scripts (scripts-tab) -------
+
+SCRIPTS_VIEW = UI / "components" / "ScriptsView.js"
+
+
+def test_dashboard_has_scripts_tab() -> None:
+    """3ª aba no nav-tabs + cadeia v-if/v-else montando o ScriptsView."""
+    src = DASHBOARD_JS.read_text(encoding="utf-8")
+
+    assert "ScriptsView" in src, "aba Scripts não montada"
+    assert ">Scripts</button>" in src, "aba Scripts ausente no nav-tabs"
+    assert "selectTab('scripts')" in src
+    assert "store.loadScripts()" in src, "refresh ao abrir a aba ausente"
+    # guarda de modo edição preservada
+    assert 'v-if="store.currentMode !== \'edit\'"' in src
+    html = (UI / "index.html").read_text(encoding="utf-8")
+    assert "./components/ScriptsView.js" in html
+
+
+def test_scripts_view_wired_to_store() -> None:
+    view = SCRIPTS_VIEW.read_text(encoding="utf-8")
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+
+    assert "useDashboardStore()" in view
+    for fn in (
+        "function loadScripts",
+        "function loadScriptStatus",
+        "function applyScript",
+        "function removeScript",
+        "function createScript",
+        "function updateScript",
+        "function deleteScript",
+    ):
+        assert fn in store, f"{fn} ausente na store"
+    assert 'Api.get("/scripts")' in store
+    # D1: linha fixa do template fora do checkbox em lote
+    assert "Template — perfis novos" in view
+    assert "Adicionar ao template" in view
+    assert "Adicionar aos selecionados" in view
+    assert "Remover dos selecionados" in view
+    # modal próprio, sem diálogo nativo
+    assert "pwm-modal" in view
+    assert not NATIVE_DIALOG.search(view), "diálogo nativo em ScriptsView.js"
+    # confirmação de exclusão pela store interna
+    assert "useDialogStore().confirm(" in store
+
+
+def test_scripts_view_orients_unavailable_targets() -> None:
+    """D2: cifrado/ausente são pulados; perfil em uso é gravado com aviso
+    de que o efeito chega no reinício (docs/refactor-async-life-cycles.md, §2.3)."""
+    view = SCRIPTS_VIEW.read_text(encoding="utf-8")
+
+    assert "em uso" in view
+    assert "ao reiniciar o app" in view
+    assert "serão pulados" not in view, "em uso voltou a ser skip"
+    # guarda anti-reentrada: botões travam com activity em andamento
+    assert ':disabled="running' in view
+
+
+def test_scripts_v11_cards_and_portability_ui() -> None:
+    """v1.1: grade de cards -> detalhe, export/import JSON, sem diálogos nativos."""
+    view = SCRIPTS_VIEW.read_text(encoding="utf-8")
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    # grid de cards (E6): sem seleção = catálogo, clique = detalhe
+    assert "script-card" in view, "card de script ausente"
+    assert "row-cols" in view, "grid responsivo ausente"
+    assert "Voltar" in view, "volta do detalhe ausente"
+    assert "closeScriptDetail" in view and "function closeScriptDetail" in store
+
+    # export/import JSON (E4/E5)
+    assert "Exportar" in view and "Importar" in view
+    assert 'type="file"' in view, "input de arquivo do import ausente"
+    for fn in ("function exportScripts", "function importScripts"):
+        assert fn in store, f"{fn} ausente na store"
+    assert 'Api.get("/scripts/export")' in store
+    assert 'Api.post("/scripts/import"' in store
+    # E5: a UI nunca envia replace (destrutivo só via CLI)
+    assert "replace: false" in store
+
+    # modal próprio e sem diálogo nativo preservados
+    assert "pwm-modal" in view
+    assert not NATIVE_DIALOG.search(view), "diálogo nativo em ScriptsView.js"
+
+    # CSS do card
+    assert ".script-card" in html
+
+
+def test_scripts_v2_conflict_indication() -> None:
+    """v2/B: badge 'conflito' por site + 'conflito detectado' no aplicar."""
+    view = SCRIPTS_VIEW.read_text(encoding="utf-8")
+
+    assert "conflito detectado" in view, "aviso junto do aplicar ausente"
+    assert 'divergent: "conflito"' in view, "label do badge por site ausente"
+    assert "conflictSelected" in view, "computed conflictSelected ausente"
+    # seleção em lote (marcar todos) passa pelo mesmo computed
+    assert "conflictSelected" in view.split("Adicionar aos selecionados")[0]
+    assert not NATIVE_DIALOG.search(view)
+
+
+# ------------------------------------------ aba Add-ons (docs/addon-tab.md) ---
+
+ADDONS_VIEW = UI / "components" / "AddonsView.js"
+
+
+def test_dashboard_has_addons_tab() -> None:
+    """Aba Add-ons no nav-tabs + cadeia v-if/v-else montando o AddonsView."""
+    src = DASHBOARD_JS.read_text(encoding="utf-8")
+
+    assert "AddonsView" in src, "aba Add-ons não montada"
+    assert ">Add-ons</button>" in src, "aba Add-ons ausente no nav-tabs"
+    assert "selectTab('addons')" in src
+    assert "store.loadAddons()" in src, "refresh ao abrir a aba ausente"
+    html = (UI / "index.html").read_text(encoding="utf-8")
+    assert "./components/AddonsView.js" in html
+
+
+def test_addons_view_wired_to_store() -> None:
+    view = ADDONS_VIEW.read_text(encoding="utf-8")
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+
+    assert "useDashboardStore()" in view
+    for fn in (
+        "function loadAddons",
+        "function captureAddon",
+        "function applyAddons",
+        "function installAddons",
+        "function uninstallAddons",
+        "function verifyAddon",
+        "function rollbackAddon",
+        "function downloadAddonEnvelope",
+    ):
+        assert fn in store, f"{fn} ausente na store"
+    assert 'Api.get("/addons")' in store
+    assert 'Api.post("/addons/capture"' in store
+    assert 'Api.post("/addons/apply"' in store
+    assert 'Api.post("/addons/install"' in store
+    assert 'Api.post("/addons/uninstall"' in store
+    assert 'Api.post("/addons/verify"' in store
+    assert 'Api.post("/addons/rollback"' in store
+
+    # docs/addons-ui-v2.md F1/D12: slot de config é POR add-on — trocar zera
+    assert "addonCapture.value = null" in store
+
+    # captura (D2: POR LINHA no grupo 1) + download/upload do envelope
+    assert "Capturar config" in view
+    assert "Baixar JSON" in view
+    assert "Carregar JSON" in view
+    assert "pwm-addon-" in store  # nome do arquivo baixado
+
+    # hover explicativo (pedido do usuário 2026-10-13): linha inteira +
+    # botão de download sem config
+    assert "Capture a configuração de um site para exportá-la" in view
+    assert "Store ausente — abra o PWA uma vez" in view
+    assert "Perfil em uso — feche o PWA" in view
+    assert "add-on sem storage" in view
+    assert "storageless" in view
+
+    # add-on sem storage vira controlo só de instalação (2026-10-13):
+    # import/export/captura ocultos no detalhe e nas linhas
+    assert "isStorageless" in view
+
+    # docs/addons-ui-v2.md: dois grupos + ações condicionais (D1/D4/D7)
+    assert "groupInstalled" in view and "groupNew" in view
+    assert "Instalado (" in view and "Não instalado (" in view
+
+    # docs/addons-ui-v2.md §0/D14: os dois modos de instalação (o seed sai
+    # da UI; "Injetar add-on com config" fica escondido até a fase config)
+    assert "function runDialogInstall" in store
+    assert "function installAddonsSilent" in store
+    assert "function refreshInstallStatus" in store
+    assert "function cancelPendingInstall" in store
+    assert 'Api.post("/addons/install-status"' not in store
+    assert '_postTolerant("/addons/install-status"' in store
+    assert '_postTolerant("/addons/install-cancel"' in store
+    assert (
+        'localStorage.getItem("pwm.addons.installMode")' in store
+    )  # Q4: modo/consent persistem em localStorage
+    assert 'mode: "dialog"' in store and 'mode: "silent"' in store
+    assert "Instalar nos selecionados (fila 1-a-1" in view
+    assert "Registrar na policy" in view
+    assert "Cancelar pendente" in view
+    assert "Injetar config nos selecionados" in view
+    assert (
+        "Injetar add-on com config" not in view.replace(
+            "Injetar add-on com config", ""
+        )
+    ) if False else (
+        'Injetar add-on com config nos selecionados' not in view
+    )  # escondido até a fase de config (D14; comentário §0 é aceitável)
+
+    # modal de consentimento do modo silencioso (texto do usuário, verbatim)
+    for txt in (
+        "bloatware",
+        "Eu entendo e quero continuar",
+        "Cancelar, voltar a autorização individual",
+    ):
+        assert txt in view, f"texto do modal ausente: {txt}"
+
+    assert "Config capturada de:" in view  # indicador (D3)
+    assert "Importar nos selecionados" not in view  # lote único removido
+    assert "stage0Backup" in view and "seededInSession" in view  # stage 0 (D8)
+    assert "verifyAddon(item" not in view and "doVerify" not in view  # D9
+
+    # badges de estado por perfil
+    assert "verified" in view and "rolled-back" in view and "never" in view
+
+    # confirmações pela dialog store (zero diálogo nativo)
+    assert "useDialogStore()" in view
+    assert "dialog.confirm(" in view
+    assert not NATIVE_DIALOG.search(view), "diálogo nativo em AddonsView.js"
+
+    # guarda anti-reentrada
+    assert ':disabled="running' in view
+
+
+def test_addons_view_no_underscore_prefixed_template_props() -> None:
+    """Regressão: props de setup começando com `_` não são expostas ao
+    template do Vue (runtime compila o template — `_label` → ReferenceError
+    e a tela inteira fica vazia). Nenhum identificador `_xxx` pode ser
+    usado dentro do template."""
+    view = ADDONS_VIEW.read_text(encoding="utf-8")
+    template = view.split("template: `")[1]
+    assert "_label" not in template, "identificador interno `_` invisível ao template"
+    assert "profileLabel" in template
+
+
+def test_addons_cards_catalog_ui() -> None:
+    """Etapa 8 (docs/scripts-tab-enhanced-v2.md): catálogo de cards ->
+    detalhe com Voltar; seleção na store; o dropdown secundário do detalhe
+    foi deprecado pelo menu lateral inteligente (docs/sidebar-reimagined.md,
+    D6)."""
+    view = ADDONS_VIEW.read_text(encoding="utf-8")
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    # catálogo (sem seleção) -> clique no card -> detalhe (espelho de E6)
+    assert "addon-card" in view, "card de add-on ausente"
+    assert "row-cols" in view, "grid responsivo ausente"
+    assert "cardSummary" in view, "linha de resumo do card ausente"
+    assert "Voltar" in view, "volta do detalhe ausente"
+    assert "closeAddonDetail" in view and "function closeAddonDetail" in store
+
+    # seleção vive na store (espelho de selectedScriptId/closeScriptDetail)
+    assert "selectedAddonId" in store
+    assert "store.selectedAddonId" in view
+
+    # dropdown do detalhe deprecado: a troca é pelo menu lateral (D6)
+    assert "form-select" not in view, "dropdown secundário do detalhe voltou"
+
+    # estado vazio + CSS do card
+    assert "Nenhum add-on com storage encontrado" in view
+    assert ".addon-card" in html
+
+    assert not NATIVE_DIALOG.search(view), "diálogo nativo em AddonsView.js"
+
+
+# ------------------ sidebar inteligente (docs/sidebar-reimagined.md) --------
+
+SCRIPTS_SIDEBAR = UI / "components" / "ScriptsSidebar.js"
+ADDONS_SIDEBAR = UI / "components" / "AddonsSidebar.js"
+
+
+def test_smart_sidebar_switches_by_section() -> None:
+    """D1/D5: a barra de abas engloba sidebar + contêiner e o menu lateral
+    muda de lista por seção, com entrada fixa de página inicial."""
+    src = DASHBOARD_JS.read_text(encoding="utf-8")
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    # troca de componente de sidebar por seção
+    for comp in ("PersonaSidebar", "ScriptsSidebar", "AddonsSidebar"):
+        assert f"<{comp} v-" in src, f"troca de sidebar por seção ausente ({comp})"
+        assert f"./components/{comp}.js" in html, f"{comp} fora do index.html"
+
+    # modelo de estado: seção + página dentro de Personas (D2/D3)
+    assert 'const mainTab = ref("personas")' in store, "mainTab não virou seção"
+    assert 'const personaPage = ref("estado")' in store, "personaPage ausente"
+    for fn in ("function selectEstadoAtual", "function selectScript",
+               "function selectAddon"):
+        assert fn in store, f"{fn} ausente na store"
+
+    # entrada fixa "Catálogo" = página inicial das seções Scripts/Add-ons
+    scripts_side = SCRIPTS_SIDEBAR.read_text(encoding="utf-8")
+    addons_side = ADDONS_SIDEBAR.read_text(encoding="utf-8")
+    assert "Catálogo" in scripts_side and "closeScriptDetail" in scripts_side
+    assert "Catálogo" in addons_side and "closeAddonDetail" in addons_side
+    # lista = mesmos itens do catálogo, apontando para a MESMA ref da store
+    assert "store.selectScript(" in scripts_side
+    assert "store.selectAddon(" in addons_side
+    assert "ActivityIndicator" in scripts_side
+    assert "ActivityIndicator" in addons_side
+
+
+def test_persona_toggles_move_to_section_toolbar() -> None:
+    """D4: Normal/Instalação e cifra ao sair saem do header global e viram
+    toolbar da seção Personas (visível em todas as páginas de Personas)."""
+    src = DASHBOARD_JS.read_text(encoding="utf-8")
+
+    header = src.split("</nav>")[0]
+    assert "<InstallModeToggle />" not in header, "toggle ainda no header"
+    assert "<LockOnLogoutToggle />" not in header, "toggle ainda no header"
+    assert "<InstallModeToggle />" in src, "toggle fora da toolbar"
+    assert "<LockOnLogoutToggle />" in src, "toggle fora da toolbar"
+    # toolbar visível também em modo edição (docs/refactor-async-life-cycles.md, §2.2)
+    assert "store.mainTab === 'personas' && store.currentMode !== 'edit'" \
+        not in src, "toolbar escondida durante a edição de persona"
+
+
+# ------------------- layout: <details> do grupo 2 (Incidente §0, bug de
+# espremimento) — .app-row precisa quebrar linha e empurrar o <details>
+# para a 2ª linha ---------------------------------------------------------------
+
+
+def test_app_row_wraps_details_to_second_line() -> None:
+    import re
+
+    html = (UI / "index.html").read_text(encoding="utf-8")
+    m = re.search(r"\.app-row\s*\{[^}]*\}", html)
+    assert m, "regra .app-row ausente em index.html"
+    assert "flex-wrap: wrap" in m.group(0), (
+        ".app-row sem flex-wrap: o <details> w-100 espreme os botões"
+    )
+    assert re.search(r"\.app-row\s*>\s*details\s*\{[^}]*flex-basis: 100%", html), (
+        "<details> filho de .app-row sem flex-basis 100% (2ª linha)"
+    )
+
+    # AddonsView: os dois <details> do grupo 2 continuam w-100
+    view = (UI / "components" / "AddonsView.js").read_text(encoding="utf-8")
+    assert view.count('class="small text-secondary w-100"') == 2
+
+
+def test_dialog_install_manual_fallback_toast() -> None:
+    """Pós-Incidente: a fila avisa o fallback manual quando a janela não
+    abrir (via contém start-url) e só celebra o launch puro sem reserva."""
+    src = DASHBOARD_STORE.read_text(encoding="utf-8")
+    assert 'r.via || "").includes("start-url")' in src.replace("(", "").replace(
+        '(r.via || "").includes', '(r.via || "").includes'
+    ) or 'includes("start-url")' in src, "branch de reserva ausente"
+    assert "abra o PWA pelo atalho" in src, "toast do fallback manual ausente"
+    assert "start_url como reserva" in src, "log do launch+start-url ausente"
+    # mensagem antiga (prejudicada pelo incidente) não deve voltar
+    assert "Sem display no serviço" not in src
+
+
+# ----------------- ciclo de consentimento regenerativo (docs/addons-ui-v2.md
+# "Bug do ciclo de consentimento" — limpeza de localStorage não pode
+# silenciar o modal nem deixar modo silencioso sem consentimento) ---------
+
+
+def _dashboard_store_src() -> str:
+    return DASHBOARD_STORE.read_text(encoding="utf-8")
+
+
+def _addons_view_src() -> str:
+    return (UI / "components" / "AddonsView.js").read_text(encoding="utf-8")
+
+
+def test_addon_install_mode_sync_invariant() -> None:
+    """syncAddonInstallMode: disco é a fonte da verdade + invariante
+    'silenciosa exige consentimento' ⇒ rebaixa para diálogo."""
+    src = _dashboard_store_src()
+    assert "function syncAddonInstallMode(" in src, "helper ausente"
+    # invariante regenerativo (modo silencioso sem consentimento → diálogo)
+    assert 'mode === "silent" && !consent ? "dialog"' in src, (
+        "invariante do invariante ausente"
+    )
+    # persiste a correção (idempotente) e devolve corrected p/ log no login
+    assert "localStorage.setItem(\"pwm.addons.installMode\", saneado)" in src
+    assert "corrected: saneado !== mode" in src
+    # exportado p/ a view decidir com dado fresco
+    assert "syncAddonInstallMode," in src, "helper não exportado da store"
+
+
+def test_addon_mode_synced_at_login_and_before_decisions() -> None:
+    """load() (toda entrada pós-login/unlock/expiração) + toggleMode e
+    consentSilent sincronizam ANTES de decidir — nunca só a memória."""
+    store = _dashboard_store_src()
+    load_body = store.split("async function load()", 1)[1][:900]
+    assert "syncAddonInstallMode()" in load_body, "load() não ressincroniza"
+    assert load_body.index("syncAddonInstallMode()") < load_body.index(
+        "Promise.all"
+    ), "sync precisa rodar antes do fetch (mesmo se a rede falhar)"
+
+    view = _addons_view_src()
+    consent_body = view.split("async function consentSilent()", 1)[1].split(
+        "function toggleMode(", 1
+    )[0]
+    assert "store.syncAddonInstallMode()" in consent_body, (
+        "consentSilent decide com estado em memória"
+    )
+    assert consent_body.index("store.syncAddonInstallMode()") < consent_body.index(
+        "if (store.silentConsent)"
+    ), "sync tem que vir antes do guard do modal"
+
+    toggle_body = view.split("function toggleMode(", 1)[1].split(
+        "function syncRows(", 1
+    )[0]
+    assert "store.syncAddonInstallMode()" in toggle_body, (
+        "toggleMode não ressincroniza"
+    )
+    assert toggle_body.index("store.syncAddonInstallMode()") < toggle_body.index(
+        "if (mode === store.addonInstallMode)"
+    ), "sync tem que vir antes do early-return (clique vira no-op sem modal)"
+
+
+def test_silent_mode_only_set_after_consent_path() -> None:
+    """'Silenciosa' só é ativado dentro do .then do consentSilent — não
+    existe caminho que ative o modo sem passar pelo aviso/consentimento."""
+    hits = []
+    for path in UI.rglob("*.js"):
+        src = path.read_text(encoding="utf-8")
+        if 'setAddonInstallMode("silent")' in src:
+            hits.append(path.name)
+    assert hits == ["AddonsView.js"], f"caminhos suspeitos: {hits}"
+    src = _addons_view_src()
+    assert "consentSilent().then(" in src
+    assert src.index("consentSilent().then(") < src.index(
+        'setAddonInstallMode("silent")'
+    )
+
+
+def test_remove_policy_button_and_action() -> None:
+    """"Remover policy AMO": ação global em 4 pontos (cabeçalho+linha do
+    grupo Instalado, cabeçalho+linha do grupo Não instalado), todos
+    condicionados a policyActive; confirmação deixa o efeito GLOBAL
+    explícito; store com a rota /addons/policy-remove."""
+    view = _addons_view_src()
+    # 4 pontos de exibição (pedido do usuário 2026-10-09 noite)
+    assert view.count('@click="removePolicyEntry"') == 4, (
+        "esperava 4 botões (cabeçalho+linha × 2 grupos)"
+    )
+    assert view.count('v-if="policyActive"') == 4, (
+        "todos os botões condicionados à entrada viva"
+    )
+    # cabeçalho do grupo 1 (lote) vem antes da primeira linha
+    # (template p/ ignorar o label do confirm no setup)
+    tmpl = view.split("template: `", 1)[1]
+    g1_header = tmpl.index("Injetar config nos selecionados")
+    assert g1_header < tmpl.index("Remover policy AMO"), (
+        "botão de lote do grupo instalado ausente"
+    )
+    # ação é global — confirmação avisa (policy é por runtime, não por perfil)
+    assert "AÇÃO GLOBAL" in view
+    # detalhe sempre sincroniza policy_active (abre sem row awaiting também)
+    assert "policyActive.value = !!(r && r.policy_active)" in view
+
+    store = _dashboard_store_src()
+    assert "async function removeAddonPolicy(" in store
+    assert '"/addons/policy-remove"' in store
+    assert "permanecem" in store  # toast honesto: não desinstala

@@ -1,0 +1,95 @@
+# Template do serviço — renderizado por scripts/install-service.sh
+# Placeholders:
+#   @@VENV_BIN@@   → prefixo/venv/bin (ex.: ~/.local/lib/pwa-manager/venv/bin)
+#   @@PORT@@       → PWM_PORT escolhida no installer (default 8765)
+#   @@DATA_DIR@@   → PWM_DATA_DIR escolhido no installer (default %h/.local/share/pwa-manager)
+#   @@ENV_FILE@@   → PWM_ENV_FILE escolhido no installer (default %h/.config/pwa-manager/.env)
+#
+# ⚠️ Diferenças vs. doc original da Fase 5:
+# - Sem ExecStop=pwm lock: systemd não tem TTY para a master password.
+#   O lock de emergência vive no lifespan shutdown do adapter (usa a chave
+#   AES em RAM) — ver adapter/main.py.
+# - Serviço de USUÁRIO (systemctl --user): roda como você, sem sudo,
+#   WantedBy=default.target. Cada Linux user tem unit, journal e dados
+#   próprios — modularidade por usuário (docs/runtime-production.md).
+#
+# ⚠️ Env no `.env` É PROIBIDA (pwm/config.py: extra="forbid"): porta e paths
+#   entram POR ESTA UNIT (Environment=). `PWM_PORT` no `.env` derruba o boot.
+
+[Unit]
+Description=PWA Manager v2 - Secure Profile Manager
+After=network.target
+# StartLimit* vive em [Unit] (>= systemd 230) — em [Service] é ignorado
+# e o verify do systemd avisa "Unknown key name".
+StartLimitIntervalSec=60
+StartLimitBurst=3
+After=graphical-session.target
+
+[Service]
+Type=simple
+WorkingDirectory=@@DATA_DIR@@
+Environment=PWM_LOG_LEVEL=INFO
+Environment=PWM_PORT=@@PORT@@
+Environment=PWM_DATA_DIR=@@DATA_DIR@@
+Environment=PWM_ENV_FILE=@@ENV_FILE@@
+# Guarda de stores externos do host (docs/external-stores-isolation.md, ES-D7):
+# sem autorização o `deps-check` recusa o boot com exit 1. VIVE nesta unit
+# (Environment=) — NUNCA no .env: Settings é extra="forbid" e derruba o boot.
+Environment=PWM_HOST_STORES=1
+
+# Hook de pré-start, NESTA ordem:
+#  1. deps-check: aborta se o runtime `firefoxpwa` não estiver no PATH —
+#     sem ele o manager subiria verde e Sync/Apply virariam no-op silencioso
+#     (docs/firefoxpwa-guard-and-fresh-start.md, Parte A). Contorno:
+#     Environment=PWM_SKIP_DEP_FIREFOXPWA=1  (NUNCA no .env — extra="forbid")
+#     Também é o hard block da guarda de stores do host (ES-D7): imprime os
+#     4 caminhos resolvidos e recusa o boot sem PWM_HOST_STORES/PWM_EXTERNAL_HOME.
+#  2. recovery --strict: aborta se a INTEGRIDADE do DB falhar (anomalias
+#     normais só warnam)
+#  3. verify-integrity
+ExecStartPre=@@VENV_BIN@@/pwm deps-check
+ExecStartPre=@@VENV_BIN@@/pwm recovery --full-scan --strict
+ExecStartPre=@@VENV_BIN@@/pwm db verify-integrity
+
+# Servidor principal — --workers 1 É OBRIGATÓRIO (session store in-process).
+# A porta vem da env: cada instância/usuário pode rodar numa porta própria,
+# e a UI fala same-origin (ui/lib/api.js) — nunca com outra instância.
+ExecStart=@@VENV_BIN@@/uvicorn adapter.main:app \
+    --host 127.0.0.1 \
+    --port $PWM_PORT \
+    --workers 1
+
+# Lock de emergência acontece no shutdown GRACIOSO do adapter (SIGTERM).
+# TimeoutStopSec dá tempo para o crypto batch do lifespan shutdown.
+TimeoutStopSec=120
+
+Restart=on-failure
+RestartSec=5s
+
+# Hardening
+# O adapter escreve FORA de data/ (menu, catálogo, profiles reais, config
+# vivo) — sem estes furos o Sync/Apply falharia em silêncio (os call sites
+# engolem a exceção). Cada path é o que a app realmente escreve:
+#   @@DATA_DIR@@                       DB, vault.json, .aes, backups, logs
+#   ~/.local/share/firefoxpwa          catálogo (config.json) + profiles reais
+#   ~/.local/share/applications        .desktop <-> .deskcrypt
+#   ~/.config/pwa-manager              config vivo (LIVE_CONFIG_PATH)
+#   ~/.var/.../firefoxpwa              variante Flatpak do catálogo
+# Prefixo "-" = ignorado se não existir (systemd não falha no start).
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=@@DATA_DIR@@ \
+               -%h/.local/share/firefoxpwa \
+               -%h/.local/share/applications \
+               -%h/.config/pwa-manager \
+               -%h/.var/app/org.mozilla.firefox/.local/share/firefoxpwa \
+               /tmp
+PrivateTmp=true
+MemoryDenyWriteExecute=true
+RestrictRealtime=true
+MemoryMax=512M
+CPUQuota=80%
+
+[Install]
+WantedBy=graphical-session.target

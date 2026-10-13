@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-bs-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PWA Manager v2</title>
+
+    <script type="importmap">
+    {
+        "imports": {
+            "vue": "https://unpkg.com/vue@3.4.38/dist/vue.esm-browser.prod.js",
+            "pinia": "https://unpkg.com/pinia@2.2.2/dist/pinia.esm-browser.js",
+            "vue-demi": "https://unpkg.com/vue-demi@0.14.10/lib/index.mjs",
+            "@vue/devtools-api": "https://unpkg.com/@vue/devtools-api@6.6.4/lib/esm/index.js"
+        }
+    }
+    </script>
+
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+
+    <style>
+        :root { --header-h: 52px; --log-h: 180px; --sidebar-w: 280px; }
+        * { box-sizing: border-box; }
+        html, body { height: 100%; margin: 0; overflow: hidden; }
+        #app { height: 100vh; display: flex; flex-direction: column; }
+
+        .header { height: var(--header-h); flex-shrink: 0; }
+        .body { flex: 1; display: flex; overflow: hidden; }
+
+        .sidebar { width: var(--sidebar-w); flex-shrink: 0; overflow-y: auto;
+                   border-right: 1px solid var(--bs-border-color); background: var(--bs-body-bg); }
+        .sidebar.collapsed { width: 0; min-width: 0; overflow: hidden; }
+
+        .main-area { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+
+        .content-card { flex: 1; overflow-y: auto; min-height: 0; }
+
+        .log-panel { height: var(--log-h); flex-shrink: 0; overflow: hidden;
+                     border-top: 1px solid var(--bs-border-color); }
+        .log-panel .log-scroll { height: 100%; overflow-y: auto; font-family: ui-monospace, Consolas, monospace; font-size: 0.78rem; }
+
+        .persona-item { cursor: pointer; padding: 0.55rem 0.75rem; border-radius: 0.375rem;
+                        margin: 0.15rem 0.35rem; display: flex; align-items: center; gap: 0.5rem;
+                        transition: background 0.15s; }
+        .persona-item:hover { background: var(--bs-tertiary-bg); }
+        .persona-item.active { background: var(--bs-primary); color: #fff; }
+        .persona-item.disabled { opacity: 0.5; }
+
+        .persona-item .form-check-input { flex-shrink: 0; }
+        .persona-item .persona-name { flex: 1; font-weight: 500; overflow: hidden;
+                                      text-overflow: ellipsis; white-space: nowrap; }
+        .persona-item .persona-actions { display: flex; gap: 0.15rem; opacity: 0; transition: opacity 0.15s; }
+        .persona-item:hover .persona-actions { opacity: 1; }
+
+        .app-row { display: flex; flex-wrap: wrap; align-items: center;
+                   gap: 0.5rem; padding: 0.5rem 0;
+                   border-bottom: 1px solid var(--bs-border-color); }
+        .app-row:last-child { border-bottom: none; }
+        .app-row .app-name { flex: 1; font-weight: 500; }
+        .app-row .app-url { color: var(--bs-secondary-color); font-size: 0.82rem; }
+        /* <details> do grupo 2 de add-ons (Incidente §0): sempre na 2ª
+           linha — sem flex-wrap os botões do topo eram espremidos. */
+        .app-row > details { flex-basis: 100%; width: 100%; }
+
+        /* v1.1 Scripts: grade de cards (docs/scripts-tab-enhanced.md, E6) */
+        .script-card { cursor: pointer; text-align: left;
+                       transition: border-color 0.15s, box-shadow 0.15s; }
+        .script-card:hover { border-color: var(--bs-primary);
+                             box-shadow: 0 0.25rem 0.75rem rgba(0, 0, 0, 0.10); }
+        .script-card .script-desc { display: -webkit-box; -webkit-line-clamp: 2;
+                                    -webkit-box-orient: vertical;
+                                    overflow: hidden; min-height: 2.6em; }
+
+        /* Etapa 8: catálogo de cards da aba Add-ons (espelho de .script-card) */
+        .addon-card { cursor: pointer; text-align: left;
+                      transition: border-color 0.15s, box-shadow 0.15s; }
+        .addon-card:hover { border-color: var(--bs-primary);
+                            box-shadow: 0 0.25rem 0.75rem rgba(0, 0, 0, 0.10); }
+        .addon-card .addon-desc { display: -webkit-box; -webkit-line-clamp: 2;
+                                  -webkit-box-orient: vertical;
+                                  overflow: hidden; min-height: 2.6em; }
+
+        .log-entry { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0.12rem 0; }
+        .log-time { color: var(--bs-secondary-color); }
+
+        .btn-sidebar-toggle { background: transparent; border: none; color: var(--bs-light);
+                               font-size: 1.1rem; cursor: pointer; padding: 0.25rem 0.5rem; }
+
+        .create-row { display: flex; gap: 0.35rem; padding: 0.5rem 0.75rem; }
+        .create-row input { flex: 1; }
+
+        /* Fase 9: pendências — banner limitado + modal acionável */
+        .pending-banner { max-height: 30vh; overflow-y: auto; }
+        .pwm-modal-backdrop { position: fixed; inset: 0; z-index: 1050;
+                              background: rgba(0, 0, 0, 0.6); display: flex;
+                              align-items: center; justify-content: center; }
+        .pwm-modal { width: min(720px, 92vw); max-height: 80vh; display: flex;
+                     flex-direction: column; background: var(--bs-body-bg);
+                     border: 1px solid var(--bs-border-color); border-radius: 0.5rem;
+                     box-shadow: 0 0.5rem 2rem rgba(0, 0, 0, 0.5); }
+        .pwm-modal-header { display: flex; align-items: center; justify-content: space-between;
+                            padding: 0.75rem 1rem; font-weight: 600;
+                            border-bottom: 1px solid var(--bs-border-color); }
+        .pwm-modal-body { padding: 0.5rem 1rem; overflow-y: auto; }
+        .pwm-modal-footer { display: flex; justify-content: flex-end; padding: 0.75rem 1rem;
+                            border-top: 1px solid var(--bs-border-color); }
+        .pending-row { display: flex; align-items: center; gap: 0.75rem; padding: 0.6rem 0;
+                       border-bottom: 1px solid var(--bs-border-color); }
+        .pending-row:last-child { border-bottom: none; }
+
+        /* Fase 10: indicador de atividade + toaster global */
+        .activity-indicator { background: var(--bs-tertiary-bg); }
+        .pwm-toaster { position: fixed; right: 1rem; bottom: 1rem; z-index: 1080;
+                       display: flex; flex-direction: column; gap: 0.5rem;
+                       width: min(360px, 90vw); }
+        .pwm-toast { box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.4); }
+
+        @media (max-width: 768px) {
+            :root { --sidebar-w: 240px; }
+        }
+
+        .spin { animation: spin 1s linear infinite; }
+        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    </style>
+</head>
+<body>
+    <div id="app" v-cloak>
+        <component :is="auth.currentView" />
+    </div>
+
+    <script type="module" src="./lib/crypto.js"></script>
+    <script type="module" src="./lib/api.js"></script>
+    <script type="module" src="./stores/auth.js"></script>
+    <script type="module" src="./stores/dashboard.js"></script>
+    <script type="module" src="./components/LoginView.js"></script>
+    <script type="module" src="./components/UnlockView.js"></script>
+    <script type="module" src="./components/RecoveryView.js"></script>
+    <script type="module" src="./components/Dashboard.js"></script>
+    <script type="module" src="./components/PersonaSidebar.js"></script>
+    <script type="module" src="./components/ScriptsSidebar.js"></script>
+    <script type="module" src="./components/AddonsSidebar.js"></script>
+    <script type="module" src="./components/AppChecklist.js"></script>
+    <script type="module" src="./components/ActionLog.js"></script>
+    <script type="module" src="./components/SecureLockBtn.js"></script>
+    <script type="module" src="./components/InstallModeToggle.js"></script>
+    <script type="module" src="./components/PendingPanel.js"></script>
+    <script type="module" src="./components/ScriptsView.js"></script>
+    <script type="module" src="./components/AddonsView.js"></script>
+    <script type="module" src="./components/ActivityIndicator.js"></script>
+    <script type="module" src="./components/Toaster.js"></script>
+    <script type="module" src="./components/SessionExpiredModal.js"></script>
+    <script type="module" src="./app.js"></script>
+</body>
+</html>

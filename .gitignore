@@ -1,0 +1,17 @@
+# Regra de Ouro da Fase 1: nunca commitar estado runtime ou segredos
+.env
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+*.log

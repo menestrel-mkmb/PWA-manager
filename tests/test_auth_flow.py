@@ -1,0 +1,427 @@
+"""Testes de integração: fluxo auth completo, SSE lock e key wiping."""
+import base64
+
+from db_helpers import init_db, make_profile
+from httpx import ASGITransport, AsyncClient
+
+from adapter.dependencies import get_session_store
+
+KEY_B64 = base64.b64encode(b"\x01" * 32).decode()
+
+
+async def _login(client, password: str = "testpw"):
+    return await client.post("/api/auth/login", json={"password": password})
+
+
+# ------------------------------------------------------------------ login
+
+
+async def test_login_ok_sets_httponly_strict_cookie(client):
+    resp = await _login(client)
+
+    assert resp.status_code == 200
+    set_cookie = resp.headers["set-cookie"].lower()
+    assert "pwm_session=" in set_cookie
+    assert "httponly" in set_cookie
+    assert "samesite=strict" in set_cookie
+    assert "max-age=900" in set_cookie
+
+
+async def test_login_wrong_password_401_no_cookie(client):
+    resp = await _login(client, "senha-errada")
+
+    assert resp.status_code == 401
+    assert "pwm_session" not in resp.cookies
+
+
+async def test_login_unconfigured_hash_returns_500(app_env):
+    # app_env NÃO cria hash: exatamente o cenário pós `rm .env`
+    from adapter.main import app
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        resp = await c.post("/api/auth/login", json={"password": "qualquer"})
+
+    assert resp.status_code == 500
+    assert "pwm init" in resp.json()["detail"]
+
+
+# ------------------------------------------------------- sessão expirada ---
+
+
+async def test_expired_jwt_returns_401_session_expired(client, api_env):
+    """T14: JWT vencido -> 401 "Sessão expirada".
+
+    É o sinal que o modal de expiração da UI usa (Parte C do plano).
+    Antes deste teste o caminho de expiração não era coberto nenhum.
+    """
+    from datetime import UTC, datetime, timedelta
+
+    import jwt as pyjwt
+
+    from pwm.security import get_jwt_secret
+
+    resp = await _login(client)
+    cookie = resp.cookies.get("pwm_session")
+    assert cookie
+
+    payload = pyjwt.decode(cookie, get_jwt_secret(), algorithms=["HS256"])
+    payload["exp"] = datetime.now(UTC) - timedelta(minutes=1)
+    expired = pyjwt.encode(payload, get_jwt_secret(), algorithm="HS256")
+
+    client.cookies.set("pwm_session", expired)
+    r = await client.get("/api/personas")
+
+    assert r.status_code == 401
+    assert r.json()["detail"] == "Sessão expirada"
+
+
+async def test_missing_cookie_returns_401_not_authenticated(client):
+    r = await client.get("/api/personas")
+
+    assert r.status_code == 401
+    assert r.json()["detail"] == "Não autenticado"
+
+
+# ------------------------------------------------------------------ unlock
+
+
+async def test_unlock_requires_jwt(client):
+    resp = await client.post("/api/auth/unlock", json={"aes_key_b64": KEY_B64})
+    assert resp.status_code == 401
+
+
+async def test_unlock_rejects_wrong_key_size(client):
+    await _login(client)
+    bad = base64.b64encode(b"\x00" * 16).decode()
+
+    resp = await client.post("/api/auth/unlock", json={"aes_key_b64": bad})
+
+    assert resp.status_code == 422
+
+
+async def test_unlock_accepts_valid_key(client):
+    await _login(client)
+
+    resp = await client.post("/api/auth/unlock", json={"aes_key_b64": KEY_B64})
+
+    assert resp.status_code == 204
+
+
+# ------------------------------------------------------------------ protegidos
+
+
+async def test_personas_without_cookie_401(client):
+    resp = await client.get("/api/personas")
+    assert resp.status_code == 401
+
+
+async def test_personas_without_unlock_403(client):
+    """Critério de aceite: login sem unlock => 403 'faça unlock'."""
+    await _login(client)
+
+    resp = await client.get("/api/personas")
+
+    assert resp.status_code == 403
+    assert "unlock" in resp.json()["detail"].lower()
+
+
+async def test_personas_after_unlock_200_empty(client):
+    init_db()
+    await _login(client)
+    await client.post("/api/auth/unlock", json={"aes_key_b64": KEY_B64})
+
+    resp = await client.get("/api/personas")
+
+    assert resp.status_code == 200
+    assert resp.json() == []
+
+
+# ------------------------------------------------------------------ CORS
+
+
+async def test_cors_preflight_allowed_for_vite_origin(client):
+    resp = await client.options(
+        "/api/personas",
+        headers={
+            "Origin": "http://localhost:5173",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+
+    assert resp.status_code in (200, 204)
+    assert resp.headers["access-control-allow-origin"] == "http://localhost:5173"
+
+
+async def test_cors_preflight_blocked_for_unknown_origin(client):
+    resp = await client.options(
+        "/api/personas",
+        headers={
+            "Origin": "https://evil.example",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+
+    assert resp.status_code == 400
+    assert "access-control-allow-origin" not in resp.headers
+
+
+# ------------------------------------------------------------------ SSE lock
+
+
+async def test_full_flow_login_unlock_lock_wipes_and_revokes(client, api_env):
+    """O fluxo inteiro do diagrama §1.2, ponta a ponta."""
+    from db_helpers import add_site
+
+    from pwm import profiles_io
+    from pwm.db import get_connection
+
+    init_db()
+    # Fase 7: o lock global criptografa os profiles REAIS (não as cópias)
+    for pid in ("pa", "pb"):
+        d = profiles_io.profile_path(pid)
+        d.mkdir(parents=True)
+        (d / "user.js").write_text(f'pref("{pid}", 1);\n')
+        add_site(pid)
+    with get_connection() as conn:
+        conn.execute("UPDATE sites SET profile_id = app_id")
+    from pwm.desktop import APPS_DIR
+    (APPS_DIR / "FFPWA-pa.desktop").write_text("[Desktop Entry]\n")
+    (APPS_DIR / "FFPWA-pb.desktop").write_text("[Desktop Entry]\n")
+
+    # 1. Login -> cookie JWT
+    assert (await _login(client)).status_code == 200
+
+    # 2. Unlock com chave derivada (no browser real seria PBKDF2)
+    r = await client.post("/api/auth/unlock", json={"aes_key_b64": KEY_B64})
+    assert r.status_code == 204
+
+    # 3. Acesso protegido funciona
+    assert (await client.get("/api/personas")).status_code == 200
+
+    # 4. Lock via SSE
+    events: list[tuple[str | None, str]] = []
+    async with client.stream("POST", "/api/actions/lock") as resp:
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("text/event-stream")
+
+        current_event = None
+        async for line in resp.aiter_lines():
+            if line.startswith("event:"):
+                current_event = line.split(":", 1)[1].strip()
+            elif line.startswith("data:") and current_event:
+                events.append((current_event, line.split(":", 1)[1].strip()))
+
+    names = [e for e, _ in events]
+    assert "complete" in names
+    assert names[-1] == "wiped"
+
+    complete_payload = next(d for e, d in events if e == "complete")
+    assert '"encrypted"' in complete_payload
+    assert '"pa"' in complete_payload and '"pb"' in complete_payload
+
+    # 5. Chave wiped da RAM
+    assert get_session_store()._store == {}
+
+    # 6. Cookie invalidado no stream + acesso negado
+    assert (await client.get("/api/personas")).status_code == 401
+
+    # 7. Artefatos do core: .aes dos profiles reais + menu oculto
+    assert (api_env / "real-profiles" / "pa.aes").exists()
+    assert (api_env / "real-profiles" / "pb.aes").exists()
+    assert not profiles_io.profile_path("pa").exists()
+    assert (APPS_DIR / "FFPWA-pa.deskcrypt").exists()
+    assert not (APPS_DIR / "FFPWA-pa.desktop").exists()
+
+
+async def test_sync_endpoint_reports_via_core(client, api_env):
+    """Checklist: pwm.sync mapeado para HTTP (read-only)."""
+    init_db()
+    make_profile(api_env / "profiles", "unmanaged")
+
+    await _login(client)
+    await client.post("/api/auth/unlock", json={"aes_key_b64": KEY_B64})
+
+    resp = await client.get("/api/sync")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert {"anomalies", "requires_resolution", "fs_consistent"} <= set(body.keys())
+    assert body["requires_resolution"] is True
+    assert any(a["type"] == "unmanaged_decrypted" for a in body["anomalies"])
+
+
+# ------------------------------------- senha única (sentinel) --------------
+# docs/misc-one-pass-tp-rule-them-all.md §2.2/§3.3: o unlock automático só
+# grava a chave depois de passar pelo sentinel; sem sentinel, exige confirmação.
+
+
+async def test_auto_unlock_without_sentinel_409_key_not_stored(client):
+    """Fluxo automático (confirmed=false) na primeira execução: 409 com a
+    mensagem aprovada e a chave NÃO gravada."""
+    await _login(client)
+
+    resp = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": KEY_B64, "confirmed": False}
+    )
+
+    assert resp.status_code == 409
+    assert "só será requisitada nessa primeira execução" in resp.json()["detail"]
+    assert (await client.get("/api/personas")).status_code == 403
+
+
+async def test_confirmed_unlock_creates_sentinel_then_auto_verifies(client):
+    """Confirmação explícita cria o sentinel; a partir daí o auto (mesma
+    chave) passa direto — o "1 prompt" do fluxo."""
+    from pwm.vault import sentinel_exists
+
+    await _login(client)
+    resp = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": KEY_B64, "confirmed": True}
+    )
+    assert resp.status_code == 204
+    assert sentinel_exists()
+
+    # nova sessão: auto-unlock com a mesma chave → verifica e aceita
+    await _login(client)
+    resp = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": KEY_B64, "confirmed": False}
+    )
+    assert resp.status_code == 204
+    assert (await client.get("/api/personas")).status_code == 200
+
+
+async def test_unlock_wrong_key_after_sentinel_401_key_not_stored(client):
+    """Chave divergente após o sentinel: 401 e nada fica na RAM (sem o
+    risco de operar/cifrar com a chave errada)."""
+    from pwm.vault import sentinel_exists
+
+    await _login(client)
+    r = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": KEY_B64, "confirmed": True}
+    )
+    assert r.status_code == 204
+
+    wrong = base64.b64encode(b"\x02" * 32).decode()
+    await _login(client)
+    r = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": wrong, "confirmed": True}
+    )
+    assert r.status_code == 401
+    assert "incorreta" in r.json()["detail"]
+    assert sentinel_exists()  # sentinel continua o original
+    assert (await client.get("/api/personas")).status_code == 403
+
+
+async def test_one_password_flow_login_derives_unlocks(client, api_env):
+    """Ciclo completo da UI: mesma senha no login e no unlock (derivação
+    igual à do browser, com salt/iterações do vault)."""
+    from pwm.vault import derive_vault_key
+
+    init_db()
+    assert (await _login(client, "testpw")).status_code == 200
+    key_b64 = base64.b64encode(derive_vault_key(b"testpw")).decode()
+
+    # 1ª sessão: auto → 409 (sem sentinel); confirmação explícita → 204
+    r = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": key_b64, "confirmed": False}
+    )
+    assert r.status_code == 409
+    r = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": key_b64, "confirmed": True}
+    )
+    assert r.status_code == 204
+
+    # sessão seguinte: auto-unlock com a MESMA senha → 204, acesso liberado
+    assert (await _login(client, "testpw")).status_code == 200
+    r = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": key_b64, "confirmed": False}
+    )
+    assert r.status_code == 204
+    assert (await client.get("/api/personas")).status_code == 200
+    assert (await client.get("/api/status")).status_code == 200
+
+
+# ------------------------ prova de abertura (fix-vault-key-mismatch) --------
+# docs/fix-vault-key-mismatch.md §2.1: a confirmação é o ÚNICO momento em que
+# dá para recusar uma senha que não abre o cofre — e recusa ANTES de criar o
+# sentinel, senão o sentinel vira um "diretório de arquivos quebrados".
+
+
+def _write_archive(key: bytes, payload: bytes = b"perfil ja cifrado") -> None:
+    from pwm import config
+    from pwm.crypto import encrypt_profile
+
+    config.REAL_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
+    encrypt_profile(payload, key, config.REAL_ARCHIVE_DIR / "P1.aes")
+
+
+async def test_confirmed_unlock_rejected_when_key_opens_no_archive(client):
+    """Senha que não abre o `.aes` existente: 409, sem sentinel e sem chave
+    na RAM (a rota protegida continua 403)."""
+    from pwm.vault import sentinel_exists
+
+    _write_archive(b"\x09" * 32)
+    await _login(client)
+
+    resp = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": KEY_B64, "confirmed": True}
+    )
+
+    assert resp.status_code == 409
+    assert "não abre os perfis já criptografados" in resp.json()["detail"]
+    assert not sentinel_exists()
+    assert (await client.get("/api/personas")).status_code == 403
+
+
+async def test_confirmed_unlock_accepted_when_key_opens_archive(client):
+    """Mesma chave que cifrou o `.aes`: 204 + sentinel — a prova não atrapalha
+    o fluxo legítimo (inclui o clique duplo da UI)."""
+    from pwm.vault import sentinel_exists
+
+    _write_archive(b"\x01" * 32)  # é a chave de KEY_B64
+    await _login(client)
+
+    resp = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": KEY_B64, "confirmed": True}
+    )
+
+    assert resp.status_code == 204
+    assert sentinel_exists()
+    assert (await client.get("/api/personas")).status_code == 200
+
+
+async def test_confirmed_unlock_without_archives_still_creates_sentinel(client):
+    """Instalação nova (0 `.aes`): não há o que provar, fluxo como sempre."""
+    from pwm.vault import sentinel_exists
+
+    await _login(client)
+    resp = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": KEY_B64, "confirmed": True}
+    )
+
+    assert resp.status_code == 204
+    assert sentinel_exists()
+
+
+async def test_sentinel_path_skips_archive_probe(client):
+    """Decisão (2): com sentinel existente e batendo NÃO há prova contra os
+    `.aes` — o auto-unlock continua rápido e intocado."""
+    from pwm.vault import sentinel_exists
+
+    await _login(client)
+    r = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": KEY_B64, "confirmed": True}
+    )
+    assert r.status_code == 204
+    assert sentinel_exists()
+
+    # `.aes` que esta chave NÃO abriria: se houvesse prova aqui, daria 409
+    _write_archive(b"\x09" * 32)
+
+    await _login(client)
+    r = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": KEY_B64, "confirmed": True}
+    )
+    assert r.status_code == 204
+    assert (await client.get("/api/personas")).status_code == 200
