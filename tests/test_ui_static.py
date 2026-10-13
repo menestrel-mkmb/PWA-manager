@@ -495,6 +495,10 @@ def test_addons_view_wired_to_store() -> None:
     assert "add-on sem storage" in view
     assert "storageless" in view
 
+    # add-on sem storage vira controlo só de instalação (2026-10-13):
+    # import/export/captura ocultos no detalhe e nas linhas
+    assert "isStorageless" in view
+
     # docs/addons-ui-v2.md: dois grupos + ações condicionais (D1/D4/D7)
     assert "groupInstalled" in view and "groupNew" in view
     assert "Instalado (" in view and "Não instalado (" in view

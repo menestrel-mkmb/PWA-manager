@@ -107,6 +107,11 @@ export default {
             return null;
         });
         const hasConfig = computed(() => !!configSource.value);
+
+        // Add-on sem storage (XPI provado sem uso de storage): nada a
+        // capturar/exportar/injetar — o detalhe vira só controlo de instalação
+        // (pedido do usuário 2026-10-13).
+        const isStorageless = computed(() => !!item.value?.storageless);
         const configSummary = computed(() =>
             configSource.value
                 ? `${Object.keys(configSource.value.keys || {}).length} chave(s)`
@@ -201,6 +206,7 @@ export default {
 
         // ------------------------------------------------------- ações
         async function captureRow(p) {
+            if (isStorageless.value) return;
             const r = await store.captureAddon(item.value.addon_id, p.profile_id);
             if (r) importedEnvelope.value = null;
         }
@@ -427,6 +433,7 @@ export default {
         }
 
         function pickImport() {
+            if (isStorageless.value) return;
             importInput.value?.click();
         }
 
@@ -531,6 +538,7 @@ export default {
             groupInstalled, groupNew, instActionable, newActionable,
             allInstalled, allNew, selInstalled, selNew,
             configSource, hasConfig, configSummary, configIsPartial, sourceLabel,
+            isStorageless,
             stage0Backup, seededInSession,
             selectAddon, closeDetail, cardSummary, installedCount,
             captureRow, injectRow,
@@ -627,7 +635,7 @@ export default {
                   <i class="bi bi-shield-lock me-1"></i>Silenciosa
                 </button>
               </div>
-              <button class="btn btn-sm btn-outline-success"
+              <button v-if="!isStorageless" class="btn btn-sm btn-outline-success"
                       :disabled="running || !configSource"
                       :title="configSource
                           ? 'Baixa o envelope da config atual como JSON'
@@ -635,7 +643,7 @@ export default {
                       @click="store.downloadAddonEnvelope(configSource)">
                 <i class="bi bi-download me-1"></i>Baixar JSON
               </button>
-              <button class="btn btn-sm btn-outline-secondary"
+              <button v-if="!isStorageless" class="btn btn-sm btn-outline-secondary"
                       :disabled="running" @click="pickImport">
                 <i class="bi bi-upload me-1"></i>Carregar JSON
               </button>
@@ -673,7 +681,7 @@ export default {
                 Instalado ({{ groupInstalled.length }})
               </h6>
               <div class="d-flex gap-2 align-items-center flex-wrap">
-                <label class="small mb-0 text-secondary">
+                <label v-if="!isStorageless" class="small mb-0 text-secondary">
                   <input type="checkbox" v-model="allInstalled"
                          :disabled="running || !instActionable.length" />
                   Selecionar todos ({{ instActionable.length }})
@@ -697,13 +705,14 @@ export default {
 
             <div v-for="p in groupInstalled" :key="p.profile_id" class="app-row"
                  :title="rowHint(p)">
-              <input type="checkbox" :value="p.profile_id" v-model="selInstalled"
+              <input v-if="!isStorageless" type="checkbox" :value="p.profile_id"
+                     v-model="selInstalled"
                      :disabled="running || p.in_use || p.archived || !p.has_store" />
               <span class="app-name" :title="p.profile_id">{{ profileLabel(p) }}</span>
               <span class="badge" :class="badgeFor(p)"
                     style="font-size:0.65rem;">{{ labelFor(p) }}</span>
               <span class="ms-auto d-flex gap-2">
-                <button class="btn btn-sm btn-outline-primary"
+                <button v-if="!isStorageless" class="btn btn-sm btn-outline-primary"
                         :disabled="running || p.in_use || p.archived || !p.has_store"
                         :title="catchHint(p)"
                         @click="captureRow(p)">
