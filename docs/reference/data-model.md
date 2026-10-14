@@ -1,0 +1,144 @@
+# Modelo de dados
+
+Contratos de persistência. Fontes: `pwm/db.py`, `pwm/config.py`, `pwm/external.py`, `pwm/vault.py`, `pwm/addons.py`.
+
+## Banco SQLite — `data/persona_manager.db`
+
+Conexão (`pwm/db.py`): `sqlite3.Row`, autocommit (`isolation_level=None`), `PRAGMA journal_mode=WAL`, `PRAGMA foreign_keys=ON`, `PRAGMA busy_timeout=5000`. `SCHEMA_VERSION = 2`; migrações idempotentes aplicadas por `initialize_db()` em qualquer boot.
+
+### v1 — `SCHEMA_SQL`
+
+#### `personas`
+| Coluna | Tipo | Restrições |
+|---|---|---|
+| `id` | TEXT | PRIMARY KEY; `uuid4().hex[:8]` ou `all` |
+| `name` | TEXT | NOT NULL |
+| `enabled` | BOOLEAN | DEFAULT 0; `all` nasce com 1 |
+| `sort_order` | INTEGER | DEFAULT 0 |
+| `created_at` / `updated_at` | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP |
+
+Linhas especiais criadas apenas por `_import_sites_from_config` (`adapter/routes/system.py`): **`all`** (balde de não-atribuídos; recebe todo site quando habilitada) e **`temp-new`** (criada se existem órfãos e `all` está desabilitada).
+
+#### `sites`
+| Coluna | Tipo | Restrições |
+|---|---|---|
+| `app_id` | TEXT | PRIMARY KEY (ULID do firefoxpwa) |
+| `profile_id` | TEXT | NOT NULL; ULID do perfil real; pode ser `""` |
+| `name` | TEXT | NOT NULL |
+| `url` | TEXT | NOT NULL |
+| `icon_url` | TEXT | NULL |
+| `source` | TEXT | CHECK IN (`'manager'`, `'external'`, `'imported'`) DEFAULT `'manager'` |
+| `last_seen` | TIMESTAMP | NULL |
+| `created_at` | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP |
+
+Escritores: `_import_sites_from_config` (UPSERT, `source='imported'`), `rebuild_db_from_snapshot` (`source='imported'`); remoção por `resolve_stale_forget` e `resolve_real_missing_forget`.
+
+#### `persona_sites` (n:n)
+| Coluna | Referência |
+|---|---|
+| `persona_id` | `personas.id` ON DELETE CASCADE |
+| `app_id` | `sites.app_id` ON DELETE CASCADE |
+| PK composta | `(persona_id, app_id)` |
+
+#### `runtime_state`
+| Coluna | Tipo |
+|---|---|
+| `key` | TEXT PRIMARY KEY |
+| `value` | TEXT (JSON) |
+| `updated_at` | TIMESTAMP DEFAULT CURRENT_TIMESTAMP |
+
+Único escritor: `set_runtime_state` (INSERT OR REPLACE). Ler: `get_runtime_state(key) -> dict | None`.
+
+#### `desktop_files`
+| Coluna | Tipo | Restrições |
+|---|---|---|
+| `app_id` | TEXT | PRIMARY KEY, FK → `sites.app_id` |
+| `original_name` | TEXT | NOT NULL |
+| `is_hidden` | BOOLEAN | DEFAULT 0 |
+| `updated_at` | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP |
+
+Upsert idempotente em `toggle_visibility`; lido por `detect_visibility_drift`/`reapply_visibility`.
+
+### v2 — migração
+
+#### `scripts`
+| Coluna | Tipo | Restrições |
+|---|---|---|
+| `id` | TEXT | PRIMARY KEY (`secrets.token_hex(6)`); seeds `seed-permissoes`, `seed-cache-50mb` |
+| `title` | TEXT | NOT NULL |
+| `description` | TEXT | DEFAULT '' |
+| `prefs` | TEXT | NOT NULL (JSON array de `{key, value}`) |
+| `sort_order` | INTEGER | DEFAULT 0 |
+| `created_at` / `updated_at` | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP |
+
+### Relações e namespaces
+
+```
+personas 1 ──< persona_sites >── n sites 1 ──1 desktop_files
+                                  sites.profile_id ── perfil real (~/.local/share/firefoxpwa/profiles/<id>)
+personas.id ──────────────────── data/profiles/<persona_id>.aes   (namespace: managed_persona_ids())
+sites.profile_id ─────────────── data/profiles/<site_profile>.aes  (namespace: managed_profile_ids())
+```
+
+Duas famílias de identificador compartilham `data/profiles/`: `managed_persona_ids()` (uuids curtos de persona) e `managed_profile_ids()` (ULIDs reais distintos em `sites.profile_id`).
+
+### Integridade e backup
+
+- `verify_integrity() -> {ok, path, quick_check, fk_violations, schema_version}` — `PRAGMA quick_check` + `PRAGMA foreign_key_check`; gate de boot `pwm db verify-integrity` (exit 1).
+- `backup_db(dest=None) -> Path` — API de backup do SQLite → `backups/persona_manager.<ts>.db` chmod 0600.
+- `rebuild_db_from_snapshot(snapshot_path) -> int` — INSERT OR IGNORE de `config.last_valid.json`.
+
+## Registro de chaves `runtime_state`
+
+| Chave | Significado | Escritores |
+|---|---|---|
+| `jwt_secret` | Segredo HS256 (base64 de 32 B aleatórios) | `security.get_jwt_secret()` |
+| `crypto_salt` | Legada — migrada para `vault.json` por `_migrate_from_db()` | `vault.py` |
+| `install_mode` | `{enabled: bool}` / estado ativo | `effective.set_install_mode` (via POST `/settings/install-mode`) |
+| `reconcile_pending` | Flag de reconciliação pendente | `effective.set_reconcile_pending` |
+| `apply_progress` | Marcador de progresso `{running, current, total, message}` | `_start_apply_marker`/`_tick`/`_finish` |
+| `last_apply` | Relatório convergido `{ts, ok, locked, unlocked, hidden, shown, pending, failed, rounds}` | `converge_state`/`apply_state` |
+| `apply_gen` | Contador durável de mutação; incrementado somente em `set_reconcile_pending(True)` e POST `/sites/sync` | `effective.py` |
+| `pending_lock` | Pendências de lock/unlock (enriquecidas com `label`/`apps`/`in_use`) | `effective.get_pending`/`_add_pending` |
+| `session_status` | `{locked, encrypted_count, failed_count, skipped_count}` do último `secure_lock`/`lock_all` | `session.secure_lock` |
+| `lock_on_logout` | `{enabled: bool}` DEFAULT True | POST `/settings/lock-on-logout` |
+
+## Mapa do filesystem
+
+Raiz `DATA_DIR` (`PWM_DATA_DIR`, default `<repo>/data` ou `~/.local/share/pwa-manager`):
+
+| Caminho | Papel | Componente |
+|---|---|---|
+| `persona_manager.db` | Banco (ver acima) | `db.py` |
+| `vault.json` | salt + iterações do cofre (chmod 600) | `vault.py` |
+| `key-sentinel.aes` | Sentinela (`pwm-sentinel-v1`) | `vault.py` |
+| `profiles/*.aes` + `profiles/<id>/` | Arquivos cifrados e diretórios decifrados | `session.py` |
+| `real-profiles/*.aes` | Arquivos cifrados de perfis reais (`REAL_ARCHIVE_DIR`) | `session.py` |
+| `backups/` | `persona_manager.<ts>.db`, `backups/*.aes` (orphan archive), `addon-store/<pid>/<aid>/<ts>/` | `db.py`, `sync.py`, `addons.py` |
+| `config.complete.json` / `config.last_valid.json` | Snapshot derivado / último válido | `merge.py` |
+| `scripts.json` | `scripts.json` dentro do bundle de resgate (export) | `vault.export_bundle` |
+| `addon-envelopes/<addon-id>.json` | Envelope de config persistido | `addons.persist_envelope` |
+| `addon-state.json` | Estados de ciclo de vida + histórico (últimos 20) | `addons.record_state` |
+| `addon-install.json` | Estados de instalação (`dialog`/`silent`) | `addons.launch_dialog_install`/`install_silent` |
+| `addon-xpi/<addon-id>.xpi` | Cache de XPI | `addons.ensure_xpi_cache` |
+| `policy-backups/` | `policies-<ts>.json` — backup antes de alterar política | `policy.py` |
+| `pwm.log` | Log rotativo (3×1 MB) | `logging_config.py` |
+| `.op.lock` | flock de operações de perfil | `oplock.py` |
+| `key-sentinel.aes` em `SENTINEL_PATH` | Ver acima | — |
+
+Fora de `DATA_DIR` (stores host, protegidos por `external.assert_writable`):
+
+| Caminho (default) | Papel |
+|---|---|
+| `~/.local/share/firefoxpwa/` | config do runtime, `profiles/<ulid>/`, `template/*.template`, `runtime/distribution/policies.json` |
+| `~/.local/share/applications/FFPWA-*.desktop` | Launchers (→`.deskcrypt` quando oculto, chmod 0600) |
+| `~/.config/pwa-manager/config.json` | Config viva (`LIVE_CONFIG_PATH`) |
+| `~/.var/app/org.mozilla.firefox/...` | Fallback Flatpak, apenas com raiz default |
+
+## Identidades e navegação de arquivos
+
+- `.aes` — arquivo cifrado PWM2 (header 33 B: `PWM2|v|salt|nonce`; tamanho do `.aes` = clear + 49 B).
+- `FFPWA-<app_id>.desktop` — launcher gerado pelo firefoxpwa; `.deskcrypt` = oculto.
+- `storage/default/moz-extension+++<UUID>/idb/*.sqlite` — store IndexedDB de add-on; sufixo `^userContextId=4294967295`, `user_version=416`.
+- `data/addon-envelopes/` — envelope `pwm-addon-storage` v1.
+- `data/backups/addon-store/...` — árvore bruta por perfil + `manifest.json` com sha256.

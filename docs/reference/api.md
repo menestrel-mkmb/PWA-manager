@@ -1,0 +1,104 @@
+# API HTTP
+
+Superfície completa do `adapter/` (FastAPI). Base `/api`, mesmo domínio; CORS apenas `http://localhost:5173` (dev). Dependências:
+
+| Dependência | Exige | Falha | Usada em |
+|---|---|---|---|
+| `get_session_id` | Cookie JWT `pwm_session` (HS256, TTL 15 min) | 401 `Não autenticado` / `Sessão expirada` / `Token inválido` | rotas pré-unlock |
+| `get_current_session` | JWT + chave registrada | 401 / 403 | rotas pós-unlock |
+| `get_aes_key` | JWT + chave 32 B na RAM (`session_store`) | 401 sem JWT · 403 sem chave | maioria das rotas |
+
+Mapeamento de erros de domínio: `ScriptError`→400, `AddonError`→400, `LookupError`→404, `PermissionError` (incl. `VaultKeyMismatch`)→409, `HostStoreBlockedError`→403.
+
+## Auth — `/api/auth`
+
+| Rota | Req | Res | Erros |
+|---|---|---|---|
+| `POST /login` | `{password}` | `{status: "ok"}` + cookie HttpOnly JWT | 401 senha incorreta; 500 hash admin não configurado |
+| `POST /unlock` | `{aes_key_b64, confirmed=true}` — b64 de 32 B exatos | 204 vazio | 401 sentinela não confere; 409 ARCHIVE_KEY_MISMATCH; 409 first-run (sem sentinela, `confirmed=false`) |
+
+`confirmed=false` é o auto-unlock pós-login: valida a chave mas nunca cria sentinela nem a armazena.
+
+## System — `/api`
+
+| Rota | Req | Res |
+|---|---|---|
+| `GET /sync` | — | `{anomalies, db_consistent, fs_consistent, config_valid, requires_resolution}` (run_sync, somente leitura) |
+| `GET /config/crypto-params` | JWT only | `{iterations, hash: "SHA-256", key_size: 32, salt_b64}` |
+| `GET /settings/install-mode` | JWT | `{enabled}` |
+| `POST /settings/install-mode` | `{enabled}` | `{enabled, reconcile_pending: true}` — grava runtime_state, liga/desliga watcher, importa sites, sincroniza config |
+| `GET /settings/lock-on-logout` | JWT | `{enabled}` (default true) |
+| `POST /settings/lock-on-logout` | `{enabled}` | `{enabled}` |
+| `POST /sites/sync?reconcile=bool` | — | com `reconcile=true`: + `{locked, unlocked, hidden, shown, pending, failed, config_synced, imported, updated, total_in_config, profiles_created, assigned, temp_persona?}`; sempre incrementa `apply_gen` |
+| `GET /status` | — | `{reconcile_pending, pending, firefoxpwa_ok, apply, last_apply}` |
+
+## Recovery — `/api/recovery` (`get_aes_key`)
+
+| Rota | Req | Res |
+|---|---|---|
+| `GET /manifest` | — | `{requires_auth, anomalies, fs_consistent, config_valid}` |
+| `POST /resolve` | `{type, entity_id, action, target_persona_id?, target?}` | `{"status": <por par tipo×ação>}` — matriz completa em [state-machines.md](state-machines.md#recuperação--anomalia--ação); erros: 400 par inválido, 404 ausente, 409 permissão/vault |
+| `POST /finalize` | — | `{requires_auth, anomalies}` |
+
+## Personas — `/api/personas` (`get_aes_key`)
+
+| Rota | Req | Res | Erros |
+|---|---|---|---|
+| `GET ""` | — | `[PersonaOut {id, name, enabled, sort_order, site_ids}]` (persona `all` recebe todos os ids) | — |
+| `POST ""` | `{name}` | PersonaOut (id `uuid4().hex[:8]`) | 400 nome vazio |
+| `POST /{id}/rename` | `{name}` | `{status, id, name}` | 400 se `all`; 404 |
+| `POST /{id}/delete` | — | `{status: "deleted", id}` | 400 se `all`; 404; cascatada de `persona_sites` |
+| `POST /{id}/sites` | `{site_ids[]}` | `{status: "saved", id, count, reconcile_pending: true}` | 404 |
+| `POST /{id}/toggle` | — | `{status: "toggled", id, reconcile_pending}` | 404 |
+
+## Sites / Effective
+
+| Rota | Req | Res |
+|---|---|---|
+| `GET /api/sites?persona_id=` | — | `[{app_id, name, url, icon_url, source, profile_id, persona_count, persona_names, unassigned}]` (contagem exclui balde `all`; ORDER BY name NOCASE) |
+| `GET /api/effective/state` | `get_aes_key` | `effective_view()`: sites com `profile_state ∈ {both, decrypted, encrypted, missing}`, pendências, summary, last_apply, install_mode |
+
+## Actions — `/api/actions` (`get_aes_key`)
+
+| Rota | Req | Res |
+|---|---|---|
+| `POST /restore` | `{profile_ids?[], all? bool}` | `{restored[], failed[{id,error}]}` |
+| `GET /pending` | — | `{items[...]}` (enriquecidos com `label`/`apps`/`in_use`) |
+| `POST /retry?force=` | — | ApplyReport `{locked, unlocked, hidden, shown, pending, failed}` |
+| `POST /close` | `{app_id? , profile_id?, force}` | `{profile_id, pids, closed, forced, locked, hidden, pending, failed}` (404 se perfil não resolvido) |
+| `POST /apply` (SSE) | — | eventos `progress` / `complete` (só estável, com `rounds`) / `error`; heartbeat 0,5 s |
+| `POST /lock` (SSE) | `get_current_session` | eventos `progress` → `complete` (payload lock_all) → `wiped`; wipe da chave + cookie expirado no fim |
+
+## Scripts — `/api/scripts` (`get_aes_key`; ScriptError→400, LookupError→404)
+
+| Rota | Req | Res |
+|---|---|---|
+| `GET ""` | — | lista (ORDER BY title NOCASE) |
+| `POST ""` (201) | `{title, description="", prefs[]}` | script |
+| `PUT /{id}` | `{title, description, prefs}` | script |
+| `DELETE /{id}` | — | `{deleted: true}` |
+| `GET /{id}/status` | — | `{items[{app_id, name, profile_id, status, reason, in_use}], template}` |
+| `POST /{id}/apply` | `{targets[], include_template}` | `{applied, skipped[{id,reason}], failed, template}`  |
+| `POST /{id}/remove` | `{targets[], include_template}` | idem |
+| `GET /export` | — | `pwm-scripts` v1 + `Content-Disposition: attachment` |
+| `POST /import` | `{scripts, replace=false}` | `{created, updated, removed}` (formato/version inválidos → 400) |
+
+## Add-ons — `/api/addons` (`get_aes_key`; AddonError→400, LookupError→404)
+
+| Rota | Req | Res |
+|---|---|---|
+| `GET ""` | — | `overview()` |
+| `POST /capture` | `{addon_id, profile_id?}` | envelope |
+| `POST /apply` | `{addon_id, source_profile?, envelope?, targets[], install=false}` | `{applied[{profile_id,state,written,kept,backup_ts,seeded}], skipped, failed[{profile_id,error}]}` |
+| `POST /install` | `{addon_id, targets[], mode="seed"\|"dialog"\|"silent"}` | por modo: dialog exige exatamente 1 alvo (400); `{installed[{profile_id, uuid, xpi}], skipped, failed}` |
+| `POST /install-status` | `{addon_id}` | payload de detecção/conclusão (polling UI 2 s) |
+| `POST /install-cancel` | `{addon_id, profile_id?}` | cancela pendência |
+| `POST /policy-remove` | `{addon_id}` | `{policy_removed, cancelled, done}` |
+| `GET /xpi/{addon_id}` | **sem auth** (localhost) | `FileResponse application/x-xpinstall`; 404 se cache falha |
+| `POST /uninstall` | `{addon_id, targets[]}` | `{restored, skipped, failed}` |
+| `POST /verify` | `{addon_id, profile_id}` | `{"state": "verified", "keys": n}` |
+| `POST /rollback` | `{addon_id, profile_id, ts?}` | estado `rolled-back` |
+
+## UI — endpoint map (lado cliente)
+
+A UI consome apenas as rotas acima via `Api` (fetch, `credentials:"include"`); SSE via POST-over-fetch (EventSource não faz POST). Fluxos de chamada: [ui.md](ui.md); contratos de cada rota: tabelas acima.

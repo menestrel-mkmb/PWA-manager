@@ -1,0 +1,133 @@
+# Máquinas de estado
+
+Contratos transicionais. Fontes: `pwm/effective.py`, `pwm/session.py`, `pwm/sync.py`, `pwm/addons.py`, `pwm/userjs.py`, `ui/stores/*`.
+
+## Autenticação (UI — `ui/stores/auth.js`)
+
+Estados: `login | unlock | recovery | locking | dashboard` (`auth.state`).
+
+```
+login ──(auto-unlock, confirmed=false)──┬─→ (sentinel ok)  finishUnlock ─→ recovery? n→ dashboard
+   │                                    └─→ unlock (tela)
+unlock ──(confirmed=true)── finishUnlock ─→ recovery | dashboard
+recovery ──(finalize; requires_auth=false)── dashboard
+dashboard ──(Encerrar sessão)── locking ──(wiped + 1,5 s)── login
+locking: Dashboard permanece montado (navegação pelo SecureLockBtn)
+```
+
+- 401 em qualquer chamada exceto `POST /auth/login` → modal "Sua sessão expirou" (idempotente) → OK → `login`.
+- `403` = sessão válida sem chave → fluxo unlock; `409 FIRST_RUN_CONFIRM_MESSAGE` → tela de confirmação; `409/401` de sentinela → tela unlock com mensagem.
+
+## Sessão HTTP (`adapter/routes/auth.py` + `session_store.py`)
+
+```
+sem cookie ──POST /auth/login── cookie JWT (15 min)
+JWT ok, sem chave ──POST /auth/unlock── chave 32 B na RAM (204)
+JWT expirado ──401 (qualquer rota)── wipe necessária do cliente
+POST /actions/lock ──(opcional lock_all)── wipe da chave + cookie Max-Age=0
+lifespan shutdown ──lock_all(deadline 25 s)── store.wipe() total
+TTL 900 s — expiração preguiçosa (get_key/any_key/cleanup_expired)
+```
+
+Códigos: `401` "Não autenticado"/"Sessão expirada"/"Token inválido"; `403` "Chave mestre não disponível. Faça unlock."; `401` "Senha mestra incorreta."; `409 ARCHIVE_KEY_MISMATCH` / `409` first-run.
+
+## Máquina de convergência (`pwm/effective.py`)
+
+Estado desejado (`compute_effective_state`) ←→ real (`plan_actions` via filesystem) ⇒ `ActionPlan {encrypt_profiles, decrypt_profiles, hide_sites, show_sites}`.
+
+```
+muação de DB ──set_reconcile_pending(True)── apply_gen += 1 ; reconcile_pending=True
+POST /sites/sync ──── apply_gen += 1 (mesmo com reconcile=false)
+converge_state ──laço── cada rodada: gen_start = apply_generation()
+    apply_state (uma passada, sob profile_ops)  ├ encrypt inativos → locked → _remove_pending
+                                                ├ pending/conflict → _add_pending
+                                                ├ decrypt ativos → unlocked
+                                                ├ visibilidade .desktop (esconde mesmo em uso)
+                                                └ catalog.apply_catalog(inactive_sites)
+    abort cooperativo entre perfis quando apply_generation() ≠ gen_start
+    estável (gen não mudou na rodada inteira) ──→ sai
+```
+
+Marcadores no fim (`_finish_apply_marker`):
+| Situação | `apply_progress.running` | `reconcile_pending` |
+|---|---|---|
+| Sucesso com gen estável | `false` | `false` |
+| Sucesso com gen alterado ("replanejando…") | `true` | `true` |
+| Exceção | `false` | `true` |
+
+Todos os casos gravam `last_apply = {ts, ok, locked, unlocked, pending, failed, rounds}`. Boot força `apply_progress = {running: false}` (`adapter/main.py`).
+
+## Ação de perfil — `ProfileActionResult.status ∈ {locked, unlocked, pending, noop, conflict}`
+
+`pwm/session.py` — cada perfil, sob `profile_ops()`:
+
+`lock_profile`: `noop` (sem dir) → `pending` (`in_use`, force=false) → `conflict` (`.aes` já existe `archive_exists`; ou `cleanup_failed`) → `locked` (snapshot triplo antes de `rmtree`).
+`unlock_profile`: `noop` (sem `.aes`; destino existe) → `unlocked` (extração verificada primeiro; `.aes` preservado em qualquer falha).
+
+`lock_all`: inclui `skipped` com motivos `in_use` | `archive_exists` | `deadline` (deadline 25 s no shutdown; `pwm lock --force` contorna `in_use`).
+
+## Recuperação — anomalia × ação (`AnomalyType` × `resolve`)
+
+Consumido identicamente por `POST /api/recovery/resolve` e `pwm resolve`.
+
+| Anomalia | Ações | Efeito / resultado |
+|---|---|---|
+| `unmanaged_decrypted` | `archive` / `import` | arquivado → `backups/`; importado como persona desabilitada |
+| `orphan_archive` | `archive` | `.aes` movido para `backups/` |
+| `missing_profile` | `forget` / `relink` / `restore_archive` | remove persona+junções / aponta para dir existente / restaura `backups/*.aes` |
+| `config_drift` | `regenerate` / `restore_snapshot` | `publish_config` / copia snapshots sobre config viva (global: `entity_id="__global_reset__"`) |
+| `pending_decrypt` | `complete` / `discard` | re-cifra sobre `.aes` (`archive_profile`) / `rmtree` dir mantendo `.aes` |
+| `stale_site` | `forget` | remove de `persona_sites` e `sites` |
+| `desktop_visibility_drift` | `reapply` | reaplica estado de `desktop_files` |
+| `real_pending_decrypt` | `complete` / `discard` | mantém dir, remove `.aes` / `PermissionError` se em uso |
+| `real_missing_profile` | `forget` | remove sites/perfis refs + `publish_config` |
+| `catalog_drift` | `reapply` | `catalog.apply_catalog` |
+
+Erros: par não suportado → 400; `FileNotFoundError` → 404; `PermissionError` (incl. `VaultKeyMismatch`) → 409. `finalize` re-gateia `requires_auth`.
+
+## user.js / pref (`pwm/userjs.py`)
+
+`STATUS ∈ {applied, missing, divergent, no_file}`
+
+```
+no_file / missing ──set_prefs── applied
+divergent ──set_prefs── applied        (single-write upsert; no-op → False)
+qualquer ──remove_prefs── (bottom-up; no-op → False)
+```
+Perfis indisponíveis: `("unavailable", "criptografado"|"perfil ausente"|"sem profile"|"sem template")`. Escrita em perfil em uso prossegue ("efeito ao reiniciar").
+
+## Add-on — ciclo de vida (`pwm/addons.py`, `data/addon-state.json`, histórico últimos 20)
+
+```
+never ──export_addon── exported | "exported (partial)"
+never ──launch_dialog_install (awaiting)── installed (uuid em prefs.js) | cancelled (aberto e fechado sem instalar)
+never ──install_silent (awaiting, policy ativa)── installed (todos os alvos) → policy removida
+never ──seed_install── installed (+marker seeded)   [retirado para novas instalações; uninstall_seed reverte]
+import_addon ──(backup bruto → upsert → re-read verify)── verified
+divergência na verificação ──auto-rollback restore_backup── failed(reason)
+rollback_addon ── rolled-back
+```
+
+Estados completos do enum da UI: `never | installed | awaiting | cancelled | exported | "exported (partial)" | verified | failed | rolled-back`. `install-cancel` → `cancelled`. Falha de chave → `failed` com `backup_ts`.
+
+## Cooldown de pendência (UI — `PendingActions.js`)
+
+```
+item em uso ──Fechar (SIGTERM)── 3 s COOLDOWN_SECONDS ──→ "Forçar fechar" (SIGKILL) visível
+estado em escopo de módulo — sobrevive a modal/abas
+```
+
+## Modo e navegação (UI — `ui/stores/dashboard.js`)
+
+- `currentMode: runtime | edit | install` — `enterEditMode` → edit; `exitEditMode`/`savePersonaSites` → runtime; `setInstallMode` → install/runtime. `load()` não sobrescreve `edit`.
+- `mainTab: personas | scripts | addons`; `personaPage: estado | lista`. Seleções (`selectedScriptId`, `addonCapture`) sobrevivem à troca de abas.
+- `activity: {running, phase, current, total, message}` com fases `apply | lock | scripts | addons | externo`; reentrada bloqueada por `activity.running` em todas as ações mutadoras da UI.
+- Aplicação externa: `load()` detecta `apply.running` → fase `externo` + polling GET `/status` a cada 2,5 s até `running=false`.
+- Install-mode do add-on (regenerativo no login): `silent` sem consentimento em disco → degrada para `dialog` e registra.
+
+## Instalação de add-on (UI — polling)
+
+```
+POST /addons/install (dialog|silent) ──2 s loop POST /addons/install-status──
+    disco (uuid em prefs.js) → installed | aberto sem instalar → cancelled | timeout 300 s → install-cancel
+```

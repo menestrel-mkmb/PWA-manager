@@ -1,0 +1,102 @@
+# Workflows
+
+Fluxos ponta a ponta. Fontes: `adapter/main.py`, `adapter/routes/*`, `systemd/pwa-manager.service`, `pwm/*`, `ui/stores/*`.
+
+## Boot
+
+Inicialização da unidade systemd e do ciclo de vida do adapter:
+
+1. `ExecStartPre` (ordem obrigatória): `pwm deps-check` → `pwm recovery --full-scan --strict` → `pwm db verify-integrity`
+2. `ExecStart`: `uvicorn adapter.main:app --host 127.0.0.1 --port $PWM_PORT --workers 1` com `TimeoutStopSec=120`
+
+Lifespan do adapter (`adapter/main.py`):
+
+- start: `setup_logging()` → `initialize_db()` → `_import_sites_from_config()` (idempotente) → `_sync_live_config()` → `set_reconcile_pending(has_encrypted_active_profiles())` → força `apply_progress = {running: false}` → inicia watcher (3 s) se install-mode estava ativo.
+- shutdown: para o watcher → `lock_all(store.any_key(), force=False, deadline_seconds=25)` quando `lock_on_logout=true` → `store.wipe()`.
+
+Não existe `ExecStop=pwm lock`: não há TTY para a senha mestre; o lock do shutdown cifra com a chave que já está na RAM.
+
+Manifesto de recuperação em `/tmp/pwm-recovery-manifest.json` — `{timestamp, requires_auth, anomalies: {…}, integrity: {db_ok, config_ok}}` — gravado por `pwm recovery --full-scan --strict` (exit 1 se `PRAGMA quick_check` falha; anomalies não vazio → `requires_auth=true`).
+
+## Autenticação e desbloqueio
+
+```
+senha admin ──POST /auth/login── bcrypt ── cookie JWT HttpOnly 15 min
+cliente ──GET /config/crypto-params── PBKDF2-SHA256 600k local (salt do vault) ── 32 B ─
+POST /auth/unlock {aes_key_b64, confirmed}
+ ├ sentinela existe → verify_sentinel
+ │   ├ ok → store.set_key → 204
+ │   └ fail → 401 "Senha mestra incorreta." → tela unlock
+ ├ sem sentinela + confirmed=true → prova key_opens_any_archive (.aes menor primeiro, limit=3, ~0,35 s)
+ │   ├ não abre nenhuma → 409 ARCHIVE_KEY_MISMATCH
+ │   └ abre ≥1 → create_sentinel + store.set_key → 204
+ └ sem sentinela + confirmed=false → 409 mensagem de primeira execução (chave nunca armazenada)
+```
+
+Rotas protegidas usam `get_aes_key`: `401` sem JWT · `403` JWT válido sem chave.
+
+## Reconciliação (mutações → convergência)
+
+Toda mutação de persona/sites/install-mode/sync responde rápido e marca `reconcile_pending: true`; a UI dispara `runApply`:
+
+```
+POST /actions/apply (SSE) → converge_state (thread executor)
+  eventos: progress {current,total,message,profile_id?,action?,label?} · heartbeat 0,5 s
+           complete {locked,unlocked,hidden,shown,pending,failed,rounds} (apenas estável) · error {error}
+UI: loadResultante a cada progress; log de falhas; toast de resumo; load() no finally
+SERVIDOR: progresso durável em runtime_state; clientes externos fazem polling GET /status a cada 2,5 s (fase "externo")
+```
+
+## Encerramento de sessão seguro (`POST /actions/lock`, SSE)
+
+`SecureLockBtn` → UI entra em `locking` (Dashboard permanece montado, fase `"lock"`); servidor:
+
+1. lê `lock_on_logout` (se `false`: sem criptografia, resultado desabilitado);
+2. `lock_all(vault_key, force=false)` — cifra **todos os perfis gerenciados**, oculta todos os launchers, suspende o catálogo do firefoxpwa via `catalog.apply_catalog`;
+3. `store.wipe(session_id)` + `Set-Cookie: pwm_session=; Max-Age=0`;
+4. evento `wiped` → UI: atraso 1,5 s → `onLockComplete()` → estado `login`.
+
+Mesmo fluxo no shutdown do processo, com `deadline_seconds=25`.
+
+## Recuperação
+
+Roteamento: após unlock, `finishUnlock` faz GET `/recovery/manifest`; `requires_auth=true` → RecoveryView. Para cada anomalia: ação tipada via POST `/recovery/resolve`; botão "Concluir" desabilitado enquanto houver pendências; `finalize` reavalia `requires_auth`. Equivalentes de CLI: `pwm resolve --type … --action …`, `pwm db rebuild-from-snapshot data/config.last_valid.json`, `pwm catalog restore`.
+
+## Scripts (user.js)
+
+Modelo: DB `scripts.prefs` ↔ arquivos reais `user.js` (o disco é a verdade por perfil).
+
+- destino = perfis reais via `sites.profile_id`; `__template__` = linha fixa herdada por novos perfis.
+- `POST /scripts/{id}/apply|remove` sobre `targets[]` sob `profile_ops()` → `{applied, skipped:[{id,reason}], failed}`. Motivos de skip: `criptografado`, `perfil ausente`, `sem template`; perfil em uso **não** pula ("efeito ao reiniciar").
+- fluxo UI: card grid ↔ detalhe; seleção múltipla com select-all; seleção divergente recebe aviso de conflito; import UI é sempre merge (`replace:false`) — `--replace` é exclusivo do CLI.
+- export: GET `/scripts/export` → arquivo `pwm-scripts.json`; import aceita merge por id (duplicata rejeitada).
+
+## Add-ons
+
+**Envelope de config (injeção):** captura por perfil (`POST /addons/capture`) → envelope `pwm-addon-storage` v1 (re-encode canônico; blobs de `_file_ids` e prefixos `/cache/`·`/filters/` listados como `skipped {reason:"cache-blob"}`) → aplicação por perfil: backup bruto com sha256 → upsert sqlite em `object_data` → re-read verify → divergência → auto-rollback → estado `verified`.
+
+**Instalação — três modos:**
+
+1. **dialog** (instalação real com o PWA aberto): `launch_dialog_install` troca `start_url` para `file://…/xpi` no firefoxpwa e lança via `systemd-run --user --collect --unit=pwm-launch-<uniq8> -p KillMode=process firefoxpwa site launch --url …` (fallback Popen); fila guiada de 1 por vez na UI; estado `awaiting`; polling a cada 2 s de POST `install-status`; uuid presente em `prefs.js` = prova de disco; sem instalação em 300 s → `install-cancel` (`cancelled`).
+2. **silent** (política temporária): `install_silent` grava `ExtensionSettings[id] = {installation_mode: "normal_installed"}` em `runtime/distribution/policies.json` + registro gerenciado em `data/addon-policy.json`; XPI servida por GET `/api/addons/xpi/{id}` (sem auth, localhost-only); política removida quando todos os alvos instalados (ou via `policy-remove`); consentimento explícito na UI → localStorage `pwm.addons.silentConsent` (regenerativo: ausente → downgrade para dialog).
+3. **seed** (retirado para novas instalações): cópia de XPI + fusão de uuid em `prefs.js`; reversível via `uninstall_seed` (exige marcador `seeded`; restauração de prefs byte-exata).
+
+```
+POST /addons/install {mode} → por alvo (fila guiada na UI)
+   → install-status loop 2 s (timeout 300 s → install-cancel)
+   → prova de disco → "installed" → fim da fila → loadAddons(); (silent) política removida
+```
+
+## Vault (resgate/restauração)
+
+`pwm vault export` — tar.gz com `profiles/`, `real-profiles/`, `vault.json`, `scripts.json`, `addons/*.json`, `README.txt` — escrita atômica, chmod 600, extração segura (rejeita path traversal, nunca falha por schemas desconhecidos — warning + segue).
+
+`pwm vault import` — substitui perfis; upsere de scripts; `invalidate_sentinel()` (próximo unlock exige confirmação). Sentinela nunca é incluída no export.
+
+## Watcher da config viva
+
+`_config_watcher_loop` (intervalo 3 s — mtime/tamanho de `~/.config/pwa-manager/config.json`): instalação externa pelo firefoxpwa → import + sync → `_import_sites_from_config` (UPSERT de sites; órfãos para persona `all`, ou persona `temp-new` quando `all` desabilitada), `_sync_live_config()`, `set_reconcile_pending(True)`. Gatilho manual: POST `/sites/sync?reconcile=…`.
+
+## Pendências (pending_lock)
+
+Sempre enriquecidas com `label`/`apps`/`in_use`. UI: "Fechar" (SIGTERM) → cooldown 3 s → "Forçar fechar" (SIGKILL) via POST `/actions/close {app_id?|profile_id, force}` → `terminate_profile` + `retry_pending`; "Tentar novamente" → POST `/actions/retry`.

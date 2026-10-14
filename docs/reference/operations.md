@@ -1,0 +1,126 @@
+# Operações — troubleshooting
+
+Runbook executável. Cada procedimento abaixo é executável via CLI/journalctl; comandos assumem o shim `~/.local/bin/pwm` (produção) ou `.venv/bin/pwm` (dev).
+
+## Sistema não inicia após atualização
+
+O gate `pwm recovery --full-scan --strict` (ExecStartPre #2) bloqueia o start quando a integridade do DB falha; anomalias normais não bloqueiam — vão para a UI.
+
+```bash
+journalctl --user -u pwa-manager.service -n 50        # motivo exato
+pwm db verify-integrity                              # ok / quick_check / fk_violations
+mv data/persona_manager.db data/persona_manager.db.broken
+pwm db rebuild-from-snapshot data/config.last_valid.json   # ou config.complete.json
+systemctl --user restart pwa-manager.service
+```
+
+Perfis `.aes` permanecem intactos: metadados são reconstruídos, payload só existe em `.aes`.
+
+## Servidor não sobe: `deps-check` falhou
+
+O 1º ExecStartPre é `pwm deps-check`: aborta o start sem o binário `firefoxpwa` no PATH (o serviço subiria, mas Sync/Apply virariam no-op silencioso).
+
+```bash
+journalctl --user -u pwa-manager -n 50 | grep -i firefoxpwa
+command -v firefoxpwa
+pwm deps-check                                       # exit 1 = ausente
+```
+
+Correção: instalar PWAsForFirefox (https://pwasforfirefox.filips.si/installation — binário + extensão + wizard de runtime) **ou**, deliberadamente (dev): `Environment=PWM_SKIP_DEP_FIREFOXPWA=1` na unit. Sintomas correlatos: `scripts/smoke-test.sh` falhando em "firefoxpwa ausente"; banner vermelho no Dashboard (`firefoxpwa_ok`).
+
+## Escrita bloqueada em store externo do host
+
+A guarda de `pwm/external.py` recusa escrita nos 4 stores fora de `DATA_DIR` (perfis reais, catálogo, launchers, config viva) quando existe raiz sandbox declarada. O `deps-check` é o hard block: imprime os caminhos resolvidos e exit 1 enquanto nada autorizar.
+
+```bash
+pwm deps-check
+# na unit, dentro de [Service]:
+#   Environment=PWM_EXTERNAL_HOME=%h     # raiz única: resolve os 4 de uma vez
+#   Environment=PWM_HOST_STORES=1        # ou authorize os stores do host
+systemctl --user daemon-reload && systemctl --user start pwa-manager
+```
+
+- CLI fora do systemd: `PWM_HOST_STORES=1 pwm lock` — ou usar o shim `~/.local/bin/pwm`, que já exporta as envs.
+- Dev: `scripts/dev.sh` já exporta `PWM_HOST_STORES=1`.
+- `PWM_HOST_STORES`/`PWM_EXTERNAL_HOME` são env de processo — **nunca** no `.env` (`Settings` `extra="forbid"` derruba o boot).
+- Sobreposição fina por store (`PWM_REAL_PROFILES_DIR`, `PWM_FIREFOX_CONFIG`, `PWM_APPS_DIR`, `PWM_LIVE_CONFIG`) **não** substitui a autorização: um path fora da raiz declarada continua barrado.
+
+## Lock falha com "Perfil em uso"
+
+1. Identificar o processo: `lsof +D data/profiles/<id>`
+2. Fechar o app associado, ou `pwm lock --force`
+3. Deadline: perfis viram `skipped` com motivo `deadline` — rodar o lock novamente com a sessão aberta (`pwm retry`)
+4. Verificação pós-operação: `pwm sync`
+
+## UI mostra "Sessão expirada" repetidamente
+
+1. TTL padrão 15 min (`session_ttl_seconds`) — re-login é o fluxo normal
+2. Clock do sistema adiantado/atrasado invalida o JWT — `timedatectl`
+3. `--workers 1` é obrigatório: múltiplos workers = session stores separados = chave "perdida" (403)
+4. Modal ausente? Verificar barramento: `grep -c onSessionExpired ui/lib/api.js`
+5. Reinício: `systemctl --user restart pwa-manager.service`
+
+## Loop de recovery
+
+```bash
+pwm recovery --full-scan | tee /tmp/manifest.json     # exportar manifesto
+pwm resolve --type orphan_archive      --id <id> --action archive
+pwm resolve --type unmanaged_decrypted --id <id> --action archive      # pede master password
+pwm resolve --type unmanaged_decrypted --id <id> --action import
+pwm resolve --type missing_profile     --id <id> --action relink --target <dir-atual>
+pwm resolve --type missing_profile     --id <id> --action restore_archive
+pwm resolve --type missing_profile     --id <id> --action forget
+pwm resolve --type pending_decrypt     --id <id> --action complete    # pede master password
+pwm resolve --type pending_decrypt     --id <id> --action discard
+pwm resolve --type config_drift                 --action regenerate|restore_snapshot
+```
+
+Persistindo após resolução correta → bug confirmado; anexar manifesto no issue.
+
+## Página em branco na UI
+
+1. Hard refresh (`Ctrl+Shift+R`)
+2. Console: `Failed to resolve module specifier` = import map desatualizado
+3. Validador (dev): `scripts/validate_phase4.sh` (verifica CDN + fechamento transitivo)
+
+## Performance com muitos perfis
+
+1. Baseline: `python scripts/benchmark_phase5.py` — 75 perfis: lock ≈ 4–6 s
+2. PBKDF2 domina o custo (~0,06 s/perfil clipado) — CPU-bound
+3. Discos lentos afetam pouco
+
+## Serviço não sobe no reboot
+
+`systemd --user` só existe com sessão ativa ou `Linger=yes`:
+
+```bash
+loginctl show-user "$USER" -p Linger     # deve ser Linger=yes
+systemctl --user status pwa-manager -l
+journalctl --user -u pwa-manager -n 50
+```
+
+Linger ausente: `loginctl enable-linger "$USER"` (para outro usuário via `sudo`). Falha logo após o start: a primeira linha do log diz a causa.
+
+## `extra fields not permitted` no boot
+
+`Settings` tem `extra="forbid"` e carrega qualquer chave do `.env`. Chave sobrando (ex.: `PWM_PORT` no `.env`) derruba o boot.
+
+```bash
+journalctl --user -u pwa-manager -n 20 | grep -i fora
+grep -n '=' ~/.config/pwa-manager/.env    # deve conter só ADMIN_PASSWORD_HASH
+```
+
+Correção: mover a chave para a unit (`Environment=...`); a porta é lida de `PWM_PORT` — não editar `--port` na unit.
+
+## `Read-only file system` (ReadWritePaths)
+
+`ProtectHome=read-only` nega escrita fora dos furos:
+
+```bash
+journalctl --user -u pwa-manager -n 50 | grep -i 'read-only'
+grep '^ReadWritePaths=' ~/.config/systemd/user/pwa-manager.service
+```
+
+- Comando escreve fora do systemd mas a UI falha → path faltando nos furos `%h` da unit: acrescentar, `daemon-reload`, restart.
+- DATA_DIR customizado → furo `%h` não cobre; acrescentar o path.
+- Flatpak: furos com prefixo `-` são opcionais (path inexistente não falha a unit).
