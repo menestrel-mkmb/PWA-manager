@@ -2,7 +2,7 @@
 
 Entrada: `pwm = "pwm.cli:app"` (Typer, `pyproject.toml`). Convenções: saída rica via `rich`; mutação de perfil sob `profile_ops()`; erros de domínio → exit 1.
 
-**Gate do banco cifrado (Fase 2/v2)**: `pwm init` (instalação nova) pede a **senha mestra** e o DB nasce CIPHER; os 29 comandos DB-dependent passam pelo `_ensure_db_key()` — fontes da chave: `PWM_INIT_MASTER_PASSWORD` (não interativo, autoload silencioso), prompt (TTY) ou queda honesta sem chave (boot/FS-mode; o comando decide o comportamento). O gate deriva em modo **somente-leitura do vault** (nunca recria `vault.json`).
+**Gate do banco cifrado (Fase 2/v2 + selo v3/D10)**: `pwm init` (instalação nova) pede a **senha mestra** e o DB nasce CIPHER; os 29 comandos DB-dependent passam pelo `_ensure_db_key()` — fontes da chave: `PWM_INIT_MASTER_PASSWORD` (não interativo, autoload silencioso), prompt (TTY) ou queda honesta sem chave (boot/FS-mode; o comando decide o comportamento). O gate deriva em modo **somente-leitura do vault** (nunca recria `vault.json`). Com a chave carregada e provada, o gate **desela o inventário de metadados** (`meta.unseal_all`) e registra `atexit` o **re-selo do conjunto que deselou** (I7: o CLI devolve o disco ao estado de selo encontrado; plaintext na entrada = sessão ativa do adapter = o CLI não toca no selo). `change-master-password` chama o gate com `seal=False` (D9: quem desela/re-sela é o próprio `run_password_switch`, com as chaves antiga e nova).
 
 ## Comandos raiz
 
@@ -14,7 +14,7 @@ Entrada: `pwm = "pwm.cli:app"` (Typer, `pyproject.toml`). Convenções: saída r
 | `pwm recovery` | `--full-scan --strict` | sem gate bloqueante (ExecStartPre): TTY pede senha; sem TTY segue sem chave e o manifesto sai **FS-mode** (`fs_mode: true`, `db_ok: null`, `requires_auth: true`, anomalies só de FS); `--strict` exit 1 apenas com veredicto real (corrupção comprovável: DB ilegível SEM cofre) |
 | `pwm merge` | — | gera config do DB (`generate_config`) |
 | `pwm sync` | — | run_sync leitura; relatório de anomalias |
-| `pwm lock` | `--force`, `--timeout` | senha mestre via prompt → `lock_all`; exit 1 se `failed`; pendências → `pwm retry` |
+| `pwm lock` | `--force`, `--timeout` | reusa a vault key do gate quando carregada (no prompt duplicado do DB cifrado); senha mestre via prompt → `lock_all` → **`meta.seal_all(key)`** (v3: metadados selados, estado "locked" idêntico ao da UI); exit 1 se `failed`; pendências → `pwm retry` |
 | `pwm resolve` | `--type --id --action [--target]` | despacha resolução de anomalia; mesma matriz de POST `/recovery/resolve` |
 | `pwm restore` | `[id] \| --all` | prompt senha mestre → `restore_all`/`restore_many` |
 | `pwm pending` | — | lista `pending_lock` |
@@ -76,9 +76,9 @@ Entrada: `pwm = "pwm.cli:app"` (Typer, `pyproject.toml`). Convenções: saída r
 
 | Comando | Efeito |
 |---|---|
-| `export <dest> [--plaintext]` | tar.gz: `profiles/`, `real-profiles/`, `vault.json`, `manifest.json` (format/version/counts/salt_fp/sentinel), `scripts.json`, `addons/*.json`, `README.txt` (chmod 600, atômico). `--plaintext` (fluxo otimista) recusa com qualquer `.aes` (exit 1); export padrão permite estado misto com contagem + aviso |
-| `import <src> [--yes]` | lê manifest e reporta contagens; confirmação (prompt, ou `--yes`) quando `salt_fp` diverge do vault local — sobrescrito sobre `.aes` locais os deixam irrecuperáveis; extração segura; upsert de scripts; `invalidate_sentinel()`; resumo `{aes_manager, aes_real}` |
-| `change-master-password` | troca a senha mestre em fases retomáveis: decrypt (todos os `.aes` dos 2 namespaces) → reconfirm (sentinela nova) → reencrypt (dirs → `.aes` nova chave). Estado da fase em `runtime_state["vault"]`; reexecutar retoma. Precondições (exit 1): perfil(ns) em uso, reconciliação/pendências, sentinel ausente |
+| `export <dest> [--plaintext]` | gate (v3/D10) → desela para ler envelopes/scripts; **sem chave E metadado selado → exit 1 honesto** (o bundle sairia sem envelopes/scripts); tar.gz: `profiles/`, `real-profiles/`, `vault.json`, `manifest.json` (format/version/counts/salt_fp/sentinel), `scripts.json`, `addons/*.json` (em claro — R1), `README.txt` (chmod 600, atômico). `--plaintext` recusa com qualquer `.aes` de perfis (exit 1); export padrão permite estado misto com contagem + aviso; re-selo do conjunto no fim do processo |
+| `import <src> [--yes]` | gate ANTES da extração (v3/D12: unseal evita clobber D4; recusa honesta com metadado selado sem chave); lê manifest e reporta contagens; confirmação (prompt, ou `--yes`) quando `salt_fp` diverge do vault local — sobrescrito sobre `.aes` locais os deixam irrecuperáveis (e o re-selo do atexit é cancelado: plaintext fica para o lock seguinte, que já sela com a chave importada); extração segura; envelopes de `addons/` vão para `addon-envelopes/` (inventário do selo); upsert de scripts; `invalidate_sentinel()`; resumo `{aes_manager, aes_real}` |
+| `change-master-password` | gate puro (`seal=False`, F6.5) + precondições rígidas: perfil(ns) em uso, reconciliação/pendências, sentinel ausente, **conflito de selo D4 não resolvido** (v3) → exit 1. Troca em fases retomáveis: decrypt (todos os `.aes` **de perfis e do selo**, com a chave antiga) → reconfirm (sentinela nova) → reencrypt (dirs → `.aes` **e re-selo do inventário**, `meta_key_new`). Estado da fase em `runtime_state["vault"]`; reexecutar retoma; **sem re-selo no atexit** (I7) |
 
 ## Códigos de saída
 

@@ -92,7 +92,17 @@ async def setup_inspect(
 
 def _restore_bundle(src: Path, aes_key: bytes) -> dict:
     """Prova TODOS os `.aes` e importa; erro → ValueError com motivo."""
+    from pwm import meta
     from pwm.vault import import_bundle, validate_bundle_key
+
+    # v3/D12: com metadado SELADO local, o unseal com a chave postada vem
+    # ANTES da extração — extrair sobre `.json.aes` criaria coexistência em
+    # que o unseal (D4) sobrescreveria o envelope recém-importado. Chave
+    # postada não abre o selo local → recusa genérica (R2).
+    if meta.sealed_any():
+        report = meta.unseal_all(aes_key)
+        if report["failed"]:
+            raise PermissionError(VAULT_MISMATCH)
 
     if not validate_bundle_key(src, aes_key):
         # Mensagem GENÉRICA (R2 do mestre): não discrimina salt/senha/fase

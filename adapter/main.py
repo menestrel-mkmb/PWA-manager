@@ -146,6 +146,17 @@ def _lifespan_shutdown() -> None:
             except Exception as e:  # noqa: BLE001 — nunca segurar o shutdown da máquina
                 print(f"⚠️  Lock de emergência falhou: {e}")
 
+        # v3/D5: selo dos metadados é INCONDICIONAL (fora do condicional
+        # lock_on_logout — política de metadados é separada da de perfis).
+        try:
+            from pwm import meta
+
+            seal = meta.seal_all(key)
+            print(f"🔐 Selo de metadados: {len(seal['sealed'])} selado(s), "
+                  f"{len(seal['skipped'])} conflito(s), {len(seal['failed'])} falha(s)")
+        except Exception as e:  # noqa: BLE001 — nunca segurar o shutdown da máquina
+            print(f"⚠️  Selo dos metadados falhou: {e}")
+
     wiped = store.wipe()
     print(f"🧹 Shutdown: {wiped} sessões wiped da RAM")
 

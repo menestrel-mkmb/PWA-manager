@@ -1,4 +1,6 @@
 """Isolamento hermético: nenhum teste toca data/, .env ou /tmp reais."""
+
+import atexit
 from pathlib import Path
 
 import bcrypt
@@ -6,6 +8,20 @@ import pytest
 
 from pwm import cli, config, db, desktop, profiles, profiles_io, recovery, session, sync
 from pwm.config import get_settings
+
+
+@pytest.fixture(autouse=True)
+def reset_gate_seal_state():
+    """v3/D10: estado do gate de selo é global de módulo — zera entre testes
+    (a chave retida + o conjunto deselado não podem vazar para o próximo) e
+    desregistra o atexit de re-selo (CliRunner não sai do processo)."""
+    atexit.unregister(cli._gate_seal_exit)
+    cli._gate_vault_key = None
+    cli._gate_unsealed = set()
+    yield
+    atexit.unregister(cli._gate_seal_exit)
+    cli._gate_vault_key = None
+    cli._gate_unsealed = set()
 
 
 @pytest.fixture

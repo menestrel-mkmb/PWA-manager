@@ -446,6 +446,16 @@ def _switch_decrypt(old_key: bytes) -> dict:
         except Exception as e:  # noqa: BLE001
             results["failed"].append({"id": pid, "error": str(e)})
 
+    # D9 (v3): o selo dos metadados vive no domínio da vault key — a fase
+    # decrypt desela o inventário com `meta_key_old`; falha individual entra
+    # em `failed` (aborta o switch: um metadado selado com a chave antiga
+    # viraria irrecuperável depois do reconfirm).
+    from pwm import meta
+
+    meta_report = meta.unseal_all(old_key)
+    results["decrypted"].extend(str(p) for p in meta_report["sealed"])
+    results["failed"].extend(meta_report["failed"])
+
     return results
 
 
@@ -501,6 +511,20 @@ def _switch_reencrypt(new_key: bytes) -> dict:
                 results["skipped"].append({"id": pid, "reason": res.reason})
         except Exception as e:  # noqa: BLE001
             results["failed"].append({"id": pid, "error": str(e)})
+
+    # D9 (v3): re-sela TODO plaintext do inventário com `meta_key_new` (I3,
+    # idempotente). O plaintext aqui inclui o que a fase 1 deselou e o que o
+    # gate do CLI (`seal=False`) encontrou aberto. Conflito/falha abortam o
+    # switch (retomável) — selar pela metade com a sentinel nova seria o
+    # estado que o re-selo antigo do atexit não podia resolver.
+    from pwm import meta
+
+    meta_seal = meta.seal_all(new_key)
+    results["reencrypted"].extend(str(p) for p in meta_seal["sealed"])
+    results["failed"].extend(meta_seal["failed"])
+    results["skipped"].extend(
+        {"id": str(p), "reason": "seal_conflict"} for p in meta_seal["skipped"]
+    )
 
     return results
 
@@ -736,6 +760,52 @@ class BundleSaltMismatch(ValueError):
     """`salt_fp` do manifest diverge do vault em disco e `confirm` não veio."""
 
 
+def _envelope_members(tar: tarfile.TarFile) -> dict[str, str]:
+    """Membros `addons/<nome>.json` do bundle (v3/D12): `(member, nome)`.
+
+    Nomes com subcaminho/traversal são IGNORADOS (o palco antigo não existe
+    mais: o destino é o inventário do selo); sanitização segue o contrato de
+    `persist_envelope` (`/` → `_`).
+    """
+    out: dict[str, str] = {}
+    for member in tar.getmembers():
+        if not (member.isfile() and member.name.startswith("addons/")
+                and member.name.endswith(".json")):
+            continue
+        stem = member.name[len("addons/"):]
+        if not stem or "/" in stem or "\\" in stem:
+            log.warning("membro addons/ inesperado ignorado no import: %s", member.name)
+            continue
+        out[member.name] = stem.replace("/", "_")
+    return out
+
+
+def _write_extracted_envelopes(tar: tarfile.TarFile, members: dict[str, str], dest_dir: Path) -> int:
+    """Extrai envelopes do bundle DIRETO para `addon-envelopes/` (v3/D12):
+    o plaintext nasce já dentro do inventário do selo — o lock seguinte
+    (ou o re-selo do atexit do CLI) o cobre. Escrita atômica 0600."""
+    import os as _os
+
+    env_dir = dest_dir / "addon-envelopes"
+    written = 0
+    for member_name, stem in sorted(members.items()):
+        fh = tar.extractfile(member_name)
+        if fh is None:
+            continue
+        env_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        target = env_dir / stem
+        tmp = target.with_suffix(".json.tmp")
+        try:
+            tmp.write_bytes(fh.read())
+            tmp.replace(target)
+            _os.chmod(target, 0o600)
+            written += 1
+        except OSError as e:
+            tmp.unlink(missing_ok=True)
+            log.warning("envelope do bundle não extraído (%s): %s", stem, e)
+    return written
+
+
 def import_bundle(
     src: Path,
     dest_dir: Path | None = None,
@@ -747,6 +817,9 @@ def import_bundle(
     Confirmar salt importado (plano v1 §4.4/D4): `salt_fp` do manifest divergente
     do vault em disco exige `confirm=True` (CLI: prompt; API: campo `confirmed`)
     — sobrescreve o salt local e os `.aes` locais deixam de ser abríveis.
+
+    v3/D12: membros `addons/<id>.json` extraídos para `addon-envelopes/`
+    (inventário do selo) — nunca para um palco solto em `data/addons/`.
 
     Retorna resumo `{aes_manager, aes_real, salt_fp, sentinel_born: bool}`.
     """
@@ -769,7 +842,11 @@ def import_bundle(
     with tarfile.open(src, "r:gz") as tar:
         # lê ANTES da extração: scripts.json não pode cair no DATA_DIR
         scripts_payload = _read_scripts_member(tar)
-        safe_extractall(tar, dest_dir, skip={"scripts.json"})
+        envelopes = _envelope_members(tar)
+        safe_extractall(
+            tar, dest_dir, skip={"scripts.json", *envelopes.keys()}
+        )
+        _write_extracted_envelopes(tar, envelopes, dest_dir)
     if scripts_payload is not None:
         _apply_imported_scripts(scripts_payload)
     # A chave do cofre pode ter mudado com o vault.json importado: o sentinel

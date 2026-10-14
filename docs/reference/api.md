@@ -38,7 +38,7 @@ Mapeamento de erros de domínio: `ScriptError`→400, `AddonError`→400, `Looku
 |---|---|---|
 | `GET /state` | — | `{vault_present, sentinel_present, archives: {manager, real}, vault_state}` — visão de saúde do cofre (única fonte) |
 | `POST /inspect` | multipart: bundle tar | `{salt_b64, iterations, format, version, aes_manager, aes_real}` (400 inválido) |
-| `POST /restore-backup` | multipart: bundle + Form `aes_key_b64` (32 B) | 204 — valida manifest, prova **todos** os `.aes` (streaming, sem fim no disco), extrai, mescla scripts, invalida sentinela; 409 genérico "salt ou senha mestra incorreta ou ausente"; 400 chave/tar inválidos |
+| `POST /restore-backup` | multipart: bundle + Form `aes_key_b64` (32 B) | 204 — valida manifest, **desela o selo local com a chave postada quando existe metadado `.aes`** (v3/D12: unseal ANTES de extrair; não abre → 409 genérico "salt ou senha mestra incorreta ou ausente"), prova **todos** os `.aes` (streaming, sem fim no disco), extrai (envelopes → `addon-envelopes/`), mescla scripts, invalida sentinela; 409 genérico; 400 chave/tar inválidos |
 
 ## Recovery — `/api/recovery` (`get_aes_key`)
 

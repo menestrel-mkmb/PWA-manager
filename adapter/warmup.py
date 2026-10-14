@@ -10,6 +10,7 @@ Contrato:
 - Cada passo tolera falha e registra em log: warm-up nunca derruba o unlock
   (o DB segue usável em estado de transição/plaintext até migrar).
 """
+
 from pwm.logging_config import get_logger
 
 log = get_logger("warmup")
@@ -34,13 +35,27 @@ def post_unlock_warmup(aes_key: bytes) -> None:
     """Chave de banco na RAM + trabalho pós-boot que exigia o DB."""
     global _warmup_done
 
+    # v3/D3+I4: selo dos metadados — PRIMEIRO passo do warm-up: o config
+    # vivo precisa estar aberto antes de _import_sites_from_config/
+    # _sync_live_config (e do `config_ok` do fs-mode). Falha de arquivo
+    # individual nunca derruba o 204 do unlock; report vai ao log.
+    try:
+        from pwm import meta
+
+        report = meta.unseal_all(aes_key)
+        for f in report["failed"]:
+            log.warning("unseal de metadado falhou: %s: %s", f["id"], f["error"])
+        if report["sealed"]:
+            log.info("Selo de metadados aberto: %d artefato(s)", len(report["sealed"]))
+    except Exception:
+        log.exception("unseal dos metadados (v3) falhou — disco segue em transição")
+
     from pwm import db, effective
 
     db.set_database_key(db.derive_db_key(aes_key))
 
     try:
         if from_pwm_needs_migration():
-
             migrated = db.migrate_db_to_cipher(aes_key)
             if migrated:
                 log.info("Migração SQLCipher concluída no unlock")

@@ -1375,7 +1375,7 @@ def _spawn_launch(site_id: str, url: str) -> bool:
             log.warning("systemd-run indisponível (%s) — Popen direto", e)
         else:
             if p.returncode == 0:
-                log.info("launch via systemd-run unit=%s url=%s", unit, url)
+                log.info("launch via systemd-run unit=%s (site %s)", unit, site_id)
                 return True
             log.warning(
                 "systemd-run falhou (%s): %s — Popen direto",

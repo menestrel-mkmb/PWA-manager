@@ -84,7 +84,10 @@ def run_full_scan(strict: bool = False) -> dict:
             manifest["integrity"]["db_ok"] = db_ok
 
     # 2. Config vivo legível? (drift semântico fica para pwm sync / UI)
-    live_ok = True
+    # v3: config vivo SELADO (par `.aes`) não é "ok" nem "drift" — não foi
+    # verificado (config_ok: None, idem db_ok em FS-mode); o deselo acontece
+    # no warm-up pós-unlock.
+    live_ok: bool | None = True
     if LIVE_CONFIG_PATH.exists():
         try:
             json.loads(LIVE_CONFIG_PATH.read_text())
@@ -94,6 +97,8 @@ def run_full_scan(strict: bool = False) -> dict:
                 {"entity": str(LIVE_CONFIG_PATH), "error": str(e)}
             )
             log.warning("Config vivo ilegível: %s", e)
+    elif Path(str(LIVE_CONFIG_PATH) + ".aes").exists():
+        live_ok = None
     manifest["integrity"]["config_ok"] = live_ok
 
     # 3. Scan de profiles cruzado com o DB (fonte de verdade)

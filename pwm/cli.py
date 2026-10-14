@@ -1,3 +1,4 @@
+import atexit
 import os
 import sys
 from pathlib import Path
@@ -24,13 +25,21 @@ SKIP_DEP_ENV = "PWM_SKIP_DEP_FIREFOXPWA"
 FIREFOXPWA_INSTALL_URL = "https://pwasforfirefox.filips.si/installation"
 
 
-def _ensure_db_key() -> None:
+def _ensure_db_key(*, seal: bool = True) -> None:
     """Gate do banco cifrado (Fase 2/mestre, §F2.3): comandos que tocam DB.
 
     DB plaintext ou chave já na RAM: no-op. DB cipher sem chave, três fontes:
     `PWM_INIT_MASTER_PASSWORD` (não interativo — installer/chaos), prompt
     (TTY) ou, em boot sem TTY e sem env, NO-OP silencioso — os comandos
     desenham a queda honesta (FS-mode) via `DatabaseLockedError`.
+
+    Selo dos metadados (v3/D10): com a chave carregada e confirmada, o gate
+    desela o inventário (`meta.unseal_all`) e registra `atexit` o RE-SELO
+    exatamente do conjunto deselado — o CLI devolve o disco ao estado de
+    selo encontrado na entrada (I7), janela plaintext = vida do processo.
+    Saída do selo só no log (stdout é contrato JSON de recovery/sync).
+    `seal=False` (`change-master-password`, D9): gate puro, sem efeitos de
+    selo — quem desela/re-sela é o próprio `run_password_switch`.
     """
     from pwm import db
 
@@ -85,6 +94,58 @@ def _ensure_db_key() -> None:
     from pwm.logging_config import get_logger
 
     get_logger("cli").info("db_key carregada na RAM da sessão do comando")
+
+    _gate_seal_start(key, seal=seal)
+
+
+# ---------------------------------------------------------------------------
+# Selo dos metadados no ciclo do processo CLI (v3/D10 + I7): a vault key
+# fica na RAM até a saída; o atexit re-sela só o conjunto que este processo
+# deselou — plaintext na entrada = sessão ativa do adapter = CLI não toca
+# no selo. `change-master-password` (D9/I7) NÃO registra re-selo: a fase
+# reencrypt do switch sela com a chave NOVA (re-selo com a antiga seria
+# inconsistente com o sentinel pós-reconfirm).
+# ---------------------------------------------------------------------------
+
+_gate_vault_key: bytes | None = None
+_gate_unsealed: set[Path] = set()
+
+
+def _gate_seal_start(key: bytes, *, seal: bool = True) -> None:
+    global _gate_vault_key, _gate_unsealed
+
+    from pwm.logging_config import get_logger
+
+    logger = get_logger("cli")
+    _gate_vault_key = key
+    _gate_unsealed = set()
+    if not seal:
+        return
+    try:
+        from pwm import meta
+
+        report = meta.unseal_all(key)
+    except Exception as e:  # noqa: BLE001 — falha de selo não derruba o comando
+        logger.warning("unseal dos metadados (v3) falhou: %s", e)
+        return
+    _gate_unsealed = {Path(p) for p in report["sealed"]}
+    for f in report["failed"]:
+        logger.warning("unseal de metadado falhou: %s: %s", f["id"], f["error"])
+    if _gate_unsealed:
+        atexit.register(_gate_seal_exit)
+
+
+def _gate_seal_exit() -> None:
+    if _gate_vault_key is None or not _gate_unsealed:
+        return
+    try:
+        from pwm import meta
+
+        meta.seal_all(_gate_vault_key, only=_gate_unsealed)
+    except Exception as e:  # noqa: BLE001 — saída do CLI não pode falhar feio
+        from pwm.logging_config import get_logger
+
+        get_logger("cli").warning("re-selo dos metadados na saída falhou: %s", e)
 
 
 @app.callback()
@@ -431,13 +492,29 @@ def lock(
     from pwm.effective import lock_all
     from pwm.vault import derive_vault_key
 
-    pwd = typer.prompt("Master Password", hide_input=True).encode()
-    key = derive_vault_key(pwd)
+    # v3/D10: o gate já derivou e provou a vault key contra o DB — reuse
+    # evita o segundo prompt no banco cifrado (e a chave reuse é estritamente
+    # mais segura: é a que o cofre confirma).
+    if _gate_vault_key is not None:
+        key = _gate_vault_key
+    else:
+        pwd = typer.prompt("Master Password", hide_input=True).encode()
+        key = derive_vault_key(pwd)
 
     def progress(current: int, total: int, msg: str) -> None:
         console.print(f"[{current + 1}/{total}] {msg}")
 
     results = lock_all(key, progress_cb=progress, force=force, deadline_seconds=timeout)
+
+    # v3/D5: selo dos metadados no lock CLI — mesmo estado final "locked"
+    # da UI (perfis `.aes` + metadados `.aes`).
+    from pwm import meta
+
+    seal = meta.seal_all(key)
+    console.print(
+        f"🔐 Selo de metadados: {len(seal['sealed'])} selado(s), "
+        f"{len(seal['skipped'])} conflito(s), {len(seal['failed'])} falha(s)"
+    )
 
     if results["failed"]:
         console.print(f"[red]❌ {len(results['failed'])} perfis falharam[/]")
@@ -1027,7 +1104,19 @@ def vault_export(
     ),
 ):
     """Empacota profiles/ + vault.json + manifest + README (resgate/troca)."""
+    _ensure_db_key()
+    from pwm import meta
     from pwm.vault import BundleEncryptedState, bundle_archive_counts, export_bundle
+
+    # v3/D12: honesto — com artefato de metadado SELADO e sem chave, o
+    # bundle sairia silenciosamente sem envelopes/scripts.
+    if meta.sealed_any() and _gate_vault_key is None:
+        console.print(
+            "[red]⛔ Metadados selados e sem senha mestra: o bundle sairia "
+            "sem envelopes/scripts. Desbloqueie o cofre (unlock) ou forneça "
+            "a senha e repita.[/]"
+        )
+        raise typer.Exit(1)
 
     counts = bundle_archive_counts()
     total = counts["aes_manager"] + counts["aes_real"]
@@ -1061,7 +1150,19 @@ def vault_import(
     ),
 ):
     """Restaura profiles/, vault.json e scripts a partir de um bundle."""
+    # v3/D12: o gate desela o inventário ANTES de qualquer extração —
+    # extrair sobre `<nome>.json.aes` local criaria coexistência em que o
+    # unseal (D4) sobrescreveria o envelope recém-importado.
+    _ensure_db_key()
+    from pwm import meta
     from pwm.vault import BundleSaltMismatch, import_bundle, read_bundle_manifest
+
+    if meta.sealed_any() and _gate_vault_key is None:
+        console.print(
+            "[red]⛔ Metadados selados e sem senha mestra: extrair sobre o "
+            "selo corromperia envelopes. Desbloqueie o cofre e repita.[/]"
+        )
+        raise typer.Exit(1)
 
     try:
         manifest = read_bundle_manifest(src)
@@ -1077,6 +1178,7 @@ def vault_import(
         )
 
     confirm = assume_yes
+    confirmed_mismatch = False
     try:
         summary = import_bundle(src, confirm=confirm)
     except BundleSaltMismatch as e:
@@ -1086,10 +1188,17 @@ def vault_import(
         )
         if not answer:
             raise typer.Exit(1)
+        confirmed_mismatch = True
         summary = import_bundle(src, confirm=True)
     except FileNotFoundError as e:
         console.print(f"[red]{e}[/]")
         raise typer.Exit(1)
+    if confirmed_mismatch:
+        # v3/D10+I7: o vault foi SOBRESCRITO (salt do bundle) — o re-selo do
+        # atexit com a chave antiga selaria o plaintext sob `meta_key` que a
+        # nova vault não reopena. Cancela o re-selo: o plaintext fica para o
+        # lock seguinte (que já sela com a chave nova; transição documentada).
+        atexit.unregister(_gate_seal_exit)
     console.print(
         f"[green]✅ Bundle importado em data/ "
         f"(aes_manager={summary['aes_manager']}, aes_real={summary['aes_real']})[/]"
@@ -1114,6 +1223,13 @@ def vault_change_master_password():
         verify_sentinel,
     )
 
+    # Gate puro (v3/F6.5: o comando TOCA o DB — runtime_state/precondições;
+    # sem gate ele crashava em DatabaseLockedError contra o DB cifrado).
+    # `seal=False` (D9/I7): o próprio switch desela na fase decrypt com a
+    # chave antiga e re-sela na reencrypt com a NOVA — um re-selo do atexit
+    # com a chave antiga pós-reconfirm seria perda de dados.
+    _ensure_db_key(seal=False)
+
     # Precondições (rígidas: a troca mexe em todos os perfis)
     running = profiles_io.running_profile_dirs()
     if running:
@@ -1133,6 +1249,20 @@ def vault_change_master_password():
             "[red]⛔ Sem sentinel: o cofre nunca foi confirmado nesta "
             "instalação — faça unlock na UI primeiro.[/]"
         )
+        raise typer.Exit(1)
+
+    # v3/D9: conflito de selo não resolvido (coexistência D4) aborta — a
+    # fase reencrypt recusaria o re-selo pela metade.
+    from pwm import meta
+
+    meta_conflicts = meta.conflicts()
+    if meta_conflicts:
+        console.print(
+            "[red]⛔ Conflito de selo de metadados — plaintext e `.aes` "
+            "coexistem; resolva manualmente (desbloqueie o cofre) e repita:[/]"
+        )
+        for p in meta_conflicts:
+            console.print(f"  • {p}")
         raise typer.Exit(1)
 
     state = read_vault_state() or {}

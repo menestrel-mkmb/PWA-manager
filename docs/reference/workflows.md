@@ -12,12 +12,12 @@ Inicialização da unidade systemd e do ciclo de vida do adapter:
 Lifespan do adapter (`adapter/main.py`) — com FS-mode da Fase 2 (DB em repouso CIPHER):
 
 - start: `setup_logging()` → `initialize_db()` e passo de DB **SOMENTE se o DB é openable**; senão, `DatabaseLockedError` → boot FS-mode e os passos (imports/sync/flags/watcher) serão executados no warm-up pós-unlock (`adapter/warmup.py`).
-- unlock (rota `/auth/unlock`, após `store.set_key`): `post_unlock_warmup(aes_key)` — deriva `db_key = HKDF(chave, "pwm-db")`, migra o DB para SQLCipher (idempotente, F2.1), aplica schema, importa sites do firefoxpwa, sincroniza config vivo, marca `reconcile_pending`, reseta `apply_progress`, sobe watcher quando install-mode. Falha em qualquer passo nunca derruba o 204 do unlock.
-- shutdown: para o watcher → `lock_all(store.any_key(), force=False, deadline_seconds=25)` quando `lock_on_logout=true` → `store.wipe()` + `post_lock_cleanup()` (a **db_key também sai da RAM** — o DB fica em repouso CIPHER).
+- unlock (rota `/auth/unlock`, após `store.set_key`): `post_unlock_warmup(aes_key)` — **PRIMEIRO passo: `meta.unseal_all(aes_key)`** (v3: o config vivo precisa estar aberto p/ import/sync), depois deriva `db_key = HKDF(chave, "pwm-db")`, migra o DB para SQLCipher (idempotente, F2.1), aplica schema, importa sites do firefoxpwa, sincroniza config vivo, marca `reconcile_pending`, reseta `apply_progress`, sobe watcher quando install-mode. Falha em qualquer passo nunca derruba o 204 do unlock.
+- shutdown: para o watcher → `lock_all(store.any_key(), force=False, deadline_seconds=25)` quando `lock_on_logout=true` → **`meta.seal_all(key)` INCONDICIONAL (v3/D5 — política de metadados separada da de perfis; no-op sem chave na RAM)** → `store.wipe()` + `post_lock_cleanup()` (a **db_key também sai da RAM** — o DB fica em repouso CIPHER).
 
 Não existe `ExecStop=pwm lock`: não há TTY para a senha mestre; o lock do shutdown cifra perfis com a chave que já está na RAM e o DB permanece automático (páginas sob SQLCipher).
 
-Manifesto de recuperação em `/tmp/pwm-recovery-manifest.json` — `{timestamp, requires_auth, anomalies: {…}, integrity: {db_ok, config_ok}}` — gravado por `pwm recovery --full-scan --strict` (exit 1 se `PRAGMA quick_check` falha; anomalies não vazio → `requires_auth=true`).
+Manifesto de recuperação em `/tmp/pwm-recovery-manifest.json` — `{timestamp, requires_auth, anomalies: {…}, integrity: {db_ok, config_ok}}` — gravado por `pwm recovery --full-scan --strict` (exit 1 se `PRAGMA quick_check` falha; anomalies não vazio → `requires_auth=true`; config vivo selado (par `.aes`) → `config_ok: null` — v3).
 
 ## Autenticação e desbloqueio
 
@@ -52,10 +52,11 @@ SERVIDOR: progresso durável em runtime_state; clientes externos fazem polling G
 
 `SecureLockBtn` → UI entra em `locking` (Dashboard permanece montado, fase `"lock"`); servidor:
 
-1. lê `lock_on_logout` (se `false`: sem criptografia, resultado desabilitado);
+1. lê `lock_on_logout` (se `false`: sem criptografia de perfis, resultado desabilitado);
 2. `lock_all(vault_key, force=false)` — cifra **todos os perfis gerenciados**, oculta todos os launchers, suspende o catálogo do firefoxpwa via `catalog.apply_catalog`;
-3. `store.wipe(session_id)` + `Set-Cookie: pwm_session=; Max-Age=0`;
-4. evento `wiped` → UI: atraso 1,5 s → `onLockComplete()` → estado `login`.
+3. `meta.seal_all(aes_key)` — **selo dos metadados, fora do condicional `lock_on_logout`** (v3 D5); conflito D4 recusa e segue honesto, o selo falho nunca trava o lock;
+4. `store.wipe(session_id)` + `Set-Cookie: pwm_session=; Max-Age=0`;
+5. evento `wiped` → UI: atraso 1,5 s → `onLockComplete()` → estado `login`.
 
 Mesmo fluxo no shutdown do processo, com `deadline_seconds=25`.
 

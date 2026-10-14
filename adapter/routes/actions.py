@@ -7,7 +7,10 @@ from pydantic import BaseModel
 
 from adapter.dependencies import get_aes_key, get_current_session, get_session_store
 from adapter.session_store import SecureSessionStore
+from pwm.logging_config import get_logger
 from pwm.session import restore_all, restore_many
+
+log = get_logger("actions")
 
 router = APIRouter(prefix="/api/actions", tags=["actions"])
 
@@ -200,10 +203,12 @@ async def secure_lock_sse(
 
         # Callback síncrono -> bridge para async queue (thread-safe via loop)
         def sync_progress(current: int, total: int, msg: str) -> None:
-            queue.put_nowait((
-                "progress",
-                {"current": current, "total": total, "message": msg},
-            ))
+            queue.put_nowait(
+                (
+                    "progress",
+                    {"current": current, "total": total, "message": msg},
+                )
+            )
 
         # CPU-bound: executor para não bloquear o event loop.
         # Fase 7/F3: lock global cobre os profiles REAIS + oculta o menu.
@@ -216,6 +221,7 @@ async def secure_lock_sse(
                 lambda: lock_all(aes_key, progress_cb=sync_progress),
             )
         else:
+
             async def _logout_only() -> dict:
                 return {
                     "encrypted": [],
@@ -249,6 +255,16 @@ async def secure_lock_sse(
             return
 
         yield f"event: complete\ndata: {json.dumps(result)}\n\n"
+
+        # v3/D5: selo dos metadados — incondicional (política separada da de
+        # perfis), com a chave ainda em RAM; conflito D4 recusa e segue
+        # honesto, nunca trava o logout.
+        try:
+            from pwm import meta
+
+            meta.seal_all(aes_key)
+        except Exception:
+            log.exception("seal dos metadados no lock falhou")
 
         # Wipe imediato após conclusão + invalidação do cookie de sessão
         store.wipe(session_id)

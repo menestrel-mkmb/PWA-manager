@@ -137,7 +137,7 @@
 
 - **@purpose** Extrai um bundle de resgate para o DATA_DIR (perfis, vault.json) e aplica o `scripts.json` ao banco por merge; ao fim invalida o sentinel.
 - **@contract** inputs: caminho do `.tar.gz` de origem; `dest_dir` (default: `DATA_DIR` da configuração); `confirm` (exige `True` quando o `salt_fp` do manifest diverge do vault local); outputs: resumo `{aes_manager, aes_real, salt_fp, confirmed}`; errors: `BundleSaltMismatch` (divergência sem confirmação), erros de leitura do tar / IO propagam; membro fora do destino levanta `ValueError` via `safe_extractall`.
-- **@sideEffects** Escreve arquivos no `dest_dir` (perfis, vault.json, addons), importa scripts (merge por id, best-effort — erro neles é logado como warning e o resto segue) e remove o sentinel (`invalidate_sentinel`) porque a chave do cofre pode ter mudado.
+- **@sideEffects** Escreve arquivos no `dest_dir` (perfis, vault.json); membros `addons/<id>.json` extraídos para `addon-envelopes/` (inventário do selo, v3 D12 — nunca palco solto em `data/addons/`), importam scripts (merge por id, best-effort — erro neles é logado como warning e o resto segue) e removem o sentinel (`invalidate_sentinel`) porque a chave do cofre pode ter mudado.
 - **@constraints** `scripts.json` é lido do tar antes de qualquer extração e nunca é escrito no disco de `DATA_DIR` (skip via `safe_extractall`); a ausência dele é tratada como `None` silencioso (o import segue sem scripts).
 
 ### `validate_bundle_key(src: Path, vault_key: bytes) -> bool`
@@ -154,9 +154,9 @@
 
 ### `run_password_switch(old_key: bytes, new_key: bytes) -> dict`
 
-- **@purpose** Troca de senha mestra por fases (v1 D5): decrypt-all → reconfirm (sentinela nova) → reencrypt-all, retomável pelo estado do disco.
+- **@purpose** Troca de senha mestra por fases (v1 D5 + v3 D9): decrypt-all (perfis **e selo de metadados**, com `meta_key_old`) → reconfirm (sentinela nova) → reencrypt-all (perfis **e re-selo do inventário** com `meta_key_new`), retomável pelo estado do disco.
 - **@contract** inputs: chave antiga e nova (32 B, derivadas pelo chamador); outputs: relatório `{stage, complete, decrypted|reencrypted, skipped, failed, decrypt?, reconfirm?…}`; errors: `RuntimeError` se `vault.mode == "db_migration"` ativo; `VaultKeyMismatch` em `_switch_reconfirm` com `.aes` restantes.
-- **@constraints** Precondições (perfis em uso, pendências, reconciliação) são do chamador (CLI); idempotência por fase: `.aes`/dirs presentes decidem a ação; fase 1 falha com dir+`.aes` coexistindo (resolução manual obrigatória); fase 3 re-cifra perfis reais via `lock_profile` (in-use → `skipped`, retomável). Sucesso: sentinela = nova chave, 0 diretórios, todos os `.aes` sob a nova chave, estado `vault` limpo.
+- **@constraints** Precondições (perfis em uso, pendências, reconciliação, **conflito de selo D4**) são do chamador (CLI); idempotência por fase: `.aes`/dirs presentes decidem a ação; fase 1 falha com dir+`.aes` coexistindo (resolução manual obrigatória) **ou com qualquer `.aes` de metadado não deselável (v3: viraria perda após o reconfirm)**; fase 3 re-cifra perfis reais via `lock_profile` (in-use → `skipped`, retomável) e re-sela TO-DO plaintext do inventário via `meta.seal_all(meta_key_new)`. Sucesso: sentinela = nova chave, 0 diretórios de perfil, todos os `.aes` (perfis + selo) sob a nova chave, estado `vault` limpo.
 
 ### `safe_extractall(tar: tarfile.TarFile, dest_dir: Path, skip: set[str] | None = None) -> None`
 

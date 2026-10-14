@@ -117,15 +117,16 @@ Raiz `DATA_DIR` (`PWM_DATA_DIR`, default `<repo>/data` ou `~/.local/share/pwa-ma
 | `key-sentinel.aes` | Sentinela (`pwm-sentinel-v1`) | `vault.py` |
 | `profiles/*.aes` + `profiles/<id>/` | Arquivos cifrados e diretórios decifrados | `session.py` |
 | `real-profiles/*.aes` | Arquivos cifrados de perfis reais (`REAL_ARCHIVE_DIR`) | `session.py` |
-| `backups/` | `persona_manager.<ts>.db`, `backups/*.aes` (orphan archive), `addon-store/<pid>/<aid>/<ts>/` | `db.py`, `sync.py`, `addons.py` |
-| `config.complete.json` / `config.last_valid.json` | Snapshot derivado / último válido | `merge.py` |
+| `backups/` | `persona_manager.<ts>.db` (cipher F2.3), `backups/*.aes` (orphan archive), `addon-store/<pid>/<aid>/<ts>/` + selo `<ts>.tar.aes` (v3 D11) | `db.py`, `sync.py`, `addons.py`, `meta.py` |
+| `config.complete.json` / `config.last_valid.json` | Snapshot derivado / último válido — **selados PWM2 no lock** (v3: `pwm/meta.py`) | `merge.py` |
 | `scripts.json` | `scripts.json` dentro do bundle de resgate (export) | `vault.export_bundle` |
-| `addon-envelopes/<addon-id>.json` | Envelope de config persistido | `addons.persist_envelope` |
-| `addon-state.json` | Estados de ciclo de vida + histórico (últimos 20) | `addons.record_state` |
-| `addon-install.json` | Estados de instalação (`dialog`/`silent`) | `addons.launch_dialog_install`/`install_silent` |
-| `addon-xpi/<addon-id>.xpi` | Cache de XPI | `addons.ensure_xpi_cache` |
-| `policy-backups/` | `policies-<ts>.json` — backup antes de alterar política | `policy.py` |
-| `pwm.log` | Log rotativo (3×1 MB) | `logging_config.py` |
+| `addon-envelopes/<addon-id>.json` | Envelope de config persistido — **selado no lock** (v3) | `addons.persist_envelope` |
+| `addon-state.json` | Estados de ciclo de vida + histórico (últimos 20) — **selado no lock** (v3) | `addons.record_state` |
+| `addon-install.json` | Estados de instalação (`dialog`/`silent`) — **selado no lock** (v3) | `addons.launch_dialog_install`/`install_silent` |
+| `addon-policy.json` | Diário de política de add-ons — **selado no lock** (v3) | `addons.py` |
+| `addon-xpi/<addon-id>.xpi` | Cache de XPI (plaintext permanente, regenerável) | `addons.ensure_xpi_cache` |
+| `policy-backups/` | `policies-<ts>.json` — backup antes de alterar política — **selado no lock** (v3) | `policy.py` |
+| `pwm.log` | Log rotativo (3×1 MB) — plaintext permanente, sem labels humanos (v3 D6) | `logging_config.py` |
 | `.op.lock` | flock de operações de perfil | `oplock.py` |
 | `key-sentinel.aes` em `SENTINEL_PATH` | Ver acima | — |
 
