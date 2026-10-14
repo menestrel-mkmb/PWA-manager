@@ -53,3 +53,15 @@
 - **@contract** inputs: caminho do `.aes`, senha, caminho de plaintext de saída; outputs: `None`; errors: mesmos do one-shot — `ValueError` para header inválido/tamanho insuficiente/tag ausente, `PermissionError` para `InvalidTag` (senha errada ou arquivo adulterado).
 - **@sideEffects** Grava `dest_path` (`chmod 0o600`) em streaming; em qualquer falha de autenticação ou exceção anterior, `dest_path` é apagado (`unlink(missing_ok=True)`) — escrita parcial nunca é promovida como válida.
 - **@constraints** Memória proporcional a `CHUNK_SIZE`; a tag vai no fim do arquivo; o stream nunca promove plaintext parcial a válido.
+
+### `decrypt_check(file_path: Path, password: bytes) -> None`
+
+- **@purpose** Valida a autenticidade do `.aes` SEM materializar plaintext em disco — o ciclo de decrypt é o mesmo, com saída em `/dev/null`.
+- **@contract** inputs: caminho do `.aes`, senha; outputs: `None` na autenticação bem-sucedida; errors: mesmos contratos de `decrypt_profile_to_file` (`ValueError` header/tamanho/tag, `PermissionError` para `InvalidTag`).
+- **@constraints** Uso: prova de chave em lote sobre arquivos grandes (`vault.key_opens_all_archives`), onde decodificar em RAM estouraria memória. Perfis reais continuam usando `decrypt_profile_to_file` — a existência de plaintext não é simulada.
+
+### `decrypt_check_stream(fin, password: bytes, label: str) -> None`
+
+- **@purpose** Mesma validação de `decrypt_check` sobre um file-like qualquer — membros `.aes` DENTRO de um tar (bundle), sem extração prévia no disco.
+- **@contract** inputs: file-like legível, senha, rótulo para mensagens de erro; outputs: `None`; errors: idênticos às demais funções de decrypt.
+- **@constraints** Complemento do streaming para bundles: a leitura não sai do tar; nenhum plaintext é materializado.

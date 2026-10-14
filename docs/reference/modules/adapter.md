@@ -4,7 +4,7 @@ Aplicação HTTP que expõe a API do PWA Manager e serve a UI estática. Símbol
 
 ## Aplicação (`adapter/main.py`)
 
-- **@purpose** Instância FastAPI `title="PWA Manager v2 API"` com `lifespan` próprio, CORS restrito a localhost, 9 roteadores registrados e mount de UI estática por último (não sombreia `/api`).
+- **@purpose** Instância FastAPI `title="PWA Manager v2 API"` com `lifespan` próprio, CORS restrito a localhost, 10 roteadores registrados e mount de UI estática por último (não sombreia `/api`).
 - **@contract** Ver contratos de `lifespan` abaixo.
 
 ### `lifespan(app)`
@@ -44,6 +44,7 @@ Um roteador por arquivo em `adapter/routes/`, todos com prefixo `/api` no nível
 | Roteador | Prefixo | Tag |
 |---|---|---|
 | `auth` | `/api/auth` | `auth` |
+| `setup` | `/api/setup` | `setup` |
 | `personas` | `/api/personas` | `personas` |
 | `actions` | `/api/actions` | `actions` |
 | `system` | `/api` | `system` |
@@ -54,6 +55,15 @@ Um roteador por arquivo em `adapter/routes/`, todos com prefixo `/api` no nível
 | `addons` | `/api/addons` | `addons` |
 
 Contrato completo das rotas: [../api.md](../api.md).
+
+## Roteador `setup` (`adapter/routes/setup.py`) — on-board v1
+
+- **@purpose** First-run e restauração de backup via bundle, com atestação de senha ANTES de sobrescrever o destino; acesso por JWT válido (`get_session_id`) — o fluxo roda pré-unlock.
+- **@contract**
+  - `GET /state` — snapshot `{vault_present, sentinel_present, archives: {manager, real}, vault_state}`; única fonte da visão de saúde do cofre.
+  - `POST /inspect` (multipart: bundle) — lê manifest + vault.json do tar e devolve `{salt_b64, iterations, format, version, aes_manager, aes_real}`; 400 quando o bundle é inválido/sem vault.json.
+  - `POST /restore-backup` (multipart: bundle + Form `aes_key_b64`) — 32 B validados; prova **todos** os `.aes` do bundle por streaming (`vault.validate_bundle_key`), importa com `confirm=True`, invalida sentinela; 204.
+- **@constraints** 409 com mensagem GENÉRICA "salt ou senha mestra incorreta ou ausente" (R2 do mestre — não discrimina causa); 400 para chave b64/tamanho inválida ou tar ilegível; sentinela nasce no unlock-reconfirm padrão após a restauração.
 
 ## Dependências (`adapter/dependencies.py`)
 

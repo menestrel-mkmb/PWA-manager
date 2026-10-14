@@ -14,6 +14,7 @@ from adapter.routes import (
     personas,
     recovery,
     scripts,
+    setup,
     sites,
     system,
 )
@@ -140,6 +141,7 @@ app.add_middleware(
 
 # Registra rotas
 app.include_router(auth.router)
+app.include_router(setup.router)
 app.include_router(personas.router)
 app.include_router(actions.router)
 app.include_router(system.router)

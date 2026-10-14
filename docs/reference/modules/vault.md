@@ -9,16 +9,31 @@
 - **@purpose** Parâmetros do formato do cofre: versão do schema do vault.json, tamanho do salt (16 bytes) e iterações PBKDF2 padrão quando o vault.json não declara o campo.
 - **@constraints** `vault.json` tem `version`, `kdf` (`PBKDF2-SHA256`), `iterations`, `salt_b64` (base64 do salt), `created_at` (ISO UTC) e, quando migrado de DB, `migrated_from`.
 
-### `ARCHIVE_KEY_MISMATCH` / `SENTINEL_MISMATCH`
+### `BUNDLE_FORMAT` / `BUNDLE_VERSION` / `SALT_FP_SIZE`
 
-- **@purpose** Mensagens de erro (pt-BR) carregadas por `VaultKeyMismatch` quando a guarda de chave falha — uma por contexto: cofre de arquivos vs sentinel.
-- **@constraints** São mensagens de usuário, não chaves internas; voltam por cima da exceção, que entra em 409 na rota de resolução de anomalias.
+- **@purpose** Parâmetros do manifest embutido no bundle (v1 D4): identificador de formato (`pwm-vault-export`), versão (1) e tamamho da impressão digital do salt (8 bytes em hex).
+- **@constraints** `manifest.json` tem `format`, `version`, `aes_manager`, `aes_real`, `salt_fp`, `sentinel`, `created_at`; versão 0 no leitor = bundle legado (pré-manifest, contagens por membro).
 
-### `class VaultKeyMismatch(PermissionError)`
+### `VAULT_STATE_KEY`
 
-- **@purpose** Exceção levantada por `assert_key_matches_archives` quando a chave fornecida não corresponde ao cofre existente (arquivos `.aes` ou sentinel).
-- **@contract** errors: herda de `PermissionError`; a mensagem carregada segue a causa — `ARCHIVE_KEY_MISMATCH` quando a prova contra arquivos falha, `SENTINEL_MISMATCH` quando a prova contra o sentinel falha.
-- **@constraints** Herdar de `PermissionError` é contrato com os adaptadores (a rota de recovery já o converte em 409).
+- **@purpose** Nome da chave de `runtime_state` reservada ao domínio do cofre (`"vault"`) — namespace único do estado durável do cofre (R5 do mestre v2).
+- **@constraints** Existe um único objeto sob esta chave (`mode`/`stage`/`started_at`/…); nenhuma outra chave `vault*` pode nascer em `runtime_state`.
+
+### `ARCHIVE_KEY_MISMATCH` / `SENTINEL_MISMATCH` / `VAULT_MISSING`
+
+- **@purpose** Mensagens de erro (pt-BR) carregadas pelas exceções quando a guarda de chave/cofre falha — cofre de arquivos vs sentinel vs cofre ausente.
+- **@constraints** `VAULT_MISSING` é genérica ("salt ou senha mestra incorreta ou ausente") e não discrimina a causa; são mensagens de usuário, não chaves internas; voltam por cima da exceção, que entra em 409 nas superfícies HTTP.
+
+### `class VaultKeyMismatch(PermissionError)` / `class VaultMissingError(PermissionError)`
+
+- **@purpose** `VaultKeyMismatch`: a chave fornecida não corresponde ao cofre existente (arquivos `.aes` ou sentinel). `VaultMissingError`: cofre ausente/ilegível com `.aes` já existentes — gerar salt novo ali seria perda de dados (guard D2).
+- **@contract** errors: ambas herdam de `PermissionError`; a mensagem carregada segue a causa (`ARCHIVE_KEY_MISMATCH`/`SENTINEL_MISMATCH`/`VAULT_MISSING` + instrução de restauração).
+- **@constraints** Herdar de `PermissionError` é contrato com os adaptadores (rotas recovery/unlock/setup já convertem em 409).
+
+### `class BundleEncryptedState(ValueError)` / `class BundleSaltMismatch(ValueError)`
+
+- **@purpose** `BundleEncryptedState`: export otimista (`--plaintext`) recusado porque existem `.aes` no estado de origem. `BundleSaltMismatch`: import recusado porque o `salt_fp` do manifest diverge do vault local sem `confirm=True` — sobrescrever o salt invalidaria os `.aes` locais.
+- **@constraints** Saldo binário: o chamador (CLI/rota) decide o retry com confirmação explícita.
 
 ## Funções
 
@@ -31,7 +46,7 @@
 ### `load_or_create_vault() -> dict`
 
 - **@purpose** Garante que há um cofre: retorna o existente; senão promove o salt de `runtime_state.crypto_salt` (instalações que guardavam o salt no DB) para o vault.json; senão cria um com salt aleatório.
-- **@contract** inputs: nada; outputs: `dict` do cofre em uma das três formas; errors: erros de IO criando o arquivo propagam.
+- **@contract** inputs: nada; outputs: `dict` do cofre em uma das três formas; errors: erros de IO criando o arquivo propagam; `VaultMissingError` quando existem `.aes` e o cofre está ausente/ilegível (guard D2) — nunca há geração de salt novo sob `.aes` órfãos.
 - **@sideEffects** Pode escrever `vault.json` (atomicamente via `.tmp` + `replace`, `chmod 0o600`) e criar o diretório pai; no caso de migração, lê `runtime_state.crypto_salt` do DB para recuperar o salt em uso.
 - **@constraints** Nunca regenera salt por cima de cofre existente válido — a rederivação da chave mestra depende da estabilidade do salt. A migração preserva o salt de origem (senão invalida a chave já derivada).
 
@@ -83,6 +98,12 @@
 - **@contract** inputs: nada; outputs: `list[Path]` ordenada por tamanho de arquivo crescente; errors: nenhum — diretório inexistente é ignorado silenciosamente.
 - **@constraints** A ordem por tamanho é requisito de `key_opens_any_archive` (provar a chave com o menor custo de PBKDF2 primeiro).
 
+### `key_opens_all_archives(vault_key: bytes, paths: list[Path]) -> bool`
+
+- **@purpose** Responde binariamente: a chave abre TODOS os `.aes` da lista (v1 D7, restore-backup).
+- **@contract** inputs: chave, lista de caminhos; outputs: `bool` — `False` no primeiro arquivo que falha; errors: nenhum — qualquer exceção conta como "não abriu".
+- **@constraints** Contraparte completa de `key_opens_any_archive` (que para no primeiro sucesso): aqui a pergunta é "nenhum arquivo fica por fora". Custo: streaming de todos os arquivos sem materializar plaintext (`pwm/crypto.py` `decrypt_check`).
+
 ### `key_opens_any_archive(vault_key: bytes, paths: list[Path], *, limit: int = 3) -> bool`
 
 - **@purpose** Responde binariamente: a chave abre ao menos um dos arquivos `.aes`?
@@ -95,19 +116,47 @@
 - **@contract** inputs: chave da sessão; outputs: `None` quando a prova passa; errors: `VaultKeyMismatch` (com `ARCHIVE_KEY_MISMATCH` ou `SENTINEL_MISMATCH` conforme o caso) quando falha.
 - **@constraints** Existem três cenários mutuamente exclusivos: há `.aes` → a chave precisa abrir ao menos um (via `key_opens_any_archive`); sem `.aes` mas com sentinel → precisa ser a chave do sentinel (com zero arquivos, ele é a única referência já confirmada); sem nenhum dos dois → instalação limpa, qualquer chave é válida. A prova é cara (PBKDF2 + leitura), executa apenas em confirmação de unlock e início de cifragem em lote.
 
-### `export_bundle(dest: Path, profiles_dir: Path | None = None, real_archive_dir: Path | None = None) -> Path`
+### `export_bundle(dest: Path, profiles_dir: Path | None = None, real_archive_dir: Path | None = None, plaintext: bool = False) -> Path`
 
-- **@purpose** Empacota num único `.tar.gz` de resgate os perfis dos dois namespaces, o vault.json, a lista de scripts declarativos, os envelopes de add-on capturados e um README com instruções de importação.
-- **@contract** inputs: caminho de saída; overrides opcionais dos diretórios de perfis/cópias (por padrão, da configuração global); outputs: `Path` do arquivo gravado; errors: `OSError` na escrita propagam.
+- **@purpose** Empacota num único `.tar.gz` de resgate os perfis dos dois namespaces, o vault.json, o manifest (format/version/counts/salt_fp/sentinel), a lista de scripts declarativos, os envelopes de add-on capturados e um README com instruções de importação.
+- **@contract** inputs: caminho de saída; overrides opcionais dos diretórios de perfis/cópias (por padrão, da configuração global); `plaintext` (fluxo otimista); outputs: `Path` do arquivo gravado; errors: `BundleEncryptedState` quando `plaintext=True` e existir qualquer `.aes` nos dois namespaces (nada cifrado sai da máquina); `OSError` na escrita propagam; `VaultMissingError` via `load_or_create_vault` com `.aes` e cofre ausente.
 - **@sideEffects** Cria diretório pai, escreve `dest.<suffix>.tmp` e promove por `replace` com `chmod 0o600`; internamente garante que o vault.json existe (pode criá-lo), lê scripts do DB via `export_scripts` e envelopes de add-on de `data/addon-envelopes/*.json` (válidos em JSON).
-- **@constraints** Os membros do bundle são `profiles/*`, `real-profiles/*`, `vault.json`, `scripts.json`, `addons/<nome>.json`, `README.txt`. Scripts e envelopes são best-effort: um problema neles é logado e pulado — o bundle nunca falha por causa deles. A senha mestra não entra no bundle em hipótese alguma.
+- **@constraints** Membros do bundle: `profiles/*`, `real-profiles/*`, `vault.json`, `manifest.json`, `scripts.json`, `addons/<nome>.json`, `README.txt`. Sem `plaintext`, estado misto é permitido (rota de recuperação catastrófica) com counts no manifest. Scripts e envelopes são best-effort: um problema neles é logado e pulado — o bundle nunca falha por causa deles. A senha mestra não entra no bundle em hipótese alguma.
 
-### `import_bundle(src: Path, dest_dir: Path | None = None) -> None`
+### `bundle_archive_counts(profiles_dir: Path | None = None, real_archive_dir: Path | None = None) -> dict[str, int]`
+
+- **@purpose** Contagem de `.aes` dos dois namespaces (`aes_manager` + `aes_real`) — insumo do manifest e da decisão de recusa do export plaintext.
+
+### `read_bundle_manifest(src: Path) -> dict`
+
+- **@purpose** Lê `manifest.json` de um bundle sem extraí-lo.
+- **@contract** inputs: caminho do `.tar.gz`; outputs: `dict` do manifest; errors: `ValueError` (manifest ilegível/inesperado), `TypeError` (formato inesperado), erros do tar propagam.
+- **@constraints** Bundle legado (pré-manifest): retorna contagens computadas pelos membros do tar com `version: 0` e `salt_fp: None` — import continua possível.
+
+### `import_bundle(src: Path, dest_dir: Path | None = None, *, confirm: bool = False) -> dict`
 
 - **@purpose** Extrai um bundle de resgate para o DATA_DIR (perfis, vault.json) e aplica o `scripts.json` ao banco por merge; ao fim invalida o sentinel.
-- **@contract** inputs: caminho do `.tar.gz` de origem; `dest_dir` (default: `DATA_DIR` da configuração); outputs: `None`; errors: erros de leitura do tar / IO propagam; membro fora do destino levanta `ValueError` via `safe_extractall`.
+- **@contract** inputs: caminho do `.tar.gz` de origem; `dest_dir` (default: `DATA_DIR` da configuração); `confirm` (exige `True` quando o `salt_fp` do manifest diverge do vault local); outputs: resumo `{aes_manager, aes_real, salt_fp, confirmed}`; errors: `BundleSaltMismatch` (divergência sem confirmação), erros de leitura do tar / IO propagam; membro fora do destino levanta `ValueError` via `safe_extractall`.
 - **@sideEffects** Escreve arquivos no `dest_dir` (perfis, vault.json, addons), importa scripts (merge por id, best-effort — erro neles é logado como warning e o resto segue) e remove o sentinel (`invalidate_sentinel`) porque a chave do cofre pode ter mudado.
 - **@constraints** `scripts.json` é lido do tar antes de qualquer extração e nunca é escrito no disco de `DATA_DIR` (skip via `safe_extractall`); a ausência dele é tratada como `None` silencioso (o import segue sem scripts).
+
+### `validate_bundle_key(src: Path, vault_key: bytes) -> bool`
+
+- **@purpose** Prova que a chave abre TODOS os `.aes` DENTRO do bundle, sem extrair para o disco.
+- **@contract** inputs: caminho do bundle, chave candidata; outputs: `bool`; errors: tar inválido propaga (chamador → 400).
+- **@constraints** Streaming do membro do tar direto para verificação GCM (`decrypt_check_stream`); exigência "todos, não os 3 menores" do plano v1 §4.6/D7 — o restore sobrescreve o destino só depois de abrir tudo.
+
+### `read_vault_state() -> dict | None` / `record_vault_state(mode: str, **extra) -> dict` / `clear_vault_state() -> None`
+
+- **@purpose** Estado durável do domínio do cofre sob `runtime_state["vault"]` (namespace R5): leitura, gravação de fase (`password_switch` + `stage`) e encerramento.
+- **@contract** outputs: `record_vault_state` mescla campos no MESMO objeto; novo modo reseta `started_at`; `clear_vault_state` grava `{}` (fases completas transicionais terminam sem estado).
+- **@sideEffects** Escrita em `runtime_state` via helper único — nenhuma outra chave `vault*` pode nascer.
+
+### `run_password_switch(old_key: bytes, new_key: bytes) -> dict`
+
+- **@purpose** Troca de senha mestra por fases (v1 D5): decrypt-all → reconfirm (sentinela nova) → reencrypt-all, retomável pelo estado do disco.
+- **@contract** inputs: chave antiga e nova (32 B, derivadas pelo chamador); outputs: relatório `{stage, complete, decrypted|reencrypted, skipped, failed, decrypt?, reconfirm?…}`; errors: `RuntimeError` se `vault.mode == "db_migration"` ativo; `VaultKeyMismatch` em `_switch_reconfirm` com `.aes` restantes.
+- **@constraints** Precondições (perfis em uso, pendências, reconciliação) são do chamador (CLI); idempotência por fase: `.aes`/dirs presentes decidem a ação; fase 1 falha com dir+`.aes` coexistindo (resolução manual obrigatória); fase 3 re-cifra perfis reais via `lock_profile` (in-use → `skipped`, retomável). Sucesso: sentinela = nova chave, 0 diretórios, todos os `.aes` sob a nova chave, estado `vault` limpo.
 
 ### `safe_extractall(tar: tarfile.TarFile, dest_dir: Path, skip: set[str] | None = None) -> None`
 

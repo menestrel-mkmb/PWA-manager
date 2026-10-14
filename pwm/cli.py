@@ -35,7 +35,39 @@ def _cli_main(
 
 @app.command()
 def init():
-    """Inicializa estrutura, DB e gera hash admin se não existir."""
+    """Inicializa estrutura, DB e gera hash admin se não existir.
+
+    Guard do plano v1 (§4.1/D1): avalia o estado cripto do diretório de
+    dados ANTES de tocar qualquer coisa (dirs/DB/`.env`). Com `.aes` e cofre
+    (vault.json) ou sentinela ausentes, levanta bloqueio absoluto — gerar
+    salt novo sob `.aes` órfãos = perda de dados irreversível.
+    """
+    from pwm.vault import archived_profiles, load_vault, sentinel_exists
+
+    aes = archived_profiles()
+    vault_ok = load_vault() is not None
+    sentinel_ok = sentinel_exists()
+
+    if aes and (not vault_ok or not sentinel_ok):
+        console.print(
+            "[red]⛔ Bloqueio: existem perfis criptografados "
+            f"({len(aes)} `.aes`) mas o cofre está incompleto "
+            f"(vault.json={vault_ok}, key-sentinel.aes={sentinel_ok}).[/]"
+        )
+        console.print(
+            "[red]   Restaurar `vault.json` + `key-sentinel.aes` do backup "
+            "antes de iniciar — sem eles, os `.aes` são irrecuperáveis.\n"
+            "   Para começar do zero (descarta os `.aes`): pare o serviço, "
+            "remova o diretório de dados e rode `pwm init` de novo.[/]"
+        )
+        raise typer.Exit(1)
+
+    if aes:
+        console.print(
+            "[yellow]⚠️  Restauração detectada: os `.aes` só abrem com a "
+            "senha mestra do backup de origem.[/]"
+        )
+
     ensure_directories()
     initialize_db()
 
@@ -849,25 +881,171 @@ def restore(
 
 
 @vault_app.command("export")
-def vault_export(dest: Path = typer.Argument(..., help="Destino do .tar.gz")):
-    """Empacota profiles/ + vault.json + README para resgate/troca de máquina."""
-    from pwm.vault import export_bundle
+def vault_export(
+    dest: Path = typer.Argument(..., help="Destino do .tar.gz"),
+    plaintext: bool = typer.Option(
+        False, "--plaintext",
+        help="Fluxo otimista: recusa se existir qualquer `.aes` (nada cifrado sai)",
+    ),
+):
+    """Empacota profiles/ + vault.json + manifest + README (resgate/troca)."""
+    from pwm.vault import BundleEncryptedState, bundle_archive_counts, export_bundle
 
-    path = export_bundle(dest)
+    counts = bundle_archive_counts()
+    total = counts["aes_manager"] + counts["aes_real"]
+    if plaintext and total > 0:
+        console.print(
+            f"[red]⛔ Export plaintext recusado: {total} arquivo(s) `.aes` "
+            "presentes. Descriptografe tudo primeiro ou use o export padrão "
+            "(legível apenas com a senha mestra de origem).[/]"
+        )
+        raise typer.Exit(1)
+
+    try:
+        path = export_bundle(dest)
+    except BundleEncryptedState as e:
+        console.print(f"[red]⛔ {e}[/]")
+        raise typer.Exit(1)
+    if total:
+        console.print(
+            f"[yellow]⚠️  Bundle contém {counts['aes_manager']} `.aes` de manager "
+            f"e {counts['aes_real']} reais — a senha mestra de origem será exigida.[/]"
+        )
     console.print(f"[green]✅ Bundle exportado: {path}[/]")
 
 
 @vault_app.command("import")
-def vault_import(src: Path = typer.Argument(..., help="Bundle .tar.gz a restaurar")):
-    """Restaura profiles/ e vault.json a partir de um bundle."""
-    from pwm.vault import import_bundle
+def vault_import(
+    src: Path = typer.Argument(..., help="Bundle .tar.gz a restaurar"),
+    assume_yes: bool = typer.Option(
+        False, "--yes",
+        help="Confirma sobreposição de salt divergente (sem prompt)",
+    ),
+):
+    """Restaura profiles/, vault.json e scripts a partir de um bundle."""
+    from pwm.vault import BundleSaltMismatch, import_bundle, read_bundle_manifest
 
     try:
-        import_bundle(src)
+        manifest = read_bundle_manifest(src)
+    except (FileNotFoundError, ValueError) as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+
+    counts = manifest["aes_manager"] + manifest["aes_real"]
+    if counts:
+        console.print(
+            f"[yellow]⚠️  Bundle contém {counts} `.aes` — restaurar vai exigir "
+            "a senha mestra de origem nos restores.[/]"
+        )
+
+    confirm = assume_yes
+    try:
+        summary = import_bundle(src, confirm=confirm)
+    except BundleSaltMismatch as e:
+        console.print(f"[yellow]⚠️  {e}[/]")
+        answer = typer.confirm(
+            "Proceder com a sobreposição do salt local?", default=False
+        )
+        if not answer:
+            raise typer.Exit(1)
+        summary = import_bundle(src, confirm=True)
     except FileNotFoundError as e:
         console.print(f"[red]{e}[/]")
         raise typer.Exit(1)
-    console.print("[green]✅ Bundle importado em data/[/]")
+    console.print(
+        f"[green]✅ Bundle importado em data/ "
+        f"(aes_manager={summary['aes_manager']}, aes_real={summary['aes_real']})[/]"
+    )
+
+
+@vault_app.command("change-master-password")
+def vault_change_master_password():
+    """Troca a senha mestre em fases retomáveis (plano v1 §4.5/D5).
+
+    decrypt → reconfirm (sentinela nova) → reencrypt. Estado da fase em
+    `runtime_state["vault"]`; reexecutar retoma do primeiro estágio
+    incompleto. Precondições: serviço parado (recomendado), nenhuma
+    pendência de lock, nenhuma reconciliação pendente, nenhum perfil em uso.
+    """
+    from pwm import effective, profiles_io
+    from pwm.vault import (
+        derive_vault_key,
+        read_vault_state,
+        run_password_switch,
+        sentinel_exists,
+        verify_sentinel,
+    )
+
+    # Precondições (rígidas: a troca mexe em todos os perfis)
+    running = profiles_io.running_profile_dirs()
+    if running:
+        console.print(
+            f"[red]⛔ {len(running)} perfil(is) em uso — feche os apps "
+            "(PWAs/Firefox) e repita.[/]"
+        )
+        raise typer.Exit(1)
+    if effective.reconcile_pending() or effective.get_pending():
+        console.print(
+            "[red]⛔ Reconciliação pendente — rode 'pwm sync' e garanta "
+            "'pwm pending' vazio antes da troca.[/]"
+        )
+        raise typer.Exit(1)
+    if not sentinel_exists():
+        console.print(
+            "[red]⛔ Sem sentinel: o cofre nunca foi confirmado nesta "
+            "instalação — faça unlock na UI primeiro.[/]"
+        )
+        raise typer.Exit(1)
+
+    state = read_vault_state() or {}
+    stage = state.get("stage") if state.get("mode") == "password_switch" else None
+    if stage:
+        console.print(f"[yellow]⏳ Retomando troca de senha na fase '{stage}'[/]")
+
+    # Prova da senha corrente: a sentinela arbite qual fase avança —
+    # decrypt/reconfirm pedem a senha ANTIGA; reencrypt (retomada pós-crash
+    # do reconfirm) pede a NOVA, pois a sentinela já foi reescrita.
+    while True:
+        pwd = typer.prompt("Senha", hide_input=True).encode()
+        key = derive_vault_key(pwd)
+        if verify_sentinel(key):
+            break
+        console.print(
+            f"[red]Senha não confere com o sentinel atual "
+            f"(fase '{stage or 'decrypt'}').[/]"
+        )
+
+    if stage == "reencrypt":
+        # Chave digitada = nova; decrypt-stage é no-op aqui (sem `.aes`).
+        result = run_password_switch(key, key)
+    else:
+        old_key = key
+        new_pwd = typer.prompt(
+            "Nova senha", hide_input=True, confirmation_prompt=True
+        ).encode()
+        new_key = derive_vault_key(new_pwd)
+        if new_key == old_key:
+            console.print("[red]A nova senha é idêntica à atual — nada a fazer.[/]")
+            raise typer.Exit(1)
+        result = run_password_switch(old_key, new_key)
+
+    _print_switch_report(result)
+    if not result.get("complete"):
+        raise typer.Exit(1)
+    console.print("[green]✅ Senha mestre alterada — perfis agora sob a nova chave.[/]")
+
+
+def _print_switch_report(result: dict) -> None:
+    import json
+
+    console.print_json(json.dumps(
+        {k: v for k, v in result.items()
+         if k in ("stage", "complete", "decrypted", "reencrypted",
+                  "skipped", "failed")},
+        default=str,
+    ))
+    for f in result.get("failed", []):
+        console.print(f"[red]❌ {f.get('id')}: {f.get('error')}[/]")
 
 
 # ------------------------------------------------------------------

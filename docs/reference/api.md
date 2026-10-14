@@ -15,7 +15,7 @@ Mapeamento de erros de domínio: `ScriptError`→400, `AddonError`→400, `Looku
 | Rota | Req | Res | Erros |
 |---|---|---|---|
 | `POST /login` | `{password}` | `{status: "ok"}` + cookie HttpOnly JWT | 401 senha incorreta; 500 hash admin não configurado |
-| `POST /unlock` | `{aes_key_b64, confirmed=true}` — b64 de 32 B exatos | 204 vazio | 401 sentinela não confere; 409 ARCHIVE_KEY_MISMATCH; 409 first-run (sem sentinela, `confirmed=false`) |
+| `POST /unlock` | `{aes_key_b64, confirmed=true, replace_sentinel=false}` — b64 de 32 B exatos | 204 vazio | 401 sentinela não confere (com `.aes` existentes); 409 `{message SENTINEL_MISMATCH, replacable: true}` — sentinela divergente com 0 `.aes` (segunda tentativa com `replace_sentinel=true` substitui e segue); 409 ARCHIVE_KEY_MISMATCH; 409 first-run (sem sentinela, `confirmed=false`) |
 
 `confirmed=false` é o auto-unlock pós-login: valida a chave mas nunca cria sentinela nem a armazena.
 
@@ -31,6 +31,14 @@ Mapeamento de erros de domínio: `ScriptError`→400, `AddonError`→400, `Looku
 | `POST /settings/lock-on-logout` | `{enabled}` | `{enabled}` |
 | `POST /sites/sync?reconcile=bool` | — | com `reconcile=true`: + `{locked, unlocked, hidden, shown, pending, failed, config_synced, imported, updated, total_in_config, profiles_created, assigned, temp_persona?}`; sempre incrementa `apply_gen` |
 | `GET /status` | — | `{reconcile_pending, pending, firefoxpwa_ok, apply, last_apply}` |
+
+## Setup — `/api/setup` (`get_session_id`; JWT válido, pré-unlock)
+
+| Rota | Req | Res |
+|---|---|---|
+| `GET /state` | — | `{vault_present, sentinel_present, archives: {manager, real}, vault_state}` — visão de saúde do cofre (única fonte) |
+| `POST /inspect` | multipart: bundle tar | `{salt_b64, iterations, format, version, aes_manager, aes_real}` (400 inválido) |
+| `POST /restore-backup` | multipart: bundle + Form `aes_key_b64` (32 B) | 204 — valida manifest, prova **todos** os `.aes` (streaming, sem fim no disco), extrai, mescla scripts, invalida sentinela; 409 genérico "salt ou senha mestra incorreta ou ausente"; 400 chave/tar inválidos |
 
 ## Recovery — `/api/recovery` (`get_aes_key`)
 

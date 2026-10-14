@@ -6,7 +6,7 @@ Entrada: `pwm = "pwm.cli:app"` (Typer, `pyproject.toml`). Convenções: saída r
 
 | Comando | Assinatura (resumo) | Efeito |
 |---|---|---|
-| `pwm init` | — | cria diretórios+DB, gera hash bcrypt da senha admin grava em `.env` chmod 600 |
+| `pwm init` | — | valida estado cripto antes de alterar: `.aes` existentes com `vault.json`/sentinela incompletos → **exit 1 absoluto** ("começar do zero" = parar serviço, remover `DATA_DIR`, re-init); estado completo → aviso de restauração; cria diretórios+DB, gera hash bcrypt da senha admin grava em `.env` chmod 600 apenas se ausente |
 | `pwm crypto-test` | — | autoteste de criptografia |
 | `pwm deps-check` | — | valida host stores autorizados e `firefoxpwa` no PATH; exit 1 em bloqueio (não-binário faltante = warn) |
 | `pwm recovery` | `--full-scan --strict` | executa `run_sync`; grava `/tmp/pwm-recovery-manifest.json`; `--strict` exit 1 se `quick_check` falha |
@@ -74,8 +74,9 @@ Entrada: `pwm = "pwm.cli:app"` (Typer, `pyproject.toml`). Convenções: saída r
 
 | Comando | Efeito |
 |---|---|
-| `export <dest>` | tar.gz: `profiles/`, `real-profiles/`, `vault.json`, `scripts.json`, `addons/*.json`, `README.txt` (chmod 600, atômico) |
-| `import <src>` | extração segura; upsert de scripts; `invalidate_sentinel()` |
+| `export <dest> [--plaintext]` | tar.gz: `profiles/`, `real-profiles/`, `vault.json`, `manifest.json` (format/version/counts/salt_fp/sentinel), `scripts.json`, `addons/*.json`, `README.txt` (chmod 600, atômico). `--plaintext` (fluxo otimista) recusa com qualquer `.aes` (exit 1); export padrão permite estado misto com contagem + aviso |
+| `import <src> [--yes]` | lê manifest e reporta contagens; confirmação (prompt, ou `--yes`) quando `salt_fp` diverge do vault local — sobrescrito sobre `.aes` locais os deixam irrecuperáveis; extração segura; upsert de scripts; `invalidate_sentinel()`; resumo `{aes_manager, aes_real}` |
+| `change-master-password` | troca a senha mestre em fases retomáveis: decrypt (todos os `.aes` dos 2 namespaces) → reconfirm (sentinela nova) → reencrypt (dirs → `.aes` nova chave). Estado da fase em `runtime_state["vault"]`; reexecutar retoma. Precondições (exit 1): perfil(ns) em uso, reconciliação/pendências, sentinel ausente |
 
 ## Códigos de saída
 

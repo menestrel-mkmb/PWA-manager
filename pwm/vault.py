@@ -104,13 +104,24 @@ def _migrate_from_db() -> dict | None:
 
 
 def load_or_create_vault() -> dict:
-    """Retorna o vault existente, promove do DB, ou cria um novo."""
+    """Retorna o vault existente, promove do DB, ou cria um novo.
+
+    Guard (plano v1 §4.2/D2): com `.aes` existentes e cofre ausente/ilegível
+    levanta `VaultMissingError` (409 nas superfícies HTTP) — gerar salt novo
+    aqui sob escreve a única referência que abre os archives.
+    """
     existing = load_vault()
     if existing:
         return existing
     migrated = _migrate_from_db()
     if migrated:
         return migrated
+
+    if archived_profiles():
+        raise VaultMissingError(
+            f"{VAULT_MISSING} — restaure `vault.json` do backup "
+            "(ou `pwm vault import`) antes de continuar."
+        )
 
     salt = os.urandom(SALT_SIZE)
     data = {
@@ -218,6 +229,21 @@ class VaultKeyMismatch(PermissionError):
     """
 
 
+# Mensagem genérica do guard de vault ausente (plano v1 §4.2, decisão #3 do
+# §7): não discrimina a causa (salt novo sob `.aes` órfã vs cofre perdido) —
+# a dica de enumeração não deve nascer aqui.
+VAULT_MISSING = "salt ou senha mestra incorreta ou ausente"
+
+
+class VaultMissingError(PermissionError):
+    """Cofre ausente/ilegível com `.aes` já existentes (plano v1 §4.2).
+
+    Nunca há geração de salt novo sob `.aes` órfãos: o salt antigo é a única
+    coisa que abre eles — criar cofre novo não é recuperação, é perda. Herda
+    de PermissionError para herdar o mapeamento 409 das superfícies HTTP.
+    """
+
+
 def archived_profiles() -> list[Path]:
     """Todos os `.aes` dos dois namespaces, do menor para o maior.
 
@@ -270,21 +296,285 @@ def assert_key_matches_archives(vault_key: bytes) -> None:
         raise VaultKeyMismatch(SENTINEL_MISMATCH)
 
 
+def key_opens_all_archives(vault_key: bytes, paths: list[Path]) -> bool:
+    """True se a chave abrir TODOS os `.aes` da lista (plano v1 §4.6).
+
+    Contraparte completa de `key_opens_any_archive` (que para no primeiro
+    sucesso com limit=3): aqui a pergunta é "nenhum arquivo fica por fora",
+    exigência do restore-backup antes de sobrescrever o destino. Exceção em
+    qualquer arquivo = False. Custo: streaming de todos os arquivos (sem
+    materializar plaintext — `pwm/crypto.py decrypt_check`).
+    """
+    from pwm.crypto import decrypt_check
+
+    for path in paths:
+        try:
+            decrypt_check(path, vault_key)
+        except Exception as e:  # noqa: BLE001 — binário: todos abrem ou não
+            log.debug("Prova completa não passou em %s: %s", path.name, e)
+            return False
+    return True
+
+
+# ------------------------------------------------------------------
+# Namespace do estado do cofre — `runtime_state["vault"]` (R5/R6 do
+# plano mestre v2): única chave do domínio; helper único de escrita.
+# ------------------------------------------------------------------
+
+VAULT_STATE_KEY = "vault"
+
+
+def read_vault_state() -> dict | None:
+    """Estado corrente do cofre (`vault.mode`); None quando ausente/vazio."""
+    from pwm.db import get_runtime_state
+
+    state = get_runtime_state(VAULT_STATE_KEY)
+    return state if state else None
+
+
+def record_vault_state(mode: str, **extra: object) -> dict:
+    """Grava/atualiza o objeto `vault.*` (R5): modo + campos na MESMA chave.
+
+    `started_at` é fixo na primeira gravação do modo (retomadas não o remetem);
+    chamadas com o MESMO modo mescam campos; novo modo reseta `started_at`.
+    """
+    from datetime import UTC, datetime
+
+    from pwm.db import set_runtime_state
+
+    current = dict(read_vault_state() or {})
+    if current.get("mode") != mode:
+        current = {"mode": mode, "started_at": datetime.now(UTC).isoformat()}
+    current.update(extra)
+    set_runtime_state(VAULT_STATE_KEY, current)
+    return current
+
+
+def clear_vault_state() -> None:
+    """Encerra a transição corrente do cofre (fases completas)."""
+    from pwm.db import set_runtime_state
+
+    set_runtime_state(VAULT_STATE_KEY, {})
+
+
+def run_password_switch(old_key: bytes, new_key: bytes) -> dict:
+    """Troca de senha mestra por fases monotônicas retomáveis (v1 §4.5/D5).
+
+    Contrato de entrada: precondições já validadas pelo chamador (CLI) —
+    sem pendências, sem `reconcile_pending`, sem perfis em uso, e a sentinela
+    confere exatamente com a chave candidata (prova do chamador via
+    `verify_sentinel`, pois a senha nunca chega como bytes brutos aqui além
+    das chaves derivadas). Retomada: `vault.mode == "password_switch"`
+    decide a fase pelo estado do disco.
+    """
+    from pwm import session
+
+    state = read_vault_state() or {}
+    mode = state.get("mode")
+    if mode == "db_migration":
+        raise RuntimeError("Migração do cofre em andamento; conclua-a antes.")
+    del state, session
+
+    # --- fase 1: decrypt-all (idempotente: presença de .aes decide) ---
+    record_vault_state("password_switch", stage="decrypt")
+    stage_decrypt = _switch_decrypt(old_key)
+    if stage_decrypt["failed"] or stage_decrypt["skipped"]:
+        return {
+            "stage": "decrypt",
+            "complete": False,
+            **stage_decrypt,
+        }
+
+    # --- fase 2: reconfirm — sentinela nova (0 `.aes` no meio) ---
+    record_vault_state("password_switch", stage="reconfirm")
+    stage_reconfirm = _switch_reconfirm(new_key)
+
+    # --- fase 3: reencrypt-all com a nova chave ---
+    record_vault_state("password_switch", stage="reencrypt")
+    stage_reencrypt = _switch_reencrypt(new_key)
+    if stage_reencrypt["failed"] or stage_reencrypt["skipped"]:
+        return {
+            "stage": "reencrypt",
+            "complete": False,
+            "reconfirm": stage_reconfirm,
+            **stage_reencrypt,
+        }
+
+    clear_vault_state()
+    return {
+        "stage": "reencrypt",
+        "complete": True,
+        "decrypt": stage_decrypt,
+        "reconfirm": stage_reconfirm,
+        **stage_reencrypt,
+    }
+
+
+def _switch_decrypt(old_key: bytes) -> dict:
+    """Fase 1: decifra todos os `.aes` dos dois namespaces para diretórios.
+
+    Idempotente: `.aes` sem diretório-alvo é decifrado; sem `.aes` é no-op.
+    Copia de `restore_all` com relatório próprio (phases do plano v1).
+    """
+    from pwm import profiles_io, session
+
+    results: dict[str, list] = {"decrypted": [], "skipped": [], "failed": []}
+    from pwm import config as _config
+
+    real_ids: list[str] = []
+    if _config.REAL_ARCHIVE_DIR.exists():
+        real_ids = sorted(p.stem for p in _config.REAL_ARCHIVE_DIR.glob("*.aes"))
+    for pid in real_ids:
+        try:
+            res = session.unlock_profile(pid, old_key)
+            if res.status == "unlocked" and not profiles_io.archive_path(pid).exists():
+                results["decrypted"].append(pid)
+            else:
+                # noop = dir + `.aes` coexistindo (real_pending_decrypt): a
+                # resolução é manual — a troca de senha não escolhe lado.
+                results["failed"].append({"id": pid, "error": res.reason})
+        except Exception as e:  # noqa: BLE001 — batch: um falho não derruba os demais
+            results["failed"].append({"id": pid, "error": str(e)})
+
+    manager_ids: list[str] = []
+    if _config.PROFILES_DIR.exists():
+        manager_ids = sorted(p.stem for p in _config.PROFILES_DIR.glob("*.aes"))
+    for pid in manager_ids:
+        try:
+            session.restore_profile(pid, old_key)
+            results["decrypted"].append(pid)
+        except Exception as e:  # noqa: BLE001
+            results["failed"].append({"id": pid, "error": str(e)})
+
+    return results
+
+
+def _switch_reconfirm(new_key: bytes) -> dict:
+    """Fase 2: exige 0 `.aes` e troca a sentinela para a nova chave."""
+    archives = archived_profiles()
+    if archives:
+        raise VaultKeyMismatch(
+            "A troca de senha precisa de todos os perfis descriptografados "
+            f"antes da confirmação (restam {len(archives)} `.aes`)."
+        )
+    invalidate_sentinel()
+    create_sentinel(new_key)
+    return {"created": True}
+
+
+def _switch_reencrypt(new_key: bytes) -> dict:
+    """Fase 3: cifra todos os diretórios resultantes com a nova chave.
+
+    Manager (pessoas) via `archive_profile`; perfis reais via `lock_profile`
+    com force=False e precondição de nenhum em uso (validada antes): um perfil
+    que abrir no meio vira `skipped/pending` e a fase fica retomável.
+    """
+    results: dict[str, list] = {"reencrypted": [], "skipped": [], "failed": []}
+    from pwm import config as _config
+    from pwm import profiles_io, session
+
+    if _config.PROFILES_DIR.exists():
+        dirs = sorted(
+            d for d in _config.PROFILES_DIR.iterdir()
+            if d.is_dir() and not d.name.startswith('.')
+        )
+        for d in dirs:
+            pid = d.name
+            try:
+                session.archive_profile(pid, new_key)
+                results["reencrypted"].append(pid)
+            except Exception as e:  # noqa: BLE001 — batch
+                results["failed"].append({"id": pid, "error": str(e)})
+
+    root = profiles_io.REAL_PROFILES_DIR
+    real_dirs = sorted(
+        d for d in root.iterdir()
+        if d.is_dir() and not d.name.startswith('.')
+    ) if root.is_dir() else []
+    for d in real_dirs:
+        pid = d.name
+        try:
+            res = session.lock_profile(pid, new_key)
+            if res.status == "locked":
+                results["reencrypted"].append(pid)
+            else:
+                results["skipped"].append({"id": pid, "reason": res.reason})
+        except Exception as e:  # noqa: BLE001
+            results["failed"].append({"id": pid, "error": str(e)})
+
+    return results
+
+
 # ------------------------------------------------------------------
 # Export / import (rescue / troca de máquina)
 # ------------------------------------------------------------------
+
+
+# Formato do manifest embutido no bundle (plano v1 §4.4/D4): torna legível
+# um backup fora da CLI estruturada (paste de HD, Live USB) — o sistema
+# entende o estado do bundle sem abrir nenhum `.aes`.
+BUNDLE_FORMAT = "pwm-vault-export"
+BUNDLE_VERSION = 1
+SALT_FP_SIZE = 8
+
+
+class BundleEncryptedState(ValueError):
+    """Export otimista (`--plaintext`) recusado: existem `.aes` no bundle source."""
+
+
+def bundle_archive_counts(
+    profiles_dir: Path | None = None,
+    real_archive_dir: Path | None = None,
+) -> dict[str, int]:
+    """Contagem de `.aes` dos dois namespaces (manager + perfis reais)."""
+    profiles = profiles_dir or config.PROFILES_DIR
+    real_archives = real_archive_dir or config.REAL_ARCHIVE_DIR
+    return {
+        "aes_manager": len(list(profiles.glob("*.aes"))) if profiles.exists() else 0,
+        "aes_real": len(list(real_archives.glob("*.aes"))) if real_archives.exists() else 0,
+    }
+
+
+def _salt_fp(salt: bytes) -> str:
+    """Impressão digital curta do salt (8 primeiros bytes em hex)."""
+    return salt[:SALT_FP_SIZE].hex()
 
 
 def export_bundle(
     dest: Path,
     profiles_dir: Path | None = None,
     real_archive_dir: Path | None = None,
+    plaintext: bool = False,
 ) -> Path:
-    """Empacota cópias do manager + profiles reais + vault.json + README."""
+    """Empacota cópias do manager + profiles reais + vault.json + manifest/README.
+
+    `plaintext=True` (fluxo otimista, plano v1 §4.4/D4): recusa com
+    `BundleEncryptedState` se existir QUALQUER `.aes` nos dois namespaces —
+    nada cifrado sai da máquina. Sem flag: estado misto permitido (é também
+    a rota de recuperação catastrófica enquanto a CLI responte), com counts
+    no manifest embutido.
+    """
     profiles = profiles_dir or config.PROFILES_DIR
     real_archives = real_archive_dir or config.REAL_ARCHIVE_DIR
     vault_path = _vault_path()
-    load_or_create_vault()  # garante que o vault.json existe
+    counts = bundle_archive_counts(profiles, real_archives)
+
+    if plaintext and (counts["aes_manager"] or counts["aes_real"]):
+        raise BundleEncryptedState(
+            f"Export plaintext recusado: {counts['aes_manager'] + counts['aes_real']} "
+            "arquivo(s) `.aes` presentes. Descriptografe tudo primeiro ou use o "
+            "export padrão (com `.aes`, legível só com a senha de origem)."
+        )
+
+    vault = load_or_create_vault()  # garante que o vault.json existe
+    manifest = {
+        "format": BUNDLE_FORMAT,
+        "version": BUNDLE_VERSION,
+        **counts,
+        "salt_fp": _salt_fp(base64.b64decode(vault["salt_b64"])),
+        "sentinel": sentinel_exists(),
+        "created_at": datetime.now(UTC).isoformat(),
+    }
 
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -302,6 +592,11 @@ def export_bundle(
         _add_tree(tar, real_archives, "real-profiles")
         if vault_path.exists():
             tar.add(vault_path, arcname="vault.json")
+        manifest_blob = json.dumps(manifest, indent=2).encode("utf-8")
+        info = tarfile.TarInfo("manifest.json")
+        info.size = len(manifest_blob)
+        info.mtime = 0
+        tar.addfile(info, io.BytesIO(manifest_blob))
         scripts_payload = _bundle_scripts_payload()
         if scripts_payload is not None:
             blob = json.dumps(
@@ -403,10 +698,74 @@ def _apply_imported_scripts(payload: dict) -> None:
     )
 
 
-def import_bundle(src: Path, dest_dir: Path | None = None) -> None:
-    """Restaura profiles/, vault.json e scripts a partir de um bundle."""
+def read_bundle_manifest(src: Path) -> dict:
+    """Lê `manifest.json` do bundle; fallback legado conta os membros do tar.
+
+    Bundles pré-manifest (v1.1 e anteriores) continuam importáveis: as
+    contagens vêm de `profiles/**.aes`/`real-profiles/**.aes` e `salt_fp`
+    fica ausente (sem comparação possível).
+    """
+    src = Path(src)
+    with tarfile.open(src, "r:gz") as tar:
+        try:
+            member = tar.getmember("manifest.json")
+        except KeyError:
+            aes_manager = sum(1 for m in tar.getmembers() if m.name.startswith("profiles/") and m.name.endswith(".aes"))
+            aes_real = sum(
+                1 for m in tar.getmembers()
+                if m.name.startswith("real-profiles/") and m.name.endswith(".aes")
+            )
+            return {
+                "format": BUNDLE_FORMAT,
+                "version": 0,
+                "aes_manager": aes_manager,
+                "aes_real": aes_real,
+                "salt_fp": None,
+                "sentinel": False,
+            }
+        fh = tar.extractfile(member)
+        if fh is None:
+            raise ValueError("manifest.json ilegível no bundle")
+        manifest = json.loads(fh.read().decode("utf-8"))
+        if not isinstance(manifest, dict):
+            raise TypeError("manifest.json no formato inesperado")
+        return manifest
+
+
+class BundleSaltMismatch(ValueError):
+    """`salt_fp` do manifest diverge do vault em disco e `confirm` não veio."""
+
+
+def import_bundle(
+    src: Path,
+    dest_dir: Path | None = None,
+    *,
+    confirm: bool = False,
+) -> dict:
+    """Restaura profiles/, vault.json e scripts a partir de um bundle.
+
+    Confirmar salt importado (plano v1 §4.4/D4): `salt_fp` do manifest divergente
+    do vault em disco exige `confirm=True` (CLI: prompt; API: campo `confirmed`)
+    — sobrescreve o salt local e os `.aes` locais deixam de ser abríveis.
+
+    Retorna resumo `{aes_manager, aes_real, salt_fp, sentinel_born: bool}`.
+    """
     dest_dir = dest_dir or config.DATA_DIR
     src = Path(src)
+    manifest = read_bundle_manifest(src)
+    current = load_vault()
+    if (
+        manifest.get("salt_fp")
+        and current
+        and _salt_fp(base64.b64decode(current["salt_b64"])) != manifest["salt_fp"]
+        and not confirm
+    ):
+        raise BundleSaltMismatch(
+            "O bundle vem de uma instalação com salt diferente. Restaurar "
+            "sobrescreve este vault: `.aes` locais deixam de ser abríveis "
+            "nesta máquina. Repita com confirmação explícita para prosseguir."
+        )
+
     with tarfile.open(src, "r:gz") as tar:
         # lê ANTES da extração: scripts.json não pode cair no DATA_DIR
         scripts_payload = _read_scripts_member(tar)
@@ -418,6 +777,40 @@ def import_bundle(src: Path, dest_dir: Path | None = None) -> None:
     # unlock auto) para o usuário reconfirmar a senha mestre.
     invalidate_sentinel()
     log.info("Bundle importado para %s", dest_dir)
+    return {
+        "aes_manager": manifest.get("aes_manager", 0),
+        "aes_real": manifest.get("aes_real", 0),
+        "salt_fp": manifest.get("salt_fp"),
+        "confirmed": confirm,
+    }
+
+
+def validate_bundle_key(src: Path, vault_key: bytes) -> bool:
+    """True se a chave abrir TODOS os `.aes` contidos no bundle (v1 §4.6).
+
+    Contraparte tar-based de `key_opens_all_archives`: o stream de decrypt
+    lê o membro direto do tar (via `pwm/crypto.py decrypt_check_stream`),
+    sem extração prévia em disco e sem plaintext materializado. Nova
+    exceção (tar inválido) propaga para o chamador tratar como 400.
+    """
+    from pwm.crypto import decrypt_check_stream
+
+    with tarfile.open(src, "r:gz") as tar:
+        aes_members = [
+            m for m in tar.getmembers()
+            if (m.name.startswith("profiles/") or m.name.startswith("real-profiles/"))
+            and m.name.endswith(".aes")
+        ]
+        for member in aes_members:
+            fin = tar.extractfile(member)
+            if fin is None:
+                return False
+            try:
+                decrypt_check_stream(fin, vault_key, member.name)
+            except Exception:  # noqa: BLE001 — binário: todos abrem ou nada
+                log.debug("Bundle key probe não passou em %s", member.name)
+                return False
+    return True
 
 
 def safe_extractall(

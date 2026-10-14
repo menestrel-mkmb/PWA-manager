@@ -1,6 +1,6 @@
 # Vault & Backup v1 — plano de restauração, troca de máquina e troca de senha
 
-Status: **proposto** (não implementado). **Fase 1 do plano mestre** `docs/plans/vault-n-backup-v2.md` — conflitos durante a implementação são arbitrados pelas regras R1–R8 do mestre. Origem: análise de backup/restauração entre computadores e instalações de SO, derivada da referência (`docs/reference/`).
+Status: **EXECUTADO** (582 testes, ruff/mypy; pendência de deploy). **Fase 1 do plano mestre** `docs/plans/vault-n-backup-v2.md` — conflitos durante a implementação foram arbitrados pelas regras R1–R8 do mestre. Origem: análise de backup/restauração entre computadores e instalações de SO, derivada da referência (`docs/reference/`).
 
 Base factual verificada no código: `pwm/cli.py` (`init`), `pwm/vault.py` (`load_or_create_vault`, sentinela, guarda de chave, `export_bundle`/`import_bundle`), `adapter/routes/auth.py` (fluxo de unlock), `adapter/main.py` (lifespan).
 

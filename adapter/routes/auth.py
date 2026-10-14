@@ -38,6 +38,10 @@ class UnlockRequest(BaseModel):
     # false = fluxo automático pós-login (senha única); true = confirmação
     # explícita na tela de unlock (é o que pode criar o sentinel).
     confirmed: bool = True
+    # Confirmação para substituir sentinela órfã (plano v1 §4.3/D3): sentinel
+    # divergente com 0 `.aes` — a sentinela não protege nada efetivo, então
+    # pode nascer de novo em segunda tentativa explícita.
+    replace_sentinel: bool = False
 
     @field_validator("aes_key_b64")
     @classmethod
@@ -120,8 +124,10 @@ async def unlock(
     """
     from pwm.vault import (
         ARCHIVE_KEY_MISMATCH,
+        SENTINEL_MISMATCH,
         archived_profiles,
         create_sentinel,
+        invalidate_sentinel,
         key_opens_any_archive,
         sentinel_exists,
         verify_sentinel,
@@ -130,7 +136,21 @@ async def unlock(
     aes_key = base64.b64decode(body.aes_key_b64)
     if await asyncio.to_thread(sentinel_exists):
         if not await asyncio.to_thread(verify_sentinel, aes_key):
-            raise HTTPException(401, "Senha mestre incorreta.")
+            archives = await asyncio.to_thread(archived_profiles)
+            if not archives:
+                # Sentinela órfã (plano v1 §4.3/D3): 0 `.aes` — nada a perder;
+                # primeira tentativa 409 replacable, segunda confirmada
+                # substitui a sentinela e segue para 204. Com `.aes>0` o
+                # comportamento é o de sempre (401): existe algo a proteger.
+                if not body.replace_sentinel:
+                    raise HTTPException(
+                        status_code=409,
+                        detail={"message": SENTINEL_MISMATCH, "replacable": True},
+                    )
+                await asyncio.to_thread(invalidate_sentinel)
+                await asyncio.to_thread(create_sentinel, aes_key)
+            else:
+                raise HTTPException(401, "Senha mestre incorreta.")
     elif body.confirmed:
         archives = await asyncio.to_thread(archived_profiles)
         if archives and not await asyncio.to_thread(

@@ -31,6 +31,10 @@ TTL 900 s — expiração preguiçosa (get_key/any_key/cleanup_expired)
 
 Códigos: `401` "Não autenticado"/"Sessão expirada"/"Token inválido"; `403` "Chave mestre não disponível. Faça unlock."; `401` "Senha mestra incorreta."; `409 ARCHIVE_KEY_MISMATCH` / `409` first-run.
 
+**Sentinela órfã (v1 D3)**: sentinela divergente com `archived_profiles()==0` → `409 {message: SENTINEL_MISMATCH, replacable: true}` em vez do 401 definitivo; requisição seguinte com `replace_sentinel: true` → `invalidate_sentinel` + `create_sentinel` + 204. Com `.aes>0`: 401 de sempre (há algo a proteger).
+
+**Troca de senha mestra (`pwm vault change-master-password`, v1 D5)**: estados em `runtime_state["vault"]` (`mode: "password_switch"`, `stage: decrypt|reconfirm|reencrypt`) — `decrypt` (todos `.aes` decifrados; dir+`.aes` coexistindo = `failed`, resolução manual antes) → `reconfirm` (exige 0 `.aes`; sentinela nasce sob a nova chave) → `reencrypt` (perfil em uso → `skipped {in_use}`, fase queda retomável). Reexecutar o comando retoma pela fase gravada; sucesso limpa o objeto `vault`.
+
 ## Máquina de convergência (`pwm/effective.py`)
 
 Estado desejado (`compute_effective_state`) ←→ real (`plan_actions` via filesystem) ⇒ `ActionPlan {encrypt_profiles, decrypt_profiles, hide_sites, show_sites}`.

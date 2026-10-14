@@ -102,6 +102,7 @@ Duas famílias de identificador compartilham `data/profiles/`: `managed_persona_
 | `pending_lock` | Pendências de lock/unlock (enriquecidas com `label`/`apps`/`in_use`) | `effective.get_pending`/`_add_pending` |
 | `session_status` | `{locked, encrypted_count, failed_count, skipped_count}` do último `secure_lock`/`lock_all` | `session.secure_lock` |
 | `lock_on_logout` | `{enabled: bool}` DEFAULT True | POST `/settings/lock-on-logout` |
+| `vault` | **Namespace reservado** da Fase v1 (R5 do mestre): `{mode, stage, started_at}` — `password_switch` (fases da troca de senha) e, no v2, migrações do cofre | `vault.record_vault_state`/`clear_vault_state` (helper único) |
 
 ## Mapa do filesystem
 

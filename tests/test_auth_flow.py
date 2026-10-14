@@ -291,9 +291,44 @@ async def test_confirmed_unlock_creates_sentinel_then_auto_verifies(client):
     assert (await client.get("/api/personas")).status_code == 200
 
 
-async def test_unlock_wrong_key_after_sentinel_401_key_not_stored(client):
-    """Chave divergente após o sentinel: 401 e nada fica na RAM (sem o
-    risco de operar/cifrar com a chave errada)."""
+async def test_unlock_wrong_key_sentinel_orphan_409_replacable(client):
+    """Sentinela órfã (plano v1 §4.3/D3): divergente com 0 `.aes` → 409
+    `replacable`; segunda tentativa com `replace_sentinel` substitui e 204."""
+    from pwm.vault import sentinel_exists, verify_sentinel
+
+    await _login(client)
+    r = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": KEY_B64, "confirmed": True}
+    )
+    assert r.status_code == 204
+
+    wrong = base64.b64encode(b"\x02" * 32).decode()
+    await _login(client)
+    r = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": wrong, "confirmed": True}
+    )
+    assert r.status_code == 409
+    body = r.json()["detail"]
+    assert body["replacable"] is True
+    assert "sentinel" in body["message"].lower()
+
+    # Substituição explícita: a chave passada nasce como a nova sentinela —
+    # não há `.aes` para inconsistir.
+    r = await client.post(
+        "/api/auth/unlock",
+        json={"aes_key_b64": wrong, "confirmed": True, "replace_sentinel": True},
+    )
+    assert r.status_code == 204
+    assert sentinel_exists()
+    assert verify_sentinel(b"\x02" * 32) is True
+    assert (await client.get("/api/personas")).status_code == 200
+
+
+async def test_unlock_wrong_key_with_archives_401_kept(client):
+    """Chave divergente com `.aes` existentes: 401 (sem regressão — plano
+    v1 §4.3: existe algo a proteger, sentinela não é órfã)."""
+    from pwm.config import REAL_ARCHIVE_DIR
+    from pwm.crypto import encrypt_profile
     from pwm.vault import sentinel_exists
 
     await _login(client)
@@ -301,6 +336,10 @@ async def test_unlock_wrong_key_after_sentinel_401_key_not_stored(client):
         "/api/auth/unlock", json={"aes_key_b64": KEY_B64, "confirmed": True}
     )
     assert r.status_code == 204
+
+    # `.aes` cifrado com password = chave de 32 B (mesma mecânica do sentinel)
+    REAL_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
+    encrypt_profile(b"payload", base64.b64decode(KEY_B64), REAL_ARCHIVE_DIR / "x.aes")
 
     wrong = base64.b64encode(b"\x02" * 32).decode()
     await _login(client)

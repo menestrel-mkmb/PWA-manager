@@ -12,6 +12,7 @@ dependencies = [
     "pydantic-settings>=2.1.0",  # BaseSettings (pacote separado desde o Pydantic v2)
     "rich>=13.7.0",              # Output bonito no terminal
     "fastapi>=0.110.0",          # Adapter HTTP thin (Fase 3)
+    "python-multipart>=0.0.9",   # Upload multipart (setup/restore-backup)
     "uvicorn>=0.29.0",           # Servidor ASGI localhost-only
     "pyjwt>=2.8.0",              # Sessão JWT (cookie assinado)
 ]

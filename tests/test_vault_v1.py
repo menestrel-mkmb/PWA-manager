@@ -1,0 +1,454 @@
+"""Fase 1 do plano vault-n-backup (docs/plans/vault-n-backup-v1.md).
+
+Cobertura: guarda no `pwm init` (D1), guard de vault ausente (D2),
+export/import com manifest e --plaintext (D4), troca de senha por fases
+retomáveis (D5), on-board via /api/setup (D7).
+"""
+import base64
+import io
+import json
+import tarfile
+
+import pytest
+from db_helpers import init_db
+from typer.testing import CliRunner
+
+from pwm import cli, profiles_io, vault
+
+runner = CliRunner()
+
+
+def _write_manager_aes(app_env, name="p1", key=b"\x01" * 32, payload=b"dados"):
+    from pwm.config import PROFILES_DIR
+    from pwm.crypto import encrypt_profile
+
+    dest = PROFILES_DIR / f"{name}.aes"
+    encrypt_profile(payload, key, dest)
+    return dest
+
+
+def _vault_and_sentinel(key=b"\x11" * 32):
+    vault.load_or_create_vault()
+    vault.create_sentinel(key)
+
+
+# ------------------------------------------------------------------ D1: init
+
+
+def test_init_blocks_with_archives_no_vault(app_env):
+    init_db()
+    _write_manager_aes(app_env)
+    result = runner.invoke(cli.app, ["init"], input="admin-pass\nadmin-pass\n")
+    assert result.exit_code == 1, result.output
+    assert "Bloqueio" in result.output
+    assert not (app_env / "vault.json").exists(), "init não pode criar cofre sob `.aes`"
+
+
+def test_init_blocks_with_archives_vault_but_no_sentinel(app_env):
+    init_db()
+    vault.load_or_create_vault()  # cofre primeiro; `.aes` depois (ordem D2)
+    _write_manager_aes(app_env)
+    assert vault.sentinel_exists() is False
+
+    result = runner.invoke(cli.app, ["init"], input="admin-pass\nadmin-pass\n")
+    assert result.exit_code == 1, result.output
+    assert "Bloqueio" in result.output
+
+
+def test_init_warns_but_proceeds_with_full_restore_state(app_env):
+    init_db()
+    _vault_and_sentinel()
+    _write_manager_aes(app_env)
+    result = runner.invoke(cli.app, ["init"], input="admin-pass\nadmin-pass\n")
+    assert result.exit_code == 0, result.output
+    assert "Restauração detectada" in result.output
+    assert (app_env / "vault.json").exists()
+
+
+# ------------------------------------------------------------------ D2: guard
+
+
+def test_load_or_create_vault_raises_with_archives_no_vault(app_env):
+    _write_manager_aes(app_env)
+    with pytest.raises(vault.VaultMissingError):
+        vault.load_or_create_vault()
+    assert not (app_env / "vault.json").exists(), "nesta condição NADA é escrito"
+
+
+def test_vault_missing_error_maps_to_409(app_env):
+    assert issubclass(vault.VaultMissingError, PermissionError)
+
+
+def test_vault_missing_message_is_generic(app_env):
+    assert vault.VAULT_MISSING == "salt ou senha mestra incorreta ou ausente"
+
+
+def test_get_vault_salt_propagates_guard(app_env):
+    _write_manager_aes(app_env)
+    with pytest.raises(vault.VaultMissingError):
+        vault.get_vault_salt()
+
+
+def test_load_or_create_vault_creates_normally_without_archives(app_env):
+    vault.load_or_create_vault()
+    assert (app_env / "vault.json").exists()
+
+
+# ------------------------------------------------------------------ D4: export
+
+
+def test_bundle_manifest_embedded(app_env, tmp_path):
+    init_db()
+    vault.get_vault_salt()
+    salt = vault.get_vault_salt()
+
+    bundle = vault.export_bundle(tmp_path / "b.tar.gz")
+    with tarfile.open(bundle) as tar:
+        manifest = json.loads(tar.extractfile("manifest.json").read())
+
+    assert manifest["format"] == "pwm-vault-export"
+    assert manifest["version"] == 1
+    assert manifest["salt_fp"] == salt[:8].hex()
+    assert manifest["sentinel"] is False
+    assert manifest["aes_manager"] == 0 and manifest["aes_real"] == 0
+
+
+def test_export_plaintext_refuses_with_archives(app_env, tmp_path):
+    init_db()
+    _vault_and_sentinel()
+    _write_manager_aes(app_env)
+
+    result = runner.invoke(
+        cli.app, ["vault", "export", "--plaintext", str(tmp_path / "b.tar.gz")]
+    )
+    assert result.exit_code == 1, result.output
+    assert "recusado" in result.output
+    assert not (tmp_path / "b.tar.gz").exists()
+
+
+def test_export_plaintext_allows_clean_state(app_env, tmp_path):
+    init_db()
+    vault.get_vault_salt()
+    result = runner.invoke(
+        cli.app, ["vault", "export", "--plaintext", str(tmp_path / "b.tar.gz")]
+    )
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "b.tar.gz").exists()
+
+
+def test_export_mixed_state_warns_with_counts(app_env, tmp_path):
+    init_db()
+    _vault_and_sentinel()
+    _write_manager_aes(app_env, key=bytes(32))
+    result = runner.invoke(cli.app, ["vault", "export", str(tmp_path / "b.tar.gz")])
+    assert result.exit_code == 0, result.output
+    assert "senha mestra de origem" in result.output
+    assert "de manager e 0 reais" in result.output
+
+
+def test_import_requires_confirm_on_salt_mismatch(app_env, tmp_path):
+    import base64 as b64
+    import os as _os
+
+    init_db()
+    vault.get_vault_salt()
+    bundle = vault.export_bundle(tmp_path / "b.tar.gz")
+
+    # Outro vault (salt diferente) no destino
+    vault._write_vault({
+        "version": 1, "kdf": "PBKDF2-SHA256", "iterations": 600_000,
+        "salt_b64": b64.b64encode(_os.urandom(16)).decode(),
+        "created_at": "2026-01-01T00:00:00+00:00",
+    })
+    dest = tmp_path / "restored"
+    with pytest.raises(vault.BundleSaltMismatch):
+        vault.import_bundle(bundle, dest_dir=dest, confirm=False)
+    assert not dest.exists()
+    vault.import_bundle(bundle, dest_dir=dest, confirm=True)
+    assert (dest / "vault.json").exists()
+
+
+def test_read_bundle_manifest_fallback_legacy(app_env, tmp_path):
+    """Bundle pré-manifest: contagens por membro, salt_fp ausente, import ok."""
+    init_db()
+    legacy = tmp_path / "old.tar.gz"
+    with tarfile.open(legacy, "w:gz") as tar:
+        info = tarfile.TarInfo("profiles/p1.aes")
+        payload = b"x" * 8
+        info.size = len(payload)
+        tar.addfile(info, io.BytesIO(payload))
+
+    manifest = vault.read_bundle_manifest(legacy)
+    assert manifest["aes_manager"] == 1
+    assert manifest["salt_fp"] is None
+    dest = tmp_path / "restored"
+    vault.import_bundle(legacy, dest_dir=dest)
+    assert (dest / "profiles" / "p1.aes").exists()
+
+
+# ------------------------------------------------------------------ D5: troca
+
+
+def _make_decrypted_profile_dirs():
+    from pwm import config
+    from pwm.config import PROFILES_DIR
+
+    manager = PROFILES_DIR / "mgr1"
+    manager.mkdir(parents=True, exist_ok=True)
+    (manager / "user.js").write_text('user_pref("k", true);\n')
+    real = profiles_io.REAL_PROFILES_DIR / "real1"
+    real.mkdir(parents=True, exist_ok=True)
+    (real / "user.js").write_text('user_pref("r", false);\n')
+    return config.PROFILES_DIR
+
+
+def test_password_switch_full_flow(app_env):
+    init_db()
+    from pwm.config import PROFILES_DIR, REAL_ARCHIVE_DIR
+    from pwm.crypto import decrypt_profile
+
+    old_pwd, new_pwd = b"velha-mestra", b"nova-mestra"
+    old_key = vault.derive_vault_key(old_pwd)
+    _vault_and_sentinel(old_key)
+    _make_decrypted_profile_dirs()
+
+    assert vault.read_vault_state() is None
+    result = vault.run_password_switch(old_key, vault.derive_vault_key(new_pwd))
+
+    assert result["complete"] is True
+    assert vault.read_vault_state() is None, "transição encerrada = sem estado"
+    assert result["reencrypted"] == ["mgr1", "real1"]
+    assert not (PROFILES_DIR / "mgr1").exists()
+    assert not (REAL_ARCHIVE_DIR / "real1").exists()
+    assert (PROFILES_DIR / "mgr1.aes").exists()
+    assert (REAL_ARCHIVE_DIR / "real1.aes").exists()
+
+    # Nova chave abre tudo; antiga não abre nada; sentinela = nova
+    plain = decrypt_profile(PROFILES_DIR / "mgr1.aes", vault.derive_vault_key(new_pwd))
+    assert b'user_pref("k", true);' in plain
+    assert vault.verify_sentinel(vault.derive_vault_key(new_pwd))
+    assert not vault.verify_sentinel(old_key)
+
+
+def test_password_switch_resumes_decrypt_stage(app_env):
+    """Crash na fase 1: partial (manager decifrado, real ainda `.aes`) + estado."""
+    init_db()
+    from pwm.config import PROFILES_DIR, REAL_ARCHIVE_DIR
+    from pwm.crypto import encrypt_profile
+
+    old_pwd = b"velha"
+    new_pwd = b"nova"
+    old_key = vault.derive_vault_key(old_pwd)
+    _vault_and_sentinel(old_key)
+
+    # Parcial: manager já decifrado (dir, sem .aes); real ainda `.aes` puro
+    mgr = PROFILES_DIR / "mgr1"
+    mgr.mkdir(parents=True, exist_ok=True)
+    (mgr / "user.js").write_text('user_pref("k", true);\n')
+
+    # `.aes` real válido: TAR PAX do conteúdo do perfil (formato da Fase 6)
+    from pwm.session import _pack_profile
+
+    staging = app_env.parent / "staging-real1"
+    staging.mkdir(parents=True, exist_ok=True)
+    (staging / "user.js").write_text('user_pref("r", false);\n')
+    REAL_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
+    encrypt_profile(_pack_profile(staging), old_key, REAL_ARCHIVE_DIR / "real1.aes")
+    vault.record_vault_state("password_switch", stage="decrypt")
+
+    result = vault.run_password_switch(old_key, vault.derive_vault_key(new_pwd))
+    assert result["complete"] is True
+    assert vault.verify_sentinel(vault.derive_vault_key(new_pwd))
+    assert not vault.verify_sentinel(old_key)
+
+    # Estado final da troca: TUDO recifrado com a nova chave (decriptação
+    # feita, sentinela trocada, re-render completa — mesmo cenário do
+    # teste de fluxo completo, com apenas a fase 1 retomada).
+    from pwm.crypto import decrypt_profile
+
+    plain_real = decrypt_profile(
+        REAL_ARCHIVE_DIR / "real1.aes", vault.derive_vault_key(new_pwd)
+    )
+    with tarfile.open(fileobj=io.BytesIO(plain_real)) as tar:
+        assert tar.getnames() == ["user.js"]
+    assert (PROFILES_DIR / "mgr1.aes").exists()
+
+
+def test_password_switch_resume_reencrypt_uses_new_sentinel(app_env):
+    """Crash pós-reconfirm: sentinela NOVA confere; fase 3 prossegue."""
+    init_db()
+    from pwm.config import PROFILES_DIR, REAL_ARCHIVE_DIR
+
+    new_key = vault.derive_vault_key(b"nova")
+    _vault_and_sentinel(new_key)  # crash após reconfirm
+    _make_decrypted_profile_dirs()
+    vault.record_vault_state("password_switch", stage="reencrypt")
+
+    result = vault.run_password_switch(new_key, new_key)
+    assert result["complete"] is True
+    assert (PROFILES_DIR / "mgr1.aes").exists()
+    assert (REAL_ARCHIVE_DIR / "real1.aes").exists()
+
+
+def test_password_switch_skips_in_use_profile(app_env, monkeypatch):
+    """Perfil real que abre no meio da fase 3: skipped, fase incompleta."""
+    init_db()
+
+    old_key = vault.derive_vault_key(b"velha")
+    new_key = vault.derive_vault_key(b"nova")
+    _vault_and_sentinel(old_key)
+    _make_decrypted_profile_dirs()
+    monkeypatch.setattr(profiles_io, "is_profile_in_use", lambda pid, use_lsof=False: pid == "real1")
+
+    result = vault.run_password_switch(old_key, new_key)
+    assert result["complete"] is False
+    assert result["stage"] == "reencrypt"
+    assert {"id": "real1", "reason": "in_use"} in result["skipped"]
+    assert vault.read_vault_state()["stage"] == "reencrypt", "retomável"
+
+
+def test_password_switch_reconfirm_requires_zero_archives(app_env):
+    """Fase 2 rígida: com qualquer `.aes` restante, reconfirm recusa."""
+    init_db()
+    from pwm.vault import _switch_reconfirm
+
+    old_key = vault.derive_vault_key(b"velha")
+    new_key = vault.derive_vault_key(b"nova")
+    vault.load_or_create_vault()
+    vault.create_sentinel(old_key)
+    _write_manager_aes(app_env, key=old_key)
+
+    with pytest.raises(vault.VaultKeyMismatch):
+        _switch_reconfirm(new_key)
+
+
+def test_password_switch_aborts_when_decrypt_fails(app_env):
+    """`.aes` ilegível na fase 1: sem completo, sem tocar sentinela."""
+    init_db()
+    old_key = vault.derive_vault_key(b"velha")
+    new_key = vault.derive_vault_key(b"nova")
+    _vault_and_sentinel(old_key)
+    _make_decrypted_profile_dirs()
+    corrupt = _write_manager_aes(app_env, name="quebrado", key=old_key)
+    corrupt.write_bytes(b"PWM2\x01" + b"\x00" * 48)
+
+    result = vault.run_password_switch(old_key, new_key)
+    assert result["complete"] is False
+    assert result["stage"] == "decrypt"
+    assert result["failed"], "o `.aes` corrompido vai para failed"
+    assert vault.verify_sentinel(old_key), "sentinela antiga intacta"
+
+
+# ------------------------------------------------------------------ D7: setup
+
+
+def _bundle_bytes(src: bytes) -> dict:
+    return {
+        "bundle": ("bundle.tar.gz", io.BytesIO(src), "application/x-gzip"),
+    }
+
+
+async def _login(client):
+    resp = await client.post("/api/auth/login", json={"password": "testpw"})
+    assert resp.status_code == 200
+
+
+async def test_setup_state_requires_jwt(client):
+    assert (await client.get("/api/setup/state")).status_code == 401
+
+
+async def test_setup_state_shape(client, api_env):
+    await _login(client)
+    init_db()
+    vault.get_vault_salt()
+    resp = await client.get("/api/setup/state")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["vault_present"] is True
+    assert body["sentinel_present"] is False
+    assert body["archives"] == {"manager": 0, "real": 0}
+    assert body["vault_state"] is None
+
+
+async def test_setup_inspect_returns_bundle_params(client, api_env, tmp_path):
+    await _login(client)
+    init_db()
+    vault.get_vault_salt()
+    bundle = vault.export_bundle(tmp_path / "b.tar.gz")
+
+    resp = await client.post("/api/setup/inspect", files=_bundle_bytes(bundle.read_bytes()))
+    assert resp.status_code == 200
+    body = resp.json()
+    assert base64.b64decode(body["salt_b64"]) == vault.get_vault_salt()
+    assert body["iterations"] >= 600_000
+    assert body["format"] == "pwm-vault-export"
+
+
+async def test_setup_restore_backup_probes_and_restores(client, api_env, tmp_path):
+    """Happy path: prova todos os `.aes` com a chave derivada do salt do bundle."""
+    from pwm.config import PROFILES_DIR, REAL_ARCHIVE_DIR
+
+    await _login(client)
+    init_db()
+    vault.get_vault_salt()
+    key = vault.derive_vault_key(b"senha-do-bundle")
+    vault.create_sentinel(key)
+    profiles_dir = PROFILES_DIR
+    (profiles_dir / "p1").mkdir(parents=True, exist_ok=True)
+    from pwm.crypto import encrypt_profile
+    encrypt_profile(b"payload-1", key, profiles_dir / "p1.aes")
+    REAL_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
+    encrypt_profile(b"payload-2", key, REAL_ARCHIVE_DIR / "r1.aes")
+
+    bundle = vault.export_bundle(tmp_path / "b.tar.gz")
+
+    # "Máquina nova": limpa dados, mas mantém o bundle
+    import shutil
+
+    shutil.rmtree(profiles_dir)
+    shutil.rmtree(REAL_ARCHIVE_DIR)
+    vault.invalidate_sentinel()
+
+    resp = await client.post(
+        "/api/setup/restore-backup",
+        files=_bundle_bytes(bundle.read_bytes()),
+        data={"aes_key_b64": base64.b64encode(key).decode()},
+    )
+    assert resp.status_code == 204, resp.text
+    assert (PROFILES_DIR / "p1.aes").exists()
+    assert (REAL_ARCHIVE_DIR / "r1.aes").exists()
+    assert vault.sentinel_exists() is False, "sentinela invalida pós-import"
+    state = (await client.get("/api/setup/state")).json()
+    assert state["archives"] == {"manager": 1, "real": 1}
+
+
+async def test_setup_restore_backup_wrong_key_409_generic(client, api_env, tmp_path):
+    await _login(client)
+    init_db()
+    from pwm.config import PROFILES_DIR
+    from pwm.crypto import encrypt_profile
+
+    key = vault.derive_vault_key(b"senha-do-bundle")
+    vault.get_vault_salt()
+    profiles = PROFILES_DIR
+    (profiles / "p1").mkdir(parents=True, exist_ok=True)
+    encrypt_profile(b"payload", key, profiles / "p1.aes")
+
+    bundle = vault.export_bundle(tmp_path / "b.tar.gz")
+    resp = await client.post(
+        "/api/setup/restore-backup",
+        files=_bundle_bytes(bundle.read_bytes()),
+        data={"aes_key_b64": base64.b64encode(b"\x09" * 32).decode()},
+    )
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == "salt ou senha mestra incorreta ou ausente"
+
+
+async def test_setup_restore_backup_invalid_key_400(client, api_env, tmp_path):
+    await _login(client)
+    resp = await client.post(
+        "/api/setup/restore-backup",
+        files=_bundle_bytes(b"junk"),
+        data={"aes_key_b64": base64.b64encode(b"curta").decode()},
+    )
+    assert resp.status_code == 400

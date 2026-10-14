@@ -2,6 +2,36 @@
 
 Runbook executável. Cada procedimento abaixo é executável via CLI/journalctl; comandos assumem o shim `~/.local/bin/pwm` (produção) ou `.venv/bin/pwm` (dev).
 
+## Backup e troca de máquina
+
+**O que salvar** (produção; com o serviço **parado** para DB/WAL e apply em curso):
+
+| Pasta | Conteúdo | Sensibilidade |
+|---|---|---|
+| `~/.local/share/pwa-manager/` | Tudo do PWM: `persona_manager.db` (+WAL), `vault.json`, `key-sentinel.aes`, `profiles/*.aes` (cópia manager), `real-profiles/*.aes` (perfis reais), `backups/`, `addon-envelopes/`, `addon-state.json`, `addon-install.json`, `addon-policy.json`, `addon-xpi/`, `config.complete/last_valid.json` | exceto `pwm.log` |
+| `~/.config/pwa-manager/.env` (0600) | `ADMIN_PASSWORD_HASH` | preserva a senha admin |
+| `~/.config/pwa-manager/config.json` | config viva (espelho) | recuperável |
+| `~/.local/share/firefoxpwa/` (+ Flatpak) | runtime: `config.json`, perfis, `template/`, `runtime/distribution/policies.json` | exigido pelo firefoxpwa |
+| `~/.local/share/applications/FFPWA-*.desktop` | launchers | — |
+
+**A senha mestra não é salva** — por projeto, não existe em disco; o backup contém `vault.json` (salt/KDF) + `key-sentinel.aes` + `.aes`, e a chave nasce da senha (que vive só na cabeça do dono).
+
+**Máquina nova — ordem correta**:
+
+```bash
+systemctl --user stop pwa-manager.service
+# 1. cole as pastas do backup nos destinos
+# 2. instale o serviço (installer executa `pwm init`, que vê o estado restaurado)
+# 3. primeiro login: unlock exige a senha mestra de ORIGEM (sentinela do backup
+#    valida) — senha nova/diferente → 401 explícito, nada avança
+```
+
+**Fluxo catastrófico** (SO morto, Live USB, rsync de HD): colar as pastas e seguir o mesmo caminho — o `pwm init` bloqueia (`exit 1`) se existirem `.aes` sem `vault.json`/sentinela (backup parcial), instruindo a restauração dos dois arquivos antes. Nunca adianta criar cofre novo sob `.aes`.
+
+**Export estruturado** (`pwm vault export [dest] [--plaintext]`): bundle com `manifest.json` (`{aes_manager, aes_real, salt_fp, sentinel}`), `vault.json`, `scripts.json`, envelopes, README. `--plaintext` (fluxo otimista) recusa com `.aes>0` (exit 1); export padrão permite estado misto com contagem — legível só com a senha de origem. `pwm vault import [src] [--yes]` reporta contagens e exige confirmação quando o `salt_fp` diverge do vault local.
+
+**Troca de senha mestra**: `pwm vault change-master-password` — fases decrypt → reconfirm (sentinela nova) → reencrypt, retomável (reexecutar retoma do primeiro estágio incompleto); precondições: nenhum perfil em uso, `pwm pending` vazio, sem reconciliação pendente.
+
 ## Sistema não inicia após atualização
 
 O gate `pwm recovery --full-scan --strict` (ExecStartPre #2) bloqueia o start quando a integridade do DB falha; anomalias normais não bloqueiam — vão para a UI.
