@@ -76,12 +76,12 @@ Guards (init, VaultMissingError 409), sentinela órfã replaceable, export manif
 3. **F2.2 — boot FS-mode executo**: `DatabaseLockedError` (PermissionError → 403 fixo via exception_handler); lifespan só roda trabalho de DB quando o DB é openable — caso contrário `post_unlock_warmup` no `/auth/unlock` executa migração+schema+imports/sync/flags/watcher; `post_lock_cleanup` na wipe (lock SSE e shutdown); `recovery --full-scan --strict` em dois modos (`fs_mode: true`, `db_ok: None`, strict NÃO aborta — mas corrupção COMPROVÁVEL (sem cofre) aborta como antes); `db verify-integrity` FS-mode → exit 0 "verificação pós-unlock".
 4. **F2.3 — CLI/alvos executo**: `pwm init` instalação nova pede senha mestra (`PWM_INIT_MASTER_PASSWORD` = fuga não interativa) e o DB nasce CIPHER direto; gate `_ensure_db_key()` nos 29 comandos DB-dependent (env sem TTY → autoload silencioso; TTY → prompt; sem nenhum → queda honesta); gate NUNCA recria vault (derivação somente-leitura — `derive_vault_key` seria recriador); `backup_db` de DB cifrado sai CIPHER (`PRAGMA key` no main + ATTACH + sqlcipher_export).
 
-### Fase 3 — metadados selados (P5), do mais sensível ao mais neutro
+### Fase 3 — metadados selados (P5), do mais sensível ao mais neutro — **EXECUTADA** (plano `docs/plans/vault-n-backup-v3.md`; 627 testes / ruff / mypy)
 
-- **F3.a — envelopes de add-on** (mais sensível, isolado — rollout baixo risco);
-- **F3.b — backups de DB** (devem já sair cipher pela F2);
+- **F3.a — envelopes de add-on + backups raw** (`addon-envelopes/*.json` + `backups/addon-store/<ts>/` selo por diretório, mais sensível, isolado — rollout baixo risco);
+- **F3.b — backups de DB** (já saem cipher pela F2);
 - **F3.c — snapshots + config vivo**;
-- **F3.d — diários (addon-state/install/policy) + política do `pwm.log`**.
+- **F3.d — diários (addon-state/install/policy) + `policy-backups/` + política do `pwm.log`** (labels fora do log — D6).
 
 ### Fase 4 — produto de backup (P2 completion): bundle v2 + timer + verificação.
 

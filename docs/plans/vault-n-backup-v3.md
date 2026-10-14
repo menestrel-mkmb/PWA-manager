@@ -1,6 +1,6 @@
 # Vault & Backup v3 — plano de selo dos metadados (Fase 3 do mestre)
 
-Status: **proposto** (não implementado; revisão 2 — incorpora auditoria pós-v1/v2). **Fase 3 do plano mestre** `docs/plans/vault-n-backup-v2.md` — conflitos na implementação são arbitrados pelas regras R1–R8 do mestre. Assume: Fase 1 (v1) e Fase 2 (DB cifrado) **EXECUTADAS** (suíte reportada nos planos; a auditoria de código encontrou 2 bugs latentes relevantes — §4.2 `change-master-password` e §6 F6.4/F6.5).
+Status: **EXECUTADO** (627 testes / ruff / mypy — exceto os 2 preexistentes em `addons.py`). **Fase 3 do plano mestre** `docs/plans/vault-n-backup-v2.md` — conflitos na implementação são arbitrados pelas regras R1–R8 do mestre. Assume: Fase 1 (v1) e Fase 2 (DB cifrado) **EXECUTADAS** (suíte reportada nos planos; a auditoria de código encontrou 2 bugs latentes relevantes — §4.2 `change-master-password` e §6 F6.4/F6.5). Implementação: `pwm/meta.py` + testes `tests/test_meta_v3.py` (29); a referência técnica atualizada vive em `docs/reference/modules/meta.md` (e nos pontos tocados de `architecture`, `data-model`, `workflows`, `api`, `cli`, `modules/recovery`, `modules/vault`).
 
 Fontes de fato: `pwm/crypto.py` (PWM2), `pwm/db.py` (padrão HKDF da `db_key`), `adapter/warmup.py` (gancho pós-unlock), `adapter/routes/actions.py` (lock SSE), `adapter/main.py` (shutdown), `pwm/vault.py` (export/import de envelopes + `safe_extractall`), `pwm/recovery.py` (fs-mode + config vivo), `pwm/addons.py` (`backup_store` → `backups/addon-store/`), `pwm/cli.py` (`_ensure_db_key`, `lock`, `vault *`).
 
