@@ -291,37 +291,63 @@ async def test_confirmed_unlock_creates_sentinel_then_auto_verifies(client):
     assert (await client.get("/api/personas")).status_code == 200
 
 
-async def test_unlock_wrong_key_sentinel_orphan_409_replacable(client):
-    """Sentinela órfã (plano v1 §4.3/D3): divergente com 0 `.aes` → 409
-    `replacable`; segunda tentativa com `replace_sentinel` substitui e 204."""
-    from pwm.vault import sentinel_exists, verify_sentinel
+async def test_unlock_wrong_key_sentinel_orphan_without_db_replacable(client):
+    """Sentinela órfã de verdade (plano v1 §4.3/D3 + Fase 2): sentinela
+    divergente, 0 `.aes` e NEM DB em repouso — substituível após confirmação."""
+    # Cofre importado/restaurado com sentinela, SEM DB e sem `.aes`
+    from pwm.vault import (
+        create_sentinel,
+        load_or_create_vault,
+        sentinel_exists,
+        verify_sentinel,
+    )
+
+    load_or_create_vault()
+    create_sentinel(b"\x02" * 32)
+
+    await _login(client)
+    r = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": KEY_B64, "confirmed": True}
+    )
+    assert r.status_code == 409
+    body = r.json()["detail"]
+    assert body["replacable"] is True
+
+    r = await client.post(
+        "/api/auth/unlock",
+        json={"aes_key_b64": KEY_B64, "confirmed": True, "replace_sentinel": True},
+    )
+    assert r.status_code == 204
+    assert sentinel_exists()
+    assert verify_sentinel(b"\x01" * 32) is True
+    # DB não existia: cria PLAINTEXT e migra pós-unlock (janela de transição)
+    from pwm.db import db_file_encrypted
+
+    assert db_file_encrypted(), "warm-up cifra o DB logo após o unlock"
+    assert (await client.get("/api/personas")).status_code == 200
+
+
+async def test_unlock_wrong_key_sentinel_pins_db_401(client):
+    """Sentinela divergente com DB cifrado em repouso (Fase 2): 0 `.aes` mas
+    o DB é conteúdo — chave que não o abre NÃO é substituível (401)."""
+    from pwm.db import db_file_encrypted
+    from pwm.vault import sentinel_exists
 
     await _login(client)
     r = await client.post(
         "/api/auth/unlock", json={"aes_key_b64": KEY_B64, "confirmed": True}
     )
     assert r.status_code == 204
+    assert db_file_encrypted(), "primeiro unlock migra e cifra o DB"
 
     wrong = base64.b64encode(b"\x02" * 32).decode()
     await _login(client)
     r = await client.post(
         "/api/auth/unlock", json={"aes_key_b64": wrong, "confirmed": True}
     )
-    assert r.status_code == 409
-    body = r.json()["detail"]
-    assert body["replacable"] is True
-    assert "sentinel" in body["message"].lower()
-
-    # Substituição explícita: a chave passada nasce como a nova sentinela —
-    # não há `.aes` para inconsistir.
-    r = await client.post(
-        "/api/auth/unlock",
-        json={"aes_key_b64": wrong, "confirmed": True, "replace_sentinel": True},
-    )
-    assert r.status_code == 204
-    assert sentinel_exists()
-    assert verify_sentinel(b"\x02" * 32) is True
-    assert (await client.get("/api/personas")).status_code == 200
+    assert r.status_code == 401
+    assert "incorreta" in r.json()["detail"]
+    assert sentinel_exists()  # sentinel continua o original
 
 
 async def test_unlock_wrong_key_with_archives_401_kept(client):

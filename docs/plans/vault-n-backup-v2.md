@@ -69,12 +69,12 @@ Cofre e backup deixam de ser "arquivos espalhados" e passam a ser **entidade dec
 
 Guards (init, VaultMissingError 409), sentinela órfã replaceable, export manifest v1, `pwm vault change-master-password` por fases, on-board API (`/api/setup/state`, restore-backup). Durante a Fase 1, arbitrações seguem este doc (R1–R8) — em especial R5 (namespace `vault.*` v1 nasce nele).
 
-### Fase 2 — DB cifrado (P4)
+### Fase 2 — DB cifrado (P4) — **EXECUTADO** (598 testes / ruff / mypy)
 
-1. **F2.0 — spike de dependência**: verificar disponibilidade de wheels/binários `sqlcipher` (`pysqlcipher3` ou equivalente) para Python ≥ 3.11 no ambiente alvo; decidir empacotamento (wheel vs build); **gate de decisão antes de F2.1**.
-2. **F2.1 — migração do DB**: primeiro unlock pós-upgrade → `vault.mode = "db_migration"` → receita `sqlcipher_export` (ATTACH plaintext + export + rename), idempotente; falha → abort com instruções (DB plaintext intocado até execução completa).
-3. **F2.2 — boot FS-mode**: mover verify-integrity/imports/watcher pós-unlock; superfície 403; recovery em dois modos.
-4. **F2.3 — CLI/alvos**: `pwm init` com senha mestra; comando pré-DB com prompt; `backup_db` sai plaintext.
+1. **F2.0 — spike de dependência — DECISÃO GATE OK**: `sqlcipher3-wheels 0.5.7` (wheel cp312 manylinux) validou: WAL/FK/`busy_timeout`, Row do próprio driver, falha explícita com chave errada ("file is not a database"), receita oficial de migração (conexão no plaintext + ATTACH destino com key + `sqlcipher_export`) — variante B do spike `docs/` (spike em venv isolado).
+2. **F2.1 — migração executo**: primeiro unlock → `post_unlock_warmup` → `db.migrate_db_to_cipher(vault_key)` (`vault.mode: "db_migration"` durante; limpa no fim). `user_version` reposto manualmente (sqlcipher_export não copia); sanity `quick_check` antes do replace atômico; laterais `-wal/-shm` do plaintext removidos antes do swap. `clear_vault_state` pós-swap roda COM a chave em RAM (o arquivo já é cipher).
+3. **F2.2 — boot FS-mode executo**: `DatabaseLockedError` (PermissionError → 403 fixo via exception_handler); lifespan só roda trabalho de DB quando o DB é openable — caso contrário `post_unlock_warmup` no `/auth/unlock` executa migração+schema+imports/sync/flags/watcher; `post_lock_cleanup` na wipe (lock SSE e shutdown); `recovery --full-scan --strict` em dois modos (`fs_mode: true`, `db_ok: None`, strict NÃO aborta — mas corrupção COMPROVÁVEL (sem cofre) aborta como antes); `db verify-integrity` FS-mode → exit 0 "verificação pós-unlock".
+4. **F2.3 — CLI/alvos executo**: `pwm init` instalação nova pede senha mestra (`PWM_INIT_MASTER_PASSWORD` = fuga não interativa) e o DB nasce CIPHER direto; gate `_ensure_db_key()` nos 29 comandos DB-dependent (env sem TTY → autoload silencioso; TTY → prompt; sem nenhum → queda honesta); gate NUNCA recria vault (derivação somente-leitura — `derive_vault_key` seria recriador); `backup_db` de DB cifrado sai CIPHER (`PRAGMA key` no main + ATTACH + sqlcipher_export).
 
 ### Fase 3 — metadados selados (P5), do mais sensível ao mais neutro
 

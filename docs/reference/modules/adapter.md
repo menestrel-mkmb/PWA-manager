@@ -9,21 +9,32 @@ Aplicação HTTP que expõe a API do PWA Manager e serve a UI estática. Símbol
 
 ### `lifespan(app)`
 
-- **@purpose** Executa inicialização e encerramento do processo do adapter como `asynccontextmanager`.
+- **@purpose** Executa inicialização e encerramento do processo do adapter como `asynccontextmanager` — com FS-mode (Fase 2/v2) quando o DB em repouso está CIPHER e sem chave.
 - **@contract**
-  - **start** (nesta ordem, cada bloco tolera falha sem interromper o boot):
+  - **start**:
     1. `setup_logging()`.
-    2. `initialize_db()` (idempotente, garante schema de `runtime_state`).
-    3. `_import_sites_from_config()` — importa sites do `config.json` do firefoxpwa; imprime a contagem de sites importados; `_sync_live_config()` — sincroniza o config vivo com o DB (evita `config_drift` no primeiro boot).
-    4. Calcula `has_encrypted_active_profiles()` e grava via `set_reconcile_pending(pending)` — perfis ativos criptografados marcam reconciliação a ser feita no unlock.
-    5. `set_runtime_state(APPLY_PROGRESS_KEY, {"running": False})` — reseta o marcador de apply (o marcador morre com o processo; sem o reset ficaria "em uso" para sempre).
-    6. Se `_read_install_mode()` é `True`, `_start_watcher()`.
+    2. `initialize_db()` — idempotente; `DatabaseLockedError` (DB cipher sem chave) → log "boot FS-mode" e desvio adiante.
+    3. Com DB openable (`_db_openable()`): `_import_sites_from_config()` + `_sync_live_config()`, flags (`set_reconcile_pending(has_encrypted_active_profiles())`, reset `apply_progress`), `_start_watcher()` se install-mode — MESMO COMPORTAMENTO histórico.
+    4. Sem DB openable: passos (3) ADIADOS ao primeiro unlock (`adapter/warmup.py`).
   - **shutdown** (nesta ordem):
     1. `_stop_watcher()`.
-    2. Lock de emergência: se `store.any_key()` retorna chave e `lock_on_logout` permite, executa `lock_all(key, force=False, deadline_seconds=25)` — apps ainda abertos ficam pendentes, nunca remove diretório de app rodando. Falha de leitura de `lock_on_logout` trata como `True` (cifrar por padrão).
-    3. `store.wipe()` — remove todas as sessões da RAM.
+    2. Lock de emergência: se `store.any_key()` retorna chave e `lock_on_logout` permite, executa `lock_all(key, force=False, deadline_seconds=25)` — apps ainda abertos ficam pendentes. Falha de leitura de `lock_on_logout` trata como `True`.
+    3. `store.wipe()` + `post_lock_cleanup()` — sessões e **db_key** saem da RAM (DB fica em repouso CIPHER).
   - **errors** Nunca interrompe o shutdown, mesmo com lock falho ou watcher falho.
-- **@constraints** O lock de emergência usa a chave da sessão da RAM (o lock não é executado por comando externo, que não teria o segredo).
+- **@constraints** `--workers 1` obrigatório: warm-up/flags/chave de página vivem no processo. O lock de emergência usa a chave da sessão da RAM.
+
+## Warm-up (`adapter/warmup.py`) — Fase 2
+
+- **@purpose** Passos que o boot FS-mode adiou, executados pós-unlock.
+- **@contract**
+  - `post_unlock_warmup(aes_key)`: `db.set_database_key(derive_db_key(aes_key))` → migração se o DB for plaintext (`db.migrate_db_to_cipher`, idempotente — falha logada e retratada no próximas unlock, nunca derruba o 204) → `initialize_db()` → imports/sync do config vivo → flags (`reconcile_pending`, `apply_progress` reset) → watcher quando install-mode. Cada passo tolerante a falha com log.
+  - `post_lock_cleanup()`: `db.clear_database_key()` + reset do estado de warm-up (o arquivo em repouso fica seguro).
+  - `warmup_pending()`/`reset_warmup_state()`: idempotência entre múltiplos unlocks.
+- **@constraints** Chamado pelo `/auth/unlock` após `store.set_key` e pelo lock/shutdown.
+
+### `db_locked_handler` (exception handler em `adapter/main.py`)
+
+- **@purpose** Converte `DatabaseLockedError` em **403** `{"detail": "Unlock necessário: faça login e desbloqueie."}` — rotas DB-dependent pré-unlock em FS-mode.
 
 ### `NoCacheStaticFiles`
 

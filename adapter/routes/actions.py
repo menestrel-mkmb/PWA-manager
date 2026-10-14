@@ -252,6 +252,10 @@ async def secure_lock_sse(
 
         # Wipe imediato após conclusão + invalidação do cookie de sessão
         store.wipe(session_id)
+        # F2.2: db_key também sai da RAM (arquivo fica seguro em repouso)
+        from adapter.warmup import post_lock_cleanup
+
+        post_lock_cleanup()
         yield "event: wiped\ndata: {}\n\n"
 
     return StreamingResponse(

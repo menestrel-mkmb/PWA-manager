@@ -2,14 +2,16 @@
 
 Entrada: `pwm = "pwm.cli:app"` (Typer, `pyproject.toml`). Convenções: saída rica via `rich`; mutação de perfil sob `profile_ops()`; erros de domínio → exit 1.
 
+**Gate do banco cifrado (Fase 2/v2)**: `pwm init` (instalação nova) pede a **senha mestra** e o DB nasce CIPHER; os 29 comandos DB-dependent passam pelo `_ensure_db_key()` — fontes da chave: `PWM_INIT_MASTER_PASSWORD` (não interativo, autoload silencioso), prompt (TTY) ou queda honesta sem chave (boot/FS-mode; o comando decide o comportamento). O gate deriva em modo **somente-leitura do vault** (nunca recria `vault.json`).
+
 ## Comandos raiz
 
 | Comando | Assinatura (resumo) | Efeito |
 |---|---|---|
-| `pwm init` | — | valida estado cripto antes de alterar: `.aes` existentes com `vault.json`/sentinela incompletos → **exit 1 absoluto** ("começar do zero" = parar serviço, remover `DATA_DIR`, re-init); estado completo → aviso de restauração; cria diretórios+DB, gera hash bcrypt da senha admin grava em `.env` chmod 600 apenas se ausente |
+| `pwm init` | — | valida estado cripto antes de alterar: `.aes` existentes com `vault.json`/sentinela incompletos → **exit 1 absoluto** ("começar do zero" = parar serviço, remover `DATA_DIR`, re-init); estado completo → aviso de restauração; instalação NOVA (sem vault, sem `.aes`): senha mestra (prompt ou `PWM_INIT_MASTER_PASSWORD`) → cria `vault.json` + **DB já cifrado**; gera hash bcrypt da senha admin em `.env` chmod 600 apenas se ausente |
 | `pwm crypto-test` | — | autoteste de criptografia |
 | `pwm deps-check` | — | valida host stores autorizados e `firefoxpwa` no PATH; exit 1 em bloqueio (não-binário faltante = warn) |
-| `pwm recovery` | `--full-scan --strict` | executa `run_sync`; grava `/tmp/pwm-recovery-manifest.json`; `--strict` exit 1 se `quick_check` falha |
+| `pwm recovery` | `--full-scan --strict` | sem gate bloqueante (ExecStartPre): TTY pede senha; sem TTY segue sem chave e o manifesto sai **FS-mode** (`fs_mode: true`, `db_ok: null`, `requires_auth: true`, anomalies só de FS); `--strict` exit 1 apenas com veredicto real (corrupção comprovável: DB ilegível SEM cofre) |
 | `pwm merge` | — | gera config do DB (`generate_config`) |
 | `pwm sync` | — | run_sync leitura; relatório de anomalias |
 | `pwm lock` | `--force`, `--timeout` | senha mestre via prompt → `lock_all`; exit 1 se `failed`; pendências → `pwm retry` |
@@ -23,8 +25,8 @@ Entrada: `pwm = "pwm.cli:app"` (Typer, `pyproject.toml`). Convenções: saída r
 
 | Comando | Efeito |
 |---|---|
-| `verify-integrity` | `{ok, quick_check, fk_violations, schema_version}`; exit 1 (gate de boot) |
-| `backup` | `backups/persona_manager.<ts>.db` chmod 600 |
+| `verify-integrity` | `{ok, quick_check, fk_violations, schema_version}`; DB cipher sem chave (ExecStartPre, FS-mode) → `quick_check: "locked"` + `db_ok: null` → **exit 0** com aviso (verificação completa roda pós-unlock); corrupção sem cofre → exit 1 |
+| `backup` | `backups/persona_manager.<ts>.db` chmod 600 — DB cipher: saída **cifrada** com a mesma `db_key` (ATTACH + `sqlcipher_export`); plaintext de transição sai plaintext |
 | `rebuild-from-snapshot <path>` | reconstrói personas/sites/junções a partir de snapshot JSON (`source='imported'`) |
 
 ## `pwm profile`

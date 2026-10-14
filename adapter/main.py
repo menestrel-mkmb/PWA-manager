@@ -18,7 +18,7 @@ from adapter.routes import (
     sites,
     system,
 )
-from pwm.db import initialize_db
+from pwm.db import DatabaseLockedError, initialize_db
 
 
 @asynccontextmanager
@@ -27,9 +27,35 @@ async def lifespan(app: FastAPI):
 
     setup_logging()
     print("🔐 PWA Manager Adapter iniciando...")
-    # Idempotente: garante schema p/ runtime_state (crypto_salt, install_mode)
-    initialize_db()
+    # F2.2 (FS-mode): DB em repouso cifrado sem chave = BOOT SEM DB. O
+    # initialize_db é idempotente — roda de novo pós-unlock (adapter/warmup).
+    try:
+        initialize_db()
+    except DatabaseLockedError:
+        print("🔒 DB cifrado em repouso: boot FS-mode (trabalho DB pós-unlock)")
 
+    if _db_openable():
+        # Fase 10 (F10-D4): sem chave não dá para descriptografar; sinaliza que há
+        # perfis ativos criptografados para a UI reconciliar no unlock.
+        _lifespan_db_work()
+    else:
+        print("⏳ Passos de DB adiados ao primeiro unlock (warm-up)")
+        yield
+        _lifespan_shutdown()
+        return
+
+    yield
+    _lifespan_shutdown()
+
+
+def _db_openable() -> bool:
+    """FS-mode: False quando o DB em disco está cipher e sem chave na RAM."""
+    from pwm.db import db_file_encrypted, get_database_key
+
+    return (not db_file_encrypted()) or get_database_key() is not None
+
+
+def _lifespan_db_work() -> None:
     # Importa sites do config.json do firefoxpwa (idempotente)
     try:
         from adapter.routes.system import _import_sites_from_config
@@ -78,9 +104,8 @@ async def lifespan(app: FastAPI):
     except Exception as e:  # noqa: BLE001 — watcher é otimização, nunca bloqueia boot
         print(f"⚠️  Watcher falhou ao iniciar: {e}")
 
-    yield
 
-    # Para watcher se estiver rodando
+def _lifespan_shutdown() -> None:
     try:
         from adapter.routes.system import _stop_watcher
         _stop_watcher()
@@ -124,8 +149,28 @@ async def lifespan(app: FastAPI):
     wiped = store.wipe()
     print(f"🧹 Shutdown: {wiped} sessões wiped da RAM")
 
+    # F2.2: db_key sai da RAM — o arquivo em repouso fica seguro (cipher).
+    try:
+        from adapter.warmup import post_lock_cleanup
+
+        post_lock_cleanup()
+    except Exception as e:  # noqa: BLE001 — não bloquear o shutdown
+        print(f"⚠️  Cleanup da db_key no shutdown falhou: {e}")
+
 
 app = FastAPI(title="PWA Manager v2 API", lifespan=lifespan)
+
+
+@app.exception_handler(DatabaseLockedError)
+async def db_locked_handler(_request, _exc: DatabaseLockedError):
+    """FS-mode (F2.2): qualquer rota DB-dependent pré-unlock → 403 fixo."""
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse(
+        status_code=403,
+        content={"detail": "Unlock necessário: faça login e desbloqueie."},
+    )
+
 
 # CORS restrito a localhost (armadilha nº 6: nunca "*" com credentials)
 app.add_middleware(

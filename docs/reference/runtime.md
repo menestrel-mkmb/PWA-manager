@@ -27,6 +27,8 @@ MemoryMax=512M
 CPUQuota=80%
 ```
 
+**FS-mode (Fase 2/v2)**: os dois gates de DB (`recovery --strict`, `verify-integrity`) rodam pré-unlock com o DB em repouso CIPHER — manifesto sai com `fs_mode: true`/`db_ok: null` e verify sai **0** (a verificação completa roda pós-unlock, no warm-up). Boot nunca toca o DB; corrupção comprovável (DB ilegível SEM vault) continua abortando strict.
+
 Restrições effective:
 - `--workers 1` obrigatório — sessão (`SecureSessionStore`) e watcher vivem no processo.
 - `ReadWritePaths` define as únicas escritas permitidas; RWI denied  4 escritas essenciais levam a no-op silencioso.
@@ -55,6 +57,7 @@ Lidas em `pwm/config.py` (raiz de dados) e `pwm/external.py` (stores host). `.en
 | `PWM_SENTINEL_PATH` | sentinela | `DATA_DIR/key-sentinel.aes` |
 | `PWM_REAL_ARCHIVE_DIR` | `.aes` de perfis reais | `DATA_DIR/real-profiles` |
 | `PWM_LOG_LEVEL` | log padrão | `INFO` |
+| `PWM_INIT_MASTER_PASSWORD` | fuga não interativa: senha mestre para `pwm init` (cofre novo) e para o gate `_ensure_db_key()` dos comandos DB | — (usada UMA vez; nunca logada) |
 | `PWM_PORT` | porta do adapter | 8765 (installer sugere 1ª livre a partir de 8766) — **somente `Environment=`; `PWM_PORT` no `.env` derruba o boot** |
 | `PWM_EXTERNAL_HOME` | raiz sandbox dos 4 stores do host | — (default: `Path.home()`) |
 | `PWM_HOST_STORES` | escape de escrita privada | `1` no serviço |

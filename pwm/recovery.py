@@ -1,5 +1,4 @@
 import json
-import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -20,10 +19,17 @@ def run_full_scan(strict: bool = False) -> dict:
     strict=True → lança SystemExit(1) se a INTEGRIDADE falhar (DB ilegível).
     Anomalias 'normais' (orphan/unmanaged/missing/pending/drift) apenas
     warnam: a RecoveryView existe para resolvê-las com o usuário.
+
+    FS-mode (Fase 2 do mestre, R7): DB cifrado sem chave no clamor do boot —
+    quick_check e comparações de DB não rodam; manifesto sai com `fs_mode: true`
+    e `db_ok=None` (não é falha): `strict` NÃO aborta. Conclusão pós-unlock.
     """
+    from pwm.db import DatabaseLockedError, db_file_encrypted, get_database_key
+
     manifest: dict[str, Any] = {
         "timestamp": datetime.now(UTC).isoformat(),
         "requires_auth": False,
+        "fs_mode": False,
         "anomalies": {
             "unmanaged_decrypted": [],
             "orphan_archives": [],
@@ -37,19 +43,45 @@ def run_full_scan(strict: bool = False) -> dict:
         "integrity": {"db_ok": False, "config_ok": False},
     }
 
+    # FS-mode: DB cipher + sem chave + cofre presente (cofre restaurado =
+    # instalação real em repouso; arquivo cifrado-sem-cofre é corrupção —
+    # cai no caminho de quick_check normal e `--strict` aborta).
+    pre_unlock_pending = db_file_encrypted() and get_database_key() is None
+    from pwm.vault import load_vault
+
+    fs_mode = pre_unlock_pending and load_vault() is not None
+
     # 1. Integridade do DB (fonte de verdade): quick_check real
-    db_ok = DB_PATH.exists() and DB_PATH.stat().st_size > 0
-    if db_ok:
-        try:
-            with get_connection() as conn:
-                quick = conn.execute("PRAGMA quick_check").fetchone()[0]
-            db_ok = quick == "ok"
-            if not db_ok:
-                log.error("DB quick_check falhou: %s", quick)
-        except sqlite3.DatabaseError as e:
-            log.error("DB ilegível: %s", e)
-            db_ok = False
-    manifest["integrity"]["db_ok"] = db_ok
+    db_ok: bool | None = False
+    if fs_mode:
+        manifest["fs_mode"] = True
+        manifest["integrity"]["db_ok"] = None
+        log.info("FS-mode: DB cifrado sem chave — checks de DB adiados ao unlock")
+    else:
+        db_ok = DB_PATH.exists() and DB_PATH.stat().st_size > 0
+        if db_ok:
+            try:
+                with get_connection() as conn:
+                    quick = conn.execute("PRAGMA quick_check").fetchone()[0]
+                db_ok = quick == "ok"
+                if not db_ok:
+                    log.error("DB quick_check falhou: %s", quick)
+            except DatabaseLockedError:
+                # Corrupção pode mascarar "cifrado" — só conta como FS-mode
+                # COM cofre presente (R7 legítimo); sem cofre = falha real.
+                if load_vault() is not None:
+                    manifest["integrity"]["db_ok"] = None
+                    manifest["fs_mode"] = True
+                    strict = False  # sem veredicto a relatar
+                    db_ok = None
+                else:
+                    log.error("DB ilegível sem cofre: tratado como corrupção")
+                    db_ok = False
+            except Exception as e:  # noqa: BLE001 — qualquer DB ilegível conta
+                log.error("DB ilegível: %s", e)
+                db_ok = False
+        if not manifest["fs_mode"]:
+            manifest["integrity"]["db_ok"] = db_ok
 
     # 2. Config vivo legível? (drift semântico fica para pwm sync / UI)
     live_ok = True
@@ -67,7 +99,8 @@ def run_full_scan(strict: bool = False) -> dict:
     # 3. Scan de profiles cruzado com o DB (fonte de verdade)
     #    Evolução Fase 5: antes tudo era órfão/unmanaged pois ignorava o DB;
     #    agora o manifesto reflete reconciliação real (macro §4.2)
-    if PROFILES_DIR.exists():
+    # FS-mode (R7): sem DB não há cruzamento — anomalias vazias + fs_mode.
+    if PROFILES_DIR.exists() and not manifest["fs_mode"]:
         db_profiles: set[str] = set()
         if db_ok:
             try:
@@ -77,7 +110,7 @@ def run_full_scan(strict: bool = False) -> dict:
                 from pwm.db import managed_persona_ids
 
                 db_profiles = managed_persona_ids()
-            except sqlite3.DatabaseError:
+            except Exception:  # noqa: BLE001 — DB ilegível → sem cruzamento
                 db_profiles = set()
 
         archives = {f.stem for f in PROFILES_DIR.glob("*.aes")}
@@ -103,8 +136,8 @@ def run_full_scan(strict: bool = False) -> dict:
                 if isinstance(entity, str):
                     log.warning("Anomalia detectada: %s → %s", cat, entity)
 
-    # 3c. Store real do firefoxpwa (Fase 7/F5)
-    if db_ok:
+    # 3c. Store real do firefoxpwa (Fase 7/F5) — precisa do DB (R7: skip FS-mode)
+    if db_ok and not manifest["fs_mode"]:
         from pwm import profiles_io
         from pwm.db import managed_profile_ids
 
@@ -118,14 +151,17 @@ def run_full_scan(strict: bool = False) -> dict:
                 manifest["anomalies"]["real_missing_profiles"].append(pid)
                 log.warning("Anomalia detectada: real_missing_profile → %s", pid)
 
-    # 4. Se há anomalias críticas, exige auth
-    has_critical = any(v for v in manifest["anomalies"].values())
-    manifest["requires_auth"] = bool(has_critical)
+    # 4. Se há anomalias críticas, exige auth — FS-mode exige POR DEFINIÇÃO
+    has_critical = any(
+        v for k, v in manifest["anomalies"].items() if isinstance(v, list)
+    )
+    manifest["requires_auth"] = bool(has_critical) or manifest["fs_mode"]
 
     # Salva manifesto temporário para adapter/UI
     MANIFEST_PATH.write_text(json.dumps(manifest, indent=2))
 
-    if strict and not db_ok:
+    # strict só com VEREDICTO real: db_ok=None (FS-mode/locked) não aborta
+    if strict and manifest["integrity"]["db_ok"] is False:
         log.error("--strict: integridade do DB falhou; abortando start")
         raise SystemExit(1)
 

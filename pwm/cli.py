@@ -1,4 +1,5 @@
 import os
+import sys
 from pathlib import Path
 
 import bcrypt
@@ -7,7 +8,7 @@ from rich.console import Console
 from rich.panel import Panel
 
 from pwm import firefoxpwa
-from pwm.config import ENV_FILE, ensure_directories, get_settings
+from pwm.config import DB_PATH, ENV_FILE, ensure_directories, get_settings
 from pwm.crypto import decrypt_profile, encrypt_profile
 from pwm.db import initialize_db
 from pwm.logging_config import setup_logging
@@ -21,6 +22,69 @@ console = Console()
 # e qualquer chave desconhecida ali derruba o boot (RP-10 / docs).
 SKIP_DEP_ENV = "PWM_SKIP_DEP_FIREFOXPWA"
 FIREFOXPWA_INSTALL_URL = "https://pwasforfirefox.filips.si/installation"
+
+
+def _ensure_db_key() -> None:
+    """Gate do banco cifrado (Fase 2/mestre, §F2.3): comandos que tocam DB.
+
+    DB plaintext ou chave já na RAM: no-op. DB cipher sem chave, três fontes:
+    `PWM_INIT_MASTER_PASSWORD` (não interativo — installer/chaos), prompt
+    (TTY) ou, em boot sem TTY e sem env, NO-OP silencioso — os comandos
+    desenham a queda honesta (FS-mode) via `DatabaseLockedError`.
+    """
+    from pwm import db
+
+    if not db.db_file_encrypted() or db.get_database_key() is not None:
+        return
+    pwd = os.environ.get("PWM_INIT_MASTER_PASSWORD")
+    if pwd is None and sys.stdin.isatty():
+        pwd = typer.prompt("Senha mestra (banco cifrado)", hide_input=True)
+    if pwd is None:
+        return  # FS-mode: workflow do comando decide (ex.: ExecStartPre)
+
+    # DERIVAÇÃO SOMENTE-LEITURA: `derive_vault_key` criaria um vault novo
+    # aqui (0 `.aes` passa no guard D2) — reinstaurando salt sob DB câmara
+    # cifrada/junk = perda de dados silenciosa. Cofre ausente → queda honesta.
+    import base64
+
+    from pwm import vault as _vault_mod
+    from pwm.crypto import derive_key
+
+    vault = _vault_mod.load_vault()
+    if vault is None:
+        from pwm.logging_config import get_logger
+
+        get_logger("cli").warning("DB cifrado sem vault.json — comando segue em FS-mode/corrupção")
+        return
+    key = derive_key(
+        pwd.encode(),
+        base64.b64decode(vault["salt_b64"]),
+        int(vault.get("iterations", 600_000)),
+    )
+    from pwm import db as _db_mod
+
+    db_key = _db_mod.derive_db_key(key)
+    try:
+        _db_mod.set_database_key(db_key)
+        with _db_mod.get_connection():
+            pass
+    except Exception as e:
+        _db_mod.clear_database_key()
+        if os.environ.get("PWM_INIT_MASTER_PASSWORD"):
+            # Fonte não interativa (installer/chaos/boot-like): NÃO mata o
+            # comando — a conexão real devolve o erro por cima, e comandos
+            # FS-mode detectam impossibilidade em vez de abortar às cegas.
+            from pwm.logging_config import get_logger
+
+            get_logger("cli").warning("senha mestra do env não abre o DB: %s", e)
+            return
+        console.print(f"[red]⛔ Recusado: {e}[/]")
+        raise typer.Exit(1) from e
+    # NOTA: sem print no stdout — comandos JSON-providers (recovery/sync)
+    # não podem ter linhas antes do JSON; sinal vai ao log rotativo.
+    from pwm.logging_config import get_logger
+
+    get_logger("cli").info("db_key carregada na RAM da sessão do comando")
 
 
 @app.callback()
@@ -69,7 +133,39 @@ def init():
         )
 
     ensure_directories()
-    initialize_db()
+
+    # Fase 2 (mestre): instalação NOVA pede senha mestra e cria o DB JÁ CIFRADO
+    # (vault.json + SQLCipher). Com vault/cofre restaurado: o DB existente
+    # (cifrado pelo backup ou plaintext legado) abre/migra pós-unlock.
+    # `PWM_INIT_MASTER_PASSWORD` é a fuga do modo não interativo (installer):
+    # usada UMA vez na criação do cofre e jamais logada.
+    db_fresh = not DB_PATH.exists()
+    if not vault_ok and not aes:
+        from pwm import db
+        from pwm.vault import derive_vault_key
+
+        master_env = os.environ.get("PWM_INIT_MASTER_PASSWORD")
+        if master_env:
+            master = master_env.encode()
+        else:
+            master = typer.prompt(
+                "Senha mestra (cria o cofre: não há como recuperar sem ela)",
+                hide_input=True,
+                confirmation_prompt=True,
+            ).encode()
+        vault_key = derive_vault_key(master)
+        db.set_database_key(db.derive_db_key(vault_key))
+        try:
+            initialize_db()
+        finally:
+            db.clear_database_key()
+        console.print("[green]✅ Cofre criado e banco cifrado em repouso[/]")
+    else:
+        try:
+            initialize_db()
+        except Exception as e:  # noqa: BLE001 — DB existente cipher sem chave segue pós-unlock
+            if not (db_fresh and vault_ok):
+                console.print(f"[yellow]⏳ DB adiada ao unlock ({e})[/]")
 
     settings = get_settings()
     if not settings.admin_password_hash:
@@ -170,7 +266,12 @@ def recovery(
         help="Exit 1 se a integridade do DB falhar (anomalias normais só warnam)",
     ),
 ):
-    """Executa verificação de integridade e reconciliação."""
+    """Executa verificação de integridade e reconciliação.
+
+    Fase 2: gate com queda GRACIOSA — em TTY pede a senha; em boot (sem TTY,
+    sem env) segue silencioso e o manifesto sai FS-mode honesto.
+    """
+    _ensure_db_key()
     if full_scan:
         manifest = run_full_scan(strict=strict)
         console.print_json(data=manifest)
@@ -188,8 +289,20 @@ app.add_typer(db_app, name="db")
 
 @db_app.command("verify-integrity")
 def db_verify_integrity():
-    """PRAGMA quick_check + foreign_key_check + schema version."""
-    from pwm.db import verify_integrity
+    """PRAGMA quick_check + foreign_key_check + schema version.
+
+    Fase 2 (FS-mode): DB cifrado sem chave (ExecStartPre) NÃO é falha —
+    a verificação completa roda pós-unlock (adapter/warmup); exit 0 here.
+    """
+    from pwm.db import db_file_encrypted, get_database_key, verify_integrity
+
+    if db_file_encrypted() and get_database_key() is None:
+        from pwm.vault import load_vault
+
+        if load_vault() is not None:
+            console.print("[yellow]⏳ DB cifrado em repouso: verificação pós-unlock[/]")
+            return  # exit 0 — ExecStartPre não deve travar o boot em FS-mode
+        # DB "cifrado" SEM cofre = corrupção: cai no quick_check real (exit 1)
 
     report = verify_integrity()
     console.print_json(data=report)
@@ -202,6 +315,7 @@ def db_backup(
     dest: Path | None = typer.Option(None, "--dest", help="Default: data/backups/"),
 ):
     """Cópia consistente do DB (sqlite backup API)."""
+    _ensure_db_key()
     from pwm.db import backup_db
 
     path = backup_db(dest)
@@ -211,6 +325,7 @@ def db_backup(
 @db_app.command("rebuild-from-snapshot")
 def db_rebuild_from_snapshot(snapshot: Path = typer.Argument(...)):
     """Recria personas/sites/vínculos a partir de um config JSON salvo."""
+    _ensure_db_key()
     from pwm.sync import rebuild_db_from_snapshot
 
     try:
@@ -241,6 +356,7 @@ app.add_typer(addon_app, name="addon")
 @catalog_app.command("status")
 def catalog_status():
     """Mostra o caminho do catálogo e se há backup de suspensão."""
+    _ensure_db_key()
     from pwm import catalog
 
     path = catalog.catalog_path()
@@ -257,6 +373,7 @@ def catalog_status():
 @catalog_app.command("restore")
 def catalog_restore():
     """Restaura o catálogo integral do backup (config.json.pwm.bak)."""
+    _ensure_db_key()
     from pwm import catalog
 
     if catalog.restore_catalog():
@@ -271,6 +388,7 @@ def merge(
     backup: bool = typer.Option(True, "--backup/--no-backup"),
 ):
     """Gera config.json ordenado e deduplicado a partir do DB."""
+    _ensure_db_key()
     from pwm.config import DATA_DIR
     from pwm.merge import write_config
 
@@ -284,6 +402,7 @@ def merge(
 @app.command()
 def sync():
     """Executa reconciliação tripartite (read-only)."""
+    _ensure_db_key()
     from pwm.sync import run_sync
 
     report = run_sync()
@@ -308,6 +427,7 @@ def lock(
     ),
 ):
     """Encerra sessão segura: criptografa profiles reais e limpa estado."""
+    _ensure_db_key()
     from pwm.effective import lock_all
     from pwm.vault import derive_vault_key
 
@@ -343,6 +463,7 @@ def profile_edit(
     ),
 ):
     """Edita user.js do perfil com backup e rollback automáticos."""
+    _ensure_db_key()
     from pwm.profiles import set_pref
 
     if not set_values:
@@ -390,6 +511,7 @@ def _print_batch(result: dict, verb: str) -> None:
 @script_app.command("list")
 def script_list():
     """Lista os scripts cadastrados (título, id, nº de prefs)."""
+    _ensure_db_key()
     from pwm.scripts import list_scripts
 
     rows = list_scripts()
@@ -403,6 +525,7 @@ def script_list():
 @script_app.command("show")
 def script_show(script_id: str):
     """Detalhe do script + contagem de sites por status."""
+    _ensure_db_key()
     from collections import Counter
 
     from pwm.scripts import get_script, script_status
@@ -427,6 +550,7 @@ def script_create(
     ),
 ):
     """Cria um script (prefs aceitam bool/int/texto)."""
+    _ensure_db_key()
     from pwm.scripts import ScriptError, create_script
 
     prefs = []
@@ -444,6 +568,7 @@ def script_create(
 @script_app.command("delete")
 def script_delete(script_id: str):
     """Remove um script do catálogo (não mexe nos user.js)."""
+    _ensure_db_key()
     from pwm.scripts import delete_script
 
     try:
@@ -470,6 +595,7 @@ def script_apply(
     template: bool = typer.Option(False, "--template", help="Inclui o template"),
 ):
     """Aplica as prefs do script nos sites/template selecionados."""
+    _ensure_db_key()
     from pwm.scripts import ScriptError, apply_script, get_script
 
     script = get_script(script_id)
@@ -496,6 +622,7 @@ def script_remove(
     template: bool = typer.Option(False, "--template", help="Inclui o template"),
 ):
     """Remove as prefs do script dos sites/template selecionados."""
+    _ensure_db_key()
     from pwm.scripts import get_script, remove_from_script
 
     script = get_script(script_id)
@@ -516,6 +643,7 @@ def script_export(
     ),
 ):
     """Exporta a lista de scripts como JSON (conteúdo não sensível)."""
+    _ensure_db_key()
     import json
 
     from pwm.scripts import export_scripts
@@ -542,6 +670,7 @@ def script_import(
     ),
 ):
     """Importa scripts de um JSON (merge por id; --replace remove os demais)."""
+    _ensure_db_key()
     import json
     import sys
 
@@ -578,6 +707,7 @@ def script_doctor(
     ),
 ):
     """Varre todas as chaves de user.js (perfis + template) por conflitos."""
+    _ensure_db_key()
     from pwm.scripts import doctor
 
     report = doctor(profile)
@@ -618,6 +748,7 @@ def addon_export(
     ),
 ):
     """Exporta a config do addon (storage.local) como envelope JSON."""
+    _ensure_db_key()
     import json
 
     from pwm.addons import AddonError, export_addon
@@ -647,6 +778,7 @@ def addon_import(
     profile: str = typer.Option(..., "--profile", help="Perfil alvo (ULID)"),
 ):
     """Importa config no storage do addon (backup raw + verify + rollback)."""
+    _ensure_db_key()
     import json
     import sys
 
@@ -689,6 +821,7 @@ def addon_rollback(
     ),
 ):
     """Restaura o backup raw do store do addon (bytes exatos)."""
+    _ensure_db_key()
     from pwm.addons import AddonError, rollback_addon
 
     try:
@@ -711,6 +844,7 @@ def addon_verify(
     ),
 ):
     """Re-lê o store e compara canonicamente contra o envelope."""
+    _ensure_db_key()
     from pwm.addons import AddonError, verify_addon
 
     try:
@@ -724,6 +858,7 @@ def addon_verify(
 @addon_app.command("status")
 def addon_status():
     """Estados do ciclo de vida por perfil × addon."""
+    _ensure_db_key()
     from pwm.addons import status_rows
 
     rows = status_rows()
@@ -746,6 +881,7 @@ def desktop_toggle(
     hide: bool = typer.Option(True, "--hide/--show"),
 ):
     """Renomeia .desktop <-> .deskcrypt idempotentemente."""
+    _ensure_db_key()
     from pwm.desktop import toggle_visibility
 
     result_path = toggle_visibility(app_id, hide)
@@ -763,6 +899,7 @@ def resolve(
     ),
 ):
     """Resolve uma anomalia offline (mesmas ações da RecoveryView)."""
+    _ensure_db_key()
     from pwm import sync as sync_mod
 
     try:
@@ -851,6 +988,7 @@ def restore(
     Considera os profiles reais (data/real-profiles/) e as cópias do manager
     (data/profiles/). `--all` restaura ambos os namespaces.
     """
+    _ensure_db_key()
     from pwm.session import restore_all, restore_one
     from pwm.vault import derive_vault_key
 
@@ -1056,6 +1194,7 @@ def _print_switch_report(result: dict) -> None:
 @app.command()
 def pending():
     """Lista locks adiados porque o app estava em uso."""
+    _ensure_db_key()
     from pwm.effective import get_pending
 
     items = get_pending()
@@ -1078,6 +1217,7 @@ def retry(
     force: bool = typer.Option(False, "--force", help="Criptografa mesmo se em uso"),
 ):
     """Reaplica o estado efetivo nas pendências (após fechar o app)."""
+    _ensure_db_key()
     from pwm.effective import get_pending, retry_pending
     from pwm.vault import derive_vault_key
 
@@ -1108,6 +1248,7 @@ def kill(
     force: bool = typer.Option(False, "--force", help="SIGKILL se não fechar"),
 ):
     """Encerra o PWA (SIGTERM; --force = SIGKILL) e reaplica o lock (F9-D6)."""
+    _ensure_db_key()
     from pwm import profiles_io
     from pwm.db import get_connection
     from pwm.effective import get_pending, retry_pending

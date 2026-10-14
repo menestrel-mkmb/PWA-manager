@@ -4,7 +4,9 @@ Contratos de persistência. Fontes: `pwm/db.py`, `pwm/config.py`, `pwm/external.
 
 ## Banco SQLite — `data/persona_manager.db`
 
-Conexão (`pwm/db.py`): `sqlite3.Row`, autocommit (`isolation_level=None`), `PRAGMA journal_mode=WAL`, `PRAGMA foreign_keys=ON`, `PRAGMA busy_timeout=5000`. `SCHEMA_VERSION = 2`; migrações idempotentes aplicadas por `initialize_db()` em qualquer boot.
+**Driver (Fase 2/v2)**: DB em repouso é **SQLCipher** (`sqlcipher3-wheels`); `db_key = HKDF(vault_key, info="pwm-db")` vive só na RAM (unlock/lock). Header do arquivo nunca é `SQLite format 3\x00`. Base plaintext é a superfície de TRANSIÇÃO (pré-F2.1): abre sem chave; migração idempotente corre no primeiro unlock (`db.migrate_db_to_cipher`, `vault.mode = "db_migration"` — receita `sqlcipher_export`; `user_version` reposto manualmente).
+
+Conexão (`pwm/db.py`): `sqlite3.Row`/`cipher3.Row` (Row do próprio driver), autocommit (`isolation_level=None`), `PRAGMA journal_mode=WAL`, `PRAGMA foreign_keys=ON`, `PRAGMA busy_timeout=5000`. `SCHEMA_VERSION = 2`; migrações idempotentes aplicadas por `initialize_db()` (cipher sem chave → `DatabaseLockedError` → FS-mode adiada ao unlock). Arquivo ausente COM chave na RAM nasce CIPHER direto (init novo).
 
 ### v1 — `SCHEMA_SQL`
 
@@ -84,8 +86,8 @@ Duas famílias de identificador compartilham `data/profiles/`: `managed_persona_
 
 ### Integridade e backup
 
-- `verify_integrity() -> {ok, path, quick_check, fk_violations, schema_version}` — `PRAGMA quick_check` + `PRAGMA foreign_key_check`; gate de boot `pwm db verify-integrity` (exit 1).
-- `backup_db(dest=None) -> Path` — API de backup do SQLite → `backups/persona_manager.<ts>.db` chmod 0600.
+- `verify_integrity() -> {ok, path, quick_check, fk_violations, schema_version}` — `PRAGMA quick_check` + `PRAGMA foreign_key_check`; DB cipher sem chave → `quick_check: "locked"` + `db_ok: None` (FS-mode). Gate CLI: FS-mode exit 0 (não trava o boot); `pwm db verify-integrity` (exit 1 real = corrupção).
+- `backup_db(dest=None) -> Path` — DB cipher: ATTACH destino com a MESMA `db_key` + `sqlcipher_export` → **saída cifrada** (abre só com a mesma chave); DB plaintext (transição): API de backup do SQLite, plaintext → `backups/persona_manager.<ts>.db` chmod 0600.
 - `rebuild_db_from_snapshot(snapshot_path) -> int` — INSERT OR IGNORE de `config.last_valid.json`.
 
 ## Registro de chaves `runtime_state`
@@ -102,7 +104,7 @@ Duas famílias de identificador compartilham `data/profiles/`: `managed_persona_
 | `pending_lock` | Pendências de lock/unlock (enriquecidas com `label`/`apps`/`in_use`) | `effective.get_pending`/`_add_pending` |
 | `session_status` | `{locked, encrypted_count, failed_count, skipped_count}` do último `secure_lock`/`lock_all` | `session.secure_lock` |
 | `lock_on_logout` | `{enabled: bool}` DEFAULT True | POST `/settings/lock-on-logout` |
-| `vault` | **Namespace reservado** da Fase v1 (R5 do mestre): `{mode, stage, started_at}` — `password_switch` (fases da troca de senha) e, no v2, migrações do cofre | `vault.record_vault_state`/`clear_vault_state` (helper único) |
+| `vault` | **Namespace reservado** da Fase v1 (R5 do mestre): `{mode, stage, started_at}` — `password_switch` (fases da troca de senha), `db_migration` (Fase 2 do mestre) e adições do v2; limpo quando a fase termina. **Consumo só via `vault.record_vault_state`/`clear_vault_state`** (helper único) | `vault.record_vault_state`/`clear_vault_state` |
 
 ## Mapa do filesystem
 

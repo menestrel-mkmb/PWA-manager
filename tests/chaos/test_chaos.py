@@ -45,6 +45,11 @@ def chaos(tmp_path):
         "PWM_LOG_LEVEL": "ERROR",
         "PYTHONPATH": str(REPO),
     })
+    # Fase 2: init cria o cofre NO momento da instalação — senha mestra via
+    # env (fugadocumentada de modo não interativo); admin via stdin.
+    env.update({
+        "PWM_INIT_MASTER_PASSWORD": "chaospw",
+    })
     r = _run(env, ["init"], input="chaospw\nchaospw\n")
     assert r.returncode == 0, r.stderr
 
@@ -111,8 +116,22 @@ def test_unmanaged_detected_lowercase(chaos):
 
 
 def test_strict_aborts_on_corrupt_db_but_plain_warns(chaos):
-    chaos["db"].write_bytes(b"nao-e-sqlite" * 16)
+    """Fase 2 (FS-mode): 'corrompido' sem forma é distinguido do DB cipher
+    apenas por cofre. Chaos aqui REMOVE o cofre para forçar o caminho
+    'corrupção real' — com cofre presente o veredicto ROLA pós-unlock."""
 
+    # a) corrupção + cofre presente + master DESCONHECIDO (sem env, sem TTY):
+    # FS-mode honesto (nada distingue cipher de corrupto) → boot não aborta
+    chaos["db"].write_bytes(b"nao-e-sqlite" * 16)
+    fs_env = {k: v for k, v in chaos["env"].items() if k != "PWM_INIT_MASTER_PASSWORD"}
+    strict = _run(fs_env, ["recovery", "--full-scan", "--strict"])
+    assert strict.returncode == 0, strict.stdout
+    manifest = json.loads(strict.stdout)
+    assert manifest["fs_mode"] is True and manifest["integrity"]["db_ok"] is None
+
+    # b) corrupção com master on the env (cofre removido): conexão prova a
+    # corrupção real → exit 1 direto
+    (chaos["data"] / "vault.json").unlink()
     assert _run(chaos["env"], ["recovery", "--full-scan", "--strict"]).returncode != 0
     assert _run(chaos["env"], ["recovery", "--full-scan"]).returncode == 0
 
@@ -162,7 +181,6 @@ def test_db_backup_and_rebuild_from_snapshot(chaos):
 
 def test_resolve_offline_pending_complete(chaos):
     """Fluxo offline completo: pending -> resolve -> estado limpo."""
-    import sqlite3
 
     profiles = chaos["profiles"]
 
@@ -185,15 +203,18 @@ def test_resolve_offline_pending_complete(chaos):
     d.mkdir()
     (d / "user.js").write_bytes(b"parcial")
 
-    conn = sqlite3.connect(chaos["db"])
-    conn.execute(
-        "INSERT INTO personas (id, name, enabled) VALUES ('stuck', 'Stuck', 1)"
+    # DB em repouso é CIPHER (Fase 2): a persona entra via conexão sqlcipher
+    code = (
+        "from pwm import db, vault;"
+        "db.set_database_key(db.derive_db_key(vault.derive_vault_key(b'chaospw')));"
+        "cm=db.get_connection(); conn=cm.__enter__();"
+        "conn.execute(\"INSERT INTO personas (id, name, enabled) VALUES ('stuck', 'Stuck', 1)\");"
+        "conn.execute(\"INSERT INTO sites (app_id, profile_id, name, url) VALUES ('s1', 'stuck', 'StuckSite', 'https://x.example')\");"
+        "conn.commit(); cm.__exit__(None, None, None)"
     )
-    conn.execute(
-        "INSERT INTO sites (app_id, profile_id, name, url) VALUES ('s1', 'stuck', 'StuckSite', 'https://x.example')"
-    )
-    conn.commit()
-    conn.close()
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                       text=True, env=chaos["env"], cwd=str(REPO), timeout=60, check=False)
+    assert r.returncode == 0, r.stderr
 
     # Profile real correspondente existe (senão o scan acusaria real_missing)
     (chaos["real_profiles"] / "stuck").mkdir(parents=True, exist_ok=True)

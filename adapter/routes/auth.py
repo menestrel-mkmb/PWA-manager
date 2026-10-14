@@ -33,6 +33,15 @@ class LoginRequest(BaseModel):
     password: str
 
 
+def _key_is_replaceable(aes_key: bytes) -> bool:
+    """Sentinela substituível só quando NADA depende da chave de pages do DB."""
+    from pwm import db
+
+    if not db.db_file_encrypted():
+        return True
+    return db.key_opens_database(db.derive_db_key(aes_key))
+
+
 class UnlockRequest(BaseModel):
     aes_key_b64: str
     # false = fluxo automático pós-login (senha única); true = confirmação
@@ -138,10 +147,13 @@ async def unlock(
         if not await asyncio.to_thread(verify_sentinel, aes_key):
             archives = await asyncio.to_thread(archived_profiles)
             if not archives:
-                # Sentinela órfã (plano v1 §4.3/D3): 0 `.aes` — nada a perder;
-                # primeira tentativa 409 replacable, segunda confirmada
-                # substitui a sentinela e segue para 204. Com `.aes>0` o
-                # comportamento é o de sempre (401): existe algo a proteger.
+                # Sentinela órfã (plano v1 §4.3/D3): 0 `.aes` — mas com DB
+                # cifrado em repouso, a chave precisa ABRIR O DB (Fase 2 do
+                # mestre: a sentinela não substitui a chave do cofre). Só
+                # quando NADA protegido por aquela chave existe (0 `.aes` E
+                # DB ausente/plaintext) a sentinela é órfã de verdade.
+                if not _key_is_replaceable(aes_key):
+                    raise HTTPException(401, "Senha mestre incorreta.")
                 if not body.replace_sentinel:
                     raise HTTPException(
                         status_code=409,
@@ -162,4 +174,10 @@ async def unlock(
         raise HTTPException(409, FIRST_RUN_CONFIRM_MESSAGE)
 
     store.set_key(session_id, aes_key)
+    # F2.2: com a chave na RAM, roda o warm-up que o boot FS-mode adiou —
+    # deriva db_key (HKDF), migra o DB para cipher (F2.1) e executa
+    # imports/sync/flags/watcher. Nunca derruba o unlock em si.
+    from adapter.warmup import post_unlock_warmup
+
+    await asyncio.to_thread(post_unlock_warmup, aes_key)
     return Response(status_code=204)

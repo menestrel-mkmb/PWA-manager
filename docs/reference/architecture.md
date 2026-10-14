@@ -56,11 +56,13 @@ bcrypt (senha admin) → JWT HS256 HttpOnly cookie (TTL 15 min)
                      → chave de sessão em RAM do processo
 PBKDF2-SHA256 600k (senha mestre, no navegador) → AES-256-GCM
                      → chave de 32 B postada no unlock → RAM do servidor
+db_key = HKDF(vault_key, "pwm-db") → SQLCipher (DB em repouso CIPHER, páginas nunca plaintext)
 sentinela data/key-sentinel.aes  → prova de chave (valida contra sentinel e .aes)
 ```
 
 - A senha mestre nunca é transmitida após a derivação: o navegador deriva a chave (PBKDF2 local) e envia apenas os 32 bytes.
 - O cofre (`vault.json`) guarda apenas salt e iterações; a chave não deriva do hash admin (bcrypt é unidirecional).
+- `db_key = HKDF(vault_key, info="pwm-db")` (Fase 2/v2): subchave de domínio dedicado; o banco em repouso é SQLCipher — sem unlock NADA lê o DB (R7/FS-mode); warm-up pós-unlock deriva e migra se necessário; lock/shutdown apaga a db_key da RAM.
 - `assert_key_matches_archives` (vista em `pwm/vault.py`) protege toda operação de cifragem contra cifrar com chave errada; falha vira `failed[{"id": "vault_key"}]` / HTTP 409.
 - A senha mestre termina em disco somente dentro de `.aes` (fluxo de alteração de senha); em qualquer outro fluxo existe apenas em RAM.
 

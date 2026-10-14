@@ -1,14 +1,14 @@
 # API HTTP
 
-Superfície completa do `adapter/` (FastAPI). Base `/api`, mesmo domínio; CORS apenas `http://localhost:5173` (dev). Dependências:
+Superfície do `adapter/` (FastAPI). Base `/api`, mesmo domínio; CORS apenas `http://localhost:5173` (dev). Dependências:
 
 | Dependência | Exige | Falha | Usada em |
 |---|---|---|---|
 | `get_session_id` | Cookie JWT `pwm_session` (HS256, TTL 15 min) | 401 `Não autenticado` / `Sessão expirada` / `Token inválido` | rotas pré-unlock |
 | `get_current_session` | JWT + chave registrada | 401 / 403 | rotas pós-unlock |
-| `get_aes_key` | JWT + chave 32 B na RAM (`session_store`) | 401 sem JWT · 403 sem chave | maioria das rotas |
+| `get_aes_key` | JWT + chave 32 B na RAM (`session_store`) + **DB openable** (Fase 2) | 401 sem JWT · 403 sem chave · 403 `Unlock necessário` (FS-mode: DB cipher sem db_key) | maioria das rotas |
 
-Mapeamento de erros de domínio: `ScriptError`→400, `AddonError`→400, `LookupError`→404, `PermissionError` (incl. `VaultKeyMismatch`)→409, `HostStoreBlockedError`→403.
+Mapeamento de erros de domínio: `ScriptError`→400, `AddonError`→400, `LookupError`→404, `PermissionError` (incl. `VaultKeyMismatch`)→409, `HostStoreBlockedError`→403, `DatabaseLockedError`→**403 handler global** (FS-mode).
 
 ## Auth — `/api/auth`
 

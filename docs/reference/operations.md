@@ -34,17 +34,16 @@ systemctl --user stop pwa-manager.service
 
 ## Sistema não inicia após atualização
 
-O gate `pwm recovery --full-scan --strict` (ExecStartPre #2) bloqueia o start quando a integridade do DB falha; anomalias normais não bloqueiam — vão para a UI.
+O gate `pwm recovery --full-scan --strict` (ExecStartPre #2) bloqueia o start quando a integridade do DB falha; anomalias normais não bloqueiam — vão para a UI. **FS-mode (Fase 2)**: com o DB em repouso CIPHER e sem chave, o recovery sai honesto (`fs_mode: true`, `db_ok: null`) e NÃO aborta — a conclusão roda pós-unlock.
 
 ```bash
 journalctl --user -u pwa-manager.service -n 50        # motivo exato
-pwm db verify-integrity                              # ok / quick_check / fk_violations
-mv data/persona_manager.db data/persona_manager.db.broken
+pwm db verify-integrity                              # ok / quick_check / fk_violations (FS-mode → exit 0 "pós-unlock")
 pwm db rebuild-from-snapshot data/config.last_valid.json   # ou config.complete.json
 systemctl --user restart pwa-manager.service
 ```
 
-Perfis `.aes` permanecem intactos: metadados são reconstruídos, payload só existe em `.aes`.
+Perfis `.aes` permanecem intactos: metadados são reconstruídos, payload só existe em `.aes`. Nota Fase 2: o comando toca o DB cifrado → o gate `_ensure_db_key()` pede a senha mestra em TTY.
 
 ## Servidor não sobe: `deps-check` falhou
 

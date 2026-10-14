@@ -6,15 +6,16 @@ Fluxos ponta a ponta. Fontes: `adapter/main.py`, `adapter/routes/*`, `systemd/pw
 
 Inicialização da unidade systemd e do ciclo de vida do adapter:
 
-1. `ExecStartPre` (ordem obrigatória): `pwm deps-check` → `pwm recovery --full-scan --strict` → `pwm db verify-integrity`
+1. `ExecStartPre` (ordem obrigatória): `pwm deps-check` → `pwm recovery --full-scan --strict` → `pwm db verify-integrity` (Fase 2: com DB em repouso CIPHER e sem chave, recovery sai `fs_mode: true`/`db_ok: null` e verify sai **0** — nada do DB é lido pré-unlock)
 2. `ExecStart`: `uvicorn adapter.main:app --host 127.0.0.1 --port $PWM_PORT --workers 1` com `TimeoutStopSec=120`
 
-Lifespan do adapter (`adapter/main.py`):
+Lifespan do adapter (`adapter/main.py`) — com FS-mode da Fase 2 (DB em repouso CIPHER):
 
-- start: `setup_logging()` → `initialize_db()` → `_import_sites_from_config()` (idempotente) → `_sync_live_config()` → `set_reconcile_pending(has_encrypted_active_profiles())` → força `apply_progress = {running: false}` → inicia watcher (3 s) se install-mode estava ativo.
-- shutdown: para o watcher → `lock_all(store.any_key(), force=False, deadline_seconds=25)` quando `lock_on_logout=true` → `store.wipe()`.
+- start: `setup_logging()` → `initialize_db()` e passo de DB **SOMENTE se o DB é openable**; senão, `DatabaseLockedError` → boot FS-mode e os passos (imports/sync/flags/watcher) serão executados no warm-up pós-unlock (`adapter/warmup.py`).
+- unlock (rota `/auth/unlock`, após `store.set_key`): `post_unlock_warmup(aes_key)` — deriva `db_key = HKDF(chave, "pwm-db")`, migra o DB para SQLCipher (idempotente, F2.1), aplica schema, importa sites do firefoxpwa, sincroniza config vivo, marca `reconcile_pending`, reseta `apply_progress`, sobe watcher quando install-mode. Falha em qualquer passo nunca derruba o 204 do unlock.
+- shutdown: para o watcher → `lock_all(store.any_key(), force=False, deadline_seconds=25)` quando `lock_on_logout=true` → `store.wipe()` + `post_lock_cleanup()` (a **db_key também sai da RAM** — o DB fica em repouso CIPHER).
 
-Não existe `ExecStop=pwm lock`: não há TTY para a senha mestre; o lock do shutdown cifra com a chave que já está na RAM.
+Não existe `ExecStop=pwm lock`: não há TTY para a senha mestre; o lock do shutdown cifra perfis com a chave que já está na RAM e o DB permanece automático (páginas sob SQLCipher).
 
 Manifesto de recuperação em `/tmp/pwm-recovery-manifest.json` — `{timestamp, requires_auth, anomalies: {…}, integrity: {db_ok, config_ok}}` — gravado por `pwm recovery --full-scan --strict` (exit 1 se `PRAGMA quick_check` falha; anomalies não vazio → `requires_auth=true`).
 
