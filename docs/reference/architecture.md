@@ -31,20 +31,22 @@ PWA-manager é um gerenciador de PWAs do Firefox (`firefoxpwa`) com criptografia
 
 | Armazenamento | Papel | Conteúdo |
 |---|---|---|
-| `data/persona_manager.db` (SQLite, WAL) | **Verdade** para relacionamentos e estado de reconciliação | `personas`, `sites`, `persona_sites`, `runtime_state`, `desktop_files`, `scripts` |
-| `data/config.complete.json` | Snapshot derivado do DB | Config completa gerada por `merge.generate_config()` |
-| `data/config.last_valid.json` | Backup do último snapshot válido | Usada por `pwm db rebuild-from-snapshot` |
-| `~/.config/pwa-manager/config.json` | Estado vivo do firefoxpwa | Escrita de `merge.publish_config()`; leitura do watcher (3 s) |
+| `data/persona_manager.db` (SQLite, WAL) | **Verdade** para relacionamentos e estado de reconciliação — **SQLCipher em repouso** (`db_key` HKDF) | `personas`, `sites`, `persona_sites`, `runtime_state`, `desktop_files`, `scripts` |
+| `data/config.complete.json` | Snapshot derivado do DB — **selado PWM2 em repouso** (v3) | Config completa gerada por `merge.generate_config()` |
+| `data/config.last_valid.json` | Backup do último snapshot válido — **selado em repouso** (v3) | Usada por `pwm db rebuild-from-snapshot` |
+| `~/.config/pwa-manager/config.json` | Estado vivo do firefoxpwa — **selado em repouso** (v3) | Escrita de `merge.publish_config()`; leitura do watcher (3 s) |
 | `data/profiles/<persona_id>.aes` | Payload cifrado (cópia do gerenciador) | **Payloads de perfis nunca estão no DB ou snapshots** — somente em `.aes` |
 | `~/.local/share/firefoxpwa/profiles/<ulid>/` | Perfil real do firefoxpwa | `user.js`, `prefs.js`, IndexedDB de extensões; arquivado como `.aes`.unlock `.aes` |
 | `data/vault.json` | Parâmetros de derivação | apenas salt + iterações; senha mestre nunca em disco |
 | `data/key-sentinel.aes` | Cifra de teste da chave | `AES-GCM(pwm-sentinel-v1, chave do cofre)` |
 
+**Selo dos metadados (v3)**: os artefatos privativos do manager fora do DB (envelopes, diários, snapshots, config vivo, backups de add-on) são selados PWM2 sob `meta_key = HKDF(vault_key, "pwm-meta")` no ciclo lock/shutdown (incondicional) e deselados no unlock; o filesystem é o estado (`.aes` = selado). Inventário e contratos: [modules/meta.md](modules/meta.md).
+
 Reconciliação: mutações alteram o DB e marcam `reconcile_pending`; `converge_state()` planeja o diff desejado↔real e aplica até estado estacionário. Detalhes em [state-machines.md](state-machines.md#máquina-de-convergência).
 
 ## Camadas de bloqueio (serialização de escrita)
 
-1. **`pwm/oplock.profile_ops()`** — RLock inter-thread + `flock(LOCK_EX)` inter-processo em `data/.op.lock`. Envolve toda mutação de perfil: crypt/decrypt, `apply_state`, `lock_all`, escrita de `user.js`, import/rollback de add-on. Reentrante na mesma thread.
+1. **`pwm/oplock.profile_ops()`** — RLock inter-thread + `flock(LOCK_EX)` inter-processo em `data/.op.lock`. Envolve toda mutação de perfil: crypt/decrypt, `apply_state`, `lock_all`, escrita de `user.js`, import/rollback de add-on e o selo dos metadados (`meta.seal_all`/`unseal_all`, v3 — as duas direções). Reentrante na mesma thread.
 2. **Uso de perfil detectado em execução** — `profiles_io.is_profile_in_use()`: varredura de `/proc/*/cmdline` por `--profile <dir>` (cache TTL 2 s) → teste `flock` em `.parentlock` → `lsof +D` opcional. Perfis em uso recebem status `pending`, não bloqueio.
 3. **Guarda de escrita em stores externos do host** — `external.assert_writable(path)`: em instância sandbox (`PWM_EXTERNAL_HOME` declarado), toda escrita fora de `DATA_DIR`/home declarada levanta `HostStoreBlockedError`. Escapes: autorização pelo caminho, jamais pelo env fino.
 4. **Segurança de conteúdo**: ver [workflows.md](workflows.md#autenticação-e-desbloqueio) e [runtime.md](runtime.md).

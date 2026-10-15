@@ -8,13 +8,13 @@ Runbook executável. Cada procedimento abaixo é executável via CLI/journalctl;
 
 | Pasta | Conteúdo | Sensibilidade |
 |---|---|---|
-| `~/.local/share/pwa-manager/` | Tudo do PWM: `persona_manager.db` (+WAL), `vault.json`, `key-sentinel.aes`, `profiles/*.aes` (cópia manager), `real-profiles/*.aes` (perfis reais), `backups/`, `addon-envelopes/`, `addon-state.json`, `addon-install.json`, `addon-policy.json`, `addon-xpi/`, `config.complete/last_valid.json` | exceto `pwm.log` |
+| `~/.local/share/pwa-manager/` | Tudo do PWM: `persona_manager.db` (+WAL — **SQLCipher**, abre só com a `db_key` derivada da senha), `vault.json`, `key-sentinel.aes`, `profiles/*.aes` (cópia manager), `real-profiles/*.aes` (perfis reais), `backups/` (DBs cipher + órfãos `.aes` + `addon-store/<pid>/<aid>/<ts>/` **ou `<ts>.tar.aes` selados**), `addon-envelopes/` (`.json` ou **`.json.aes` selados**), `addon-state.json`, `addon-install.json`, `addon-policy.json` (idem — **selados quando o último ciclo foi lock**), `policy-backups/` (idem), `addon-xpi/`, `config.complete/last_valid.json` (idem) | exceto `pwm.log` (plaintext permanente, sem labels — v3 D6) |
 | `~/.config/pwa-manager/.env` (0600) | `ADMIN_PASSWORD_HASH` | preserva a senha admin |
-| `~/.config/pwa-manager/config.json` | config viva (espelho) | recuperável |
+| `~/.config/pwa-manager/config.json` | config viva (espelho) — **ou `config.json.aes` quando selada** (v3) | recuperável |
 | `~/.local/share/firefoxpwa/` (+ Flatpak) | runtime: `config.json`, perfis, `template/`, `runtime/distribution/policies.json` | exigido pelo firefoxpwa |
 | `~/.local/share/applications/FFPWA-*.desktop` | launchers | — |
 
-**A senha mestra não é salva** — por projeto, não existe em disco; o backup contém `vault.json` (salt/KDF) + `key-sentinel.aes` + `.aes`, e a chave nasce da senha (que vive só na cabeça do dono).
+**A senha mestra não é salva** — por projeto, não existe em disco; o backup contém `vault.json` (salt/KDF) + `key-sentinel.aes` + `.aes`, e a chave nasce da senha (que vive só na cabeça do dono). **Nota v3 (selo dos metadados)**: envelopes, diários, snapshots e a config viva podem estar SELADOS no backup (`<nome>.aes` / `<ts>.tar.aes`) — colar as pastas com eles é válido: o primeiro unlock com a senha de origem desela tudo automaticamente (o estado do selo é o filesystem, não o banco).
 
 **Máquina nova — ordem correta**:
 
@@ -28,9 +28,9 @@ systemctl --user stop pwa-manager.service
 
 **Fluxo catastrófico** (SO morto, Live USB, rsync de HD): colar as pastas e seguir o mesmo caminho — o `pwm init` bloqueia (`exit 1`) se existirem `.aes` sem `vault.json`/sentinela (backup parcial), instruindo a restauração dos dois arquivos antes. Nunca adianta criar cofre novo sob `.aes`.
 
-**Export estruturado** (`pwm vault export [dest] [--plaintext]`): bundle com `manifest.json` (`{aes_manager, aes_real, salt_fp, sentinel}`), `vault.json`, `scripts.json`, envelopes, README. `--plaintext` (fluxo otimista) recusa com `.aes>0` (exit 1); export padrão permite estado misto com contagem — legível só com a senha de origem. `pwm vault import [src] [--yes]` reporta contagens e exige confirmação quando o `salt_fp` diverge do vault local.
+**Export estruturado** (`pwm vault export [dest] [--plaintext]`): bundle com `manifest.json` (`{aes_manager, aes_real, salt_fp, sentinel}`), `vault.json`, `scripts.json`, envelopes (`addons/*.json`, em claro — leitura pós-unlock), README. `--plaintext` (fluxo otimista) recusa com `.aes>0` (exit 1); export padrão permite estado misto com contagem — legível só com a senha de origem. **v3**: o export passa pelo gate `_ensure_db_key()` (pede a senha mestre em TTY ou usa `PWM_INIT_MASTER_PASSWORD`) — desela metadados, inclui envelopes+scripts no bundle e re-sela o que deselou ao sair do processo; **sem chave e com metadado selado → exit 1 honesto**. `pwm vault import [src] [--yes]` reporta contagens e exige confirmação quando o `salt_fp` diverge do vault local; envelopes extraídos aterrissam em `addon-envelopes/` (inventário do selo — o lock seguinte os cobre); com salt divergente confirmado o re-selo do atexit é cancelado (plaintext fica para o lock seguinte, que já sela com a chave importada).
 
-**Troca de senha mestra**: `pwm vault change-master-password` — fases decrypt → reconfirm (sentinela nova) → reencrypt, retomável (reexecutar retoma do primeiro estágio incompleto); precondições: nenhum perfil em uso, `pwm pending` vazio, sem reconciliação pendente.
+**Troca de senha mestra**: `pwm vault change-master-password` — fases decrypt → reconfirm (sentinela nova) → reencrypt, retomável (reexecutar retoma do primeiro estágio incompleto); **o selo dos metadados é re-cifrado nas fases (v3 D9: desela com `meta_key_old`, re-sela com `meta_key_new`)** — depois da troca, tudo abre com a senha nova. Precondições: nenhum perfil em uso, `pwm pending` vazio, sem reconciliação pendente, **sem conflito de selo D4 não resolvido** (plaintext e `.aes` do mesmo metadado coexistindo — resolva desbloqueando o cofre antes).
 
 ## Sistema não inicia após atualização
 
@@ -43,7 +43,7 @@ pwm db rebuild-from-snapshot data/config.last_valid.json   # ou config.complete.
 systemctl --user restart pwa-manager.service
 ```
 
-Perfis `.aes` permanecem intactos: metadados são reconstruídos, payload só existe em `.aes`. Nota Fase 2: o comando toca o DB cifrado → o gate `_ensure_db_key()` pede a senha mestra em TTY.
+Perfis `.aes` permanecem intactos: metadados são reconstruídos, payload só existe em `.aes`. Nota Fase 2/v3: o comando toca o DB cifrado → o gate `_ensure_db_key()` pede a senha mestra em TTY (**e desela o inventário de metadados — incl. o snapshot `config.last_valid.json.aes` selado** — re-selando ao sair; com `PWM_INIT_MASTER_PASSWORD` no ambiente, sem prompt).
 
 ## Servidor não sobe: `deps-check` falhou
 

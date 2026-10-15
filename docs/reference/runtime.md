@@ -87,6 +87,7 @@ Lidas em `pwm/config.py` (raiz de dados) e `pwm/external.py` (stores host). `.en
 | Histórico de addon-state | 20 transições | `addons.py` |
 | Cache de varredura de perfis | 2 s TTL | `profiles_io.py` |
 | Watcher config viva | 3 s | `adapter/routes/system.py` |
+| Selo dos metadados (v3) | incondicional no lock SSE / shutdown / `pwm lock`; CLI: gate desela + atexit re-sela o conjunto deselado | `pwm/meta.py` |
 | Chunk de streaming | 1 MiB; tag no fim; tail-buffer 16 B | `crypto.py` |
 | Header PWM2 | 33 B (`PWM2` v salt16 nonce12); size delta +49 B | `crypto.py` |
 | Keep-alive do DB | busy_timeout 5000 ms | `db.py` |

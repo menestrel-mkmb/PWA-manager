@@ -19,7 +19,8 @@ Aplicação HTTP que expõe a API do PWA Manager e serve a UI estática. Símbol
   - **shutdown** (nesta ordem):
     1. `_stop_watcher()`.
     2. Lock de emergência: se `store.any_key()` retorna chave e `lock_on_logout` permite, executa `lock_all(key, force=False, deadline_seconds=25)` — apps ainda abertos ficam pendentes. Falha de leitura de `lock_on_logout` trata como `True`.
-    3. `store.wipe()` + `post_lock_cleanup()` — sessões e **db_key** saem da RAM (DB fica em repouso CIPHER).
+    3. `meta.seal_all(key)` — selo dos metadados **INCONDICIONAL** (v3 D5: fora do condicional `lock_on_logout`; no-op sem chave na RAM). Falha do selo é logada (print) e nunca segura o shutdown.
+    4. `store.wipe()` + `post_lock_cleanup()` — sessões e **db_key** saem da RAM (DB fica em repouso CIPHER).
   - **errors** Nunca interrompe o shutdown, mesmo com lock falho ou watcher falho.
 - **@constraints** `--workers 1` obrigatório: warm-up/flags/chave de página vivem no processo. O lock de emergência usa a chave da sessão da RAM.
 
@@ -27,7 +28,7 @@ Aplicação HTTP que expõe a API do PWA Manager e serve a UI estática. Símbol
 
 - **@purpose** Passos que o boot FS-mode adiou, executados pós-unlock.
 - **@contract**
-  - `post_unlock_warmup(aes_key)`: `db.set_database_key(derive_db_key(aes_key))` → migração se o DB for plaintext (`db.migrate_db_to_cipher`, idempotente — falha logada e retratada no próximas unlock, nunca derruba o 204) → `initialize_db()` → imports/sync do config vivo → flags (`reconcile_pending`, `apply_progress` reset) → watcher quando install-mode. Cada passo tolerante a falha com log.
+  - `post_unlock_warmup(aes_key)`: **PRIMEIRO `meta.unseal_all(aes_key)`** (v3: o selo dos metadados precisa abrir antes do config vivo ser lido) → `db.set_database_key(derive_db_key(aes_key))` → migração se o DB for plaintext (`db.migrate_db_to_cipher`, idempotente — falha logada e retratada no próximo unlock, nunca derruba o 204) → `initialize_db()` → imports/sync do config vivo → flags (`reconcile_pending`, `apply_progress` reset) → watcher quando install-mode. Cada passo tolerante a falha com log.
   - `post_lock_cleanup()`: `db.clear_database_key()` + reset do estado de warm-up (o arquivo em repouso fica seguro).
   - `warmup_pending()`/`reset_warmup_state()`: idempotência entre múltiplos unlocks.
 - **@constraints** Chamado pelo `/auth/unlock` após `store.set_key` e pelo lock/shutdown.
@@ -73,7 +74,7 @@ Contrato completo das rotas: [../api.md](../api.md).
 - **@contract**
   - `GET /state` — snapshot `{vault_present, sentinel_present, archives: {manager, real}, vault_state}`; única fonte da visão de saúde do cofre.
   - `POST /inspect` (multipart: bundle) — lê manifest + vault.json do tar e devolve `{salt_b64, iterations, format, version, aes_manager, aes_real}`; 400 quando o bundle é inválido/sem vault.json.
-  - `POST /restore-backup` (multipart: bundle + Form `aes_key_b64`) — 32 B validados; prova **todos** os `.aes` do bundle por streaming (`vault.validate_bundle_key`), importa com `confirm=True`, invalida sentinela; 204.
+  - `POST /restore-backup` (multipart: bundle + Form `aes_key_b64`) — 32 B validados; **deselo do selo local com a chave postada ANTES de extrair quando existe metadado `.aes`** (v3/D12 — não abre → recusa 409 genérica, nada é extraído por cima); prova **todos** os `.aes` do bundle por streaming (`vault.validate_bundle_key`), importa com `confirm=True` (envelopes de `addons/` → `addon-envelopes/`, inventário do selo), invalida sentinela; 204.
 - **@constraints** 409 com mensagem GENÉRICA "salt ou senha mestra incorreta ou ausente" (R2 do mestre — não discrimina causa); 400 para chave b64/tamanho inválida ou tar ilegível; sentinela nasce no unlock-reconfirm padrão após a restauração.
 
 ## Dependências (`adapter/dependencies.py`)

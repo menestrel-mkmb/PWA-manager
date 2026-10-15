@@ -18,7 +18,7 @@
   - nível inter-thread: `threading.RLock` — o mesmo thread pode reentrar;
   - nível inter-processo: `flock` exclusivo no fd — o mesmo fd não se autobloqueia, então reentrância no mesmo thread é segura;
   - o fd é reaberto quando o caminho do lock muda (ex.: monkeypatch de `DATA_DIR` em testes);
-  - consumidor obrigatório para `apply_state`/`lock_all`/`lock_profile` vindos de qualquer fonte concorrente (toggle de persona, SSE, retry, close, shutdown).
+  - consumidor obrigatório para `apply_state`/`lock_all`/`lock_profile` vindos de qualquer fonte concorrente (toggle de persona, SSE, retry, close, shutdown) e para o selo dos metadados (`pwm/meta.py` `seal_all`/`unseal_all`, v3 — as duas direções tocam snapshots/config vivo/diários compartilhados com `publish_config`/addons).
 - **@example**
 
 ```python

@@ -36,6 +36,8 @@ POST /auth/unlock {aes_key_b64, confirmed}
 
 Rotas protegidas usam `get_aes_key`: `401` sem JWT · `403` JWT válido sem chave.
 
+Pós-204, o adapter roda o warm-up (nunca derruba o unlock): **v3 — primeiro `meta.unseal_all`** (envelopes/diários/snapshots/config vivo voltam a plaintext), depois `db_key = HKDF` + migração SQLCipher/schema/imports/sync/flags/watcher (Fase 2); contratos em [modules/adapter.md](modules/adapter.md) e [modules/meta.md](modules/meta.md).
+
 ## Reconciliação (mutações → convergência)
 
 Toda mutação de persona/sites/install-mode/sync responde rápido e marca `reconcile_pending: true`; a UI dispara `runApply`:
@@ -91,9 +93,9 @@ POST /addons/install {mode} → por alvo (fila guiada na UI)
 
 ## Vault (resgate/restauração)
 
-`pwm vault export` — tar.gz com `profiles/`, `real-profiles/`, `vault.json`, `scripts.json`, `addons/*.json`, `README.txt` — escrita atômica, chmod 600, extração segura (rejeita path traversal, nunca falha por schemas desconhecidos — warning + segue).
+`pwm vault export` — tar.gz com `profiles/`, `real-profiles/`, `vault.json`, `scripts.json`, `addons/*.json`, `README.txt` — escrita atômica, chmod 600, extração segura (rejeita path traversal, nunca falha por schemas desconhecidos — warning + segue). **v3**: passa pelo gate `_ensure_db_key()` (desela metadados, inclui envelopes/scripts, re-sela ao sair); **sem chave e com metadado selado → exit 1 honesto**.
 
-`pwm vault import` — substitui perfis; upsere de scripts; `invalidate_sentinel()` (próximo unlock exige confirmação). Sentinela nunca é incluída no export.
+`pwm vault import` — gate primeiro (v3/D12: o unseal vem **antes** da extração — extrair sobre `<nome>.json.aes` local criaria coexistência que o unseal resolveria pelo lado antigo); substitui perfis; upsere de scripts; envelopes de `addons/` → `addon-envelopes/` (inventário do selo — o lock seguinte os cobre); `invalidate_sentinel()` (próximo unlock exige confirmação). Sentinela nunca é incluída no export. Salt divergente confirmado → re-selo do atexit cancelado (o plaintext fica para o lock seguinte, que já sela com a chave importada).
 
 ## Watcher da config viva
 

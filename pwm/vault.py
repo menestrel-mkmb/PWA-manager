@@ -40,6 +40,11 @@ Para restaurar em outra máquina (ou após formatar):
   3. `pwm restore --all`  (pede a master password)
   4. `pwm sync` para reconciliar o estado.
 
+Os envelopes de add-on (addons/*.json) saem em claro (leitura pós-unlock,
+R1) e aterrissam em `data/addon-envelopes/` na importação; se o cofre estiver
+selado, eles são SELADOS no próximo ciclo de lock (transição documentada do
+selo dos metadados — v3).
+
 A senha mestra NÃO está neste bundle e nunca é armazenada.
 """
 

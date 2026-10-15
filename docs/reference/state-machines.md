@@ -23,12 +23,16 @@ locking: Dashboard permanece montado (navegação pelo SecureLockBtn)
 ```
 sem cookie ──POST /auth/login── cookie JWT (15 min)
 JWT ok, sem chave ──POST /auth/unlock── chave 32 B na RAM (204)
-   └─ warm-up pós-unlock (Fase 2): db_key = HKDF(chave, "pwm-db") na RAM
-      → migração SQLCipher (idempotente, F2.1) → schema/imports/sync/flags/watcher
+   └─ warm-up pós-unlock (Fase 2 + v3): PRIMEIRO `meta.unseal_all(chave)`
+     (selo dos metadados aberto — config vivo pronto p/ import/sync);
+     db_key = HKDF(chave, "pwm-db") na RAM
+     → migração SQLCipher (idempotente, F2.1) → schema/imports/sync/flags/watcher
 JWT expirado ──401 (qualquer rota)── wipe necessária do cliente
-POST /actions/lock ──(opcional lock_all)── wipe da chave + cookie Max-Age=0
+POST /actions/lock ──(opcional lock_all)── meta.seal_all (INCONDICIONAL, v3 D5)
+   ── wipe da chave + cookie Max-Age=0
    └─ db_key também sai da RAM (post_lock_cleanup) — DB fica em repouso CIPHER
-lifespan shutdown ──lock_all(deadline 25 s)── store.wipe() total + post_lock_cleanup
+lifespan shutdown ──lock_all(deadline 25 s, se lock_on_logout)── meta.seal_all
+   (incondicional, no-op sem chave) ── store.wipe() total + post_lock_cleanup
 TTL 900 s — expiração preguiçosa (get_key/any_key/cleanup_expired)
 ```
 
@@ -38,7 +42,7 @@ Códigos: `401` "Não autenticado"/"Sessão expirada"/"Token inválido"; `403` "
 
 **Sentinela órfã (v1 D3 + Fase 2)**: sentinela divergente com `archived_profiles()==0` e **DB ausente/plaintext** → `409 {message: SENTINEL_MISMATCH, replacable: true}`; requisição seguinte com `replace_sentinel: true` → `invalidate_sentinel` + `create_sentinel` + 204. Com `.aes>0` OU DB cifrado em repouso (a chave precisa ABRIR o DB): 401 — há algo a proteger.
 
-**Troca de senha mestra (`pwm vault change-master-password`, v1 D5)**: estados em `runtime_state["vault"]` (`mode: "password_switch"`, `stage: decrypt|reconfirm|reencrypt`) — `decrypt` (todos `.aes` decifrados; dir+`.aes` coexistindo = `failed`, resolução manual antes) → `reconfirm` (exige 0 `.aes`; sentinela nasce sob a nova chave) → `reencrypt` (perfil em uso → `skipped {in_use}`, fase queda retomável). Reexecutar o comando retoma pela fase gravada; sucesso limpa o objeto `vault`.
+**Troca de senha mestra (`pwm vault change-master-password`, v1 D5 + v3 D9)**: estados em `runtime_state["vault"]` (`mode: "password_switch"`, `stage: decrypt|reconfirm|reencrypt`) — `decrypt` (todos `.aes` decifrados — **perfis E selo de metadados, com `meta_key_old`**; dir+`.aes` coexistindo = `failed`, resolução manual antes; metadado não deselável = `failed`, aborta) → `reconfirm` (exige 0 `.aes` de perfis; sentinela nasce sob a nova chave) → `reencrypt` (perfil em uso → `skipped {in_use}`; **re-sela todo o inventário com `meta_key_new`**; fase retomável). Reexecutar o comando retoma pela fase gravada; sucesso limpa o objeto `vault`. O CLI passa por `_ensure_db_key(seal=False)` (v3/F6.5: o comando toca o DB) — o re-selo do gate no atexit **não** roda aqui (I7: quem sela é a fase reencrypt, já com a chave nova).
 
 ## Máquina de convergência (`pwm/effective.py`)
 

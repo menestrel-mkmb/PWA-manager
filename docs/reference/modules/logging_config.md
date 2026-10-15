@@ -2,7 +2,7 @@
 
 - **@purpose** Configurar logging estruturado centralizado para CLI e adapter, com saída em stderr e arquivo rotacionado sob `DATA_DIR`.
 
-- **@constraints (regra de ouro)** nunca logar senhas, chaves AES ou conteúdo de perfis — apenas metadados (IDs, tamanhos, timestamps, status).
+- **@constraints (regra de ouro)** nunca logar senhas, chaves AES ou conteúdo de perfis — apenas metadados (IDs, tamanhos, timestamps, status). **v3/D6**: labels humanos (nomes de sites, URLs, títulos) também NÃO entram no log — ids (ULID/reason) no lugar; o `pwm.log` é plaintext permanente com essa disciplina, e labels seguem apenas para HTTP/SSE/UI.
 
 ## Funções
 
