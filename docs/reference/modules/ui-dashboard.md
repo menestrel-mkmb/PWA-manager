@@ -35,7 +35,7 @@ Store Pinia (setup style) do dashboard: personas, sites, modos, atividade (apply
 | `currentMode` | `Ref<string>` | `"runtime"` | `"runtime" \| "edit" \| "install"`. |
 | `editingPersonaId` | `Ref<string\|null>` | `null` | Persona em edição (modo `edit`). |
 | `mainTab` | `Ref<string>` | `"personas"` | Seção ativa do menu lateral. |
-| `personaPage` | `Ref<string>` | `"estado"` | Página dentro da seção Personas: `"estado"` \| `"lista"`. |
+| `personaPage` | `Ref<string>` | `"catalogo"` | Página dentro da seção Personas: `"catalogo"` \| `"estado"` \| `"lista"` (default = catálogo — `normalize-ui.md` D9). |
 
 ### Aba Scripts
 
@@ -70,8 +70,11 @@ Store Pinia (setup style) do dashboard: personas, sites, modos, atividade (apply
 ### `sitesForActivePersona`
 - **@contract** Sem persona ativa: todos os `sites`. Com persona: apenas os sites cujo `app_id` está em `activePersona.site_ids`.
 
-### `sortedSitesForEdit`
-- **@contract** Sem persona em edição: `[]`. Em edição: sites selecionados primeiro e não selecionados depois; ambas as metades ordenadas por `name || ""` (`localeCompare`).
+### `sortedScripts`
+- **@contract** Cópia de `scripts` ordenada por `title` com `localeCompare` (dinâmico sempre A→z — `normalize-ui.md` D5).
+
+### `sortedAddons`
+- **@contract** Cópia de `addonsList` ordenada por `addon_name` com `localeCompare` (dinâmico sempre A→z — `normalize-ui.md` D5).
 
 ## Actions — carga e convergência
 
@@ -160,19 +163,22 @@ Store Pinia (setup style) do dashboard: personas, sites, modos, atividade (apply
 
 ### `createPersona(name)`
 - **@purpose** Cria uma persona.
-- **@contract** Retorno imediato se `name` sem conteúdo após `trim()`. `POST /personas` (nome trimado); em sucesso: push da resposta em `personas`, `activePersonaId = newP.id`, log de criação; em falha: log.
+- **@contract** Retorno imediato se `name` sem conteúdo após `trim()`. `POST /personas` (nome trimado); em sucesso: push da resposta em `personas`, `activePersonaId = newP.id`, **`personaPage = "lista"`** (criar no catálogo navega para a página interna — `normalize-ui.md`), log de criação; em falha: log.
 
 ### `renamePersona(id, newName)`
 - **@contract** Guarda de `name` vazio e de `id === 'all'` (log embutido). `POST /personas/{id}/rename`; atualiza `p.name` no estado local + log de renomeado; senão log de falha.
 
 ### `deletePersona(id)`
-- **@contract** Confirmação via `useDialogStore().confirm(... {danger:true, label:"Excluir"})`; sem confirmação, retorno. `id === 'all'` → log e retorno. `POST /personas/{id}/delete`; remonta `personas` sem a persona; `activePersonaId` rebaixado se apontava para ela; `exitEditMode()` se estava em edição; log de exclusão.
+- **@contract** Confirmação via `useDialogStore().confirm(... {danger:true, label:"Excluir"})`; sem confirmação, retorno. `id === 'all'` → log e retorno. `POST /personas/{id}/delete`; remonta `personas` sem a persona; `activePersonaId` rebaixado se apontava para ela; `exitEditMode()` se estava em edição; **`personaPage = "catalogo"`** (exclusão parte da página interna ⇒ volta ao catálogo); log de exclusão.
 
 ### `selectPersona(id)`
 - **@contract** `activePersonaId = id` e `personaPage = "lista"`.
 
 ### `selectEstadoAtual()`
 - **@contract** Entrada fixa "<estado atual>" do menu lateral — `personaPage = "estado"`.
+
+### `selectPersonaCatalog()`
+- **@contract** Entrada fixa "Catálogo" do menu lateral — `personaPage = "catalogo"` (home da seção Personas).
 
 ## Actions — Modo de edição
 

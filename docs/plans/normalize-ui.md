@@ -1,7 +1,11 @@
 # Normalização de UI entre entidades — Personas, Scripts e Add-ons
 
-> **Status: PLANO (não implementado)** — decisões D1–D9 combinadas com o
-> produto (2026-10-15). Objetivo: transformar o catálogo e o menu lateral em
+> **Status: EXECUTADO (2026-10-15)** — gates verdes (`ruff check`, `pytest`
+> completo — 324 testes, `node --check` na UI). Deltas aplicados nos docs
+> `reference/ui.md`, `reference/modules/ui-dashboard.md` e
+> `reference/state-machines.md`. Supera o D4 de
+> `sidebar-reimagined.md` (toggles agora vivem no catálogo; a toolbar
+> permanece só como exceção em modo edição). Objetivo: transformar o catálogo e o menu lateral em
 > **componentes genéricos reutilizáveis e expansíveis**, e migrar as ações de
 > CRUD de personas da sidebar para a página interna da persona — deixando as
 > três entidades com o mesmo fluxo de navegação: **catálogo → item → voltar**.

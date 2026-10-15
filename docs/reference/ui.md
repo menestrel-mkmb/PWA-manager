@@ -25,7 +25,7 @@ Estados: `login | unlock | recovery | locking | dashboard`; `currentView` comput
 - `applySummary` — string de resumo a partir de arrays do relatório.
 - **Convergência**: `runApply` (SSE `/actions/apply`), `runLock` (SSE `/actions/lock`, evento `wiped`), `retryPending`, `closePending(item, force)`; polling externo `startExternalPolling` (2,5 s em `/status`) quando `load()` detecta apply em andamento no servidor.
 - **Personas**: `togglePersona` (otimista com rollback), `createPersona`, `renamePersona`, `deletePersona` (dialog confirm), `enterEditMode`/`exitEditMode`, `savePersonaSites`, `setInstallMode` (guarda de reentrada; POST rápido; depois `runApply`), `syncSites` (`/sites/sync?reconcile=false` + `runApply`), `setLockOnLogout`.
-- **Modo/navegação**: `currentMode: runtime | edit | install` (edit prevalece sobre install; `load()` não sobrescreve edit); `mainTab: personas | scripts | addons`; `personaPage: estado | lista`; seleções sobrevivem à troca de abas.
+- **Modo/navegação**: `currentMode: runtime | edit | install` (edit prevalece sobre install; `load()` não sobrescreve edit); `mainTab: personas | scripts | addons`; `personaPage: catalogo | estado | lista` (default `catalogo` = catálogo de personas; `lista` = página interna da persona); seleções sobrevivem à troca de abas.
 - **Scripts**: `loadScripts`, `selectScript`, `loadScriptStatus`, `runScriptBatch(action, targets, includeTemplate)` ( fase `"scripts"`), CRUD, `exportScripts` (download `pwm-scripts-YYYYMMDD.json`), `importScripts` (sempre `replace:false`).
 - **Add-ons**: `loadAddons`, `selectAddon`, `captureAddon`, `applyAddons`, `installAddons`, `pollInstallStatus(addonId, profileIds, timeoutMs=300000)` (loop 2 s, tolerante a erros), `runDialogInstall` (fila guiada 1 por vez; cancela por timeout), `installAddonsSilent` (interpreta `policy` ∈ added/already-foreign/already-managed), `uninstallAddons`, `verifyAddon`, `rollbackAddon`, `cancelPendingInstall`, `removeAddonPolicy`, `refreshInstallStatus`.
 - **Regenerativo**: `syncAddonInstallMode` — no `load()` e nas decisões; `silent` sem consentimento em disco → degrada para `dialog` e registra. `setSilentConsent` é write-only (nunca limpa). localStorage: `pwm.addons.installMode`, `pwm.addons.silentConsent`.
@@ -41,14 +41,17 @@ Promises nativas substituindo as 5 chamadas nativas: `alert → Promise<void>`, 
 | `LoginView` / `UnlockView` | formulários de senha; `UnlockView` carrega crypto-params e mostra fase de derivação |
 | `RecoveryView` | resolve anomalias (POST `/recovery/resolve`), restore global (`entity_id "__global_reset__"`), `finalize` gate |
 | `Dashboard` | shell: navbar + abas de seção + sidebar + conteúdo + log + toaster; mount → `load()` → `loadResultante()` → `runApply` se pendente; banner `firefoxpwaOk` e `reconcilePending` ("Reconciliar agora") |
-| `PersonaSidebar` / `ScriptsSidebar` / `AddonsSidebar` | seções da sidebar; badges de pendências/prefs/perfis instalados; `ActivityIndicator` embutido |
-| `ScriptsView` | grid ↔ detalhe; linha template fixa; badges `applied/divergent/missing/unavailable`; CRUD com coerção de tipo; export/import |
-| `AddonsView` | grid ↔ detalhe; snapshot de linhas congelado por sessão de detalhe; grupos "Instalados"/"Novos"; modos dialog/silent com consentimento; import valida `format === "pwm-addon-storage"` |
+| `EntitySidebar` | base comum das sidebars: header → entradas fixas → separador → zona dinâmica (A→z) + `ActivityIndicator` |
+| `PersonaSidebar` / `ScriptsSidebar` / `AddonsSidebar` | wrappers da `EntitySidebar`: fixas `Catálogo` (+ `Estado atual`/`All` em personas) e lista A→z com badges; personas mantêm só o checkbox de ativar/desativar (CRUD vive no catálogo/página interna) |
+| `CatalogView` | catálogo genérico: header (título + contador + slots `tools`/`actions`) → separador → slot default (zona dinâmica A→z) + slot `empty` |
+| `PersonasView` | catálogo de personas (home da seção): toggles `LockOnLogout`/`InstallMode` em `tools`, Novo (`dialog.prompt`) em `actions`; card `All` destacado + cards com checkbox de toggle; clique → página interna |
+| `ScriptsView` | `CatalogView` (Exportar/Importar/Novo) ↔ detalhe; linha template fixa; badges `applied/divergent/missing/unavailable`; CRUD com coerção de tipo |
+| `AddonsView` | `CatalogView` ↔ detalhe; snapshot de linhas congelado por sessão de detalhe; grupos "Instalados"/"Novos"; modos dialog/silent com consentimento; import valida `format === "pwm-addon-storage"` |
 | `ResultanteView` | "Estado atual": chips do summary, badges por perfil, abas estado/pendências (auto-switch em pending/install-mode); oculta pill em install mode |
-| `AppChecklist` | lista runtime ↔ checkboxes em edit; `siteIndex` computado por app (exclui balde `all`) |
+| `AppChecklist` | página interna da persona: runtime = instalados + header com ativar/desativar, renomear, editar, excluir; edição = seções "Na persona"/"Fora da persona" com botões adicionar/remover sobre buffer local (`Salvar e Sair`); `siteIndex` computado por app (exclui balde `all`) |
 | `PendingPanel` / `PendingActions` | banner de pendências; `PendingActions` com cooldown 3 s em escopo de módulo (SIGTERM → SIGKILL) |
 | `SecureLockBtn` | `enterLockingMode` → `runLock` → 1,5 s → `onLockComplete`; timer anulado em unmount |
-| `InstallModeToggle` / `LockOnLogoutToggle` | switches com revert em falha (toast) |
+| `InstallModeToggle` / `LockOnLogoutToggle` | switches com revert em falha (toast); vivem no header do catálogo de personas e na toolbar de modo edição |
 | `ActivityIndicator` / `Toaster` / `ActionLog` / `DialogModal` / `SessionExpiredModal` | feedback global |
 
 ## Contrato de interação com o backend (tudo via rotas em [api.md](api.md))

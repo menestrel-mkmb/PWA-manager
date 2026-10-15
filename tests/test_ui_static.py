@@ -614,9 +614,10 @@ def test_smart_sidebar_switches_by_section() -> None:
 
     # modelo de estado: seção + página dentro de Personas (D2/D3)
     assert 'const mainTab = ref("personas")' in store, "mainTab não virou seção"
-    assert 'const personaPage = ref("estado")' in store, "personaPage ausente"
-    for fn in ("function selectEstadoAtual", "function selectScript",
-               "function selectAddon"):
+    # normalize-ui (D9): home da seção Personas = catálogo
+    assert 'const personaPage = ref("catalogo")' in store, "personaPage ausente"
+    for fn in ("function selectEstadoAtual", "function selectPersonaCatalog",
+               "function selectScript", "function selectAddon"):
         assert fn in store, f"{fn} ausente na store"
 
     # entrada fixa "Catálogo" = página inicial das seções Scripts/Add-ons
@@ -627,8 +628,16 @@ def test_smart_sidebar_switches_by_section() -> None:
     # lista = mesmos itens do catálogo, apontando para a MESMA ref da store
     assert "store.selectScript(" in scripts_side
     assert "store.selectAddon(" in addons_side
-    assert "ActivityIndicator" in scripts_side
-    assert "ActivityIndicator" in addons_side
+    # normalize-ui: os 3 wrappers montam a EntitySidebar (índice A→z)
+    entity_side = (UI / "components" / "EntitySidebar.js").read_text(encoding="utf-8")
+    for side in (scripts_side, addons_side):
+        assert "EntitySidebar" in side, "wrapper não usa a sidebar genérica"
+        assert "sortedScripts" in side or "sortedAddons" in side, (
+            "lista dinâmica fora de ordem A→z"
+        )
+    assert "ActivityIndicator" in entity_side, (
+        "ActivityIndicator saiu das sidebars sem ir para a EntitySidebar"
+    )
 
 
 def test_persona_toggles_move_to_section_toolbar() -> None:
@@ -788,3 +797,163 @@ def test_remove_policy_button_and_action() -> None:
     assert "async function removeAddonPolicy(" in store
     assert '"/addons/policy-remove"' in store
     assert "permanecem" in store  # toast honesto: não desinstala
+
+
+# ------------- normalização de UI entre entidades (normalize-ui) --------------
+
+CATALOG_VIEW = UI / "components" / "CatalogView.js"
+ENTITY_SIDEBAR = UI / "components" / "EntitySidebar.js"
+PERSONAS_VIEW = UI / "components" / "PersonasView.js"
+APP_CHECKLIST = UI / "components" / "AppChecklist.js"
+DIALOG_STORE_SRC = UI / "stores" / "dialog.js"
+
+
+def test_catalog_view_chrome_and_slots() -> None:
+    """D5: componente genérico = [header: título + contador + tools + ações]
+    → separador → zona dinâmica (slot default) + estado vazio com CTA."""
+    src = CATALOG_VIEW.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    for prop in ("title", "count", "empty", "icon", "emptyText"):
+        assert prop in src, f"prop '{prop}' ausente no CatalogView"
+    for slot in ("tools", "actions", "empty"):
+        assert f'<slot name="{slot}">' in src, f"slot '{slot}' ausente"
+    assert "<slot v-else></slot>" in src, "zona dinâmica (slot default) ausente"
+    assert "catalog-separator" in src, "separador do catálogo ausente"
+    assert ".catalog-separator" in html, "CSS do separador ausente"
+    # precedência: header → separador → zona dinâmica
+    assert src.index("catalog-header") < src.index("catalog-separator") < src.index(
+        "<slot v-else></slot>"
+    ), "ordem chrome → separador → lista violada"
+
+
+def test_entity_sidebar_shared_by_all_sidebars() -> None:
+    """Sidebar genérica: header → entradas fixas → separador → zona dinâmica
+    + ActivityIndicator; os 3 wrappers montam o mesmo componente."""
+    src = ENTITY_SIDEBAR.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    for slot in ('<slot name="header">', '<slot name="fixed">', "<slot></slot>"):
+        assert slot in src, f"slot ausente: {slot}"
+    assert "entity-separator" in src, "separador da sidebar ausente"
+    assert ".entity-separator" in html, "CSS do separador da sidebar ausente"
+    assert "ActivityIndicator" in src, "indicador de atividade saiu da sidebar"
+
+    for comp in ("PersonaSidebar", "ScriptsSidebar", "AddonsSidebar"):
+        side = (UI / "components" / f"{comp}.js").read_text(encoding="utf-8")
+        assert "<EntitySidebar>" in side, f"{comp} não usa a sidebar genérica"
+
+
+def test_personas_catalog_view() -> None:
+    """D3/D4/D9: página de catálogo de personas com toggles no header,
+    botão Novo (dialog.prompt), balde All destacado e cards com checkbox de
+    ativar/desativar (D1) — clique entra na página interna."""
+    src = PERSONAS_VIEW.read_text(encoding="utf-8")
+    dash = DASHBOARD_JS.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    # montagem: catálogo é a home da seção (D9)
+    assert "<PersonasView" in dash, "PersonasView não montada no Dashboard"
+    assert "personaPage === 'catalogo'" in dash, "rota do catálogo ausente"
+    assert "./components/PersonasView.js" in html, "PersonasView fora do index.html"
+
+    # chrome: CatalogView com toggles (D3) e Novo (D4: sem export/import)
+    assert "<CatalogView" in src, "não usa o catálogo genérico"
+    assert "<LockOnLogoutToggle />" in src, "toggle cifra ao sair fora do catálogo"
+    assert "<InstallModeToggle />" in src, "toggle Normal/Instalação fora do catálogo"
+    assert "Novo" in src, "botão Novo ausente"
+    assert "Exportar" not in src and "Importar" not in src, (
+        "personas não têm export/import (D4)"
+    )
+    assert "dialog.prompt(" in src, "criação de persona não passa pelo prompt"
+
+    # zona dinâmica: All destacado + personas A→z com checkbox (D1)
+    assert ".persona-card" in html, "CSS do card de persona ausente"
+    assert "sortedPersonas" in src, "lista fora de ordem A→z"
+    assert 'p.id !== "all"' in src, "balde All não destacado do CRUD"
+    assert "togglePersona" in src, "checkbox de ativar/desativar no card ausente"
+    assert "store.selectPersona(" in src, "clique não entra na página interna"
+    assert not NATIVE_DIALOG.search(src), "diálogo nativo em PersonasView.js"
+
+
+def test_persona_sidebar_lost_crud_actions() -> None:
+    """D6: sidebar só com Catálogo · Estado atual · All → separador →
+    personas (checkbox de toggle). CRUD migrou para a página interna."""
+    src = (UI / "components" / "PersonaSidebar.js").read_text(encoding="utf-8")
+
+    for entry in ("selectPersonaCatalog", "selectEstadoAtual"):
+        assert entry in src, f"entrada fixa ausente: {entry}"
+    assert "Catálogo" in src and "Estado atual" in src
+    assert "selectPersona(" in src, "clique na persona abre a página interna"
+    assert "togglePersona" in src, "checkbox de ativar/desativar removida (D1)"
+    # ações removidas (D6/D7): ficam na página interna
+    assert "Nova persona" not in src, "input de criação ainda na sidebar"
+    assert "startRename" not in src, "rename inline ainda na sidebar"
+    assert "enterEditMode" not in src, "ícone de edição ainda na sidebar"
+    assert "deletePersona" not in src, "ícone de excluir ainda na sidebar"
+
+
+def test_persona_detail_page_actions() -> None:
+    """D7/D8: página interna tem ativar/desativar + renomear/editar/excluir;
+    edição usa seções com botões adicionar/remover sobre o buffer local."""
+    src = APP_CHECKLIST.read_text(encoding="utf-8")
+    store = _dashboard_store_src()
+
+    # D7: ações no header da página
+    assert "togglePersona" in src, "switch ativar/desativar ausente"
+    assert "renameCurrent" in src, "ação renomear ausente"
+    assert "dialog.prompt(" in src, "renomear não passa pelo prompt"
+    assert "enterEditMode" in src, "ação editar ausente"
+    assert "deletePersona" in src, "ação excluir ausente"
+    assert "Salvar e Sair" in src and "Cancelar" in src, "fluxo de edição incompleto"
+
+    # D8: seções explícitas com botões, em vez de checkboxes
+    assert "Na persona" in src and "Fora da persona" in src, "seções da edição ausentes"
+    assert "Adicionar à persona" in src, "botão adicionar ausente"
+    assert "Remover da persona" in src, "botão remover ausente"
+    assert "inPersona" in src and "outPersona" in src, "computeds das seções ausentes"
+
+    # D2: persistência só no salvar (buffer local)
+    assert "localSiteIds" in src
+    assert "store.savePersonaSites(" in src
+    assert 'v-model="localSiteIds"' not in src, "checkbox voltou para a edição"
+
+    assert not NATIVE_DIALOG.search(src), "diálogo nativo em AppChecklist.js"
+
+    # navegação do CRUD (Fase 2 da store)
+    assert 'personaPage.value = "lista"' in store, "criar não navega ao detalhe"
+    assert 'personaPage.value = "catalogo"' in store, (
+        "excluir não volta ao catálogo"
+    )
+
+
+def test_scripts_and_addons_share_catalog_view() -> None:
+    """D5: Scripts e Add-ons montam o mesmo catálogo genérico e listam em
+    ordem A→z (sortedScripts / sortedAddons na store)."""
+    scripts = SCRIPTS_VIEW.read_text(encoding="utf-8")
+    addons = ADDONS_VIEW.read_text(encoding="utf-8")
+    store = _dashboard_store_src()
+
+    for view, label in ((scripts, "Scripts"), (addons, "Add-ons")):
+        assert "<CatalogView" in view, f"{label} fora do catálogo genérico"
+        assert "catalog-header" not in view, f"{label} reimplementou o chrome"
+    assert "sortedScripts" in scripts, "scripts fora de ordem A→z"
+    assert "sortedAddons" in addons, "add-ons fora de ordem A→z"
+    assert "const sortedScripts = computed(" in store
+    assert "const sortedAddons = computed(" in store
+    # ações continuam no header (slot actions) — D5
+    assert 'name="actions"' in CATALOG_VIEW.read_text(encoding="utf-8")
+    for action in ("Exportar", "Importar", "Novo"):
+        assert action in scripts, f"ação '{action}' sumiu do catálogo de scripts"
+
+
+def test_persona_toggles_toolbar_only_in_edit_mode() -> None:
+    """D3: as toggles vivem no catálogo de personas; a toolbar do Dashboard
+    só existe como exceção em modo edição (a única página da seção)."""
+    src = DASHBOARD_JS.read_text(encoding="utf-8")
+
+    toolbar = src.split("InstallModeToggle />")[0].rsplit("<div", 1)[-1]
+    assert "store.currentMode === 'edit'" in toolbar, (
+        "toolbar sem o v-if de modo edição"
+    )
+    assert "store.mainTab === 'personas'" in toolbar

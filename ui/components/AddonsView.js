@@ -9,6 +9,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
 import { useDialogStore } from "../stores/dialog.js";
+import CatalogView from "./CatalogView.js";
 
 const STATUS_LABEL = {
     never: "sem ciclo",
@@ -36,6 +37,7 @@ const STATUS_BADGE = {
 
 export default {
     name: "AddonsView",
+    components: { CatalogView },
     setup() {
         const store = useDashboardStore();
         const dialog = useDialogStore();
@@ -559,27 +561,15 @@ export default {
              style="display:none;"
              @change="onImportFile" />
 
-      <!-- ============================================================ Vazio -->
-      <div v-if="!store.addonsList.length"
-           class="text-center text-secondary py-5 m-auto">
-        <i class="bi bi-puzzle display-4 d-block mb-3"></i>
-        Nenhum add-on com storage encontrado nos perfis.
-      </div>
-
-      <!-- ==================================================== Grid de cards -->
-      <template v-else-if="!item">
-        <div class="px-3 pt-2 border-bottom flex-shrink-0">
-          <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
-            <span class="small text-secondary">
-              <i class="bi bi-puzzle me-1"></i>
-              {{ store.addonsList.length }} add-on(s)
-            </span>
-          </div>
-        </div>
-
-        <div class="flex-grow-1 overflow-auto p-3" style="min-height:0;">
+      <!-- ================================ Catálogo (normalize-ui, D5) -->
+      <template v-if="!item">
+        <CatalogView title="Add-ons" icon="bi-puzzle"
+                     :count="store.addonsList.length"
+                     :empty="!store.addonsList.length"
+                     empty-icon="bi-puzzle"
+                     empty-text="Nenhum add-on com storage encontrado nos perfis.">
           <div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3">
-            <div class="col" v-for="a in store.addonsList" :key="a.addon_id">
+            <div class="col" v-for="a in store.sortedAddons" :key="a.addon_id">
               <button type="button"
                       class="card addon-card h-100 text-start w-100"
                       :title="a.addon_name"
@@ -598,7 +588,7 @@ export default {
               </button>
             </div>
           </div>
-        </div>
+        </CatalogView>
       </template>
 
       <!-- ========================================================== Detalhe -->

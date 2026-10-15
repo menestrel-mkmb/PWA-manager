@@ -133,7 +133,7 @@ estado em escopo de módulo — sobrevive a modal/abas
 ## Modo e navegação (UI — `ui/stores/dashboard.js`)
 
 - `currentMode: runtime | edit | install` — `enterEditMode` → edit; `exitEditMode`/`savePersonaSites` → runtime; `setInstallMode` → install/runtime. `load()` não sobrescreve `edit`.
-- `mainTab: personas | scripts | addons`; `personaPage: estado | lista`. Seleções (`selectedScriptId`, `addonCapture`) sobrevivem à troca de abas.
+- `mainTab: personas | scripts | addons`; `personaPage: catalogo | estado | lista` (default `catalogo`, home da seção Personas). Seleções (`selectedScriptId`, `addonCapture`) sobrevivem à troca de abas.
 - `activity: {running, phase, current, total, message}` com fases `apply | lock | scripts | addons | externo`; reentrada bloqueada por `activity.running` em todas as ações mutadoras da UI.
 - Aplicação externa: `load()` detecta `apply.running` → fase `externo` + polling GET `/status` a cada 2,5 s até `running=false`.
 - Install-mode do add-on (regenerativo no login): `silent` sem consentimento em disco → degrada para `dialog` e registra.

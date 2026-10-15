@@ -6,6 +6,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
 import { useDialogStore } from "../stores/dialog.js";
+import CatalogView from "./CatalogView.js";
 
 const UNAVAILABLE_LABEL = {
     criptografado: "cifrado",
@@ -32,6 +33,7 @@ function toRow(p) {
 
 export default {
     name: "ScriptsView",
+    components: { CatalogView },
     setup() {
         const store = useDashboardStore();
         const dialog = useDialogStore();
@@ -278,51 +280,39 @@ export default {
                accept=".json,application/json" class="d-none"
                @change="onImportFile" />
 
-        <!-- ============================================================ Vazio -->
-        <div v-if="!store.scripts.length"
-             class="d-flex flex-column h-100">
-          <div class="text-center text-secondary py-5 m-auto">
-            <i class="bi bi-code-square display-4 d-block mb-3"></i>
-            Nenhum script cadastrado.
-            <div class="mt-2 d-flex gap-2 justify-content-center">
+        <!-- ================================ Catálogo (normalize-ui, D5) -->
+        <template v-if="!current">
+          <CatalogView title="Scripts" icon="bi-code-square"
+                       :count="store.scripts.length"
+                       :empty="!store.scripts.length"
+                       empty-icon="bi-code-square"
+                       empty-text="Nenhum script cadastrado.">
+            <template #actions>
+              <button class="btn btn-sm btn-outline-success"
+                      :disabled="running" @click="store.exportScripts()">
+                <i class="bi bi-download me-1"></i>Exportar
+              </button>
+              <button class="btn btn-sm btn-outline-primary"
+                      :disabled="running" @click="pickImport">
+                <i class="bi bi-upload me-1"></i>Importar
+              </button>
+              <button class="btn btn-sm btn-primary"
+                      :disabled="running" @click="openCreate">
+                <i class="bi bi-plus-lg me-1"></i>Novo
+              </button>
+            </template>
+
+            <template #empty>
               <button class="btn btn-sm btn-primary" @click="openCreate">
                 <i class="bi bi-plus-lg me-1"></i>Criar o primeiro script
               </button>
               <button class="btn btn-sm btn-outline-primary" @click="pickImport">
                 <i class="bi bi-upload me-1"></i>Importar JSON
               </button>
-            </div>
-          </div>
-        </div>
+            </template>
 
-        <!-- ==================================================== Grid de cards -->
-        <template v-else-if="!current">
-          <div class="px-3 pt-2 border-bottom flex-shrink-0">
-            <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
-              <span class="small text-secondary">
-                <i class="bi bi-code-square me-1"></i>
-                {{ store.scripts.length }} script(s)
-              </span>
-              <div class="d-flex gap-2 flex-wrap">
-                <button class="btn btn-sm btn-outline-success"
-                        :disabled="running" @click="store.exportScripts()">
-                  <i class="bi bi-download me-1"></i>Exportar
-                </button>
-                <button class="btn btn-sm btn-outline-primary"
-                        :disabled="running" @click="pickImport">
-                  <i class="bi bi-upload me-1"></i>Importar
-                </button>
-                <button class="btn btn-sm btn-primary"
-                        :disabled="running" @click="openCreate">
-                  <i class="bi bi-plus-lg me-1"></i>Novo
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div class="flex-grow-1 overflow-auto p-3" style="min-height:0;">
             <div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3">
-              <div class="col" v-for="s in store.scripts" :key="s.id">
+              <div class="col" v-for="s in store.sortedScripts" :key="s.id">
                 <button type="button"
                         class="card script-card h-100 text-start w-100"
                         :title="s.description || s.title"
@@ -341,7 +331,7 @@ export default {
                 </button>
               </div>
             </div>
-          </div>
+          </CatalogView>
         </template>
 
         <!-- ========================================================== Detalhe -->

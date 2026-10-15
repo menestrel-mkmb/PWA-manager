@@ -12,6 +12,7 @@ import InstallModeToggle from "./InstallModeToggle.js";
 import LockOnLogoutToggle from "./LockOnLogoutToggle.js";
 import PendingPanel from "./PendingPanel.js";
 import ResultanteView from "./ResultanteView.js";
+import PersonasView from "./PersonasView.js";
 import ScriptsView from "./ScriptsView.js";
 import AddonsView from "./AddonsView.js";
 import Toaster from "./Toaster.js";
@@ -21,7 +22,7 @@ export default {
     components: {
         PersonaSidebar, ScriptsSidebar, AddonsSidebar, AppChecklist, ActionLog,
         SecureLockBtn, InstallModeToggle, LockOnLogoutToggle, PendingPanel,
-        ResultanteView, ScriptsView, AddonsView, Toaster,
+        ResultanteView, PersonasView, ScriptsView, AddonsView, Toaster,
     },
     setup() {
         const auth = useAuthStore();
@@ -38,13 +39,10 @@ export default {
             if (store.reconcilePending) store.runApply();
         });
 
-        // Em modo edição a barra de abas Some — ao sair, volta para o
-        // Estado Atual (página inicial da seção Personas)
+        // Em modo edição a barra de abas Some — a página interna da persona
+        // (personaPage='lista') permanece aberta (normalize-ui, Fase 2)
         watch(() => store.currentMode, m => {
-            if (m === "edit") {
-                store.mainTab = "personas";
-                store.personaPage = "estado";
-            }
+            if (m === "edit") store.mainTab = "personas";
         });
 
         // Troca de SEÇÃO: as refs de seleção (personaPage, selectedScriptId,
@@ -157,10 +155,10 @@ export default {
           <!-- Main + Log -->
           <div class="main-area">
             <div class="content-card d-flex flex-column" style="overflow:hidden;">
-              <!-- Toolbar da seção Personas: toggles que antes viviam no
-                   header global (docs/sidebar-reimagined.md, D4). Visível
-                   também em modo edição (docs/refactor-async-life-cycles.md, §2.2). -->
-              <div v-if="store.mainTab === 'personas'"
+              <!-- Toolbar de EDICÃO: exceção à regra D3 (normalize-ui) — as
+                   toggles Normal/Instalação e cifra ao sair vivem no header
+                   do catálogo de personas; em modo edição só há esta página. -->
+              <div v-if="store.mainTab === 'personas' && store.currentMode === 'edit'"
                    class="px-3 py-2 border-bottom d-flex align-items-center gap-3 flex-shrink-0">
                 <InstallModeToggle />
                 <LockOnLogoutToggle />
@@ -170,6 +168,8 @@ export default {
                 <AppChecklist
                   v-if="store.currentMode === 'edit' ||
                         (store.mainTab === 'personas' && store.personaPage === 'lista')" />
+                <PersonasView
+                  v-else-if="store.mainTab === 'personas' && store.personaPage === 'catalogo'" />
                 <ResultanteView
                   v-else-if="store.mainTab === 'personas' && store.personaPage === 'estado'" />
                 <ScriptsView v-else-if="store.mainTab === 'scripts'" />

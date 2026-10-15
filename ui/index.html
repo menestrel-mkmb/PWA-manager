@@ -87,8 +87,17 @@
         .btn-sidebar-toggle { background: transparent; border: none; color: var(--bs-light);
                                font-size: 1.1rem; cursor: pointer; padding: 0.25rem 0.5rem; }
 
-        .create-row { display: flex; gap: 0.35rem; padding: 0.5rem 0.75rem; }
-        .create-row input { flex: 1; }
+        /* normalize-ui (docs/plans/normalize-ui.md, D5): chrome do catálogo
+           genérico e da sidebar unificada */
+        .catalog-separator { height: 1px; background: var(--bs-border-color);
+                             margin: 0 0.75rem; }
+        .entity-separator { height: 1px; background: var(--bs-border-color); }
+
+        /* card de persona no catálogo (espelho de .script-card) */
+        .persona-card { cursor: pointer; text-align: left;
+                        transition: border-color 0.15s, box-shadow 0.15s; }
+        .persona-card:hover { border-color: var(--bs-primary);
+                              box-shadow: 0 0.25rem 0.75rem rgba(0, 0, 0, 0.10); }
 
         /* Fase 9: pendências — banner limitado + modal acionável */
         .pending-banner { max-height: 30vh; overflow-y: auto; }
@@ -137,6 +146,9 @@
     <script type="module" src="./components/UnlockView.js"></script>
     <script type="module" src="./components/RecoveryView.js"></script>
     <script type="module" src="./components/Dashboard.js"></script>
+    <script type="module" src="./components/CatalogView.js"></script>
+    <script type="module" src="./components/EntitySidebar.js"></script>
+    <script type="module" src="./components/PersonasView.js"></script>
     <script type="module" src="./components/PersonaSidebar.js"></script>
     <script type="module" src="./components/ScriptsSidebar.js"></script>
     <script type="module" src="./components/AddonsSidebar.js"></script>
