@@ -1,6 +1,6 @@
 # Vault & Backup — fix do deadlock login↔unlock (FS-mode)
 
-Status: **PLANEJADO — NÃO IMPLEMENTADO**. Corrige o bug reportado após a execução de `docs/plans/vault-n-backup-v3.md`: login com a senha **correta** devolve 403 e a UI mostra *"Unlock necessário: faça login e desbloqueie."* — não há caminho de saída na UI. Auditoria concluída; este documento é o plano do fix.
+Status: **EXECUTADO** (633 testes / ruff / mypy — exceto os 2 preexistentes em `addons.py`). Implementação: fallback em `pwm/security.py::get_jwt_secret` (D1, única mudança de produto) + testes de regressão em `tests/test_security.py` (3) e `tests/test_auth_flow.py` (3). Verificação de causa: com o fix **revertido**, 3 dos 6 novos testes falham reproduzindo o 403 do incidente; com o fix, tudo verde. Corrige o bug reportado após a execução de `docs/plans/vault-n-backup-v3.md`: login com a senha **correta** devolvia 403 e a UI mostrava *"Unlock necessário: faça login e desbloqueie."* — sem caminho de saída na UI.
 
 Fontes de fato: `pwm/security.py` (`get_jwt_secret`), `pwm/db.py` (`get_connection` → `DatabaseLockedError`), `adapter/routes/auth.py` (`login`), `adapter/dependencies.py` (`get_session_id`), `adapter/main.py` (handler global 403), `adapter/warmup.py` (set da db_key), `tests/conftest.py`.
 

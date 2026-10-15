@@ -17,8 +17,22 @@ JWT_SECRET_KEY = "jwt_secret"
 
 def get_jwt_secret() -> str:
     """Retorna (criando na primeira vez) o segredo de assinatura do JWT."""
-    initialize_db()  # idempotente: garante a tabela runtime_state
-    state = get_runtime_state(JWT_SECRET_KEY)
+    from pwm.config import get_settings
+    from pwm.db import DatabaseLockedError
+
+    try:
+        initialize_db()  # idempotente: garante a tabela runtime_state
+        state = get_runtime_state(JWT_SECRET_KEY)
+    except DatabaseLockedError:
+        # FS-mode: DB cifrado em repouso sem chave na RAM. Assina/valida com
+        # o hash admin (segredo pré-Fase-6) — o candidato legacy de
+        # get_session_id já o aceita. Nunca cria/grava no DB fechado.
+        settings = get_settings()
+        if not settings.admin_password_hash:
+            raise
+        log.debug("DB em repouso: JWT usa hash admin (pré-unlock)")
+        return settings.admin_password_hash
+
     if state and state.get("value"):
         return str(state["value"])
 

@@ -490,3 +490,93 @@ async def test_sentinel_path_skips_archive_probe(client):
     )
     assert r.status_code == 204
     assert (await client.get("/api/personas")).status_code == 200
+
+
+# ------------------------ FS-mode: restart com DB cifrado (fix) ------------
+# docs/plans/vault-n-backup-fix.md §4: com o DB migrado para cipher e a
+# db_key fora da RAM (restart/lock), o login com a senha CORRETA não pode
+# morrer em 403 "Unlock necessário" — era o deadlock circular
+# login → segredo JWT → DB fechado → unlock exigia o JWT do login.
+
+
+def _cipher_db_and_simulate_restart() -> bytes:
+    """Migra o DB para cipher e limpa o estado de processo (db_key + sessões)
+    — exatamente o estado em que o serviço reboota (FS-mode F2.2)."""
+    from pwm import db, vault
+
+    init_db()
+    vault.load_or_create_vault()
+    vault_key = vault.derive_vault_key(b"mestra-fs")
+    db.set_database_key(db.derive_db_key(vault_key))
+    db.migrate_db_to_cipher(vault_key)
+    db.clear_database_key()  # restart: db_key sai da RAM
+    get_session_store().wipe()  # session store é RAM-only, morre com o processo
+    assert db.db_file_encrypted() and db.get_database_key() is None
+    return vault_key
+
+
+async def test_login_after_restart_with_ciphered_db_does_not_403(client):
+    """T-login-fs: o cenário exato do incidente — senha correta devolvia 403."""
+    from pwm import db
+
+    vault_key = _cipher_db_and_simulate_restart()
+
+    resp = await _login(client, "testpw")
+    assert resp.status_code == 200  # era 403 "Unlock necessário: …"
+    assert resp.cookies.get("pwm_session")
+
+    # crypto-params é o 1º passo do unlock e também depende só do JWT
+    r = await client.get("/api/config/crypto-params")
+    assert r.status_code == 200
+
+    # unlock devolve a db_key para a RAM (warm-up) e o acesso volta
+    r = await client.post(
+        "/api/auth/unlock",
+        json={"aes_key_b64": base64.b64encode(vault_key).decode()},
+    )
+    assert r.status_code == 204
+    assert db.get_database_key() is not None
+    assert (await client.get("/api/personas")).status_code == 200
+
+
+async def test_login_wrong_password_with_ciphered_db_401_not_403(client):
+    """bcrypt roda sem DB: senha errada com cofre fechado segue 401 (o
+    fallback de assinatura só é alcançado DEPOIS da checagem da senha)."""
+    _cipher_db_and_simulate_restart()
+
+    resp = await _login(client, "senha-errada")
+
+    assert resp.status_code == 401
+    assert "pwm_session" not in resp.cookies
+
+
+async def test_pre_restart_dedicated_token_rejected_when_locked(client):
+    """T-token-antigo: token assinado com o segredo dedicado (que agora está
+    dentro do DB cifrado) não valida com cofre fechado → 401 "Token inválido".
+    A sessão anterior já estava morta (store RAM wiped no restart); a UI
+    recebe o 401 do modal de expiração em vez do 403 sem saída."""
+    import jwt as pyjwt
+
+    from pwm import db, vault
+    from pwm.security import get_jwt_secret
+
+    init_db()
+    resp = await _login(client)
+    cookie = resp.cookies.get("pwm_session")
+    assert cookie
+    dedicated = get_jwt_secret()
+    pyjwt.decode(cookie, dedicated, algorithms=["HS256"])  # assinatura ok, pré-restart
+
+    # estouro do estado: DB cifrado + db_key fora da RAM + sessões wiped
+    vault.load_or_create_vault()
+    vault_key = vault.derive_vault_key(b"mestra-fs")
+    db.set_database_key(db.derive_db_key(vault_key))
+    db.migrate_db_to_cipher(vault_key)
+    db.clear_database_key()
+    get_session_store().wipe()
+
+    client.cookies.set("pwm_session", cookie)
+    r = await client.get("/api/personas")
+
+    assert r.status_code == 401
+    assert r.json()["detail"] == "Token inválido"
