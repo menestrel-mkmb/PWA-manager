@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from pwm import config
-from pwm.crypto import decrypt_profile, derive_key, encrypt_profile
+from pwm.crypto import decrypt_check, decrypt_profile, derive_key, encrypt_profile
 from pwm.logging_config import get_logger
 
 log = get_logger("vault")
@@ -273,10 +273,14 @@ def key_opens_any_archive(
     `ValueError` = header inválido) conta como "não abriu" e tenta o
     próximo. `paths` vem ordenado por tamanho, então `limit` só muda o
     custo do caminho de rejeição — e aí queremos certeza.
+
+    Fase 5 do plano fix-abba: prova em STREAMING (`decrypt_check` escreve no
+    `/dev/null`) — nunca materializa o plaintext em RAM (`decrypt_profile`
+    seria ~3×N no arquivo).
     """
     for path in paths[:limit]:
         try:
-            decrypt_profile(path, vault_key)
+            decrypt_check(path, vault_key)
             return True
         except Exception as e:  # noqa: BLE001 — prova binária: abre ou não
             log.debug("Prova de abertura não passou em %s: %s", path.name, e)

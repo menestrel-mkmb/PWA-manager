@@ -7,7 +7,9 @@ from pydantic import BaseModel
 
 from adapter.dependencies import get_aes_key, get_current_session, get_session_store
 from adapter.session_store import SecureSessionStore
+from pwm import oplock
 from pwm.logging_config import get_logger
+from pwm.oplock import OpLockTimeout
 from pwm.session import restore_all, restore_many
 
 log = get_logger("actions")
@@ -27,16 +29,27 @@ async def restore_profiles_route(
     body: RestoreRequest,
     aes_key: bytes = Depends(get_aes_key),
 ):
-    """Descriptografa .aes -> diretório (Fase 6/7, restore unificado)."""
-    if body.all:
-        return await asyncio.to_thread(restore_all, aes_key)
+    """Descriptografa .aes -> diretório (Fase 6/7, restore unificado).
 
-    ids = body.profile_ids or []
-    if not ids:
-        raise HTTPException(400, "Informe profile_ids ou all=true")
+    Fase 3 do plano fix-abba: rota interativa — `profile_ops` com timeout
+    (409 + novo clique) em vez de espera infinita sob apply em curso.
+    """
+    try:
+        if body.all:
+            return await asyncio.to_thread(
+                restore_all, aes_key, ops_timeout=oplock.INTERACTIVE_OPS_TIMEOUT
+            )
 
-    # CPU/IO-bound: não bloquear o event loop
-    return await asyncio.to_thread(restore_many, ids, aes_key)
+        ids = body.profile_ids or []
+        if not ids:
+            raise HTTPException(400, "Informe profile_ids ou all=true")
+
+        # CPU/IO-bound: não bloquear o event loop
+        return await asyncio.to_thread(
+            restore_many, ids, aes_key, ops_timeout=oplock.INTERACTIVE_OPS_TIMEOUT
+        )
+    except OpLockTimeout as e:
+        raise HTTPException(409, str(e)) from e
 
 
 @router.get("/pending")
@@ -52,10 +65,19 @@ async def retry_locks(
     aes_key: bytes = Depends(get_aes_key),
     force: bool = False,
 ):
-    """Reaplica o estado efetivo nas pendências após fechar os apps."""
+    """Reaplica o estado efetivo nas pendências após fechar os apps.
+
+    Fase 3 do plano fix-abba: interativa — timeout no `profile_ops` → 409.
+    """
     from pwm.effective import retry_pending
 
-    report = await asyncio.to_thread(retry_pending, aes_key, force)
+    try:
+        report = await asyncio.to_thread(
+            retry_pending, aes_key, force,
+            ops_timeout=oplock.INTERACTIVE_OPS_TIMEOUT,
+        )
+    except OpLockTimeout as e:
+        raise HTTPException(409, str(e)) from e
     return {
         "locked": report.locked,
         "unlocked": report.unlocked,
@@ -93,7 +115,14 @@ async def close_pwa(body: CloseRequest, aes_key: bytes = Depends(get_aes_key)):
     result = await asyncio.to_thread(
         profiles_io.terminate_profile, profile_id, body.force
     )
-    report = await asyncio.to_thread(retry_pending, aes_key, body.force)
+    try:
+        # Fase 3 do plano fix-abba: interativa — timeout no `profile_ops` → 409.
+        report = await asyncio.to_thread(
+            retry_pending, aes_key, body.force,
+            ops_timeout=oplock.INTERACTIVE_OPS_TIMEOUT,
+        )
+    except OpLockTimeout as e:
+        raise HTTPException(409, str(e)) from e
     return {
         "profile_id": profile_id,
         "pids": result["pids"],

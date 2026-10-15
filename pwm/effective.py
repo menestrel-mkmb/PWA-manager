@@ -430,6 +430,8 @@ def apply_state(
     vault_key: bytes | None = None,
     force: bool = False,
     progress_cb: Callable[..., None] | None = None,
+    *,
+    ops_timeout: float | None = None,
 ) -> ApplyReport:
     """Executa o plano efetivo: cripto dos profiles reais + visibilidade .desktop.
 
@@ -455,6 +457,9 @@ def apply_state(
     cripto entre perfis e (2) fazem o finish manter marcador
     `running=true` e bandeira `True` — o `converge_state` replaneja em
     seguida sem falso "concluído" para o polling de `/status`.
+
+    `ops_timeout` (Fase 3 do plano fix-abba): watchdog das rotas interativas
+    (retry/close). `None` = espera infinita — é o default do apply SSE.
     """
     from pwm import profiles_io
     from pwm.desktop import toggle_visibility
@@ -466,7 +471,7 @@ def apply_state(
     ok = False
 
     try:
-        with profile_ops():
+        with profile_ops(timeout=ops_timeout):
             inactive_ids = sorted(state.inactive_profiles)
             active_ids = sorted(state.active_profiles)
             total = len(inactive_ids) + len(active_ids)
@@ -668,11 +673,21 @@ def converge_state(
     return merged
 
 
-def retry_pending(vault_key: bytes | None = None, force: bool = False) -> ApplyReport:
-    """Reavalia pendências após o usuário fechar o app."""
+def retry_pending(
+    vault_key: bytes | None = None,
+    force: bool = False,
+    *,
+    ops_timeout: float | None = None,
+) -> ApplyReport:
+    """Reavalia pendências após o usuário fechar o app.
+
+    `ops_timeout` (Fase 3 do plano fix-abba): watchdog das rotas interativas.
+    """
     if not _get_raw_pending():
         return ApplyReport()
-    return apply_state(compute_effective_state(), vault_key, force=force)
+    return apply_state(
+        compute_effective_state(), vault_key, force=force, ops_timeout=ops_timeout
+    )
 
 
 def lock_all(

@@ -13,6 +13,7 @@ import json
 import os
 import sqlite3
 import threading
+import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -28,6 +29,27 @@ log = get_logger("db")
 # Header mágico do SQLite plaintext (offset 0). Arquivo SQLCipher tem bytes
 # aleatórios aqui — este teste barato distingue os estados em disco.
 SQLITE_MAGIC = b"SQLite format 3\x00"
+
+# ---------------------------------------------------------------------------
+# Guard global do ciclo de conexão (plano docs/plans/fix-abba.md, Fase 1)
+# ---------------------------------------------------------------------------
+# Ordem de locks documentada: _migration_lock -> _conn_guard -> _db_key_lock.
+#
+# `get_connection()` e TODA conexão crua do persona_manager.db passam por
+# `_conn_guard`: nunca dois ciclos open/close coexistem entre threads. O ABBA
+# interno do VFS do SQLCipher (close: inode-lock -> mutex-global via
+# `unixIsSharingShmNode`; open: mutex-global -> inode-lock via
+# `findReusableFd`) deixa de ser alcançável, independente da ordem interna.
+#
+# Convenção: NUNCA chamar `profile_ops()` dentro de um bloco de conexão
+# (manteria `*_lock -> _conn_guard` e exigiria a ordem inversa em outro
+# caminho); o aninhamento legítimo é `profile_ops -> get_connection`.
+# RLock: o mesmo thread pode aninhar (ex.: `managed_persona_ids()` dentro de
+# um bloco maior) sem auto-bloqueio.
+_conn_guard = threading.RLock()
+# Espera > isso vira WARNING pós-aquisição (observabilidade da Fase 3/F4;
+# parametrizável nos testes).
+_CONN_WAIT_WARN_S = 2.0
 
 # ---------------------------------------------------------------------------
 # Chave do banco (P4): subchave HKDF da vault key — nunca em disco.
@@ -98,15 +120,16 @@ def key_opens_database(db_key: bytes) -> bool:
     Uso: sentinela órfã (plano v1 D3) — com 0 `.aes`, o DB cifrado é o resto
     do conteúdo; uma chave que não o abre NÃO é substituível pela sentinela.
     """
-    conn = cipher3.connect(str(DB_PATH))
-    try:
-        conn.execute(f'PRAGMA key = "x\'{db_key.hex()}\'"')
-        conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
-        return True
-    except Exception:  # noqa: BLE001 — binário: abre ou não
-        return False
-    finally:
-        conn.close()
+    with _conn_guard:
+        conn = cipher3.connect(str(DB_PATH))
+        try:
+            conn.execute(f'PRAGMA key = "x\'{db_key.hex()}\'"')
+            conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            return True
+        except Exception:  # noqa: BLE001 — binário: abre ou não
+            return False
+        finally:
+            conn.close()
 
 
 # ---------------------------------------------------------------------------
@@ -210,27 +233,34 @@ def get_connection() -> Generator[Any, None, None]:
     - cipher em disco com chave: abre com `PRAGMA key` (SQLCipher).
     """
     ensure_directories()
-    key = get_database_key()
-    conn: Any
-    # DB AUSENTE com chave na RAM (init fresh) nasce CIPHER direto — nunca
-    # plaintext só para depois migrar; sem chave o comportamento é o legado.
-    fresh_cipher_target = DB_PATH is not None and not DB_PATH.exists() and key is not None
-    if db_file_encrypted() or fresh_cipher_target:
-        if key is None:
-            raise DatabaseLockedError()
-        conn = cipher3.connect(str(DB_PATH), isolation_level=None)
-        conn.row_factory = cipher3.Row  # Row do PRÓPRIO driver (mista quebra)
-        key_hex = key.hex()
-        conn.execute(f'PRAGMA key = "x\'{key_hex}\'"')
-        _apply_connection_pragmas(conn)
-    else:
-        conn = sqlite3.connect(str(DB_PATH), isolation_level=None)
-        conn.row_factory = sqlite3.Row
-        _apply_connection_pragmas(conn)
-    try:
-        yield conn
-    finally:
-        conn.close()
+    wait_started = time.monotonic()
+    with _conn_guard:
+        waited = time.monotonic() - wait_started
+        if waited > _CONN_WAIT_WARN_S:
+            log.warning("Aguardando _conn_guard há %.1fs (conexão obtida)", waited)
+        key = get_database_key()
+        conn: Any
+        # DB AUSENTE com chave na RAM (init fresh) nasce CIPHER direto — nunca
+        # plaintext só para depois migrar; sem chave o comportamento é o legado.
+        fresh_cipher_target = (
+            DB_PATH is not None and not DB_PATH.exists() and key is not None
+        )
+        if db_file_encrypted() or fresh_cipher_target:
+            if key is None:
+                raise DatabaseLockedError()
+            conn = cipher3.connect(str(DB_PATH), isolation_level=None)
+            conn.row_factory = cipher3.Row  # Row do PRÓPRIO driver (mista quebra)
+            key_hex = key.hex()
+            conn.execute(f'PRAGMA key = "x\'{key_hex}\'"')
+            _apply_connection_pragmas(conn)
+        else:
+            conn = sqlite3.connect(str(DB_PATH), isolation_level=None)
+            conn.row_factory = sqlite3.Row
+            _apply_connection_pragmas(conn)
+        try:
+            yield conn
+        finally:
+            conn.close()
 
 
 def _get_schema_version(conn) -> int:
@@ -278,63 +308,68 @@ def migrate_db_to_cipher(vault_key: bytes) -> bool:
 
         from pwm.vault import clear_vault_state, record_vault_state
 
-        record_vault_state("db_migration", stage="export")
-        db_key_hex = derive_db_key(vault_key).hex()
-        dest_tmp = Path(str(DB_PATH) + ".cipher-tmp")  # mesmo fs → replace atômico
-        leftovers = (
-            dest_tmp,
-            Path(str(dest_tmp) + "-wal"),
-            Path(str(dest_tmp) + "-shm"),
-        )
+        # Ordem documentada `_migration_lock -> _conn_guard`: as conexões
+        # cruas da migração nunca correm com um `get_connection()` de outra
+        # thread. O guard cobre a operação inteira (é exatamente o ponto que
+        # não pode ser atravessado por outro ciclo open/close).
+        with _conn_guard:
+            record_vault_state("db_migration", stage="export")
+            db_key_hex = derive_db_key(vault_key).hex()
+            dest_tmp = Path(str(DB_PATH) + ".cipher-tmp")  # mesmo fs → replace atômico
+            leftovers = (
+                dest_tmp,
+                Path(str(dest_tmp) + "-wal"),
+                Path(str(dest_tmp) + "-shm"),
+            )
 
-        try:
-            for leftover in leftovers:
-                leftover.unlink(missing_ok=True)
-
-            # Flush de WAL/shm do plaintext antes da export (evita dados só no WAL)
-            plain = sqlite3.connect(str(DB_PATH))
-            plain.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            plain.close()
-
-            conn = cipher3.connect(str(DB_PATH))  # main plaintext (abre sem key)
             try:
-                user_version = conn.execute("PRAGMA user_version").fetchone()[0]
-                conn.execute(
-                    f'ATTACH DATABASE ? AS dest KEY "x\'{db_key_hex}\'"',
-                    (str(dest_tmp),),
-                )
-                # sqlcipher_export copia schema+dados, mas NÃO o user_version
-                conn.execute("SELECT sqlcipher_export('dest')")
-                conn.execute(f"PRAGMA dest.user_version = {user_version}")
-                conn.commit()
-            finally:
-                conn.close()
+                for leftover in leftovers:
+                    leftover.unlink(missing_ok=True)
 
-            # Sanity: o destino precisa abrir como cipher e passar quick_check
-            check = cipher3.connect(str(dest_tmp))
-            check.execute(f'PRAGMA key = "x\'{db_key_hex}\'"')
-            quick = check.execute("PRAGMA quick_check").fetchone()[0]
-            check.close()
-            if quick != "ok":
-                raise OSError(f"quick_check do DB cifrado reprovou: {quick}")
+                # Flush de WAL/shm do plaintext antes da export (evita dados só no WAL)
+                plain = sqlite3.connect(str(DB_PATH))
+                plain.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                plain.close()
 
-            # Laterais do plaintext não podem sobreviver ao replace (poderiam
-            # ser recolhidos por WAL-recovery sobre o arquivo cifrado)
-            for side in (Path(str(DB_PATH) + "-wal"), Path(str(DB_PATH) + "-shm")):
-                side.unlink(missing_ok=True)
-            dest_tmp.replace(DB_PATH)
-            os.chmod(DB_PATH, 0o600)
-            # Estado em runtime_state mora AGORA no arquivo cifrado: para
-            # encerrar a fase é preciso a chave (pós-unlock, disponível).
-            set_database_key(derive_db_key(vault_key))
-            clear_vault_state()
-        except Exception:
-            for leftover in leftovers:
-                leftover.unlink(missing_ok=True)
-            clear_vault_state()
-            raise
-        log.info("DB migrado para SQLCipher (em repouso cifrado)")
-        return True
+                conn = cipher3.connect(str(DB_PATH))  # main plaintext (abre sem key)
+                try:
+                    user_version = conn.execute("PRAGMA user_version").fetchone()[0]
+                    conn.execute(
+                        f'ATTACH DATABASE ? AS dest KEY "x\'{db_key_hex}\'"',
+                        (str(dest_tmp),),
+                    )
+                    # sqlcipher_export copia schema+dados, mas NÃO o user_version
+                    conn.execute("SELECT sqlcipher_export('dest')")
+                    conn.execute(f"PRAGMA dest.user_version = {user_version}")
+                    conn.commit()
+                finally:
+                    conn.close()
+
+                # Sanity: o destino precisa abrir como cipher e passar quick_check
+                check = cipher3.connect(str(dest_tmp))
+                check.execute(f'PRAGMA key = "x\'{db_key_hex}\'"')
+                quick = check.execute("PRAGMA quick_check").fetchone()[0]
+                check.close()
+                if quick != "ok":
+                    raise OSError(f"quick_check do DB cifrado reprovou: {quick}")
+
+                # Laterais do plaintext não podem sobreviver ao replace (poderiam
+                # ser recolhidos por WAL-recovery sobre o arquivo cifrado)
+                for side in (Path(str(DB_PATH) + "-wal"), Path(str(DB_PATH) + "-shm")):
+                    side.unlink(missing_ok=True)
+                dest_tmp.replace(DB_PATH)
+                os.chmod(DB_PATH, 0o600)
+                # Estado em runtime_state mora AGORA no arquivo cifrado: para
+                # encerrar a fase é preciso a chave (pós-unlock, disponível).
+                set_database_key(derive_db_key(vault_key))
+                clear_vault_state()
+            except Exception:
+                for leftover in leftovers:
+                    leftover.unlink(missing_ok=True)
+                clear_vault_state()
+                raise
+            log.info("DB migrado para SQLCipher (em repouso cifrado)")
+            return True
 
 
 def get_runtime_state(key: str) -> dict | None:
@@ -445,28 +480,31 @@ def backup_db(dest: Path | None = None) -> Path:
     ts = _dt.datetime.now(_dt.UTC).strftime("%Y%m%d_%H%M%S")
     dest = dest or (BACKUP_DIR / f"persona_manager.{ts}.db")
 
-    if db_file_encrypted():
-        key = get_database_key()
-        if key is None:
-            raise DatabaseLockedError()
-        key_hex = key.hex()
-        dest.unlink(missing_ok=True)
-        src_conn = cipher3.connect(str(DB_PATH))
-        try:
-            src_conn.execute(f'PRAGMA key = "x\'{key_hex}\'"')  # main chaveado antes do ATTACH
-            src_conn.execute(f'ATTACH DATABASE ? AS backup KEY "x\'{key_hex}\'"', (str(dest),))
-            src_conn.execute("SELECT sqlcipher_export('backup')")
-            src_conn.commit()
-        finally:
-            src_conn.close()
-    else:
-        src = sqlite3.connect(str(DB_PATH))
-        dst = sqlite3.connect(str(dest))
-        try:
-            src.backup(dst)
-        finally:
-            dst.close()
-            src.close()
+    with _conn_guard:
+        if db_file_encrypted():
+            key = get_database_key()
+            if key is None:
+                raise DatabaseLockedError()
+            key_hex = key.hex()
+            dest.unlink(missing_ok=True)
+            src_conn = cipher3.connect(str(DB_PATH))
+            try:
+                src_conn.execute(f'PRAGMA key = "x\'{key_hex}\'"')  # main chaveado antes do ATTACH
+                src_conn.execute(
+                    f'ATTACH DATABASE ? AS backup KEY "x\'{key_hex}\'"', (str(dest),)
+                )
+                src_conn.execute("SELECT sqlcipher_export('backup')")
+                src_conn.commit()
+            finally:
+                src_conn.close()
+        else:
+            src = sqlite3.connect(str(DB_PATH))
+            dst = sqlite3.connect(str(dest))
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+                src.close()
 
     os.chmod(dest, 0o600)  # cipher ou não: acesso restrito ao dono
     return dest

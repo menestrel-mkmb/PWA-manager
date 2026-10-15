@@ -14,7 +14,7 @@ from pwm.crypto import (
 )
 from pwm.db import set_runtime_state
 from pwm.logging_config import get_logger
-from pwm.oplock import profile_ops
+from pwm.oplock import OpLockTimeout, profile_ops
 from pwm.profiles import CACHE_DIRS, clean_cache
 
 log = get_logger("session")
@@ -220,11 +220,33 @@ def _snapshot_dir(profile_dir: Path) -> tuple[tuple[int, int], int]:
 
 
 
-def restore_profile(profile_id: str, vault_key: bytes) -> Path:
+def _log_pack_start(verb: str, profile_id: str, manifest: tuple[int, int]) -> None:
+    """INFO de fase do pack (Fase 4 do plano fix-abba): contagem + tamanho.
+
+    Nunca loga por arquivo; manifestos já calculados no fluxo de verify têm
+    custo zero.
+    """
+    count, size = manifest
+    log.info(
+        "%s perfil %s: %d arquivos, %.1f MB…",
+        verb, profile_id, count, size / 1_000_000,
+    )
+
+
+def restore_profile(
+    profile_id: str,
+    vault_key: bytes,
+    *,
+    ops_timeout: float | None = None,
+) -> Path:
     """Descriptografa `<id>.aes` e reconstrói o diretório do perfil.
 
     Fase 11 (F11-D3): extração conferida contra o manifesto do blob antes de
     promover o diretório temporário; o archive só é lido, nunca apagado aqui.
+
+    `ops_timeout` (Fase 3 do plano fix-abba): watchdog das rotas interativas
+    — repassado ao `profile_ops()`; estourou → `OpLockTimeout` (a rota
+    traduz em 409 e permite novo clique).
     """
     aes_path = PROFILES_DIR / f"{profile_id}.aes"
     if not aes_path.exists():
@@ -233,15 +255,19 @@ def restore_profile(profile_id: str, vault_key: bytes) -> Path:
     if dest.exists():
         raise FileExistsError(f"Destino {dest} já existe")
 
-    with profile_ops():
+    with profile_ops(timeout=ops_timeout):
         tmp = PROFILES_DIR / f".restore-{profile_id}"
         plain_tar = PROFILES_DIR / f".unpack-{profile_id}.tar"
         if tmp.exists():
             shutil.rmtree(tmp)
+        started = time.monotonic()
+        log.info("Extraindo perfil %s → %s…", profile_id, dest)
+        files = 0
         try:
             decrypt_profile_to_file(aes_path, vault_key, plain_tar)
             _unpack_profile_from(plain_tar, tmp)
             expected = _tar_manifest_from(plain_tar)
+            files = expected[0]
             got = _dir_manifest(tmp)
             if got != expected:
                 raise ProfileIntegrityError(
@@ -254,24 +280,44 @@ def restore_profile(profile_id: str, vault_key: bytes) -> Path:
             raise
         finally:
             plain_tar.unlink(missing_ok=True)
-    log.info("Perfil restaurado: %s", dest)
+    log.info(
+        "Perfil restaurado: %s (%d arquivos, %.1fs)",
+        dest, files, time.monotonic() - started,
+    )
     return dest
 
 
 
-def restore_profiles(profile_ids: Iterable[str], vault_key: bytes) -> dict:
-    """Restaura vários perfis; uma falha não aborta os demais."""
+def restore_profiles(
+    profile_ids: Iterable[str],
+    vault_key: bytes,
+    *,
+    ops_timeout: float | None = None,
+) -> dict:
+    """Restaura vários perfis; uma falha não aborta os demais.
+
+    `OpLockTimeout` PROPAGA (não vira item de `failed`): é falha global de
+    contenda do lock, não falha do perfil — a rota interativa devolve 409 e
+    o usuário tenta de novo (Fase 3 do plano fix-abba).
+    """
     results: dict[str, list] = {"restored": [], "failed": []}
     for pid in profile_ids:
         try:
-            restore_profile(pid, vault_key)
+            restore_profile(pid, vault_key, ops_timeout=ops_timeout)
             results["restored"].append(pid)
+        except OpLockTimeout:
+            raise
         except Exception as e:  # noqa: BLE001 — batch: reporta por perfil
             results["failed"].append({"id": pid, "error": str(e)})
     return results
 
 
-def restore_one(profile_id: str, vault_key: bytes) -> str:
+def restore_one(
+    profile_id: str,
+    vault_key: bytes,
+    *,
+    ops_timeout: float | None = None,
+) -> str:
     """Restaura um profile: real (Fase 7) com prioridade, senão cópia do manager.
 
     Retorna "real" ou "manager" para o chamador reportar a origem.
@@ -279,16 +325,16 @@ def restore_one(profile_id: str, vault_key: bytes) -> str:
     from pwm import profiles_io
 
     if profiles_io.archive_path(profile_id).exists():
-        res = unlock_profile(profile_id, vault_key)
+        res = unlock_profile(profile_id, vault_key, ops_timeout=ops_timeout)
         if res.status == "unlocked":
             return "real"
         return "real"  # já restaurado/existente
 
-    restore_profile(profile_id, vault_key)
+    restore_profile(profile_id, vault_key, ops_timeout=ops_timeout)
     return "manager"
 
 
-def restore_all(vault_key: bytes) -> dict:
+def restore_all(vault_key: bytes, *, ops_timeout: float | None = None) -> dict:
     """Restaura TODOS os arquivos dos dois namespaces (rescue pós-formatação).
 
     - `data/real-profiles/*.aes`  -> profiles reais (unlock_profile)
@@ -303,8 +349,10 @@ def restore_all(vault_key: bytes) -> dict:
         real_ids = sorted(p.stem for p in config.REAL_ARCHIVE_DIR.glob("*.aes"))
     for pid in real_ids:
         try:
-            unlock_profile(pid, vault_key)
+            unlock_profile(pid, vault_key, ops_timeout=ops_timeout)
             results["restored"].append(pid)
+        except OpLockTimeout:
+            raise  # contenda global: rota interativa devolve 409 (Fase 3)
         except Exception as e:  # noqa: BLE001
             results["failed"].append({"id": pid, "error": str(e)})
 
@@ -313,31 +361,51 @@ def restore_all(vault_key: bytes) -> dict:
         manager_ids = sorted(p.stem for p in PROFILES_DIR.glob("*.aes"))
     for pid in manager_ids:
         try:
-            restore_profile(pid, vault_key)
+            restore_profile(pid, vault_key, ops_timeout=ops_timeout)
             results["restored"].append(pid)
+        except OpLockTimeout:
+            raise  # contenda global: rota interativa devolve 409 (Fase 3)
         except Exception as e:  # noqa: BLE001
             results["failed"].append({"id": pid, "error": str(e)})
 
     return results
 
 
-def restore_many(profile_ids: Iterable[str], vault_key: bytes) -> dict:
-    """Restaura uma lista, resolvendo cada id no namespace correto."""
+def restore_many(
+    profile_ids: Iterable[str],
+    vault_key: bytes,
+    *,
+    ops_timeout: float | None = None,
+) -> dict:
+    """Restaura uma lista, resolvendo cada id no namespace correto.
+
+    `OpLockTimeout` PROPAGA: contenda global do lock, não falha do perfil —
+    a rota interativa devolve 409 (Fase 3 do plano fix-abba).
+    """
     results: dict[str, list] = {"restored": [], "failed": []}
     for pid in profile_ids:
         try:
-            restore_one(pid, vault_key)
+            restore_one(pid, vault_key, ops_timeout=ops_timeout)
             results["restored"].append(pid)
+        except OpLockTimeout:
+            raise
         except Exception as e:  # noqa: BLE001
             results["failed"].append({"id": pid, "error": str(e)})
     return results
 
 
-def archive_profile(profile_id: str, master_password: bytes) -> Path | None:
+def archive_profile(
+    profile_id: str,
+    master_password: bytes,
+    *,
+    ops_timeout: float | None = None,
+) -> Path | None:
     """Criptografa UM perfil descriptografado específico e remove o dir.
 
     Usado pela resolução de anomalias 'unmanaged_decrypted -> archive'.
     Retorna o caminho do .aes gerado, ou None se o perfil não existe.
+
+    `ops_timeout`: watchdog das rotas interativas (Fase 3 do plano fix-abba).
     """
     profile_dir = PROFILES_DIR / profile_id
     if not profile_dir.is_dir():
@@ -352,10 +420,12 @@ def archive_profile(profile_id: str, master_password: bytes) -> Path | None:
 
     aes_path = PROFILES_DIR / f"{profile_id}.aes"
     tar_tmp = PROFILES_DIR / f".pack-{profile_id}.tar"
-    with profile_ops():
+    with profile_ops(timeout=ops_timeout):
+        started = time.monotonic()
         try:
             before = _snapshot_dir(profile_dir)
             before_pack = _pack_manifest(profile_dir)
+            _log_pack_start("Arquivando", profile_id, before[0])
             _pack_profile_to(profile_dir, tar_tmp)
             if before != _snapshot_dir(profile_dir):
                 raise ProfileIntegrityError(
@@ -369,6 +439,12 @@ def archive_profile(profile_id: str, master_password: bytes) -> Path | None:
                     f"Profile {profile_id} mudou após a criptografia; archive descartado"
                 )
             shutil.rmtree(profile_dir)
+            log.info(
+                "Perfil %s arquivado → %s (%.1f MB, %.1fs)",
+                profile_id, aes_path,
+                aes_path.stat().st_size / 1_000_000,
+                time.monotonic() - started,
+            )
         finally:
             tar_tmp.unlink(missing_ok=True)
     return aes_path
@@ -389,7 +465,13 @@ def get_session_salt() -> bytes:
 # ------------------------------------------------------------------
 
 
-def lock_profile(profile_id: str, vault_key: bytes, force: bool = False) -> ProfileActionResult:
+def lock_profile(
+    profile_id: str,
+    vault_key: bytes,
+    force: bool = False,
+    *,
+    ops_timeout: float | None = None,
+) -> ProfileActionResult:
     """Criptografa o profile real e remove o diretório.
 
     Se o profile estiver em uso e `force=False`, NÃO criptografa: retorna
@@ -403,11 +485,13 @@ def lock_profile(profile_id: str, vault_key: bytes, force: bool = False) -> Prof
     mexe no mesmo profile) e o plaintext só é apagado DEPOIS de o `.aes` ter
     sido escrito e conferido contra o manifesto do disco. `force=True` pula a
     conferência (profile vivo muda durante o pack) e é explicitamente best-effort.
+
+    `ops_timeout`: watchdog das rotas interativas (Fase 3 do plano fix-abba).
     """
     from pwm import external, profiles_io
 
     external.assert_writable(profiles_io.REAL_PROFILES_DIR)  # ES-3
-    with profile_ops():
+    with profile_ops(timeout=ops_timeout):
         src = profiles_io.profile_path(profile_id)
         if not src.is_dir():
             return ProfileActionResult("noop", profile_id, "sem diretório")
@@ -424,9 +508,11 @@ def lock_profile(profile_id: str, vault_key: bytes, force: bool = False) -> Prof
         aes_path.parent.mkdir(parents=True, exist_ok=True)
         tar_tmp = aes_path.parent / f".pack-{profile_id}.tar"
 
+        started = time.monotonic()
         try:
             before = _snapshot_dir(src)
             before_pack = _pack_manifest(src) if not force else (0, 0)
+            _log_pack_start("Empacotando", profile_id, before[0])
             _pack_profile_to(src, tar_tmp)
             after = _snapshot_dir(src)
             if not force:
@@ -456,22 +542,33 @@ def lock_profile(profile_id: str, vault_key: bytes, force: bool = False) -> Prof
             log.error("Falha ao remover plaintext de %s: %s", profile_id, e)
             return ProfileActionResult("conflict", profile_id, "cleanup_failed")
 
-        log.info("Profile real criptografado: %s", profile_id)
+        log.info(
+            "Profile real criptografado: %s (%.1f MB, %.1fs)",
+            profile_id, aes_path.stat().st_size / 1_000_000,
+            time.monotonic() - started,
+        )
         return ProfileActionResult("locked", profile_id)
 
 
-def unlock_profile(profile_id: str, vault_key: bytes) -> ProfileActionResult:
+def unlock_profile(
+    profile_id: str,
+    vault_key: bytes,
+    *,
+    ops_timeout: float | None = None,
+) -> ProfileActionResult:
     """Descriptografa o profile real de volta ao diretório.
 
     Fase 11 (F11-D3): a extração acontece num diretório temporário e só é
     promovida a diretório final se o conteúdo extraído bater com o manifesto do
     blob; o `.aes` só é apagado depois disso. Extração incompleta nunca custa o
     único archive.
+
+    `ops_timeout`: watchdog das rotas interativas (Fase 3 do plano fix-abba).
     """
     from pwm import external, profiles_io
 
     external.assert_writable(profiles_io.REAL_PROFILES_DIR)  # ES-3
-    with profile_ops():
+    with profile_ops(timeout=ops_timeout):
         aes_path = profiles_io.archive_path(profile_id)
         if not aes_path.exists():
             return ProfileActionResult("noop", profile_id, "sem arquivo .aes")
@@ -484,10 +581,17 @@ def unlock_profile(profile_id: str, vault_key: bytes) -> ProfileActionResult:
         plain_tar = profiles_io.REAL_PROFILES_DIR / f".unpack-{profile_id}.tar"
         if tmp.exists():
             shutil.rmtree(tmp)
+        started = time.monotonic()
+        log.info(
+            "Extraindo perfil %s (%.1f MB)…",
+            profile_id, aes_path.stat().st_size / 1_000_000,
+        )
+        files = 0
         try:
             decrypt_profile_to_file(aes_path, vault_key, plain_tar)
             _unpack_profile_from(plain_tar, tmp)
             expected = _tar_manifest_from(plain_tar)
+            files = expected[0]
             got = _dir_manifest(tmp)
             if got != expected:
                 raise ProfileIntegrityError(
@@ -501,7 +605,10 @@ def unlock_profile(profile_id: str, vault_key: bytes) -> ProfileActionResult:
         finally:
             plain_tar.unlink(missing_ok=True)
         aes_path.unlink()
-        log.info("Profile real descriptografado: %s", profile_id)
+        log.info(
+            "Profile real descriptografado: %s (%d arquivos extraídos, %.1fs)",
+            profile_id, files, time.monotonic() - started,
+        )
         return ProfileActionResult("unlocked", profile_id)
 
 
@@ -599,7 +706,7 @@ def secure_lock(
                 clean_cache(profile_id)
                 shutil.rmtree(profile_dir)
 
-                log.debug("Locked %s (%d/%d)", profile_id, i + 1, total)
+                log.info("Locked %s (%d/%d)", profile_id, i + 1, total)
                 results["encrypted"].append(profile_id)
 
             except Exception as e:  # noqa: BLE001 — batch: um perfil falho não derruba os demais

@@ -22,7 +22,8 @@ router = APIRouter(prefix="/api", tags=["system"])
 @router.get("/sync")
 async def sync_report(_: bytes = Depends(get_aes_key)):
     """Relatório tripartite read-only (DB <-> config <-> filesystem)."""
-    report = run_sync()
+    # Fase 2 do plano fix-abba: varredura de FS nunca no event loop.
+    report = await asyncio.to_thread(run_sync)
     return {
         "anomalies": report.anomalies,
         "db_consistent": report.db_consistent,
@@ -377,7 +378,8 @@ async def sync_sites(
     """
     result = await asyncio.to_thread(_import_sites_from_config)
     try:
-        _sync_live_config()
+        # Fase 2 do plano fix-abba: FS/DB síncronos fora do event loop.
+        await asyncio.to_thread(_sync_live_config)
         result["config_synced"] = True
     except Exception:  # noqa: BLE001, S110
         # falha na sincronização de config não deve afetar o resultado do import

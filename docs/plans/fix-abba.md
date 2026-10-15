@@ -1,7 +1,9 @@
 # Plano: fix ABBA do VFS (open×close concorrentes no SQLCipher) + watchdog/timeout + logs de fase
 
-> **Status: PLANEJADO — NÃO EXECUTADO** (apenas este documento; implementação só
-> após comando do usuário).
+> **Status: EXECUTADO (2026-10-15)** — Fases 1–6 implementadas; gates do §8
+> verdes (ruff limpo, pytest completo verde, `node --check` ok; mypy mantém os
+> 2 erros pré-existentes de `pwm/addons.py`). Deploy (§9) pendente — executado
+> pelo usuário. Registro da execução no §11.
 > Data: 2026-10-15 · Origem: incidente de travamento total do serviço em produção
 > (PID congelado, `curl` → 000, SIGKILL necessária) — diagnóstico completo via
 > `gdb` no processo travado.
@@ -325,3 +327,25 @@ kill -9 <pid>; systemctl --user reset-failed pwa-manager
    release com o fix upstream — pinagem nova + manter o guard.
 4. **Thread-local connections** (modernização de performance) — só se o modelo
    de RAM/lock mudar; hoje rejeitado (§2.1).
+
+---
+
+## 11. Registro da execução (2026-10-15)
+
+| Fase | O que aterrissou |
+| :--- | :--- |
+| 1 | `pwm/db.py`: `_conn_guard` (RLock global, ordem `_migration_lock -> _conn_guard -> _db_key_lock`, WARN > 2 s pós-aquisição) cobrindo `get_connection`, `key_opens_database`, `migrate_db_to_cipher` e `backup_db`; `pwm/sync.py run_sync` refatorado (estado do DB coletado em conexão curta; scan de FS fora do bloco). |
+| 2 | `to_thread` em `recovery/manifest`, `recovery/resolve` (corpo extraído para `_resolve` síncrono), `recovery/finalize`, `system/sync` e `system/sites/sync` (`_sync_live_config`). |
+| 3 | `pwm/oplock.py`: `OpLockTimeout`, `profile_ops(*, timeout=...)` (RLock com timeout + flock em poll de 50 ms até o deadline), WARN de espera > 2 s e de posse > 5 s; `ops_timeout` repassado em `lock/unlock/archive/restore_profile` (+ batches `restore_*`) e em `apply_state`/`retry_pending`; rotas interativas (recovery/resolve, actions restore/retry/close) devolvem 409 com `OpLockTimeout` — batches de restore PROPAGAM o timeout (não viram `failed`); apply SSE/secure-lock seguem `None`. |
+| 4 | Logs de fase em INFO com contagem/tamanho/duração: `Empacotando`/`Arquivando`/`Extraindo` + fins ampliados (`em X.Xs`); `Locked %s (%d/%d)` promovido de debug para info. |
+| 5 | `vault.key_opens_any_archive` usa `decrypt_check` (streaming p/ `/dev/null`) — nada de plaintext em RAM na prova. |
+| 6 | `tests/test_abba_fix.py` (12 testes: serialização, stress cipher 8×20 com alarma de 30 s, fechamento, lock-order, loop responsivo, timeout→409 nas duas rotas, espera `None`, caplogs de espera e de fases, prova em streaming). |
+
+- **§2.4 (investigação de upgrade)**: `sqlcipher3-wheels==0.5.7` é a ÚLTIMA
+  release no PyPI; o binário embute SQLite 3.51.1. Sem release com fix upstream
+  para comparar → pinagem mantida **e guard mantido** (defesa extra não
+  substitui a serialização).
+- Verificação de sanidade executada: `ruff check .` limpo; `mypy pwm adapter`
+  só com os 2 erros pré-existentes de `pwm/addons.py` (presentes antes deste
+  trabalho); `pytest` completo verde; `node --check ui/components/*.js` ok
+  (sem mudança de UI).
