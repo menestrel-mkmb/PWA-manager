@@ -62,6 +62,13 @@ Entrada: `pwm = "pwm.cli:app"` (Typer, `pyproject.toml`). Convenções: saída r
 | `import <file> [--replace]` | merge upsert por id; `--replace` remove não listados (exclusivo CLI) |
 | `doctor [--profile]` | conflitos de pref (`find_conflicts`) em todos os perfis + template |
 
+## `pwm persona`
+
+| Comando | Efeito |
+|---|---|
+| `export [dest] [--with-profiles]` | envelope `pwm-personas` v1 (JSON puro, não sensível); `dest` default `personas.json`, `-` = stdout; `--with-profiles` = backup completo, com vínculos site→perfil (estado computado no FS) |
+| `import <src> [--replace/--merge]` | merge upsert por id (default); `--replace` remove as personas não listadas (exclusivo CLI; balde `all` protegido; sites nunca removidos); religa vínculos de perfil só quando o dado local é prova (dir → direto; `.aes` → `decrypt_check` com a chave do gate; sem chave → skip com aviso); `publish_config()` + `set_reconcile_pending` no sucesso |
+
 ## `pwm addon`
 
 | Comando | Efeito |

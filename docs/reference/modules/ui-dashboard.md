@@ -171,6 +171,14 @@ Store Pinia (setup style) do dashboard: personas, sites, modos, atividade (apply
 ### `deletePersona(id)`
 - **@contract** Confirmação via `useDialogStore().confirm(... {danger:true, label:"Excluir"})`; sem confirmação, retorno. `id === 'all'` → log e retorno. `POST /personas/{id}/delete`; remonta `personas` sem a persona; `activePersonaId` rebaixado se apontava para ela; `exitEditMode()` se estava em edição; **`personaPage = "catalogo"`** (exclusão parte da página interna ⇒ volta ao catálogo); log de exclusão.
 
+### `exportPersonas(includeProfiles)`
+- **@purpose** Backup portátil de personas (docs/plans/personas-backup.md): baixa o envelope JSON da API.
+- **@contract** `GET /personas/export` (`?profiles=true` quando `includeProfiles`); sucesso → `_downloadJson` com nome `pwm-personas[-completo]-<aaaammdd>.json` + log com contagem de personas; **errors** log + toast "Falha ao exportar personas".
+
+### `importPersonas(payload)`
+- **@purpose** Importa um backup baixado (merge por id — a UI nunca envia `replace`).
+- **@contract** `POST /personas/import` com o payload lido do arquivo; sucesso → `load()` (recarrega personas/sites do servidor), `reconcilePending` quando a resposta traz `reconcile_pending`, log com contagens `{created, updated, removed}` e `runApply({title: "Aplicando personas importadas..."})`; **errors** log + toast "Falha ao importar personas" (JSON malformado é barrado na view antes de chamar a action).
+
 ### `selectPersona(id)`
 - **@contract** `activePersonaId = id` e `personaPage = "lista"`.
 

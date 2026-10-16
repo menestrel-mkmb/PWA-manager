@@ -75,6 +75,16 @@ Modelo: DB `scripts.prefs` ↔ arquivos reais `user.js` (o disco é a verdade po
 - fluxo UI: card grid ↔ detalhe; seleção múltipla com select-all; seleção divergente recebe aviso de conflito; import UI é sempre merge (`replace:false`) — `--replace` é exclusivo do CLI.
 - export: GET `/scripts/export` → arquivo `pwm-scripts.json`; import aceita merge por id (duplicata rejeitada).
 
+## Personas (backup portátil)
+
+Modelo: envelope `pwm-personas` v1 (docs/plans/personas-backup.md) — manifesto de CRUD de personas + sites, com religação opcional site→perfil. O balde `all` e os sites órfãos ficam de fora (domínio de sync/vault); a persona `all` só aparece como flag opcional `all_enabled`.
+
+- export: UI (dropdown "Exportar" no catálogo de personas) → `GET /personas/export` (Somente personas) ou `?profiles=true` (Completo, com vínculos e estado `decrypted`/`locked`/`missing` computado no FS); CLI: `pwm persona export [dest] [--with-profiles]` (`-` = stdout). Download `pwm-personas[-completo]-<aaaammdd>.json`.
+- import: UI (botão "Importar" + file input escondido; JSON malformado → `dialog.alert`) → `POST /personas/import` sempre merge por id (`replace` é exclusivo do CLI); CLI: `pwm persona import <src> [--replace]`. Dois passos: validação completa antes de qualquer escrita (entrada inválida = zero efeito); `PersonaError` → 400 (API) / exit 1 (CLI).
+- religação de vínculos: só com prova do dado local — dir plaintext religa sem chave; `.aes` exige `decrypt_check` com a chave da sessão (API) ou do gate (CLI; sem chave em FS-mode → skip com aviso); sem dados/chave → skip reportado (`unlinked`), nunca clobber do `profile_id` local sem prova; vínculo verificado vence divergente.
+- pós-import (rota e CLI): `publish_config()` + `set_reconcile_pending(True)` → UI recarrega (`load()`) e dispara `runApply`.
+- fora do escopo: o vault não carrega personas.json — restore na ordem `pwm vault import` (perfis de volta no FS) → `pwm persona import` (vínculos religam aos `.aes` restaurados); sites importados sem o app instalado aparecem como `stale_site` no próximo manifest de recovery (mesmo risco aceito de `rebuild_db_from_snapshot`); instalação automática de apps é FG-2 (o app nunca executa o binário do firefoxpwa).
+
 ## Add-ons
 
 **Envelope de config (injeção):** captura por perfil (`POST /addons/capture`) → envelope `pwm-addon-storage` v1 (re-encode canônico; blobs de `_file_ids` e prefixos `/cache/`·`/filters/` listados como `skipped {reason:"cache-blob"}`) → aplicação por perfil: backup bruto com sha256 → upsert sqlite em `object_data` → re-read verify → divergência → auto-rollback → estado `verified`.

@@ -23,6 +23,7 @@ Regras: assinaturas e tipos são o contrato (o texto não os repete, explica por
 | `pwm/vault` — chave, sentinela, cofre | [vault.md](vault.md) |
 | `pwm/db` — SQLite/schemas/estados | [db.md](db.md) |
 | `pwm/scripts` — scripts declarativos de prefs | [scripts.md](scripts.md) |
+| `pwm/personas` — backup portátil de personas | [personas.md](personas.md) |
 | `pwm/userjs` — parser/gravador de user.js | [userjs.md](userjs.md) |
 | `pwm/addons` — storage Gecko e instalação | [addons.md](addons.md) |
 | `pwm/sync` — anomalias e resoluções | [sync.md](sync.md) |

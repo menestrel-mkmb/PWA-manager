@@ -857,13 +857,14 @@ def test_personas_catalog_view() -> None:
     assert "personaPage === 'catalogo'" in dash, "rota do catálogo ausente"
     assert "./components/PersonasView.js" in html, "PersonasView fora do index.html"
 
-    # chrome: CatalogView com toggles (D3) e Novo (D4: sem export/import)
+    # chrome: CatalogView com toggles (D3), Novo (D4) e backup (D4
+    # superseded por docs/plans/personas-backup.md — export/import reais)
     assert "<CatalogView" in src, "não usa o catálogo genérico"
     assert "<LockOnLogoutToggle />" in src, "toggle cifra ao sair fora do catálogo"
     assert "<InstallModeToggle />" in src, "toggle Normal/Instalação fora do catálogo"
     assert "Novo" in src, "botão Novo ausente"
-    assert "Exportar" not in src and "Importar" not in src, (
-        "personas não têm export/import (D4)"
+    assert "Exportar" in src and "Importar" in src, (
+        "ações de backup portátil ausentes (personas-backup.md)"
     )
     assert "dialog.prompt(" in src, "criação de persona não passa pelo prompt"
 
@@ -874,6 +875,32 @@ def test_personas_catalog_view() -> None:
     assert "togglePersona" in src, "checkbox de ativar/desativar no card ausente"
     assert "store.selectPersona(" in src, "clique não entra na página interna"
     assert not NATIVE_DIALOG.search(src), "diálogo nativo em PersonasView.js"
+
+
+def test_personas_backup_actions() -> None:
+    """Backup portátil de personas (docs/plans/personas-backup.md): store
+    exportPersonas/importPersonas + catálogo com dropdown Vue puro (o
+    bootstrap.bundle JS não está carregado — só CSS) e file input escondido."""
+    src = PERSONAS_VIEW.read_text(encoding="utf-8")
+    dash = DASHBOARD_STORE.read_text(encoding="utf-8")
+
+    # store: export baixa o envelope; import faz merge e recarrega
+    assert "async function exportPersonas(includeProfiles)" in dash
+    assert "`/personas/export${qs}`" in dash, "export não bate na rota certa"
+    assert "async function importPersonas(payload)" in dash
+    assert 'Api.post("/personas/import", payload)' in dash
+    assert "exportPersonas, importPersonas," in dash, "funções não expostas no store"
+    assert "_downloadJson" in dash, "helper de download ausente"
+
+    # view: dropdown custom (sem data-bs-toggle: bootstrap JS não carrega)
+    assert "data-bs-toggle" not in src, "dropdown depende do bootstrap JS ausente"
+    assert "showExportMenu" in src, "estado do dropdown ausente"
+    assert 'exportPersonas(false)' in src, "opção Somente personas ausente"
+    assert 'exportPersonas(true)' in src, "opção Completo (com perfis) ausente"
+    assert 'type="file"' in src, "file input escondido de import ausente"
+    assert "onImportFile" in src, "handler de leitura do arquivo ausente"
+    assert "pickImportFile" in src, "gatilho do file input ausente"
+    assert "store.exportPersonas(" in src and "store.importPersonas(" in src
 
 
 def test_persona_sidebar_lost_crud_actions() -> None:

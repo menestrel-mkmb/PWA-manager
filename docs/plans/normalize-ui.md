@@ -5,7 +5,13 @@
 > `reference/ui.md`, `reference/modules/ui-dashboard.md` e
 > `reference/state-machines.md`. Supera o D4 de
 > `sidebar-reimagined.md` (toggles agora vivem no catálogo; a toolbar
-> permanece só como exceção em modo edição). Objetivo: transformar o catálogo e o menu lateral em
+> permanece só como exceção em modo edição).
+> **Delta (2026-10-15):** o D4 ("sem Exportar/Importar") e o §7 ("fora de
+> escopo — depende de endpoints novos") foram **superados** por
+> `docs/plans/personas-backup.md`: o catálogo de personas ganhou dropdown
+> "Exportar" (Vue puro) + "Importar" ligados a `GET /personas/export` e
+> `POST /personas/import` (contratos em `reference/api.md`,
+> `reference/modules/personas.md` e `reference/workflows.md`). Objetivo: transformar o catálogo e o menu lateral em
 > **componentes genéricos reutilizáveis e expansíveis**, e migrar as ações de
 > CRUD de personas da sidebar para a página interna da persona — deixando as
 > três entidades com o mesmo fluxo de navegação: **catálogo → item → voltar**.
@@ -52,7 +58,7 @@
 | D1 | Ativar/desativar persona existe nos **3 lugares**: checkbox na sidebar, **checkbox no card do catálogo**, e **switch na página interna** da persona. |
 | D2 | Edição de sites mantém **buffer local + "Salvar e Sair"** (1 POST `/personas/{id}/sites` + 1 apply) — sem persistência por clique. |
 | D3 | Toggles **"Cifra ao sair"** (`LockOnLogoutToggle`) e **"Instalação/Normal"** (`InstallModeToggle`) saem da toolbar da seção e passam a viver **só no header do catálogo de personas**. A toolbar permanece apenas como exceção em **modo edição**. |
-| D4 | Catálogo de personas **sem** Exportar/Importar (não há endpoint no backend). O componente genérico expõe os botões via **slot opcional** — pronto para o futuro. |
+| D4 | ~~Catálogo de personas **sem** Exportar/Importar~~ — **SUPERADO por `docs/plans/personas-backup.md`**: o slot `actions` recebeu o dropdown "Exportar" (Vue puro, sem `data-bs-toggle` — o bootstrap.bundle JS não está carregado, só o CSS) com "Somente personas"/"Completo (com perfis)" e o botão "Importar" com file input escondido. |
 | D5 | Layout do catálogo normalizado: **[header: título + contador + tools + ações] → separador → [zona dinâmica sempre A→Z]**. O separador marca a fronteira "funções do catálogo" × "lista dinâmica". Controles futuros (busca, filtro) entram na zona dinâmica, pois só relevam para os dinâmicos. Scripts/Add-ons não têm `tools`; Personas têm (as toggles de D3). |
 | D6 | Sidebar de personas: **Catálogo · Estado atual · All** (fixos) → **separador** → **personas A→Z**. Sem input "nova persona", sem rename inline, sem ícones editar/excluir — essas ações vivem na página interna (D7). |
 | D7 | Página interna da persona ganha header com: **nome + badge + switch ativar/desativar** e ícones **Renomear / Editar / Excluir** (escondidos para `all` e em modo edição). |
@@ -133,7 +139,8 @@ Base comum dos 3 sidebars:
    - monta `CatalogView` com:
      - `tools` = `LockOnLogoutToggle` + `InstallModeToggle` (D3);
      - `actions` = botão **Novo** → `dialog.prompt("Nome da persona")` →
-       `createPersona` (D4: sem Exportar/Importar);
+       `createPersona` (D4 superado: o slot também recebe dropdown
+       "Exportar" + botão "Importar" — personas-backup.md);
      - `default` = card **All** fixo/destacado primeiro (sem ações
        destrutivas; clique → página interna read-only), depois personas
        **A→Z** com: nome, badge de nº de sites, **checkbox
@@ -241,7 +248,11 @@ Base comum dos 3 sidebars:
 
 ## 7 · Fora de escopo
 
-- Import/export de personas (D4 — depende de endpoints novos).
+- ~~Import/export de personas (D4 — depende de endpoints novos).~~ —
+  **EXECUTADO em `docs/plans/personas-backup.md`** (endpoints
+  `GET /personas/export` + `POST /personas/import`, CLI `pwm persona
+  export|import`, store `exportPersonas`/`importPersonas` e ações no
+  catálogo).
 - Extração de stores por domínio (personas/scripts/add-ons separados) —
   candidata futura, não bloqueia esta normalização.
 - Componentes de card/botão/empty-state genéricos além do `CatalogView`

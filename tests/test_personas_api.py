@@ -1,0 +1,172 @@
+"""Rotas de backup portátil de personas (docs/plans/personas-backup.md).
+
+GET /api/personas/export e POST /api/personas/import — mesmo contrato de
+auth do scripts export/import (unlock de sessão) e header de download.
+"""
+import base64
+
+from db_helpers import add_persona, add_site, assign, init_db
+
+from pwm import config
+from pwm.crypto import encrypt_profile
+from pwm.db import get_connection
+
+KEY = b"\x02" * 32
+KEY_B64 = base64.b64encode(KEY).decode()
+
+
+async def _auth(client):
+    await client.post("/api/auth/login", json={"password": "testpw"})
+    r = await client.post("/api/auth/unlock", json={"aes_key_b64": KEY_B64})
+    assert r.status_code == 204
+
+
+def _seed():
+    init_db()
+    add_persona("trab", "Trabalho", enabled=True, sort=1)
+    add_persona("all", "Todos os sites", enabled=True, sort=0)
+    add_site("site-a", "Site A")
+    assign("trab", "site-a")
+
+
+# ------------------------------------------------------------------ export
+
+
+async def test_export_requires_auth(client):
+    assert (await client.get("/api/personas/export")).status_code == 401
+    assert (
+        await client.post("/api/personas/import", json={"personas": [], "sites": []})
+    ).status_code == 401
+
+
+async def test_export_requires_unlock(client):
+    _seed()
+    await client.post("/api/auth/login", json={"password": "testpw"})
+    resp = await client.get("/api/personas/export")
+    assert resp.status_code == 403  # sem unlock, get_aes_key nega
+
+
+async def test_export_returns_envelope_with_attachment(client):
+    _seed()
+    await _auth(client)
+    resp = await client.get("/api/personas/export")
+    assert resp.status_code == 200
+    cd = resp.headers.get("content-disposition", "")
+    assert "attachment" in cd and "pwm-personas.json" in cd
+    payload = resp.json()
+    assert payload["format"] == "pwm-personas" and payload["version"] == 1
+    assert {p["id"] for p in payload["personas"]} == {"trab"}
+    assert {s["app_id"] for s in payload["sites"]} == {"site-a"}
+    assert "profiles" not in payload
+
+
+async def test_export_profiles_flag_adds_links(client):
+    _seed()
+    await _auth(client)
+    resp = await client.get("/api/personas/export?profiles=true")
+    payload = resp.json()
+    assert payload["profiles"] == [
+        {"app_id": "site-a", "profile_id": "profile-site-a", "state": "missing"}
+    ]
+
+
+# ------------------------------------------------------------------ import
+
+
+async def test_import_merge_creates_updates_and_flags_reconcile(client):
+    _seed()
+    await _auth(client)
+    body = {
+        "personas": [
+            {"id": "trab", "name": "Trabalho Novo", "enabled": True,
+             "sort_order": 1, "site_ids": ["site-a", "site-b"]},
+            {"id": "nova", "name": "Nova", "site_ids": []},
+        ],
+        "sites": [
+            {"app_id": "site-a", "name": "A2", "url": "https://a2"},
+            {"app_id": "site-b", "name": "B", "url": "https://b"},
+        ],
+        "profiles": [],
+    }
+    resp = await client.post("/api/personas/import", json=body)
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["status"] == "imported"
+    assert data["created"] == 1 and data["updated"] == 1
+    assert data["sites_created"] == 1 and data["sites_updated"] == 1
+    assert data["reconcile_pending"] is True
+    with get_connection() as conn:
+        name = conn.execute(
+            "SELECT name FROM personas WHERE id='trab'"
+        ).fetchone()["name"]
+    assert name == "Trabalho Novo"
+
+
+async def test_import_bad_envelope_is_400(client):
+    await _auth(client)
+    resp = await client.post(
+        "/api/personas/import",
+        json={"personas": [{"name": ""}], "sites": []},
+    )
+    assert resp.status_code == 400
+    assert "Entrada #1" in resp.json()["detail"]
+    resp = await client.post(
+        "/api/personas/import",
+        json={"personas": [{"id": "all", "name": "X"}], "sites": []},
+    )
+    assert resp.status_code == 400
+    assert "sintética" in resp.json()["detail"]
+
+
+async def test_import_default_merge_keeps_others(client):
+    _seed()
+    await _auth(client)
+    resp = await client.post(
+        "/api/personas/import", json={"personas": [], "sites": []}
+    )
+    assert resp.status_code == 200
+    assert resp.json()["removed"] == 0
+    with get_connection() as conn:
+        ids = {x["id"] for x in conn.execute("SELECT id FROM personas").fetchall()}
+    assert ids == {"trab", "all"}
+
+
+async def test_import_with_profile_links_uses_session_key(client):
+    init_db()
+    config.REAL_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
+    encrypt_profile(b"cifrado", KEY, config.REAL_ARCHIVE_DIR / "p1.aes")
+    await _auth(client)
+    body = {
+        "personas": [{"id": "trab", "name": "T", "site_ids": ["site-a"]}],
+        "sites": [{"app_id": "site-a", "name": "A", "url": "https://a"}],
+        "profiles": [{"app_id": "site-a", "profile_id": "p1"}],
+    }
+    resp = await client.post("/api/personas/import", json=body)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["linked"] == 1 and data["unlinked"] == 0
+    with get_connection() as conn:
+        pid = conn.execute(
+            "SELECT profile_id FROM sites WHERE app_id='site-a'"
+        ).fetchone()["profile_id"]
+    assert pid == "p1"
+
+
+async def test_import_replace_via_api_removes_and_protects_all(client):
+    _seed()
+    add_persona("pessoal", "Pessoal", sort=2)
+    await _auth(client)
+    resp = await client.post(
+        "/api/personas/import",
+        json={
+            "personas": [{"id": "trab", "name": "Trabalho",
+                          "site_ids": ["site-a"]}],
+            "sites": [],
+            "replace": True,
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.json()["removed"] == 1  # pessoal some
+    with get_connection() as conn:
+        ids = {x["id"] for x in conn.execute("SELECT id FROM personas").fetchall()}
+    assert ids == {"trab", "all"}  # balde protegido

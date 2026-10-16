@@ -2,11 +2,19 @@
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from adapter.dependencies import get_aes_key
 from pwm.db import get_connection
 from pwm.merge import publish_config
+from pwm.personas import (
+    EXPORT_FORMAT,
+    EXPORT_VERSION,
+    PersonaError,
+    export_personas,
+    import_personas,
+)
 
 router = APIRouter(prefix="/api/personas", tags=["personas"])
 
@@ -45,6 +53,13 @@ class SetSitesIn(BaseModel):
     site_ids: list[str]
 
 
+class PersonasImportIn(BaseModel):
+    personas: list[dict]
+    sites: list[dict]
+    profiles: list[dict] | None = None
+    replace: bool = False
+
+
 def _get_site_ids(conn, persona_id: str) -> list[str]:
     rows = conn.execute(
         "SELECT app_id FROM persona_sites WHERE persona_id = ?",
@@ -70,6 +85,51 @@ async def list_personas(_: bytes = Depends(get_aes_key)):
                 d["site_ids"] = _get_site_ids(conn, d["id"])
             result.append(d)
     return result
+
+
+@router.get("/export")
+async def export_personas_route(
+    profiles: bool = False, _: bytes = Depends(get_aes_key)
+):
+    """Backup portátil das personas (envelope `pwm-personas` v1).
+
+    `?profiles=true` = backup completo, com vínculos site→perfil
+    (estado computado no FS; docs/plans/personas-backup.md).
+    """
+    payload = export_personas(include_profiles=profiles)
+    return JSONResponse(
+        payload,
+        headers={
+            "Content-Disposition": 'attachment; filename="pwm-personas.json"',
+        },
+    )
+
+
+@router.post("/import")
+async def import_personas_route(
+    body: PersonasImportIn, aes_key: bytes = Depends(get_aes_key)
+):
+    """Importa um backup de personas (merge por id; UI nunca envia replace).
+
+    Vínculos de perfil (`profiles`) são religados apenas quando o dado
+    local existe (dir → direto; `.aes` → `decrypt_check` com a chave da
+    sessão); sem chave/dados → skip reportado no payload de resposta.
+    """
+    payload: dict = {
+        "format": EXPORT_FORMAT,
+        "version": EXPORT_VERSION,
+        "personas": body.personas,
+        "sites": body.sites,
+    }
+    if body.profiles is not None:
+        payload["profiles"] = body.profiles
+    try:
+        result = import_personas(payload, replace=body.replace, key=aes_key)
+    except PersonaError as e:
+        raise HTTPException(400, str(e)) from e
+    publish_config()
+    result.update(_request_reconcile())
+    return {"status": "imported", **result}
 
 
 @router.post("", response_model=PersonaOut)

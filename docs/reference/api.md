@@ -58,6 +58,8 @@ Mapeamento de erros de domínio: `ScriptError`→400, `AddonError`→400, `Looku
 | `POST /{id}/delete` | — | `{status: "deleted", id}` | 400 se `all`; 404; cascatada de `persona_sites` |
 | `POST /{id}/sites` | `{site_ids[]}` | `{status: "saved", id, count, reconcile_pending: true}` | 404 |
 | `POST /{id}/toggle` | — | `{status: "toggled", id, reconcile_pending}` | 404 |
+| `GET /export?profiles=` | — | envelope `pwm-personas` v1 + `Content-Disposition: attachment; filename="pwm-personas.json"`; `profiles=true` acrescenta vínculos site→perfil com estado computado no FS (`decrypted`/`locked`/`missing`) | — |
+| `POST /import` | `{personas[], sites[], profiles?[], replace=false}` | `{status: "imported", created, updated, removed, sites_created, sites_updated, linked, unlinked, reconcile_pending}` (merge por id; `replace` é CLI-only) | 400 `PersonaError` (formato/versão desconhecidos, `Entrada #N`, balde `all`, id duplicado) |
 
 ## Sites / Effective
 

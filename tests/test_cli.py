@@ -366,3 +366,170 @@ def test_script_doctor_cli_exit_codes(app_env):
     # filtro: perfil que não existe = limpo (template fora com --profile)
     result = runner.invoke(app, ["script", "doctor", "--profile", "NAOEXISTE"])
     assert result.exit_code == 0, result.output
+
+
+# ------------------------------------------- backup portátil de personas
+
+
+def test_persona_export_import_cli_roundtrip(app_env, tmp_path):
+    init_db()
+    add_persona("trab", "Trabalho", enabled=True, sort=1)
+    add_persona("pessoal", "Pessoal", enabled=False, sort=2)
+    add_persona("all", "Todos os sites", enabled=True, sort=0)
+    add_site("site-a", "Site A")
+    from pwm.db import get_connection
+
+    with get_connection() as conn:
+        conn.execute(
+            "INSERT INTO persona_sites (persona_id, app_id) VALUES ('trab','site-a')"
+        )
+    out = tmp_path / "pwm-personas.json"
+
+    result = runner.invoke(app, ["persona", "export", str(out)])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["format"] == "pwm-personas" and payload["version"] == 1
+    assert {p["id"] for p in payload["personas"]} == {"trab", "pessoal"}
+    assert "all" not in {p["id"] for p in payload["personas"]}
+    assert payload["all_enabled"] is True
+    assert {s["app_id"] for s in payload["sites"]} == {"site-a"}
+
+    with get_connection() as conn:
+        conn.execute("DELETE FROM persona_sites")
+        conn.execute("DELETE FROM personas WHERE id != 'all'")
+        conn.execute("DELETE FROM sites")
+    result = runner.invoke(app, ["persona", "import", str(out)])
+    assert result.exit_code == 0, result.output
+    assert "criados=2" in result.output
+
+    # merge idempotente: segunda importação só atualiza
+    result = runner.invoke(app, ["persona", "import", str(out)])
+    assert result.exit_code == 0, result.output
+    assert "criados=0" in result.output and "atualizados=2" in result.output
+
+
+def test_persona_export_stdout_cli(app_env):
+    init_db()
+    add_persona("trab", "Trabalho")
+
+    result = runner.invoke(app, ["persona", "export", "-"])
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["format"] == "pwm-personas"
+    assert [p["id"] for p in payload["personas"]] == ["trab"]
+
+
+def test_persona_export_with_profiles_cli(app_env, tmp_path):
+    from pwm import profiles_io
+    from pwm.db import get_connection
+
+    init_db()
+    add_persona("trab", "Trabalho")
+    add_site("site-a", "Site A")
+    make_profile(profiles_io.REAL_PROFILES_DIR, "p1")
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE sites SET profile_id='p1' WHERE app_id='site-a'"
+        )
+        conn.execute(
+            "INSERT INTO persona_sites (persona_id, app_id) VALUES ('trab','site-a')"
+        )
+    out = tmp_path / "full.json"
+
+    result = runner.invoke(
+        app, ["persona", "export", str(out), "--with-profiles"]
+    )
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["profiles"] == [
+        {"app_id": "site-a", "profile_id": "p1", "state": "decrypted"}
+    ]
+
+
+def test_persona_import_links_plaintext_profile_cli(app_env, tmp_path):
+    from pwm import profiles_io
+    from pwm.db import get_connection
+
+    init_db()
+    make_profile(profiles_io.REAL_PROFILES_DIR, "p1")
+    src = tmp_path / "backup.json"
+    src.write_text(
+        json.dumps(
+            {
+                "format": "pwm-personas",
+                "version": 1,
+                "personas": [
+                    {"id": "trab", "name": "Trabalho", "site_ids": ["site-a"]}
+                ],
+                "sites": [
+                    {"app_id": "site-a", "name": "A", "url": "https://a"}
+                ],
+                "profiles": [
+                    {"app_id": "site-a", "profile_id": "p1"}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = runner.invoke(app, ["persona", "import", str(src)])
+
+    assert result.exit_code == 0, result.output
+    assert "vinculados=1" in result.output
+    with get_connection() as conn:
+        pid = conn.execute(
+            "SELECT profile_id FROM sites WHERE app_id='site-a'"
+        ).fetchone()["profile_id"]
+    assert pid == "p1"
+
+
+def test_persona_import_replace_cli(app_env, tmp_path):
+    from pwm.db import get_connection
+
+    init_db()
+    add_persona("trab", "Trabalho")
+    add_persona("pessoal", "Pessoal")
+    add_persona("all", "Todos os sites", enabled=True)
+    out = tmp_path / "pwm-personas.json"
+    runner.invoke(app, ["persona", "export", str(out)])
+    add_persona("extra", "Extra")
+
+    result = runner.invoke(app, ["persona", "import", str(out), "--replace"])
+
+    assert result.exit_code == 0, result.output
+    assert "removidos=1" in result.output  # extra some; all protegida
+    with get_connection() as conn:
+        ids = {x["id"] for x in conn.execute("SELECT id FROM personas").fetchall()}
+    assert ids == {"trab", "pessoal", "all"}
+
+
+def test_persona_import_errors_cli(app_env, tmp_path):
+    init_db()
+
+    missing = runner.invoke(app, ["persona", "import", "nao-existe.json"])
+    assert missing.exit_code == 1
+    assert "Arquivo não encontrado" in missing.output
+
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{nao é json", encoding="utf-8")
+    result = runner.invoke(app, ["persona", "import", str(bad_json)])
+    assert result.exit_code == 1
+    assert "JSON inválido" in result.output
+
+    invalid = tmp_path / "invalid.json"
+    invalid.write_text(
+        json.dumps(
+            {
+                "format": "pwm-personas",
+                "version": 99,
+                "personas": [],
+                "sites": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = runner.invoke(app, ["persona", "import", str(invalid)])
+    assert result.exit_code == 1
+    assert "Versão não suportada" in result.output

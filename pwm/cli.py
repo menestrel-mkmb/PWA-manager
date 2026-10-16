@@ -407,11 +407,13 @@ desktop_app = typer.Typer(help="Integração com Desktop Environment")
 catalog_app = typer.Typer(help="Catálogo do firefoxpwa (catalog lock reversível)")
 script_app = typer.Typer(help="Scripts declarativos (user.js em lote)")
 addon_app = typer.Typer(help="Storage de add-ons (v2 Plano A)")
+persona_app = typer.Typer(help="Backup portátil de personas (export/import)")
 app.add_typer(profile_app, name="profile")
 app.add_typer(desktop_app, name="desktop")
 app.add_typer(catalog_app, name="catalog")
 app.add_typer(script_app, name="script")
 app.add_typer(addon_app, name="addon")
+app.add_typer(persona_app, name="persona")
 
 
 @catalog_app.command("status")
@@ -802,6 +804,93 @@ def script_doctor(
         f"[red]✗ {keys} chave(s) conflituosa(s) em {len(report)} perfil(s)[/]"
     )
     raise typer.Exit(1)
+
+
+# ------------------------------------------------------------------
+# Backup portátil de personas (docs/plans/personas-backup.md)
+# ------------------------------------------------------------------
+
+
+@persona_app.command("export")
+def persona_export(
+    dest: str = typer.Argument(
+        "personas.json", help="Arquivo de destino ('-' = stdout)"
+    ),
+    with_profiles: bool = typer.Option(
+        False,
+        "--with-profiles",
+        help="Inclui vínculos site→perfil (backup recuperável)",
+    ),
+):
+    """Exporta personas + sites como JSON portátil (conteúdo não sensível)."""
+    _ensure_db_key()
+    import json
+
+    from pwm.personas import export_personas
+
+    payload = export_personas(include_profiles=with_profiles)
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    if dest == "-":
+        typer.echo(text)
+        return
+    path = Path(dest)
+    path.write_text(text + "\n", encoding="utf-8")
+    console.print(
+        f"[green]✅ {len(payload['personas'])} persona(s), "
+        f"{len(payload['sites'])} site(s) exportados[/] -> {path}"
+    )
+
+
+@persona_app.command("import")
+def persona_import(
+    src: str = typer.Argument(..., help="Arquivo JSON exportado ('-' = stdin)"),
+    replace: bool = typer.Option(
+        False,
+        "--replace/--merge",
+        help="replace: remove as personas não listadas no arquivo (default: merge)",
+    ),
+):
+    """Importa personas de um JSON (merge por id; --replace remove as demais)."""
+    _ensure_db_key()
+    import json
+    import sys
+
+    from pwm.effective import set_reconcile_pending
+    from pwm.merge import publish_config
+    from pwm.personas import PersonaError, import_personas
+
+    if src == "-":
+        raw = sys.stdin.read()
+    else:
+        path = Path(src)
+        if not path.exists():
+            console.print(f"[red]Arquivo não encontrado: {src}[/]")
+            raise typer.Exit(1)
+        raw = path.read_text(encoding="utf-8")
+    try:
+        payload = json.loads(raw)
+    except ValueError as e:
+        console.print(f"[red]JSON inválido: {e}[/]")
+        raise typer.Exit(1)
+    key = _gate_vault_key  # None em FS-mode/DB plaintext: .aes pulado c/ aviso
+    if key is None and isinstance(payload, dict) and payload.get("profiles"):
+        console.print(
+            "[yellow]⚠️  Chave da sessão indisponível:"
+            " vínculos a .aes serão pulados[/]"
+        )
+    try:
+        result = import_personas(payload, replace=replace, key=key)
+    except PersonaError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    publish_config()
+    set_reconcile_pending(True)
+    console.print(
+        f"[green]✅ import[/] criados={result['created']}"
+        f" atualizados={result['updated']} removidos={result['removed']}"
+        f" sites={result['sites_created']} vinculados={result['linked']}"
+        f" ignorados={result['unlinked']}"
+    )
 
 
 # ------------------------------------------------------------------

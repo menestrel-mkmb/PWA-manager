@@ -330,6 +330,54 @@ export const useDashboardStore = defineStore("dashboard", () => {
         }
     }
 
+    function _personasFilename(includeProfiles) {
+        const d = new Date();
+        const stamp = [
+            d.getFullYear(),
+            String(d.getMonth() + 1).padStart(2, "0"),
+            String(d.getDate()).padStart(2, "0"),
+        ].join("");
+        return includeProfiles
+            ? `pwm-personas-completo-${stamp}.json`
+            : `pwm-personas-${stamp}.json`;
+    }
+
+    // Backup portátil de personas (docs/plans/personas-backup.md): baixa o
+    // envelope JSON da API (manifesto de CRUD + sites; `--with-profiles`
+    // traz vínculos site→perfil p/ restore recuperável).
+    async function exportPersonas(includeProfiles) {
+        try {
+            const qs = includeProfiles ? "?profiles=true" : "";
+            const r = await Api.get(`/personas/export${qs}`);
+            _downloadJson(r, _personasFilename(includeProfiles));
+            addLog(
+                `Backup de personas exportado (${_personasFilename(includeProfiles)}):`
+                + ` ${r.personas?.length || 0} persona(s).`,
+            );
+        } catch (e) {
+            addLog(`Falha ao exportar personas: ${e.message}`, false);
+            pushToast(`Falha ao exportar personas: ${e.message}`, "danger");
+        }
+    }
+
+    // Importação de backup: merge por id (nunca replace via UI). Recarrega a
+    // lista do servidor e aplica em seguida (a rota seta reconcile_pending).
+    async function importPersonas(payload) {
+        try {
+            const r = await Api.post("/personas/import", payload);
+            await load();
+            if (r.reconcile_pending) reconcilePending.value = true;
+            addLog(
+                `Backup importado: ${r.created} criada(s), ${r.updated} atualizada(s),`
+                + ` ${r.removed} removida(s).`,
+            );
+            await runApply({ title: "Aplicando personas importadas..." });
+        } catch (e) {
+            addLog(`Falha ao importar personas: ${e.message}`, false);
+            pushToast(`Falha ao importar personas: ${e.message}`, "danger");
+        }
+    }
+
     async function setInstallMode(enabled) {
         if (activity.value.running) return; // reentrada (toggle ficava clicável)
         addLog("Alternando modo instalação...");
@@ -1263,6 +1311,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
         addonInstallMode, silentConsent, syncAddonInstallMode,
         setAddonInstallMode, setSilentConsent,
         load, addLog, togglePersona, createPersona, renamePersona, deletePersona,
+        exportPersonas, importPersonas,
         enterEditMode, exitEditMode, savePersonaSites,
         setInstallMode, setLockOnLogout, selectPersona, selectEstadoAtual,
         selectPersonaCatalog,
