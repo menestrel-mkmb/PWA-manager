@@ -1,15 +1,46 @@
 import json
 import shutil
 
+import pytest
+
 from pwm import recovery
 from pwm.recovery import run_full_scan
 
 
-def test_empty_state_is_clean(app_env):
+def test_empty_state_is_virgin(app_env):
+    # Estado virgem (web-first-run A1): sem DB/cofre/sentinela/.aes não há
+    # veredicto de integridade — db_ok=None, não False.
     m = run_full_scan()
-    assert m["integrity"]["db_ok"] is False   # DB ainda não foi inicializado
+    assert m["integrity"]["db_ok"] is None
     assert all(v == [] for v in m["anomalies"].values())
     assert m["requires_auth"] is False        # estado vazio não é anomalia
+
+
+def test_virgin_strict_does_not_abort(app_env):
+    run_full_scan(strict=True)                # SystemExit = falha do teste
+
+
+def test_virgin_with_orphan_vault_still_does_not_abort(app_env):
+    """Janela pós-initialize/pré-unlock: vault.json sem DB/sentinela/.aes."""
+    (app_env / "vault.json").write_text(
+        json.dumps({"salt_b64": "AAAA", "iterations": 600000})
+    )
+    m = run_full_scan(strict=True)
+    assert m["integrity"]["db_ok"] is None
+
+
+def test_strict_aborts_when_sentinel_without_db(app_env):
+    """Cofre desbloqueado antes perdeu o DB: sentinela sem DB = perda real."""
+    (app_env / "key-sentinel.aes").write_bytes(b"\x00" * 64)
+    with pytest.raises(SystemExit):
+        run_full_scan(strict=True)
+
+
+def test_strict_aborts_when_aes_without_db(app_env):
+    (app_env / "profiles" / "orphan.aes").write_bytes(b"\x00" * 64)
+    with pytest.raises(SystemExit):
+        run_full_scan(strict=True)
+
 
 
 def test_orphans_and_unmanaged_detected(app_env):

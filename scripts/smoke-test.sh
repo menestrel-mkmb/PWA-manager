@@ -13,6 +13,7 @@ PORT="${PWM_PORT:-8765}"
 PASSWORD="${PWM_TEST_PASSWORD:-test}"
 
 ok()   { echo "  [ok]    $1"; }
+info() { echo "  [info]  $1"; }
 fail() { echo "  [error] $1"; exit 1; }
 
 echo "PWA Manager Smoke Test"
@@ -41,6 +42,16 @@ fi
 
 BASE="http://127.0.0.1:${PORT}"
 echo "  [info]  port ${PORT}${PWM_DATA_DIR:+ · data $PWM_DATA_DIR}"
+
+# First-run pending (web-first-run): install sem senha = sem hash e/ou sem
+# DB — cada checagem que depende deles é pulada com o motivo; o estado
+# nasce no onboarding web (unlock cria o DB).
+ENV_FILE_EFF="${PWM_ENV_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/pwa-manager/.env}"
+DATA_EFF="${PWM_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/pwa-manager}"
+NO_HASH=1
+grep -q '^ADMIN_PASSWORD_HASH=..*' "$ENV_FILE_EFF" 2>/dev/null && NO_HASH=0
+NO_DB=1
+[ -f "$DATA_EFF/persona_manager.db" ] && NO_DB=0
 
 # CLI: installed global shim > checkout .venv (dev mode)
 if [ -z "${PWM_BIN:-}" ]; then
@@ -74,15 +85,23 @@ CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/auth/login" \
   && ok "API responsive (401/500 expected without valid credentials)" \
   || fail "API returned ${CODE}"
 
-# If the real password was provided and matches, login 200 proves bcrypt end-to-end
-CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/auth/login" \
-  -H "Content-Type: application/json" -d "{\"password\":\"${PASSWORD}\"}")
-[ "$CODE" = "200" ] && ok "login OK with PWM_TEST_PASSWORD" \
-  || echo "  [info]  login skipped (${CODE}) — set PWM_TEST_PASSWORD to validate"
+if [ "$NO_HASH" = "1" ]; then
+  info "login skipped — first-run pending (create your passwords in the web UI)"
+else
+  # If the real password was provided and matches, login 200 proves bcrypt end-to-end
+  CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/auth/login" \
+    -H "Content-Type: application/json" -d "{\"password\":\"${PASSWORD}\"}")
+  [ "$CODE" = "200" ] && ok "login OK with PWM_TEST_PASSWORD" \
+    || echo "  [info]  login skipped (${CODE}) — set PWM_TEST_PASSWORD to validate"
+fi
 
-# 3. DB intact
-"$PWM_BIN" db verify-integrity > /dev/null \
-  && ok "DB intact" || fail "DB integrity failed"
+# 3. DB intact (nasce no primeiro unlock quando pendente)
+if [ "$NO_DB" = "1" ]; then
+  info "DB check skipped — first-run pending (DB is born at the first unlock)"
+else
+  "$PWM_BIN" db verify-integrity > /dev/null \
+    && ok "DB intact" || fail "DB integrity failed"
+fi
 
 # 4. Crypto functional
 "$PWM_BIN" crypto-test > /dev/null \

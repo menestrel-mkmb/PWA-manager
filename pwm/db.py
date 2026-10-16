@@ -372,6 +372,88 @@ def migrate_db_to_cipher(vault_key: bytes) -> bool:
             return True
 
 
+def rekey_database(new_vault_key: bytes) -> bool:
+    """Re-chaveia o SQLCipher em repouso com `derive_db_key(new_vault_key)`.
+
+    Fase `rekey` da troca de senha (v1 §4.5/D5 × P4): o DB é o único artefato
+    derivado da senha que as fases decrypt/reconfirm/reencrypt não cobrem —
+    sem isso, o próximo unlock derive uma db_key nova e não abre o cofre.
+
+    A conexão principal abre com a chave ANTIGA (viva na RAM — warmup/CLI
+    `_ensure_db_key`); exporta para `<db>.rekey-tmp` e troca atomicamente
+    (mesma receita da migração F2.1 — crash no meio remove o tmp e o original
+    fica com a chave velha; o estado `vault.stage="rekey"` retoma a fase).
+
+    Idempotente: chave velha não abre mas a nova abre → o rekey já concluiu
+    (crash entre o replace e o registro da próxima fase) → só re-alinha a RAM.
+    True quando re-chaveou de fato; False quando não havia o que rekeyar
+    (DB plaintext/ausente) ou a RAM já estava na chave nova.
+    """
+    with _migration_lock:
+        if not DB_PATH.exists() or not db_file_encrypted():
+            return False
+        with _conn_guard:
+            new_db_key = derive_db_key(new_vault_key)
+            old_key = get_database_key()
+            if old_key is None:
+                raise DatabaseLockedError()
+            if old_key == new_db_key:
+                return False
+            if not key_opens_database(old_key):
+                if key_opens_database(new_db_key):
+                    set_database_key(new_db_key)
+                    return False
+                raise OSError("db_key em RAM não abre o DB (nem a nova)")
+
+            new_key_hex = new_db_key.hex()
+            dest_tmp = Path(str(DB_PATH) + ".rekey-tmp")
+            leftovers = (
+                dest_tmp,
+                Path(str(dest_tmp) + "-wal"),
+                Path(str(dest_tmp) + "-shm"),
+            )
+            try:
+                for leftover in leftovers:
+                    leftover.unlink(missing_ok=True)
+
+                main = cipher3.connect(str(DB_PATH))
+                try:
+                    main.execute(f'PRAGMA key = "x\'{old_key.hex()}\'"')
+                    main.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                    user_version = main.execute("PRAGMA user_version").fetchone()[0]
+                    main.execute(
+                        f'ATTACH DATABASE ? AS dest KEY "x\'{new_key_hex}\'"',
+                        (str(dest_tmp),),
+                    )
+                    main.execute("SELECT sqlcipher_export('dest')")
+                    main.execute(f"PRAGMA dest.user_version = {user_version}")
+                    main.commit()
+                finally:
+                    main.close()
+
+                check = cipher3.connect(str(dest_tmp))
+                try:
+                    check.execute(f'PRAGMA key = "x\'{new_key_hex}\'"')
+                    quick = check.execute("PRAGMA quick_check").fetchone()[0]
+                finally:
+                    check.close()
+                if quick != "ok":
+                    raise OSError(f"quick_check do DB re-chaveado reprovou: {quick}")
+
+                # Laterais da chave velha não sobrevivem ao replace
+                for side in (Path(str(DB_PATH) + "-wal"), Path(str(DB_PATH) + "-shm")):
+                    side.unlink(missing_ok=True)
+                dest_tmp.replace(DB_PATH)
+                os.chmod(DB_PATH, 0o600)
+                set_database_key(new_db_key)
+                log.info("DB re-chaveado para a nova senha (sqlcipher_export)")
+                return True
+            except Exception:
+                for leftover in leftovers:
+                    leftover.unlink(missing_ok=True)
+                raise
+
+
 def get_runtime_state(key: str) -> dict | None:
     with get_connection() as conn:
         row = conn.execute("SELECT value FROM runtime_state WHERE key = ?", (key,)).fetchone()

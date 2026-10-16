@@ -95,6 +95,56 @@ def test_init_aborts_with_archives_but_missing_env(app_env):
     assert not (app_env.parent / ".env").exists()
 
 
+# ------------------------------------------------- web-first-run A2: structure
+
+
+def test_init_structure_only_creates_dirs_without_any_secret(
+    app_env, monkeypatch
+):
+    """PWM_INIT_STRUCTURE_ONLY=1: só dirs — sem prompt, vault, DB nem .env."""
+    monkeypatch.setenv("PWM_INIT_STRUCTURE_ONLY", "1")
+
+    result = runner.invoke(cli.app, ["init"])
+    assert result.exit_code == 0, result.output
+    assert "structure only" in result.output
+    assert app_env.exists() and (app_env / "profiles").is_dir()
+    assert not (app_env / "vault.json").exists()
+    assert not (app_env / "persona_manager.db").exists()
+    assert not (app_env.parent / ".env").exists()
+
+
+def test_init_structure_only_still_blocks_broken_restore_state(
+    app_env, monkeypatch
+):
+    """Guards v1 continuam obrigatórios no modo estrutura (.aes incompleto)."""
+    monkeypatch.setenv("PWM_INIT_STRUCTURE_ONLY", "1")
+    init_db()
+    _write_manager_aes(app_env)
+
+    result = runner.invoke(cli.app, ["init"])
+    assert result.exit_code == 1, result.output
+    assert "Locked" in result.output
+    assert not (app_env / "vault.json").exists()
+
+
+def test_init_structure_only_with_full_state_touches_nothing(
+    app_env, monkeypatch
+):
+    """Estado completo de restore: modo estrutura não cria DB nem toca hash."""
+    from pwm.config import get_settings
+
+    monkeypatch.setenv("PWM_INIT_STRUCTURE_ONLY", "1")
+    _vault_and_sentinel()
+    _write_manager_aes(app_env)
+    (app_env.parent / ".env").write_text("ADMIN_PASSWORD_HASH=$2b$12$fixedhash\n")
+    get_settings.cache_clear()
+
+    result = runner.invoke(cli.app, ["init"])
+    assert result.exit_code == 0, result.output
+    assert "structure only" in result.output
+    assert not (app_env / "persona_manager.db").exists()
+
+
 # ------------------------------------------------------------------ D2: guard
 
 
@@ -482,3 +532,236 @@ async def test_setup_restore_backup_invalid_key_400(client, api_env, tmp_path):
         data={"aes_key_b64": base64.b64encode(b"curta").decode()},
     )
     assert resp.status_code == 400
+
+
+# --------------------------------------- web-first-run B: bootstrap/init/reset
+
+
+@pytest.fixture
+async def fresh_client(app_env):
+    """Client SEM hash admin (estado virgin — onboarding web)."""
+    from httpx import ASGITransport, AsyncClient
+
+    from adapter.main import app
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        yield ac
+
+
+async def test_bootstrap_onboarding_virgin(fresh_client, app_env):
+    resp = await fresh_client.post("/api/setup/bootstrap")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["mode"] == "onboarding"
+    assert body["state"]["admin_hash_present"] is False
+    assert body["state"]["archives"] == {"manager": 0, "real": 0}
+    assert resp.cookies.get("pwm_session"), "sessão emitida para onboarding"
+
+
+async def test_bootstrap_401_when_hash_present(client):
+    """S7/S8: config com senha → login normal, stateless (D-c)."""
+    resp = await client.post("/api/setup/bootstrap")
+    assert resp.status_code == 401
+
+
+async def test_bootstrap_blocked_never_issues_session(fresh_client, app_env):
+    """S6: `.aes` sem cofre → guia, sem sessão, sem avanço."""
+    _write_manager_aes(app_env)
+    resp = await fresh_client.post("/api/setup/bootstrap")
+    assert resp.status_code == 200
+    assert resp.json()["mode"] == "blocked"
+    assert not resp.cookies.get("pwm_session")
+
+
+async def test_bootstrap_admin_reset_with_intact_crypto(fresh_client, app_env):
+    """S3: vault + sentinela, só falta o hash → reset de admin."""
+    _vault_and_sentinel()
+    resp = await fresh_client.post("/api/setup/bootstrap")
+    assert resp.status_code == 200
+    assert resp.json()["mode"] == "admin_reset"
+    assert resp.cookies.get("pwm_session")
+
+
+async def test_bootstrap_admin_reset_no_sentinel_zero_aes(fresh_client, app_env):
+    """S4: vault sem sentinela e 0 `.aes` → reset; sentinela nasce no unlock."""
+    vault.get_vault_salt()
+    resp = await fresh_client.post("/api/setup/bootstrap")
+    assert resp.status_code == 200
+    assert resp.json()["mode"] == "admin_reset"
+
+
+async def test_bootstrap_blocked_sentinel_missing_with_aes(fresh_client, app_env):
+    """S5: vault + `.aes` + sem sentinela → restore incompleto, bloqueado."""
+    vault.get_vault_salt()
+    _write_manager_aes(app_env)
+    resp = await fresh_client.post("/api/setup/bootstrap")
+    assert resp.status_code == 200
+    assert resp.json()["mode"] == "blocked"
+    assert not resp.cookies.get("pwm_session")
+
+
+async def test_initialize_creates_vault_hash_and_login_works(
+    fresh_client, app_env
+):
+    from pwm.config import get_settings
+
+    boot = await fresh_client.post("/api/setup/bootstrap")
+    assert boot.status_code == 200
+
+    resp = await fresh_client.post(
+        "/api/setup/initialize", json={"admin_password": "segura123"}
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["state"]["vault_present"] is True
+    assert body["state"]["admin_hash_present"] is True
+    assert len(base64.b64decode(body["crypto_params"]["salt_b64"])) > 0
+
+    env_file = app_env.parent / ".env"
+    assert env_file.exists()
+    assert (env_file.stat().st_mode & 0o777) == 0o600
+    get_settings.cache_clear()
+    assert get_settings().admin_password_hash
+
+    login = await fresh_client.post(
+        "/api/auth/login", json={"password": "segura123"}
+    )
+    assert login.status_code == 200
+
+
+async def test_initialize_requires_bootstrap_session(fresh_client, app_env):
+    resp = await fresh_client.post(
+        "/api/setup/initialize", json={"admin_password": "segura123"}
+    )
+    assert resp.status_code == 401
+
+
+async def test_initialize_refuses_under_archives(fresh_client, app_env):
+    """Invariante v1 F1/F2: nunca gerar salt novo sob `.aes`."""
+    boot = await fresh_client.post("/api/setup/bootstrap")
+    assert boot.status_code == 200
+    _write_manager_aes(app_env)
+
+    resp = await fresh_client.post(
+        "/api/setup/initialize", json={"admin_password": "segura123"}
+    )
+    assert resp.status_code == 409
+
+
+async def test_initialize_short_password_rejected(fresh_client, app_env):
+    await fresh_client.post("/api/setup/bootstrap")
+    resp = await fresh_client.post(
+        "/api/setup/initialize", json={"admin_password": "curta"}
+    )
+    assert resp.status_code == 422
+
+
+async def test_admin_password_sets_hash_and_is_once(fresh_client, app_env):
+    _vault_and_sentinel()
+    boot = await fresh_client.post("/api/setup/bootstrap")
+    assert boot.json()["mode"] == "admin_reset"
+
+    resp = await fresh_client.post(
+        "/api/setup/admin-password", json={"admin_password": "novasenha1"}
+    )
+    assert resp.status_code == 200, resp.text
+
+    login = await fresh_client.post(
+        "/api/auth/login", json={"password": "novasenha1"}
+    )
+    assert login.status_code == 200
+
+    again = await fresh_client.post(
+        "/api/setup/admin-password", json={"admin_password": "outrasenha1"}
+    )
+    assert again.status_code == 409, "hash nunca é sobrescrito"
+
+
+async def test_admin_password_refused_sentinel_missing_with_aes(
+    fresh_client, app_env
+):
+    vault.get_vault_salt()
+    boot = await fresh_client.post("/api/setup/bootstrap")
+    assert boot.json()["mode"] == "admin_reset"
+    _write_manager_aes(app_env)
+
+    resp = await fresh_client.post(
+        "/api/setup/admin-password", json={"admin_password": "novasenha1"}
+    )
+    assert resp.status_code == 409
+
+
+def test_password_switch_rekeys_ciphered_db(app_env):
+    """P4 × D5: após a troca, a db_key NOVA (HKDF da nova senha) precisa abrir
+    o SQLCipher — senão o próximo unlock destrava um cofre irrecuperável."""
+    from pwm import db
+
+    init_db()
+    old_key = vault.derive_vault_key(b"velha")
+    new_key = vault.derive_vault_key(b"nova")
+    _vault_and_sentinel(old_key)
+
+    db.set_database_key(db.derive_db_key(old_key))
+    assert db.migrate_db_to_cipher(old_key)
+    db.clear_database_key()
+
+    _make_decrypted_profile_dirs()
+    db.set_database_key(db.derive_db_key(old_key))  # warmup pós-unlock
+
+    result = vault.run_password_switch(old_key, new_key)
+    assert result["complete"] is True
+
+    assert db.key_opens_database(db.derive_db_key(new_key)), (
+        "DB ainda abrindo só com a senha antiga — troca ignora o SQLCipher"
+    )
+    assert not db.key_opens_database(db.derive_db_key(old_key))
+    db.clear_database_key()
+
+
+def test_password_switch_rekey_phase_resumes_after_crash(app_env):
+    """Crash no meio do rekey (sentinela ainda VELHA, DB ainda VELHO):
+    retomada com a senha antiga completa rekey → reconfirm → reencrypt."""
+    from pwm import db
+
+    init_db()
+    old_key = vault.derive_vault_key(b"velha")
+    new_key = vault.derive_vault_key(b"nova")
+    _vault_and_sentinel(old_key)
+
+    db.set_database_key(db.derive_db_key(old_key))
+    assert db.migrate_db_to_cipher(old_key)  # RAM = db_key velha
+    _make_decrypted_profile_dirs()
+    vault.record_vault_state("password_switch", stage="rekey")
+
+    result = vault.run_password_switch(old_key, new_key)
+    assert result["complete"] is True
+    assert result["rekeyed"] is True
+    assert vault.read_vault_state() is None
+    assert db.key_opens_database(db.derive_db_key(new_key))
+    assert not db.key_opens_database(db.derive_db_key(old_key))
+    db.clear_database_key()
+
+
+def test_password_switch_rekey_idempotent_when_already_done(app_env):
+    """Crash entre o replace do DB e o registro da próxima fase: DB já abre
+    com a NOVA chave, sentinela ainda velha — retomada sem re-exportar."""
+    from pwm import db
+
+    init_db()
+    old_key = vault.derive_vault_key(b"velha")
+    new_key = vault.derive_vault_key(b"nova")
+    _vault_and_sentinel(old_key)
+
+    db.set_database_key(db.derive_db_key(new_key))
+    assert db.migrate_db_to_cipher(new_key)  # DB já na chave nova
+    _make_decrypted_profile_dirs()
+    vault.record_vault_state("password_switch", stage="rekey")
+
+    # retomada típica: RAM/typed key = NOVA (o disco só abre com ela)
+    result = vault.run_password_switch(new_key, new_key)
+    assert result["complete"] is True
+    assert db.key_opens_database(db.derive_db_key(new_key))
+    assert vault.verify_sentinel(new_key)
+    db.clear_database_key()

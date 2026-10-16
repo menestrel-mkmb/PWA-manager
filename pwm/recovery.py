@@ -47,9 +47,26 @@ def run_full_scan(strict: bool = False) -> dict:
     # instalação real em repouso; arquivo cifrado-sem-cofre é corrupção —
     # cai no caminho de quick_check normal e `--strict` aborta).
     pre_unlock_pending = db_file_encrypted() and get_database_key() is None
-    from pwm.vault import load_vault
+    from pwm.vault import load_vault, sentinel_exists
 
     fs_mode = pre_unlock_pending and load_vault() is not None
+
+    # Estado virgem (plano web-first-run, Fase A1): 0 DB + 0 sentinela +
+    # 0 `.aes` (manager e real) = nada criptografado existe — nem cofre
+    # sozinho conta como dado (salt puro, sem desbloqueio registrado).
+    # Não é veredicto de integridade: `db_ok=None` e o `--strict` NÃO
+    # aborta — é o que permite o serviço subir sem `pwm init` (o onboarding
+    # web cria vault/hash/DB no primeiro acesso; cobre também a janela
+    # pós-`initialize` e pré-primeiro-unlock, em que o vault já existe).
+    # Cobre o caminho obsoleto: cofre sem DB com sentinela presente era
+    # tratado como perda de DB e segue abortando.
+    from pwm.config import REAL_ARCHIVE_DIR
+
+    _aes = list(PROFILES_DIR.glob("*.aes")) if PROFILES_DIR.exists() else []
+    _aes_real = (
+        list(REAL_ARCHIVE_DIR.glob("*.aes")) if REAL_ARCHIVE_DIR.exists() else []
+    )
+    virgin = not DB_PATH.exists() and not sentinel_exists() and not _aes and not _aes_real
 
     # 1. Integridade do DB (fonte de verdade): quick_check real
     db_ok: bool | None = False
@@ -57,6 +74,13 @@ def run_full_scan(strict: bool = False) -> dict:
         manifest["fs_mode"] = True
         manifest["integrity"]["db_ok"] = None
         log.info("FS-mode: DB cifrado sem chave — checks de DB adiados ao unlock")
+    elif virgin:
+        db_ok = None
+        manifest["integrity"]["db_ok"] = None
+        log.info(
+            "Estado virgem: sem DB/cofre/sentinela/.aes — "
+            "integridade adiada ao primeiro unlock (onboarding web)"
+        )
     else:
         db_ok = DB_PATH.exists() and DB_PATH.stat().st_size > 0
         if db_ok:

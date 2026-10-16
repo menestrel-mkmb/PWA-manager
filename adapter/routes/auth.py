@@ -64,24 +64,10 @@ class UnlockRequest(BaseModel):
         return v
 
 
-@router.post("/login")
-async def login(body: LoginRequest, response: Response):
-    settings = get_settings()
-
-    if not settings.admin_password_hash:
-        raise HTTPException(500, "ADMIN_PASSWORD_HASH não configurado. Rode 'pwm init'.")
-
-    try:
-        valid = bcrypt.checkpw(
-            body.password.encode(),
-            settings.admin_password_hash.encode(),
-        )
-    except Exception:  # noqa: BLE001 — hash malformado nunca deve derrubar o server
-        valid = False
-
-    if not valid:
-        raise HTTPException(401, "Senha incorreta")
-
+def issue_session(response: Response) -> str:
+    """Cria sessão + cookie JWT — usada pelo login e pelo bootstrap do
+    onboarding (web-first-run: /api/setup/initialize precisa de sessão
+    ANTES de existir hash para logar)."""
     store = get_session_store()
     session_id = store.create_session()
 
@@ -106,6 +92,28 @@ async def login(body: LoginRequest, response: Response):
         max_age=COOKIE_MAX_AGE_SECONDS,
         path="/",
     )
+    return session_id
+
+
+@router.post("/login")
+async def login(body: LoginRequest, response: Response):
+    settings = get_settings()
+
+    if not settings.admin_password_hash:
+        raise HTTPException(500, "ADMIN_PASSWORD_HASH não configurado. Rode 'pwm init'.")
+
+    try:
+        valid = bcrypt.checkpw(
+            body.password.encode(),
+            settings.admin_password_hash.encode(),
+        )
+    except Exception:  # noqa: BLE001 — hash malformado nunca deve derrubar o server
+        valid = False
+
+    if not valid:
+        raise HTTPException(401, "Senha incorreta")
+
+    issue_session(response)
     return {"status": "ok"}
 
 

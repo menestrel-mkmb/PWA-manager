@@ -65,8 +65,8 @@ def test_skip_env_constant_never_documented_as_dotenv_key():
 # ------------------------------------- fresh start / installer (Parte B) ---
 
 def test_installer_bootstraps_db_before_start():
-    """FG-15: sem DB o ExecStartPre --strict abortava e o installer morria em
-    'servico nao subiu'. O `pwm init` tem que vir ANTES do enable --now."""
+    """FG-15 + web-first-run: `pwm init` (estrutura/guards) vem ANTES do
+    enable --now — fresh roda structure-only (sem senha nenhuma)."""
     from pathlib import Path
 
     script = (
@@ -74,9 +74,39 @@ def test_installer_bootstraps_db_before_start():
     ).read_text(encoding="utf-8")
 
     assert '"$VENV_BIN/pwm" init' in script
+    assert "PWM_INIT_STRUCTURE_ONLY=1" in script
     assert script.index('"$VENV_BIN/pwm" init') < script.index(
         "systemctl --user enable --now"
     )
+
+
+def test_installer_never_asks_passwords():
+    """Web-first-run: zero prompts de senha no instalador — a senha nasce
+    na web (initialize) e o output aponta o primeiro acesso."""
+    from pathlib import Path
+
+    script = (
+        Path(__file__).resolve().parents[1] / "scripts" / "install-service.sh"
+    ).read_text(encoding="utf-8")
+
+    assert "prompt_secret" not in script
+    assert 'read -r -s' not in script
+    assert "first-run: open http://" in script
+    assert "  first-run: http://127.0.0.1:$PORT (create your passwords)" in script
+    assert "created in the web onboarding (first-run)" in script
+
+
+def test_smoke_test_handles_first_run_pending():
+    """Sem hash/DB (first-run) o smoke pula as checagens com o motivo."""
+    from pathlib import Path
+
+    script = (
+        Path(__file__).resolve().parents[1] / "scripts" / "smoke-test.sh"
+    ).read_text(encoding="utf-8")
+
+    assert "first-run pending (create your passwords in the web UI)" in script
+    assert "DB is born at the first unlock" in script
+    assert "NO_HASH" in script and "NO_DB" in script
 
 
 def test_installer_warns_early_when_firefoxpwa_missing():

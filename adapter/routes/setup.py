@@ -7,13 +7,16 @@ deriva a chave com o salt DO BUNDLE (retornado pelo inspect) e envia os
 """
 import asyncio
 import base64
+import os
 import tarfile
 import tempfile
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, Form, HTTPException, Response, UploadFile
+from pydantic import BaseModel, Field
 
 from adapter.dependencies import get_session_id
+from adapter.routes.auth import issue_session
 from pwm.logging_config import get_logger
 
 log = get_logger("setup")
@@ -25,20 +28,33 @@ VAULT_MISMATCH = "salt ou senha mestra incorreta ou ausente"
 
 def _setup_state() -> dict:
     """Snapshot do estado do cofre — única fonte da visão de saúde (P1)."""
-    from pwm.config import PROFILES_DIR, REAL_ARCHIVE_DIR
+    from pwm.config import PROFILES_DIR, REAL_ARCHIVE_DIR, get_settings
     from pwm.vault import load_vault, read_vault_state, sentinel_exists
+
+    try:
+        vault_state = read_vault_state()
+    except Exception:  # noqa: BLE001 — virgem (sem tabela) ou DB cifrado
+        # em repouso (pré-unlock, DatabaseLockedError): a fase `vault.*` não é
+        # legível sem chave — S9 (retomada do switch) só é consultada
+        # pós-unlock, quando o DB está aberto.
+        vault_state = None
 
     return {
         "vault_present": load_vault() is not None,
         "sentinel_present": sentinel_exists(),
+        "admin_hash_present": bool(get_settings().admin_password_hash),
         "archives": {
             "manager": len(list(PROFILES_DIR.glob("*.aes")))
             if PROFILES_DIR.exists() else 0,
             "real": len(list(REAL_ARCHIVE_DIR.glob("*.aes")))
             if REAL_ARCHIVE_DIR.exists() else 0,
         },
-        "vault_state": read_vault_state(),
+        "vault_state": vault_state,
     }
+
+
+def _aes_total(state: dict) -> int:
+    return state["archives"]["manager"] + state["archives"]["real"]
 
 
 @router.get("/state")
@@ -144,3 +160,125 @@ async def setup_restore(
         "Backup restaurado via setup: aes_manager=%s aes_real=%s",
         summary.get("aes_manager"), summary.get("aes_real"),
     )
+
+
+# ---------------------------------------------------------------------------
+# Onboarding (web-first-run, plano web-first-run Fase B): o login não existe
+# ANTES de uma senha (cookie JWT só nascia no /auth/login) — o bootstrap
+# resolve o ovo-e-galinha autorizado APENAS nos estados não-logáveis.
+# ---------------------------------------------------------------------------
+
+
+class PasswordBody(BaseModel):
+    # Medidor de força roda no cliente; no servidor: piso + teto bcrypt (72 B).
+    admin_password: str = Field(..., min_length=8, max_length=72)
+
+
+def _write_admin_hash(password: str) -> None:
+    """Grava ADMIN_PASSWORD_HASH (0600) — nunca sobrescreve hash existente."""
+    import bcrypt
+
+    from pwm import config as _config
+    from pwm.config import get_settings
+
+    if get_settings().admin_password_hash:
+        raise HTTPException(409, "admin password already set")
+    hashed = bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
+    _config.ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _config.ENV_FILE.write_text(f"ADMIN_PASSWORD_HASH={hashed}\n")
+    os.chmod(_config.ENV_FILE, 0o600)
+    get_settings.cache_clear()
+
+
+def _classify_bootstrap(state: dict) -> str:
+    """Matriz §2 do plano: onboarding | admin_reset | blocked (ou 401)."""
+    if state["admin_hash_present"]:
+        # S2/S7/S8: config existe (ou é só o hash) — login normal, stateless.
+        raise HTTPException(401, "Password already set — log in normally.")
+    aes = _aes_total(state)
+    if state["vault_present"]:
+        # S3 (sentinela = cripto íntegra) ou S4 (0 `.aes`, sentinela nasce
+        # no unlock confirmado) → reset de admin; S5 (sentinela faltando com
+        # `.aes`) → bloqueado (nunca avançar sobre dado criptografado).
+        if state["sentinel_present"] or aes == 0:
+            return "admin_reset"
+        return "blocked"
+    # S1 (virgem) → onboarding; S6 (`.aes` sem cofre) → bloqueado.
+    return "onboarding" if aes == 0 else "blocked"
+
+
+@router.post("/bootstrap")
+async def setup_bootstrap(response: Response) -> dict:
+    """Primeiro acesso sem senha: classifica o estado e (quando acionável)
+    emite a sessão JWT — o cliente nunca deriva/senha sem ela.
+
+    `blocked` sai SEM cookie: o guia é exibido, mas nada é autorizado.
+    """
+    state = await asyncio.to_thread(_setup_state)
+    mode = _classify_bootstrap(state)
+    if mode != "blocked":
+        issue_session(response)
+        log.info("bootstrap onboarding: modo=%s", mode)
+    return {"mode": mode, "state": state}
+
+
+@router.post("/initialize")
+async def setup_initialize(
+    body: PasswordBody,
+    response: Response,
+    session_id: str = Depends(get_session_id),
+) -> dict:
+    """S1: cria cofre (salt) + hash admin + sessão — a senha mestra NUNCA
+    sai do browser: o cliente deriva localmente e chama /auth/unlock
+    (confirmed) para nascer a sentinela.
+
+    Ordem cofre→hash: falha parcial deixa estado recuperável via
+    `admin_reset` (S4), nunca hash órfão com cofre faltando.
+    """
+    state = await asyncio.to_thread(_setup_state)
+    if state["admin_hash_present"]:
+        raise HTTPException(409, "already initialized — log in normally")
+    if state["vault_present"]:
+        raise HTTPException(409, "vault already exists — use admin-password")
+    if _aes_total(state) > 0:
+        # Nunca gerar salt novo sob `.aes` (invariante v1 F1/F2).
+        raise HTTPException(409, VAULT_MISMATCH)
+
+    from pwm.config import get_settings
+    from pwm.vault import load_or_create_vault
+
+    created = await asyncio.to_thread(load_or_create_vault)
+    _write_admin_hash(body.admin_password)
+    issue_session(response)
+    log.info("first-run initialize: vault + admin hash criados")
+    return {
+        "status": "ok",
+        "state": await asyncio.to_thread(_setup_state),
+        "crypto_params": {
+            "iterations": int(created.get("iterations", 600_000)),
+            "hash": "SHA-256",
+            "key_size": get_settings().aes_key_size,
+            "salt_b64": created["salt_b64"],
+        },
+    }
+
+
+@router.post("/admin-password")
+async def setup_admin_password(
+    body: PasswordBody,
+    session_id: str = Depends(get_session_id),
+) -> dict:
+    """S3/S4: só o hash admin (cofre já existe; cripto íntegra ou 0 `.aes`).
+    A senha mestra continua sendo a antiga — zero-knowledge preservado.
+    """
+    state = await asyncio.to_thread(_setup_state)
+    if state["admin_hash_present"]:
+        raise HTTPException(409, "admin password already set")
+    if not state["vault_present"]:
+        raise HTTPException(409, "no vault — run first-run initialization")
+    if not state["sentinel_present"] and _aes_total(state) > 0:
+        # S5: `.aes` sem sentinela = estado de restore incompleto.
+        raise HTTPException(409, VAULT_MISMATCH)
+    _write_admin_hash(body.admin_password)
+    log.info("admin password bootstrap (vault já existente)")
+    return {"status": "ok"}

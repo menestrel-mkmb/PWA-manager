@@ -224,6 +224,23 @@ def init():
             "recovery without it is impossible.[/]"
         )
 
+    # Web-first-run (plano web-first-run, Fase A2): o instalador fresh roda
+    # com PWM_INIT_STRUCTURE_ONLY=1 — só a estrutura base, sem senha nenhuma
+    # (zero prompts, sem vault, sem DB, sem hash). Os guards ACIMA continuam
+    # obrigatórios: `.aes` com estado incompleto aborta igual. O onboarding
+    # web cria cofre/hash/DB no primeiro acesso; em TTY sem a env, o
+    # comportamento humano explícito abaixo permanece.
+    if os.environ.get("PWM_INIT_STRUCTURE_ONLY") == "1":
+        ensure_directories()
+        if env_ok:
+            console.print("[ok]    structure only (config untouched)")
+        else:
+            console.print(
+                "[ok]    structure only (first-run: create your passwords "
+                "in the web UI)"
+            )
+        return
+
     ensure_directories()
 
     # Fase 2 (mestre): instalação NOVA pede senha mestra e cria o DB JÁ CIFRADO
@@ -1325,9 +1342,9 @@ def vault_import(
 def vault_change_master_password():
     """Troca a senha mestre em fases retomáveis (plano v1 §4.5/D5).
 
-    decrypt → reconfirm (sentinela nova) → reencrypt. Estado da fase em
-    `runtime_state["vault"]`; reexecutar retoma do primeiro estágio
-    incompleto. Precondições: serviço parado (recomendado), nenhuma
+    decrypt → rekey do SQLCipher → reconfirm (sentinela nova) → reencrypt.
+    Estado da fase em `runtime_state["vault"]`; reexecutar retoma do primeiro
+    estágio incompleto. Precondições: serviço parado (recomendado), nenhuma
     pendência de lock, nenhuma reconciliação pendente, nenhum perfil em uso.
     """
     from pwm import effective, profiles_io

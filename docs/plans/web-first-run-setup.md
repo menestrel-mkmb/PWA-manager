@@ -1,10 +1,17 @@
 # Web first-run setup — instalação sem senha + onboarding visual + wizard de troca
 
-> Status: **PLANO** (não implementado). Origem: pedido do dono — "quero só uma
+> Status: **EM IMPLEMENTAÇÃO**. Origem: pedido do dono — "quero só uma
 > forma VISUAL e via WEB de ter a instalação e a configuração do manager, ao
 > invés de ser apenas via terminal", **sem tocar no zero-knowledge**. Escopo
 > fechado: **SetupView (on-board) + wizard de troca de senha** (Fase 5/P3 do
-> mestre `docs/plans/vault-n-backup-v2.md`).
+> mestre `docs/plans/vault-n-backup-v2.md`) + **Fase F** (cliente
+> transportável + harness web de testes, §10).
+>
+> Progresso: Fase A (máquina virgem instala/serve sem senha) ✅ · Fase B
+> (bootstrap/initialize/admin-password) ✅ · API da Fase D
+> (`/api/vault/password-switch` + rekey do SQLCipher — bug P4×D5 corrigido)
+> ✅ · pendentes: Fase C (onboarding UI), D-UI (wizard), E (docs) e F
+> (cliente transportável — o loop de teste usa as telas reais, D-h).
 
 ## 0. Premissas e decisões fechadas
 
@@ -17,6 +24,8 @@
 | D-e | **Estado virgem é estado de bootstrap** — rota pública nova (`/api/setup/bootstrap`) autorizada só nos estados não-logáveis; tudo fora disso continua exigindo JWT/login como hoje. |
 | D-f | **`.aes` > 0 nunca é sobrescrito** pela web: guards do init v1 valem também na API (bloqueio absoluto, sem escape remoto). |
 | D-g | CLI `pwm init` em TTY continua pedindo senha (ação humana explícita); só o instalador usa o modo estrutura-por-expressão. |
+| D-h | **Loop de teste = as próprias telas da UI existente** (Vue via CDN + Bootstrap, mesmo origin em 8765). Sem projeto paralelo, sem servidor extra, sem npm/CORS: "testes simples" = percorrer os fluxos (onboarding, restore, login/unlock, wizard) pelas telas reais. Loop definido em `docs/loop-test.md`. |
+| D-i | **Cliente único transportável**: todo fetch/SSE passa por uma abstração de transporte (`lib/pwa-manager.js`); web = transport browser, Node = transport node (cookie jar). Trocar ambiente = trocar o transport — zero suposição de SPA no núcleo. |
 
 ## 1. Estado atual (auditoria — o que já existe)
 
@@ -186,6 +195,13 @@ restaurar os dados" + instrução de escape.
 | `ui/components/ChangePasswordWizard.js` (novo) | wizard pós-login |
 | `ui/components/UnlockView.js` | copy de guia (401/409, restauração) |
 | `ui/lib/strength.js` (novo) | medidor de força sem deps |
+| `ui/lib/pwa-manager.js` (novo) | F — núcleo do cliente transportável (request/SSE/buses), servido pelo mount `/` atual |
+| `ui/lib/transport-browser.js` (novo) | F — transport browser (`credentials: include`) |
+| `ui/lib/transport-node.js` (novo) | F — transport Node (`fetch` global + cookie jar) |
+| `ui/lib/api.js` | F — casca fina: BASE_URL (tokens 5173/8765 preservados) + transport browser + re-exports |
+| `scripts/first-run-node.mjs` (novo) | F — prova Node do mesmo cliente (transport node), passo opcional do loop |
+| `docs/loop-test.md` (novo) | F — o loop de teste web (telas reais; definido pelo dono via "eu defino e documento") |
+| `tests/test_ui_static.py` | F — guards de origem seguem em `api.js`; guards de contrato de fluxo valem sobre `api.js` + `ui/lib/pwa-manager.js` |
 | testes | ver §8 |
 | docs | `runtime.md` (install sem senha + first-run), `api.md` (novas rotas + matriz), `operations.md` (troca via UI), `vault-n-backup-v2.md` (Fase 5 ao concluir) |
 
@@ -202,7 +218,14 @@ restaurar os dados" + instrução de escape.
 - **T-restore-guia**: 409 com mensagem de guia; cara-crachá divergente
   sinalizado na UI (nó do componente).
 - **T-password-switch**: rota SSE 3 fases happy path; precondição
-  falhando → 409 estruturado; retomada por fase (espelha T-change do CLI).
+  falhando → 409 estruturado; retomada por fase (espelha T-change do CLI);
+  **rekey do SQLCipher** (db_key nova abre o DB; idempotente na retomada).
+- **T-transport** (F): `node --check` nos 3 módulos; prova Node
+  (`scripts/first-run-node.mjs`) roda bootstrap→initialize→login→unlock
+  num sandbox com cookie jar; `test_ui_static` verde com o facade.
+- **T-loop** (F): fluxos do checklist `docs/loop-test.md` percorridos
+  pelas telas reais num sandbox (virgem → onboarding → dashboard; restore
+  senha certa/errada + cara-crachá; wizard completo + retomada).
 - **T-installer**: fresh não contém `prompt_secret` no caminho; saída tem
   `first-run:`; update inalterado; smoke virgin.
 - **Gates**: `pytest` completo, `ruff`, `node --check` em todos os `.js`
@@ -225,3 +248,51 @@ restaurar os dados" + instrução de escape.
    após `initialize` (S1) mas não antes.
 5. Recusa explícita: nenhum caminho novo permite derivar/recriar vault
    sob `.aes` existente (invariante v1 F1/F2 preservada — D-f).
+
+## 10. Fase F — cliente transportável + loop nas telas reais (D-h/D-i)
+
+> Pedido do dono: "o web tem uma suposição oculta de SPA no fetch/SSE do
+> `lib/pwa-manager.js` — que o transporte seja uma abstração: do web para
+> Node é só adaptar o transport. Como ele NÃO existe, faça de modo que
+> exista." O arquivo não existia; esta fase o cria com a abstração desde o
+> dia 1, **dentro da `ui/` existente** (mesma arquitetura/estilização —
+> decisão D-h: sem projeto/servidor paralelo; o loop é o uso das telas
+> reais, definido em `docs/loop-test.md`).
+
+1. **`ui/lib/pwa-manager.js` (novo)** — núcleo sem `window`/cookies/baseUrl:
+   - `createPwmClient({ transport, matchExpired? })` devolve:
+     - `request(path, options)` / `get` / `post` — mesmo contrato do `Api`
+       atual (204 → `null`, `err.status`/`err.detail`, barramento de log);
+     - `streamSSE(path, body, handlers)` — parse idêntico ao atual
+       (EventSource não faz POST; heartbeats `:` ignorados) sobre
+       `ReadableStream` — serve browser e Node;
+     - `onLog`/`onSessionExpired` por instância; 401 em `/auth/login`
+       continua **não** sinalizando expiração.
+   - Contrato de transporte (o único ponto que muda por ambiente):
+     ```js
+     transport = {
+       resolve(path) → URL completa,
+       fetch(url, init) → Promise<Response>,
+     }
+     ```
+   - Vive em `ui/lib/` (servido pelo mount `/` do adapter — **sem** mudança
+     em `adapter/main.py`, sem CORS novo).
+2. **`ui/lib/transport-browser.js` (novo)**: `resolve = p => baseUrl + p`;
+   `fetch` com `credentials: "include"` (cookies httponly — armadilha nº 6).
+3. **`ui/lib/transport-node.js` (novo)**: mesmo contrato com
+   `globalThis.fetch` (Node ≥ 18) + cookie jar próprio (parse de
+   `getSetCookie()`, `Max-Age=0` deleta, header `Cookie`). "Do web para
+   Node = trocar o transport".
+4. **`ui/lib/api.js` vira casca** (componentes não mudam): mantém os tokens
+   guardados pelo `tests/test_ui_static.py` (branch `5173` → única URL
+   absoluta `http://127.0.0.1:8765/api`, `"/api"` same-origin) e re-exporta
+   `Api`/`onLog`/`onSessionExpired` do cliente default (transport browser).
+5. **`scripts/first-run-node.mjs` (novo)**: mesmo fluxo em Node com
+   transport node (prova a porta de Node num só comando — passo opcional do
+   loop, não gate do pytest).
+6. **`tests/test_ui_static.py`**: asserts de origem (BASE_URL) continuam
+   só em `api.js`; asserts de contrato de fluxo (`maybeSessionExpired` ≥ 3,
+   `err.status = status`, login-path) passam a valer sobre a **união**
+   `api.js` + `ui/lib/pwa-manager.js` — o código migrou, o contrato fica.
+7. Ordem de execução: **F.1–F.4 primeiro** (o transporte embasa a UI das
+   fases C/D-UI e a prova Node), depois C → D-UI → E → gates finais §8.

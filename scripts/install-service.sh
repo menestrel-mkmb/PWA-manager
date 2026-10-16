@@ -14,7 +14,7 @@
 #   2. code prefix ~/.local/lib/pwa-manager         (outside the checkout)
 #   3. port        default 8765 (auto-suggest if busy;
 #                  --custom-install asks)
-#   4. admin pwd   prompt -> bcrypt -> ENV_FILE (0600)  [always asks]
+#   4. admin pwd   never asked — web onboarding creates it (first-run)
 #   5. DATA_DIR / ENV_FILE  XDG defaults (--custom-install asks)
 #   6. checkout    prod IGNORES repo/data + repo/.env (warn);
 #                  --migrate-checkout copies them into the chosen paths
@@ -99,22 +99,7 @@ prompt() { # $1=label $2=default -> answer in $REPLY
   fi
   local in=""
   read -r -p "$label [$def]: " in || true
-  REPLY="${in:-$def}"
-}
-
-prompt_secret() { # $1=label -> answer in $REPLY (no echo, with confirmation)
-  local label="$1" a="" b=""
-  if [ ! -t 0 ]; then
-    fail "password required: run in an interactive terminal"
-  fi
-  while true; do
-    read -r -s -p "$label: " a; echo
-    read -r -s -p "Repeat: " b; echo
-    [ -z "$a" ] && { echo "  empty password"; continue; }
-    [ "$a" = "$b" ] && break
-    echo "  passwords do not match"
-  done
-  REPLY="$a"
+    REPLY="${in:-$def}"
 }
 
 ask_yesno() { # $1=label $2=y/n default -> 0=yes 1=no
@@ -319,7 +304,7 @@ fi
 # ----------------------------------------------------------------- build ---
 
 # bcrypt comes from the venv dependencies (system python3 doesn't have it),
-# hence the build BEFORE the password prompt.
+# hence the build BEFORE `pwm init` (structure-only — no password prompts).
 VENV_BIN="$PREFIX/venv/bin"
 if [ "$FLAG_DEV" -eq 1 ]; then VENV_BIN="$REPO_DIR/.venv/bin"; fi
 
@@ -346,37 +331,31 @@ if [ -f "$DATA_DIR/persona_manager.db" ]; then
     || warn "verify-integrity reported a problem (see logs after start)"
 fi
 
-# ------------------------------------------------- admin password (bcrypt) ---
+# --------------------------------------------- admin hash (web first-run) ---
+#
+# web-first-run: the installer NEVER asks a password. The admin hash is
+# written by the web onboarding (POST /api/setup/initialize) on first
+# access; on an existing install the hash from .env/backup simply stays.
 
 if [ -f "$ENV_FILE" ] && grep -q '^ADMIN_PASSWORD_HASH=..*' "$ENV_FILE" 2>/dev/null; then
   [ "$UPGRADE" -eq 0 ] && info "ENV_FILE already has an admin hash (kept)"
 else
-  prompt_secret "Admin password (web UI)"
-  PWD_HASH="$(printf '%s' "$REPLY" | "$VENV_BIN/python" -c '
-import bcrypt, sys
-print(bcrypt.hashpw(sys.stdin.buffer.read(), bcrypt.gensalt()).decode())')"
-  if [ -f "$ENV_FILE" ]; then
-    grep -v '^ADMIN_PASSWORD_HASH=' "$ENV_FILE" > "$ENV_FILE.tmp" || true
-    mv "$ENV_FILE.tmp" "$ENV_FILE"
-  fi
-  printf 'ADMIN_PASSWORD_HASH=%s\n' "$PWD_HASH" >> "$ENV_FILE"
-  chmod 600 "$ENV_FILE"
-  ok "admin hash saved to $ENV_FILE (0600)"
+  info "no admin hash yet — created in the web onboarding (first-run)"
 fi
+[ -f "$ENV_FILE" ] && chmod 600 "$ENV_FILE"
 
 # ------------------------------------------------ initialization (fresh) ---
 #
-# Without a DB, the ExecStartPre `pwm recovery --strict` aborts
-# (pwm/recovery.py:41 db_ok=DB_PATH.exists() + :130 SystemExit) and the
-# installer would die at "service did not start". Run BEFORE the start and
-# AFTER the checkout block (above): initialize_db() is idempotent and
-# preserves a copied repo/data (--migrate-checkout). The admin hash already
-# exists above -> non-interactive.
-"$VENV_BIN/pwm" init || fail "install aborted: see the cause and solution above"
+# Structure-only: guards de restore do init rodam, mas SEM senha nenhuma
+# (zero prompts — fresh nasce virgem; update preserva o que já existe).
+# O estado virgem passa a subir mesmo sem DB (recovery: db_ok=None) — o
+# DB nasce no primeiro unlock via web. AFTER the checkout block (above).
+PWM_INIT_STRUCTURE_ONLY=1 "$VENV_BIN/pwm" init \
+  || fail "install aborted: see the cause and solution above"
 if [ "$UPGRADE" -eq 1 ]; then
   ok "Old installation detected, updating. Previous config: DB, service, metadata, env successfully loaded."
 else
-  ok "structure initialized (DB + dirs)"
+  ok "structure initialized (service + dirs, no secrets)"
 fi
 
 # ------------------------------------------------------------ unit + start ---
@@ -426,7 +405,11 @@ if [ "$FLAG_SMOKE" -eq 1 ]; then
   PATH="$(dirname "$SHIM_DST"):${PATH:-}" PWM_PORT="$PORT" PWM_BIN="$SHIM_DST" \
     "$REPO_DIR/scripts/smoke-test.sh" || fail "smoke test failed"
 
-  if [ -n "${PWM_TEST_PASSWORD:-}" ]; then
+  if [ -z "${PWM_TEST_PASSWORD:-}" ]; then
+    info "PWM_TEST_PASSWORD absent: apply end-to-end skipped"
+  elif ! grep -q '^ADMIN_PASSWORD_HASH=..*' "$ENV_FILE" 2>/dev/null; then
+    info "first-run pending (no admin hash yet): login/apply end-to-end skipped"
+  else
     BASE="http://127.0.0.1:$PORT"
     JAR="$(mktemp)"; trap 'rm -f "$JAR"' EXIT
     BODY="$(printf '%s' "$PWM_TEST_PASSWORD" | "$PYBIN" -c 'import json,sys; print(json.dumps({"password": sys.stdin.read().strip()}))')"
@@ -461,8 +444,6 @@ data = json.loads([l[5:].strip() for l in blocks[0].splitlines() if l.startswith
 if data.get("failed"):
     print("  [error] apply with failures: %s" % data["failed"]); sys.exit(1)
 print("  [ok]    apply without failures (ReadWritePaths complete)")'
-  else
-    info "PWM_TEST_PASSWORD absent: apply end-to-end skipped"
   fi
 else
   # Minimal inline validation: the served UI answers on the port.
@@ -483,6 +464,13 @@ fi
 MODE_LABEL="fresh"
 [ "$UPGRADE" -eq 1 ] && MODE_LABEL="update"
 
+# Fresh sem senha = onboarding web pendente (web-first-run).
+FIRST_RUN_PENDING=0
+if [ "$UPGRADE" -eq 0 ] && ! grep -q '^ADMIN_PASSWORD_HASH=..*' "$ENV_FILE" 2>/dev/null; then
+  FIRST_RUN_PENDING=1
+  info "first-run: open http://127.0.0.1:$PORT to create your passwords"
+fi
+
 SUMMARY="$(cat <<EOF
 
   Summary
@@ -495,6 +483,9 @@ SUMMARY="$(cat <<EOF
   port    : $PORT
 EOF
 )"
+if [ "$FIRST_RUN_PENDING" -eq 1 ]; then
+  SUMMARY="$SUMMARY"$'\n'"  first-run: http://127.0.0.1:$PORT (create your passwords)"
+fi
 if [ "$FWPWA_MISSING" -eq 1 ]; then
   SUMMARY="$SUMMARY"$'\n'"  pending : firefoxpwa missing ($FWPWA_URL)"
 fi

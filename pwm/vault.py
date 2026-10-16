@@ -369,7 +369,11 @@ def clear_vault_state() -> None:
 def run_password_switch(old_key: bytes, new_key: bytes) -> dict:
     """Troca de senha mestra por fases monotônicas retomáveis (v1 §4.5/D5).
 
-    Contrato de entrada: precondições já validadas pelo chamador (CLI) —
+    Fases: decrypt (chave velha) → **rekey do SQLCipher** (chave velha ainda
+    na RAM — P4) → reconfirm (sentinela nova) → reencrypt (perfis + selo de
+    metadados sob a chave nova).
+
+    Contrato de entrada: precondições já validadas pelo chamador (CLI/API) —
     sem pendências, sem `reconcile_pending`, sem perfis em uso, e a sentinela
     confere exatamente com a chave candidata (prova do chamador via
     `verify_sentinel`, pois a senha nunca chega como bytes brutos aqui além
@@ -394,17 +398,36 @@ def run_password_switch(old_key: bytes, new_key: bytes) -> dict:
             **stage_decrypt,
         }
 
-    # --- fase 2: reconfirm — sentinela nova (0 `.aes` no meio) ---
+    # --- fase 2: rekey do SQLCipher (P4: a db_key deriva da senha — sem
+    # esta fase o próximo unlock não abre o DB). ANTES do reconfirm de
+    # propósito: a chave ANTIGA ainda está viva na RAM/sentinela, e é ela
+    # que precisa abrir o DB para o export; depois do reconfirm a senha
+    # velha não existe mais (retomada só teria a nova). ---
+    record_vault_state("password_switch", stage="rekey")
+    try:
+        from pwm import db as _db
+
+        rekeyed = _db.rekey_database(new_key)
+    except Exception as e:  # noqa: BLE001 — fase retomável (crash/falha de IO)
+        return {
+            "stage": "rekey",
+            "complete": False,
+            "decrypt": stage_decrypt,
+            "failed": [{"id": "database", "error": str(e)}],
+        }
+
+    # --- fase 3: reconfirm — sentinela nova (0 `.aes` no meio) ---
     record_vault_state("password_switch", stage="reconfirm")
     stage_reconfirm = _switch_reconfirm(new_key)
 
-    # --- fase 3: reencrypt-all com a nova chave ---
+    # --- fase 4: reencrypt-all com a nova chave ---
     record_vault_state("password_switch", stage="reencrypt")
     stage_reencrypt = _switch_reencrypt(new_key)
     if stage_reencrypt["failed"] or stage_reencrypt["skipped"]:
         return {
             "stage": "reencrypt",
             "complete": False,
+            "rekeyed": rekeyed,
             "reconfirm": stage_reconfirm,
             **stage_reencrypt,
         }
@@ -413,6 +436,7 @@ def run_password_switch(old_key: bytes, new_key: bytes) -> dict:
     return {
         "stage": "reencrypt",
         "complete": True,
+        "rekeyed": rekeyed,
         "decrypt": stage_decrypt,
         "reconfirm": stage_reconfirm,
         **stage_reencrypt,
