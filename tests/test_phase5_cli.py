@@ -9,6 +9,7 @@ import json
 from db_helpers import add_persona, init_db, make_profile
 from typer.testing import CliRunner
 
+from pwm import vault
 from pwm.cli import app
 
 runner = CliRunner()
@@ -25,6 +26,24 @@ def test_db_verify_exit_codes(app_env):
     (app_env / "persona_manager.db").write_bytes(b"lixo" * 32)
     broken = runner.invoke(app, ["db", "verify-integrity"])
     assert broken.exit_code == 1
+
+
+def test_db_verify_virgin_is_first_run_exit_0(app_env):
+    """First-run web: máquina virgem (installer sem senha) não pode ser
+    barrada no ExecStartPre — o DB nasce no boot/unlock, não no installer."""
+    assert not (app_env / "persona_manager.db").exists()
+    result = runner.invoke(app, ["db", "verify-integrity"])
+    assert result.exit_code == 0, result.output
+    assert "First-run pending" in result.output
+
+
+def test_db_verify_missing_db_with_vault_fails(app_env):
+    """DB ausente COM cofre = estado suspeito (backup incompleto / DB
+    apagado): integridade não é proveável → exit 1 honesto."""
+    vault.load_or_create_vault()
+    assert not (app_env / "persona_manager.db").exists()
+    result = runner.invoke(app, ["db", "verify-integrity"])
+    assert result.exit_code == 1, result.output
 
 
 def test_db_backup_creates_timestamped_copy(app_env):

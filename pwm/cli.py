@@ -398,8 +398,22 @@ def db_verify_integrity():
 
     Fase 2 (FS-mode): DB cifrado sem chave (ExecStartPre) NÃO é falha —
     a verificação completa roda pós-unlock (adapter/warmup); exit 0 here.
+    First-run web (web-first-run-setup): DB inexistente SEM cofre = máquina
+    virgem (installer sem senha) — exit 0, o DB nasce no boot/unlock; com
+    cofre presente, DB ausente é suspeito (backup incompleto) → exit 1.
     """
-    from pwm.db import db_file_encrypted, get_database_key, verify_integrity
+    from pwm.db import DB_PATH, db_file_encrypted, get_database_key, verify_integrity
+
+    if not DB_PATH.exists() or DB_PATH.stat().st_size == 0:
+        from pwm.vault import load_vault
+
+        if load_vault() is None:
+            console.print(
+                "[yellow]First-run pending: no database yet "
+                "(created on first unlock)[/]"
+            )
+            return  # exit 0 — ExecStartPre não barra o boot virgem (onboarding)
+        # DB ausente COM cofre = estado suspeito: cai no quick_check (exit 1)
 
     if db_file_encrypted() and get_database_key() is None:
         from pwm.vault import load_vault

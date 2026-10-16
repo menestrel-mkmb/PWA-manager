@@ -39,7 +39,7 @@ Precondições (ambos): nenhum perfil em uso, `pwm pending` vazio, sem reconcili
 
 ## Sistema não inicia após atualização
 
-O gate `pwm recovery --full-scan --strict` (ExecStartPre #2) bloqueia o start quando a integridade do DB falha; anomalias normais não bloqueiam — vão para a UI. **FS-mode (Fase 2)**: com o DB em repouso CIPHER e sem chave, o recovery sai honesto (`fs_mode: true`, `db_ok: null`) e NÃO aborta — a conclusão roda pós-unlock.
+O gate `pwm recovery --full-scan --strict` (ExecStartPre #2) bloqueia o start quando a integridade do DB falha; anomalias normais não bloqueiam — vão para a UI. **FS-mode (Fase 2)**: com o DB em repouso CIPHER e sem chave, o recovery sai honesto (`fs_mode: true`, `db_ok: null`) e NÃO aborta — a conclusão roda pós-unlock. **First-run (web)**: DB ausente sem cofre também é honesto (`db verify-integrity` adia com exit 0 "First-run pending") — se o serviço falhar num fresh recém-instalado com "quick_check: missing", o código está velho: `systemctl --user reset-failed pwa-manager.service` e re-execute o instalador (repipa o venv).
 
 ```bash
 journalctl --user -u pwa-manager.service -n 50        # motivo exato

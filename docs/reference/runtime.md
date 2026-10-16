@@ -55,6 +55,8 @@ Instalação virgem entrega o manager **sem nenhuma senha configurada**: abrir a
 
 No caminho `onboarding`: `POST /setup/initialize` cria cofre + hash e devolve `crypto_params`; o cliente deriva a chave (PBKDF2) e confirma no unlock (`confirmed=true`, o único caminho que cria sentinela). **Janela aceita**: o DB nasce plaintext e só vira SQLCipher no primeiro unlock (migração F2.1 — `DatabaseLockedError`/403 até lá é esperado em rotas DB-dependent pré-unlock).
 
+Pre-hooks em máquina virgem: `recovery --full-scan --strict` sai honesto (`db_ok: null`, exit 0) e `db verify-integrity` **adia o first-run** (DB ausente sem cofre → exit 0 "First-run pending"; DB ausente **com** cofre → exit 1, estado suspeito) — o adapter cria o DB plaintext no boot via `initialize_db()`.
+
 ## Variáveis de ambiente
 
 Lidas em `pwm/config.py` (raiz de dados) e `pwm/external.py` (stores host). `.env` sob `extra="forbid"`:

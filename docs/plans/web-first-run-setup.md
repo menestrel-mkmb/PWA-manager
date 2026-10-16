@@ -16,6 +16,8 @@
 > runtime/api/operations/ui/vault-n-backup-v2/install-service-messages) ✅.
 > Gates finais: **720 pytest / ruff / node --check / bash -n** verdes.
 > Loop manual de telas reais: `docs/loop-test.md`.
+> Correção pós-execução (2026-10-16): `db verify-integrity` barava o boot
+> virgem no ExecStartPre — defer first-run no CLI (§11).
 
 ## 0. Premissas e decisões fechadas
 
@@ -300,3 +302,35 @@ restaurar os dados" + instrução de escape.
    `api.js` + `ui/lib/pwa-manager.js` — o código migrou, o contrato fica.
 7. Ordem de execução: **F.1–F.4 primeiro** (o transporte embasa a UI das
    fases C/D-UI e a prova Node), depois C → D-UI → E → gates finais §8.
+
+## 11. Correção pós-execução — `verify-integrity` barava o boot virgem (2026-10-16)
+
+**Sintoma** (instalação fresh real, instalador novo): installer termina ok
+("structure initialized (service + dirs, no secrets)"), mas
+`pwa-manager.service` morre no start — journal: recovery sai honesto
+(`db_ok: null`, exit 0) e em seguida `db verify-integrity` imprime
+`{"ok": false, "quick_check": "missing", "fk_violations": -1}` → `exit 1`
+→ ExecStartPre #3 aborta o start (StartLimitBurst=3 → "Start request
+repeated too quickly").
+
+**Causa**: o adiamento FS-mode (F2.2) cobre só *DB cifrado sem chave*; não
+cobre *DB inexistente*, que com o installer sem senha (Fase A,
+`PWM_INIT_STRUCTURE_ONLY`) virou estado legítimo — o DB nasce no boot do
+adapter (lifespan `initialize_db()` plaintext) e migra no primeiro unlock.
+
+**Decisão** (dono, 2026-10-16): defer no CLI (`pwm/cli.py::db_verify_integrity`),
+espelhando o FS-mode; `verify_integrity()` em `db.py` continua estrita:
+
+| Estado | Comportamento |
+|---|---|
+| DB ausente/vazio **sem** `vault.json` (virgem) | amarelo `First-run pending: no database yet (created on first unlock)` → **exit 0** (boot segue; DB nasce no unlock/onboarding) |
+| DB ausente **com** `vault.json` | **exit 1** honesto — estado suspeito (backup incompleto / DB apagado); integridade não é proveável |
+
+Testes: `test_db_verify_virgin_is_first_run_exit_0` e
+`test_db_verify_missing_db_with_vault_fails`
+(`tests/test_phase5_cli.py`). Docs: `runtime.md` §First-run,
+`operations.md` (troubleshooting "fresh: service did not start").
+
+**Deploy em instalação já existente**: o venv de prod é non-editable →
+`systemctl --user reset-failed pwa-manager.service` (unit no start-limit) →
+re-executar `./scripts/install-service.sh` (re-pip-install + start).
