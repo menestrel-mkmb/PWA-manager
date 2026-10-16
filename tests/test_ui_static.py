@@ -9,6 +9,18 @@ import re
 from pathlib import Path
 
 API_JS = Path(__file__).resolve().parents[1] / "ui" / "lib" / "api.js"
+PWA_MANAGER_JS = API_JS.parent / "pwa-manager.js"
+
+
+def _client_sources() -> str:
+    """api.js (casca, guarda de origem) + núcleo transportável (Fase F).
+
+    O contrato de fluxo (401/expiração/err.status) migrou para o núcleo
+    `ui/lib/pwa-manager.js`; os guards valem sobre a união dos dois.
+    """
+    return API_JS.read_text(encoding="utf-8") + PWA_MANAGER_JS.read_text(
+        encoding="utf-8"
+    )
 
 
 def test_api_js_runtime_is_same_origin() -> None:
@@ -41,9 +53,10 @@ DASHBOARD_STORE = UI / "stores" / "dashboard.js"
 def test_api_js_emits_session_expired_signal() -> None:
     """401 tem que ser detectável e anunciável ANTES do throw, tanto no
     request() quanto no streamSSE (o caminho que nem passa pelo emitLog)."""
-    src = API_JS.read_text(encoding="utf-8")
+    api_src = API_JS.read_text(encoding="utf-8")
+    assert "export function onSessionExpired" in api_src, "barramento ausente"
 
-    assert "export function onSessionExpired" in src, "barramento ausente"
+    src = _client_sources()
     assert "maybeSessionExpired" in src, "helper ausente"
     # status preservado no erro lançado (401 vs 500 no catch do chamador)
     assert "err.status = status" in src
@@ -51,6 +64,24 @@ def test_api_js_emits_session_expired_signal() -> None:
     assert 'path.startsWith("/auth/login")' in src
     # streamSSE é um caminho paralelo: precisa do mesmo gatilho
     assert src.count("maybeSessionExpired(") >= 3
+
+
+def test_pwa_manager_core_has_no_spa_assumptions() -> None:
+    """Fase F (D-i): o núcleo é puro — sem window/DOM/baseUrl; todo IO passa
+    pelo contrato { resolve, fetch } do transport."""
+    src = PWA_MANAGER_JS.read_text(encoding="utf-8")
+
+    assert "createPwmClient" in src, "fábrica do cliente ausente"
+    assert "transport.resolve" in src and "transport.fetch" in src, (
+        "IO fora do contrato de transport"
+    )
+    for spa in ("window.", "document.", "localStorage", "new EventSource"):
+        assert spa not in src, f"suposição de SPA no núcleo: {spa}"
+    # transports existem e cumprem o contrato
+    for name in ("transport-browser.js", "transport-node.js"):
+        t = (API_JS.parent / name).read_text(encoding="utf-8")
+        assert "resolve:" in t or "resolve(" in t, f"{name} sem resolve"
+        assert "fetch" in t, f"{name} sem fetch"
 
 
 def test_auth_store_handles_session_expiry() -> None:
@@ -133,7 +164,8 @@ def test_unlock_view_focuses_input_on_mount() -> None:
     assert "autofocus" in src, "atributo autofocus ausente"
     assert '@submit.prevent="submit"' in src
     assert 'type="submit"' in src
-    assert "return { auth, masterPassword, busy, phase, submit, field };" in src
+    # o ref precisa ser exposto pelo setup para o binding do template funcionar
+    assert "return { auth, masterPassword, busy, phase, submit, field" in src
 
 
 # ------------- indicadores de reconciliação + aba Resultante (plano UX) ------
@@ -259,7 +291,7 @@ def test_auth_store_auto_unlock_one_password() -> None:
     # login tenta o unlock automático com a MESMA senha (confirmed=false)
     assert "postDerivedKey(password, false)" in src, "auto-unlock ausente"
     # confirmação explícita da tela de unlock (única capaz de criar o sentinel)
-    assert "postDerivedKey(masterPassword, true)" in src, "unlock explícito ausente"
+    assert "postDerivedKey(masterPassword, true" in src, "unlock explícito ausente"
     assert "confirmed," in src, "campo confirmed não vai no payload"
     # sem sentinel / senha divergente → estado "unlock" com a msg do servidor
     assert 'state.value = "unlock"' in src
@@ -984,3 +1016,50 @@ def test_persona_toggles_toolbar_only_in_edit_mode() -> None:
         "toolbar sem o v-if de modo edição"
     )
     assert "store.mainTab === 'personas'" in toolbar
+
+
+# ----------------------------- web-first-run: onboarding + segurança UI ----
+
+def test_onboarding_wired_in_app_and_auth() -> None:
+    """Fase C: SetupView registrada, bootstrap disparado no mount e a FSM
+    expõe os estados bootstrap/setup (matriz S1–S9)."""
+    app = APP_JS.read_text(encoding="utf-8")
+    assert "SetupView" in app, "SetupView fora do app.js"
+    assert "auth.bootstrap()" in app, "bootstrap não disparado no mount"
+
+    auth = AUTH_JS.read_text(encoding="utf-8")
+    for state in ("bootstrap", "setup"):
+        assert f'"{state}"' in auth, f"estado {state} ausente na FSM"
+    assert "POST /setup/bootstrap".replace("POST ", "") in auth or \
+        "/setup/bootstrap" in auth, "rota de bootstrap ausente"
+
+
+def test_setup_view_contract() -> None:
+    """SetupView: senha única pré-marcada, medidor de força, restore com
+    cara-crachá de salt e guias bloqueadas sem 'continuar'."""
+    setup = (UI / "components" / "SetupView.js").read_text(encoding="utf-8")
+    strength = (UI / "lib" / "strength.js").read_text(encoding="utf-8")
+
+    assert "scorePassword" in setup, "medidor fora da SetupView"
+    assert "scorePassword" in strength, "módulo de força ausente"
+    assert "samePassword = ref(true)" in setup, "checkbox não pré-marcado"
+    assert "/setup/initialize" in setup and "/setup/admin-password" in setup
+    assert "/setup/inspect" in setup and "/setup/restore-backup" in setup
+    # salt_fp = 8 primeiros bytes em hex (pwm/vault.py) — "cara-crachá"
+    assert "slice(0, 8)" in setup, "cara-crachá de salt ausente"
+    # bloqueio S5/S6 nunca oferece continuação
+    assert "Bloqueio" in setup and "guide" in setup
+
+
+def test_security_tab_hosts_password_switch_wizard() -> None:
+    """D-4/D-8: aba Segurança no Dashboard monta o wizard que fala com
+    /vault/password-switch (SSE) e deriva a chave nova no browser."""
+    dash = DASHBOARD_JS.read_text(encoding="utf-8")
+    wizard = (UI / "components" / "ChangePasswordWizard.js").read_text(encoding="utf-8")
+
+    assert "ChangePasswordWizard" in dash, "wizard fora do Dashboard"
+    assert "'seguranca'" in dash, "aba Segurança ausente"
+    assert "/vault/password-switch" in wizard, "rota SSE ausente"
+    assert "reauth_required" in wizard, "fluxo de re-login pós-troca ausente"
+    assert "deriveKey" in wizard, "chave nova não vem do browser"
+    assert "preconditions" in wizard, "pré-condições (409) ignoradas"

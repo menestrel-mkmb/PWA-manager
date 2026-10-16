@@ -34,11 +34,25 @@ Mapeamento de erros de domínio: `ScriptError`→400, `AddonError`→400, `Looku
 
 ## Setup — `/api/setup` (`get_session_id`; JWT válido, pré-unlock)
 
+Rotas do onboarding web (`docs/plans/web-first-run-setup.md`): o instalador não pede mais senhas — a primeira senha nasce na UI. **Nota**: no bootstrap de instalação virgem o DB nasce plaintext e é migrado para SQLCipher no primeiro unlock (mesmo caminho da migração F2.1 — `from_pwm_needs_migration`).
+
 | Rota | Req | Res |
 |---|---|---|
 | `GET /state` | — | `{vault_present, sentinel_present, archives: {manager, real}, vault_state}` — visão de saúde do cofre (única fonte) |
-| `POST /inspect` | multipart: bundle tar | `{salt_b64, iterations, format, version, aes_manager, aes_real}` (400 inválido) |
+| `POST /bootstrap` | — | 200 `{mode: "onboarding"\|"admin_reset"\|"blocked", state: <state>}` + cookie de sessão (S1/S3/S4); 401 config válida (S8 — stateless: a UI cai no login normal); 409 blocked sem cookie (S5/S6 — só guia, sem sessão) |
+| `POST /initialize` | `{admin_password}` | 201 `{status, mode, crypto_params: {iterations, hash, key_size, salt_b64}}` + sessão (cofre novo criado); 409 se hash/vault/aes já existem |
+| `POST /admin-password` | `{admin_password}` | `{status, state}` — só o hash admin (reset S3/S4; não toca o cofre); 409 se hash já existe |
+| `POST /inspect` | multipart: bundle tar | `{salt_b64, iterations, format, version, aes_manager, aes_real}` (400 inválido) — cliente exibe `salt_fp` (8 primeiros bytes em hex) como cara-crachá |
 | `POST /restore-backup` | multipart: bundle + Form `aes_key_b64` (32 B) | 204 — valida manifest, **desela o selo local com a chave postada quando existe metadado `.aes`** (v3/D12: unseal ANTES de extrair; não abre → 409 genérico "salt ou senha mestra incorreta ou ausente"), prova **todos** os `.aes` (streaming, sem fim no disco), extrai (envelopes → `addon-envelopes/`), mescla scripts, invalida sentinela; 409 genérico; 400 chave/tar inválidos |
+
+## Vault — `/api/vault` (`get_aes_key`)
+
+Wizard de troca de senha mestra pós-login (Fase 5/P3; `run_password_switch` em fases decrypt → **rekey do SQLCipher** → reconfirm → reencrypt, retomável por `runtime_state`). Zero-knowledge: a chave nova é derivada no navegador (PBKDF2) e a rota recebe só `new_aes_key_b64`.
+
+| Rota | Req | Res |
+|---|---|---|
+| `GET /password-switch/status` | — | `{active, stage, preconditions: {ok, reason, hint}}` — pré-condições: `profiles_in_use`, `pending`, `no_sentinel`, `db_migration`, `meta_conflict` |
+| `POST /password-switch` | `{new_aes_key_b64}` (b64 de 32 B) | SSE: heartbeat 0,5 s → `complete` (relatório `{complete, stage, rekeyed?, failed[]}`; sessão **invalidada** no sucesso: `reauth_required: true` + mensagem de re-login) ou `error {error}`; 409 precondição/`already_running`; 400 senha idêntica; 401 sessão stale; retomada em `stage == "reencrypt"` exige `new == sessão atual` + sentinel da chave nova |
 
 ## Recovery — `/api/recovery` (`get_aes_key`)
 

@@ -16,6 +16,7 @@ import PersonasView from "./PersonasView.js";
 import ScriptsView from "./ScriptsView.js";
 import AddonsView from "./AddonsView.js";
 import Toaster from "./Toaster.js";
+import ChangePasswordWizard from "./ChangePasswordWizard.js";
 
 export default {
     name: "Dashboard",
@@ -23,6 +24,7 @@ export default {
         PersonaSidebar, ScriptsSidebar, AddonsSidebar, AppChecklist, ActionLog,
         SecureLockBtn, InstallModeToggle, LockOnLogoutToggle, PendingPanel,
         ResultanteView, PersonasView, ScriptsView, AddonsView, Toaster,
+        ChangePasswordWizard,
     },
     setup() {
         const auth = useAuthStore();
@@ -141,12 +143,19 @@ export default {
                     :class="{ active: store.mainTab === 'addons' }"
                     @click="selectTab('addons')">Add-ons</button>
           </li>
+          <li class="nav-item">
+            <button class="nav-link py-1"
+                    :class="{ active: store.mainTab === 'seguranca' }"
+                    @click="selectTab('seguranca')">Segurança</button>
+          </li>
         </ul>
 
         <!-- Body -->
         <div class="body">
-          <!-- Sidebar inteligente: a lista muda com a seção ativa -->
-          <div class="sidebar" :class="{ collapsed: !sidebarOpen }">
+          <!-- Sidebar inteligente: a lista muda com a seção ativa
+               (Segurança é um wizard full-width, sem sidebar) -->
+          <div class="sidebar" :class="{ collapsed: !sidebarOpen }"
+               v-if="store.mainTab !== 'seguranca'">
             <PersonaSidebar v-if="store.mainTab === 'personas'" />
             <ScriptsSidebar v-else-if="store.mainTab === 'scripts'" />
             <AddonsSidebar v-else />
@@ -174,6 +183,7 @@ export default {
                   v-else-if="store.mainTab === 'personas' && store.personaPage === 'estado'" />
                 <ScriptsView v-else-if="store.mainTab === 'scripts'" />
                 <AddonsView v-else-if="store.mainTab === 'addons'" />
+                <ChangePasswordWizard v-else-if="store.mainTab === 'seguranca'" />
               </div>
             </div>
             <div class="log-panel">

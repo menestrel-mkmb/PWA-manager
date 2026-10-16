@@ -38,9 +38,22 @@ Restrições effective:
 
 ## Instalador (`scripts/install-service.sh`)
 
-Bandeiras: `--custom-install` (prompts interativos de porta/paths/kill), `--smoke-test` (pós-validação completa), `--migrate-checkout` (cópia opt-in de `repo/data` + `repo/.env` para os paths XDG, só em DATA_DIR sem DB — **sempre `cp -a`, nunca `mv`**), `--dev`, `--offline`, `--uninstall`, `--port=`, `--data-dir=`, `--env-file=` (`--yes` é alias sem efeito: o padrão já não pergunta; `--keep-original` está deprecado e virou no-op: a migração é sempre cópia). Saída em en-us com prefixos `[ok]/[info]/[warn]/[error]` e cabeçalho `PWA Manager — install v<versão> (<commit>)`. Sem prompts por default: portas/paths usam os defaults (porta ocupada → kill do uvicorn do checkout ou sugestão automática); senha admin/mestre são os únicos inputs sempre pedidos. Executa preflight com linha `Requirements found: ...`, `pwm init`, renderização da unidade, shim CLI `~/.local/bin/pwm` (mesmas variáveis do serviço) e healthcheck + UI check (200); com `--smoke-test` roda `scripts/smoke-test.sh` e, com `PWM_TEST_PASSWORD`, apply end-to-end (login 200 + `POST /api/actions/apply` `failed == []`). **Prod nunca consome dados do checkout**: `repo/data` e `repo/.env` são ignorados com `warn` (sem a flag `--migrate-checkout`) — o checkout é fonte de código, não de dados; a detecção de instalação anterior (`update`) olha só o estado XDG (DB ou hash em `ENV_FILE`) → mensagem única de atualização. Avisos, erros e o resumo final vão para o journal do usuário: `journalctl --user -t pwa-install`.
+Bandeiras: `--custom-install` (prompts interativos de porta/paths/kill), `--smoke-test` (pós-validação completa), `--migrate-checkout` (cópia opt-in de `repo/data` + `repo/.env` para os paths XDG, só em DATA_DIR sem DB — **sempre `cp -a`, nunca `mv`**), `--dev`, `--offline`, `--uninstall`, `--port=`, `--data-dir=`, `--env-file=` (`--yes` é alias sem efeito: o padrão já não pergunta; `--keep-original` está deprecado e virou no-op: a migração é sempre cópia). Saída em en-us com prefixos `[ok]/[info]/[warn]/[error]` e cabeçalho `PWA Manager — install v<versão> (<commit>)`. **Sem prompts de senha** (first-run web, `docs/plans/web-first-run-setup.md`): porta/paths usam os defaults (porta ocupada → kill do uvicorn do checkout ou sugestão automática); a senha admin/mestre nasce na UI (`POST /api/setup/bootstrap` → onboarding). Executa preflight com linha `Requirements found: ...`, `pwm init` (estrutural em instalação virgem: sem senha, sem cofre — `PWM_INIT_STRUCTURE_ONLY`), renderização da unidade, shim CLI `~/.local/bin/pwm` (mesmas variáveis do serviço) e healthcheck + UI check (200); com `--smoke-test` roda `scripts/smoke-test.sh` e, com `PWM_TEST_PASSWORD`, apply end-to-end (login 200 + `POST /api/actions/apply` `failed == []`). **Prod nunca consome dados do checkout**: `repo/data` e `repo/.env` são ignorados com `warn` (sem a flag `--migrate-checkout`) — o checkout é fonte de código, não de dados; a detecção de instalação anterior (`update`) olha só o estado XDG (DB ou hash em `ENV_FILE`) → mensagem única de atualização. Avisos, erros e o resumo final vão para o journal do usuário: `journalctl --user -t pwa-install`.
 
 Layout: código `~/.local/lib/pwa-manager/venv` (pip install ., não-editável, pacotes `["pwm","adapter"]` + `force-include ui`), dados `~/.local/share/pwa-manager`, env `~/.config/pwa-manager/.env` chmod 0600.
+
+## First-run web (onboarding)
+
+Instalação virgem entrega o manager **sem nenhuma senha configurada**: abrir a UI no browser dispara `POST /api/setup/bootstrap` no mount (guard em `ui/app.js` → `auth.bootstrap()`).
+
+| Situação (matriz S1–S9) | Bootstrap | Tela |
+|---|---|---|
+| Virgem (sem hash, sem cofre) | 200 `mode: onboarding` + sessão | `SetupView`: senha única (admin+master, pré-marcada) + medidor de força + aviso zero-knowledge + guia de backup; etapa "Restaurar backup" (multipart + cara-crachá de `salt_fp`) |
+| Hash existe, cofre/sentinela ausentes | 200 `mode: admin_reset` | reset só do hash admin (não toca o cofre) → volta ao login |
+| `.aes` sem vault/sentinela (backup parcial) | 409 `blocked` sem sessão | guia S5/S6 — **sem botão de continuar** |
+| Config válida (instalação existente) | 401 | login normal (stateless — sem flash de UI) |
+
+No caminho `onboarding`: `POST /setup/initialize` cria cofre + hash e devolve `crypto_params`; o cliente deriva a chave (PBKDF2) e confirma no unlock (`confirmed=true`, o único caminho que cria sentinela). **Janela aceita**: o DB nasce plaintext e só vira SQLCipher no primeiro unlock (migração F2.1 — `DatabaseLockedError`/403 até lá é esperado em rotas DB-dependent pré-unlock).
 
 ## Variáveis de ambiente
 
@@ -108,6 +121,8 @@ Lidas em `pwm/config.py` (raiz de dados) e `pwm/external.py` (stores host). `.en
 | Escrita bloqueada em store host (ES-D7) | `PWM_HOST_STORES=1` ou `PWM_EXTERNAL_HOME=%h` (env only; sobreposições finas não autorizam) |
 | Lock travado em perfil em uso | `pwm lock --force`; perfis por deadline recuperáveis com sessão aberta via `pwm retry` |
 | Sessão expirada (15 min) | modal → OK → re-login |
+| Instalação virgem sem senha | abrir a UI → onboarding (`SetupView`); senha única criada no browser (zero-knowledge) |
+| Trocar a senha mestra | UI: aba **Segurança** (wizard SSE, sessão invalidada no fim → re-login); CLI: `pwm vault change-master-password` |
 | Loop de recovery | `pwm resolve --type <t> --id <i> --action <a>` por anomalia |
 | Página em branco | refresh forçado; `scripts/validate_phase4.sh` (dev) |
 | Boot após reboot | Linger é manual (`loginctl enable-linger $USER`); sem ele o serviço nasce no login |

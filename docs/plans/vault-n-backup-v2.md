@@ -85,7 +85,11 @@ Guards (init, VaultMissingError 409), sentinela órfã replaceable, export manif
 
 ### Fase 4 — produto de backup (P2 completion): bundle v2 + timer + verificação.
 
-### Fase 5 — wizard UI (P3) + ADR fechado (P6).
+### Fase 5 — wizard UI (P3) + ADR fechado (P6) — **EXECUTADA** (`docs/plans/web-first-run-setup.md`)
+
+- Wizard `ui/components/ChangePasswordWizard.js` (aba **Segurança** do Dashboard): pré-condições via `GET /api/vault/password-switch/status`, medidor de força, confirmação explícita em 2 passos, chave nova derivada no browser (PBKDF2) e `POST /api/vault/password-switch` em SSE (heartbeat 0,5 s; eventos `complete`/`error`); `reauth_required` → re-login.
+- Backend `adapter/routes/vault.py` + fase **rekey** (`pwm/db.py::rekey_database`) entre decrypt e reconfirm — corrige o bug P4×D5 (SQLCipher não re-chaveado → cofre irrecuperável pós-troca); janelas de crash provadas por teste (`test_password_switch_rekeys_ciphered_db`, `..._rekey_phase_resumes_after_crash`, `..._rekey_idempotent_when_already_done`).
+- Senha nunca em texto claro na rota: só `new_aes_key_b64` de 32 B (I1 intacto).
 
 ## 7. Riscos registrados
 

@@ -2,20 +2,21 @@
 
 Vue 3 (CDN ESM, sem build) + Pinia; carregada por `<script type="module">` em `ui/index.html`. Sem vue-router: navegação por estado (`auth.currentView`) e tabs do store Components em `ui/components/`, stores em `ui/stores/`, utilitários em `ui/lib/`. Todo texto é pt-BR.
 
-## Transporte (`ui/lib/api.js`, `ui/lib/crypto.js`)
+## Transporte (`ui/lib/pwa-manager.js` + transports, casca `ui/lib/api.js`, `ui/lib/crypto.js`)
 
-- `Api.request(path, options)` — fetch com `credentials:"include"`; JSON automático; erro carrega `.status`/`.detail`; 204 → `null`.
+- **Núcleo transportável** (`createPwmClient({transport})` em `ui/lib/pwa-manager.js`): ESM puro, sem `window`/DOM/baseUrl — todo IO passa pelo contrato `{ resolve(path), fetch(url, init) }`. Browser usa `ui/lib/transport-browser.js` (same-origin `/api`, `credentials:"include"`; porta 5173 → `http://127.0.0.1:8765/api`); Node usa `ui/lib/transport-node.js` (cookie jar). Prova de portabilidade: `scripts/first-run-node.mjs` (mesmo núcleo, fluxo bootstrap→initialize→unlock).
+- `Api.request(path, options)` — JSON automático (passe `headers: {}` para multipart); erro carrega `.status`/`.detail` (detail objeto → mensagem); 204 → `null`.
 - `Api.streamSSE(path, body, handlers)` — SSE por POST-over-fetch (EventSource não faz POST); parser manual de blocos `event:`/`data:`; heartbeats ignorados.
 - `onLog(cb)` — barramento de log: `{time, method, path, status, ok}` de toda request.
 - `onSessionExpired(cb)` — disparado em qualquer 401 exceto `/auth/login`, antes do throw.
-- `CryptoUtil.deriveKey(password, saltBase64, iterations)` — PBKDF2-SHA256 via Web Crypto (navegador); params sempre de `/config/crypto-params`. A senha mestre nunca sai do navegador após derivação.
-- Base da API: `http://127.0.0.1:8765/api` quando porta 5173 (dev Vite); senão same-origin `/api`.
+- `CryptoUtil.deriveKey(password, saltBase64, iterations)` — PBKDF2-SHA256 via Web Crypto; params sempre de `/config/crypto-params`. A senha mestre nunca sai do navegador após derivação.
+- `ui/lib/strength.js` — `scorePassword` (medidor do onboarding e do wizard).
 
 ## Stores
 
 ### `useAuthStore` (`ui/stores/auth.js`)
 
-Estados: `login | unlock | recovery | locking | dashboard`; `currentView` computado por componente (Dashboard permanece montado em `locking`). Ações: `login(password)` (auto-unlock `confirmed=false`), `unlock(masterPassword)` (`confirmed=true`, único caminho que cria sentinela), `backToLogin`, `enterLockingMode`, `onLockComplete`, `handleSessionExpired` (idempotente, via barramento 401), `ackSessionExpired`.
+Estados: `bootstrap | setup | login | unlock | recovery | locking | dashboard`; `currentView` computado por componente (Dashboard permanece montado em `locking`; `bootstrap` = splash sem view). Ações: `bootstrap()` (mount do `app.js` → `POST /setup/bootstrap`: onboarding → `setup` com `setupState {mode, state}`; 401 → `login` stateless), `login(password)` (auto-unlock `confirmed=false`), `unlock(masterPassword, {replaceSentinel})` (`confirmed=true`, único caminho que cria sentinela; 409 `{replacable:true}` expõe `unlockDetail` para o botão "confirmar/substituir sentinela" do UnlockView), `postDerivedKey`, `finishUnlock`, `backToLogin`, `enterLockingMode`, `onLockComplete`, `handleSessionExpired` (idempotente, via barramento 401), `ackSessionExpired`.
 
 ### `useDashboardStore` (`ui/stores/dashboard.js`) — núcleo da aplicação
 
@@ -25,7 +26,7 @@ Estados: `login | unlock | recovery | locking | dashboard`; `currentView` comput
 - `applySummary` — string de resumo a partir de arrays do relatório.
 - **Convergência**: `runApply` (SSE `/actions/apply`), `runLock` (SSE `/actions/lock`, evento `wiped`), `retryPending`, `closePending(item, force)`; polling externo `startExternalPolling` (2,5 s em `/status`) quando `load()` detecta apply em andamento no servidor.
 - **Personas**: `togglePersona` (otimista com rollback), `createPersona`, `renamePersona`, `deletePersona` (dialog confirm), `enterEditMode`/`exitEditMode`, `savePersonaSites`, `exportPersonas(includeProfiles)` (`GET /personas/export` + download `pwm-personas[-completo]-<aaaammdd>.json`), `importPersonas(payload)` (merge via `POST /personas/import`, `load()` + `runApply` em sucesso; `dialog.alert` em JSON inválido), `setInstallMode` (guarda de reentrada; POST rápido; depois `runApply`), `syncSites` (`/sites/sync?reconcile=false` + `runApply`), `setLockOnLogout`.
-- **Modo/navegação**: `currentMode: runtime | edit | install` (edit prevalece sobre install; `load()` não sobrescreve edit); `mainTab: personas | scripts | addons`; `personaPage: catalogo | estado | lista` (default `catalogo` = catálogo de personas; `lista` = página interna da persona); seleções sobrevivem à troca de abas.
+- **Modo/navegação**: `currentMode: runtime | edit | install` (edit prevalece sobre install; `load()` não sobrescreve edit); `mainTab: personas | scripts | addons | seguranca` (seguranca = wizard full-width, sem sidebar); `personaPage: catalogo | estado | lista` (default `catalogo` = catálogo de personas; `lista` = página interna da persona); seleções sobrevivem à troca de abas.
 - **Scripts**: `loadScripts`, `selectScript`, `loadScriptStatus`, `runScriptBatch(action, targets, includeTemplate)` ( fase `"scripts"`), CRUD, `exportScripts` (download `pwm-scripts-YYYYMMDD.json`), `importScripts` (sempre `replace:false`).
 - **Add-ons**: `loadAddons`, `selectAddon`, `captureAddon`, `applyAddons`, `installAddons`, `pollInstallStatus(addonId, profileIds, timeoutMs=300000)` (loop 2 s, tolerante a erros), `runDialogInstall` (fila guiada 1 por vez; cancela por timeout), `installAddonsSilent` (interpreta `policy` ∈ added/already-foreign/already-managed), `uninstallAddons`, `verifyAddon`, `rollbackAddon`, `cancelPendingInstall`, `removeAddonPolicy`, `refreshInstallStatus`.
 - **Regenerativo**: `syncAddonInstallMode` — no `load()` e nas decisões; `silent` sem consentimento em disco → degrada para `dialog` e registra. `setSilentConsent` é write-only (nunca limpa). localStorage: `pwm.addons.installMode`, `pwm.addons.silentConsent`.
@@ -38,7 +39,8 @@ Promises nativas substituindo as 5 chamadas nativas: `alert → Promise<void>`, 
 
 | Componente | Papel |
 |---|---|
-| `LoginView` / `UnlockView` | formulários de senha; `UnlockView` carrega crypto-params e mostra fase de derivação |
+| `SetupView` | onboarding web (first-run): senha única pré-marcada + medidor (`strength.js`) → `initialize`/`admin-password` → derive → unlock confirmed; etapa "Restaurar backup" (multipart + cara-crachá `salt_fp`, aviso de salt divergente); reset de admin (S3/S4); guias bloqueadas S5/S6 sem "continuar" |
+| `LoginView` / `UnlockView` | formulários de senha; `UnlockView` carrega crypto-params, mostra fase de derivação e oferece "confirmar/substituir sentinela" quando o 409 vem `{replacable: true}` |
 | `RecoveryView` | resolve anomalias (POST `/recovery/resolve`), restore global (`entity_id "__global_reset__"`), `finalize` gate |
 | `Dashboard` | shell: navbar + abas de seção + sidebar + conteúdo + log + toaster; mount → `load()` → `loadResultante()` → `runApply` se pendente; banner `firefoxpwaOk` e `reconcilePending` ("Reconciliar agora") |
 | `EntitySidebar` | base comum das sidebars: header → entradas fixas → separador → zona dinâmica (A→z) + `ActivityIndicator` |
@@ -51,6 +53,7 @@ Promises nativas substituindo as 5 chamadas nativas: `alert → Promise<void>`, 
 | `AppChecklist` | página interna da persona: runtime = instalados + header com ativar/desativar, renomear, editar, excluir; edição = seções "Na persona"/"Fora da persona" com botões adicionar/remover sobre buffer local (`Salvar e Sair`); `siteIndex` computado por app (exclui balde `all`) |
 | `PendingPanel` / `PendingActions` | banner de pendências; `PendingActions` com cooldown 3 s em escopo de módulo (SIGTERM → SIGKILL) |
 | `SecureLockBtn` | `enterLockingMode` → `runLock` → 1,5 s → `onLockComplete`; timer anulado em unmount |
+| `ChangePasswordWizard` | aba **Segurança**: troca da senha mestra pós-login (pré-condições `/vault/password-switch/status`, medidor, confirmação em 2 passos, SSE, `reauth_required` → re-login) |
 | `InstallModeToggle` / `LockOnLogoutToggle` | switches com revert em falha (toast); vivem no header do catálogo de personas e na toolbar de modo edição |
 | `ActivityIndicator` / `Toaster` / `ActionLog` / `DialogModal` / `SessionExpiredModal` | feedback global |
 

@@ -1,6 +1,6 @@
 # Web first-run setup — instalação sem senha + onboarding visual + wizard de troca
 
-> Status: **EM IMPLEMENTAÇÃO**. Origem: pedido do dono — "quero só uma
+> Status: **CONCLUÍDO**. Origem: pedido do dono — "quero só uma
 > forma VISUAL e via WEB de ter a instalação e a configuração do manager, ao
 > invés de ser apenas via terminal", **sem tocar no zero-knowledge**. Escopo
 > fechado: **SetupView (on-board) + wizard de troca de senha** (Fase 5/P3 do
@@ -10,8 +10,12 @@
 > Progresso: Fase A (máquina virgem instala/serve sem senha) ✅ · Fase B
 > (bootstrap/initialize/admin-password) ✅ · API da Fase D
 > (`/api/vault/password-switch` + rekey do SQLCipher — bug P4×D5 corrigido)
-> ✅ · pendentes: Fase C (onboarding UI), D-UI (wizard), E (docs) e F
-> (cliente transportável — o loop de teste usa as telas reais, D-h).
+> ✅ · Fase C (onboarding UI: SetupView + strength + FSM bootstrap) ✅ ·
+> D-UI (ChangePasswordWizard + aba Segurança) ✅ · Fase F (cliente
+> transportável + `scripts/first-run-node.mjs`) ✅ · Fase E (docs:
+> runtime/api/operations/ui/vault-n-backup-v2/install-service-messages) ✅.
+> Gates finais: **720 pytest / ruff / node --check / bash -n** verdes.
+> Loop manual de telas reais: `docs/loop-test.md`.
 
 ## 0. Premissas e decisões fechadas
 

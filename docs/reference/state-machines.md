@@ -4,19 +4,26 @@ Contratos transicionais. Fontes: `pwm/effective.py`, `pwm/session.py`, `pwm/sync
 
 ## Autenticação (UI — `ui/stores/auth.js`)
 
-Estados: `login | unlock | recovery | locking | dashboard` (`auth.state`).
+Estados: `bootstrap | setup | login | unlock | recovery | locking | dashboard` (`auth.state`).
 
 ```
+mount ──bootstrap (POST /setup/bootstrap)──┬─ 200 onboarding/admin_reset → setup (SetupView)
+   │                                       ├─ 409 blocked → login (guias S5/S6 via estado salvo)
+   │                                       └─ 401 config válida → login (stateless, D-c)
+setup ──(initialize + derive + unlock confirmed)── finishUnlock ─→ dashboard
+   └─(restore-backup multipart)── estado recarregado ─→ setup (pode virar admin_reset/S4)
 login ──(auto-unlock, confirmed=false)──┬─→ (sentinel ok)  finishUnlock ─→ recovery? n→ dashboard
    │                                    └─→ unlock (tela)
-unlock ──(confirmed=true)── finishUnlock ─→ recovery | dashboard
+unlock ──(confirmed=true; ou replace_sentinel em 409 replacable)── finishUnlock ─→ recovery | dashboard
 recovery ──(finalize; requires_auth=false)── dashboard
 dashboard ──(Encerrar sessão)── locking ──(wiped + 1,5 s)── login
+dashboard ──(aba Segurança: troca de senha SSE)── reauth_required ─→ login
 locking: Dashboard permanece montado (navegação pelo SecureLockBtn)
 ```
 
 - 401 em qualquer chamada exceto `POST /auth/login` → modal "Sua sessão expirou" (idempotente) → OK → `login`.
-- `403` = sessão válida sem chave → fluxo unlock; `409 FIRST_RUN_CONFIRM_MESSAGE` → tela de confirmação; `409/401` de sentinela → tela unlock com mensagem.
+- `403` = sessão válida sem chave → fluxo unlock; `409 FIRST_RUN_CONFIRM_MESSAGE` → tela de confirmação; `409/401` de sentinela → tela unlock com mensagem (`{replacable: true}` → botão "confirmar/substituir sentinela").
+- Wizard de troca (`/api/vault/password-switch`): pré-condições 409 estruturadas; sucesso invalida a sessão (a RAM guarda a chave antiga) → re-login.
 
 ## Sessão HTTP (`adapter/routes/auth.py` + `session_store.py`)
 

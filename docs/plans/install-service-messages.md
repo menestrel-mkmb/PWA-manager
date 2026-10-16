@@ -279,23 +279,19 @@ instalação existente agora engole silenciosamente; `db_fresh` e o import de
 
 ### A4 — Amostras de output por fluxo
 
-**Fresh install** (inputs obrigatórios: senha admin, depois senha mestra):
+**Fresh install** (sem prompts de senha — first-run web; a senha admin/mestre
+nasce na UI em `POST /api/setup/initialize`):
 
 ```
 PWA Manager — install v0.1.0 (4f22ffa)
   [info]  Requirements found: systemd --user, python 3.12.3, git, pypi network, firefoxpwa
   [info]  DATA_DIR: /home/user/.local/share/pwa-manager
   [info]  ENV_FILE: /home/user/.config/pwa-manager/.env
-Admin password (web UI):
-Repeat:
-  [ok]    admin hash saved to /home/user/.config/pwa-manager/.env (0600)
-Master password (creates the vault: it cannot be recovered without it):
-Repeat for confirmation:
-Vault created, database encrypted at rest
-.env found
-  [ok]    structure initialized (DB + dirs)
+  [info]  no admin hash yet — created in the web onboarding (first-run)
+  [ok]    structure initialized (service + dirs, no secrets)
   [ok]    healthcheck: /home/user/.config/systemd/user/pwa-manager.service (status 200)
   [ok]    Web interface at http://127.0.0.1:8765
+  [info]  first-run: open http://127.0.0.1:8765 to create your passwords
 
   Summary
   mode    : fresh
@@ -305,6 +301,7 @@ Vault created, database encrypted at rest
   data    : /home/user/.local/share/pwa-manager
   secret  : /home/user/.config/pwa-manager/.env
   port    : 8765
+  first-run: http://127.0.0.1:8765 (create your passwords)
 ```
 
 **Update** (sem prompts; com `.aes` a linha amarela de senha mestra

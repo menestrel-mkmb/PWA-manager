@@ -10,6 +10,10 @@ export default {
         const busy = ref(false);
         const phase = ref("Digite a master password");
         const field = ref(null);
+        // 409 {replacable:true} = sentinela órfã de restore manual antigo:
+        // o MESMO valor de senha pode recriar a sentinela sem perda de dados
+        // (o cofre continua abrindo — só a confirmação estava faltando).
+        const canReplaceSentinel = ref(false);
         let cryptoParams = null;
 
         async function fetchParams() {
@@ -24,20 +28,30 @@ export default {
         onMounted(() => field.value?.focus());
         onMounted(() => fetchParams().catch(() => {}));
 
-        async function submit() {
+        async function submit(force = false) {
+            // @submit.prevent="submit" chama com o Event — só booleano true
+            // conta como replace explícito.
+            force = force === true;
             if (!masterPassword.value || busy.value) return;
             busy.value = true;
+            canReplaceSentinel.value = false;
             try {
                 if (!cryptoParams) await fetchParams();
                 phase.value = "Derivando chave (PBKDF2)...";
-                await auth.unlock(masterPassword.value);
-            } catch { /* erro no store */ }
+                await auth.unlock(
+                    masterPassword.value,
+                    force ? { replaceSentinel: true } : {},
+                );
+            } catch (e) {
+                // erro no store; sentinela órfã → oferece o replace explícito
+                canReplaceSentinel.value = auth.unlockDetail?.replacable === true;
+            }
             masterPassword.value = "";
             busy.value = false;
             phase.value = "Digite a master password";
         }
 
-        return { auth, masterPassword, busy, phase, submit, field };
+        return { auth, masterPassword, busy, phase, submit, field, canReplaceSentinel };
     },
     template: `
       <div class="d-flex align-items-center justify-content-center" style="height:100vh;">
@@ -69,9 +83,18 @@ export default {
                 </button>
               </div>
             </form>
-            <div v-if="auth.errorMessage" class="alert alert-danger mt-3 py-2 mb-0">
-              {{ auth.errorMessage }}
-            </div>
+              <p class="form-text text-warning small text-center mb-2" v-if="canReplaceSentinel">
+                Primeira execução / sentinela ausente: se a senha estiver
+                certa, ela será confirmada agora (sem tocar nos arquivos).
+              </p>
+              <button type="button" class="btn btn-outline-warning w-100 mb-2"
+                      v-if="canReplaceSentinel" :disabled="busy || !masterPassword"
+                      @click="submit(true)">
+                <i class="bi bi-arrow-repeat me-1"></i>Confirmar / substituir sentinela
+              </button>
+              <div v-if="auth.errorMessage" class="alert alert-danger mt-3 py-2 mb-0">
+                {{ auth.errorMessage }}
+              </div>
           </div>
         </div>
       </div>

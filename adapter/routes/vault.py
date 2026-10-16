@@ -65,8 +65,10 @@ def _preconditions() -> tuple[str | None, str | None]:
     if not sentinel_exists():
         return (
             "no_sentinel",
-            "O cofre nunca foi confirmado nesta instalação — desbloqueie "
-            "na tela de unlock.",
+            (
+                "O cofre nunca foi confirmado nesta instalação — desbloqueie "
+                "na tela de unlock."
+            ),
         )
     try:
         state = read_vault_state() or {}
@@ -77,8 +79,10 @@ def _preconditions() -> tuple[str | None, str | None]:
     if meta.conflicts():
         return (
             "meta_conflict",
-            "Plaintext e .aes dos metadados coexistem — desbloqueie o cofre "
-            "para resolver.",
+            (
+                "Plaintext e .aes dos metadados coexistem — desbloqueie o cofre "
+                "para resolver."
+            ),
         )
     return None, None
 
@@ -180,7 +184,7 @@ async def password_switch(
                     "message": _REAUTH_MESSAGE,
                 }
             queue.put_nowait(("complete", result))
-        except Exception as e:  # noqa: BLE001 — falha vira evento, não conexão morta
+        except Exception as e:  # falha vira evento, não conexão morta
             log.exception("password-switch falhou")
             queue.put_nowait(("error", {"error": str(e)}))
         finally:
