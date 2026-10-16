@@ -8,7 +8,7 @@ import typer
 from rich.console import Console
 
 from pwm import firefoxpwa
-from pwm.config import DB_PATH, ENV_FILE, ensure_directories, get_settings
+from pwm.config import ENV_FILE, ensure_directories, get_settings
 from pwm.crypto import decrypt_profile, encrypt_profile
 from pwm.db import initialize_db
 from pwm.logging_config import setup_logging
@@ -46,7 +46,7 @@ def _ensure_db_key(*, seal: bool = True) -> None:
         return
     pwd = os.environ.get("PWM_INIT_MASTER_PASSWORD")
     if pwd is None and sys.stdin.isatty():
-        pwd = typer.prompt("Senha mestra (banco cifrado)", hide_input=True)
+        pwd = typer.prompt("Master password (encrypted database)", hide_input=True)
     if pwd is None:
         return  # FS-mode: workflow do comando decide (ex.: ExecStartPre)
 
@@ -62,7 +62,7 @@ def _ensure_db_key(*, seal: bool = True) -> None:
     if vault is None:
         from pwm.logging_config import get_logger
 
-        get_logger("cli").warning("DB cifrado sem vault.json — comando segue em FS-mode/corrupção")
+        get_logger("cli").warning("encrypted DB without vault.json — command continues in FS-mode/corruption")
         return
     key = derive_key(
         pwd.encode(),
@@ -84,9 +84,9 @@ def _ensure_db_key(*, seal: bool = True) -> None:
             # FS-mode detectam impossibilidade em vez de abortar às cegas.
             from pwm.logging_config import get_logger
 
-            get_logger("cli").warning("senha mestra do env não abre o DB: %s", e)
+            get_logger("cli").warning("env master password does not open the DB: %s", e)
             return
-        console.print(f"[red]⛔ Recusado: {e}[/]")
+        console.print(f"[red]Denied: {e}[/]")
         raise typer.Exit(1) from e
     # NOTA: sem print no stdout — comandos JSON-providers (recovery/sync)
     # não podem ter linhas antes do JSON; sinal vai ao log rotativo.
@@ -162,35 +162,66 @@ def init():
     """Inicializa estrutura, DB e gera hash admin se não existir.
 
     Guard do plano v1 (§4.1/D1): avalia o estado cripto do diretório de
-    dados ANTES de tocar qualquer coisa (dirs/DB/`.env`). Com `.aes` e cofre
-    (vault.json) ou sentinela ausentes, levanta bloqueio absoluto — gerar
-    salt novo sob `.aes` órfãos = perda de dados irreversível.
+    dados ANTES de tocar qualquer coisa (dirs/DB/`.env`). Com `.aes` e
+    vault.json / key-sentinel.aes / .env ausentes, levanta bloqueio
+    absoluto listando TODAS as peças + solução — gerar salt novo sob
+    `.aes` órfãos = perda de dados irreversível. `.env` ausente em TTY
+    (cripto íntegra) é bootstrapped com prompt abaixo, não aborta.
     """
     from pwm.vault import archived_profiles, load_vault, sentinel_exists
 
     aes = archived_profiles()
     vault_ok = load_vault() is not None
     sentinel_ok = sentinel_exists()
+    settings = get_settings()
+    env_ok = bool(settings.admin_password_hash)
 
-    if aes and (not vault_ok or not sentinel_ok):
-        console.print(
-            "[red]Bloqueio: existem perfis criptografados "
-            f"({len(aes)} `.aes`) mas o cofre está incompleto "
-            f"(vault.json={vault_ok}, key-sentinel.aes={sentinel_ok}).[/]"
-        )
-        console.print(
-            "[red]   Restaurar `vault.json` + `key-sentinel.aes` do backup "
-            "antes de iniciar — sem eles, os `.aes` são irrecuperáveis.\n"
-            "   Para começar do zero (descarta os `.aes`): pare o serviço, "
-            "remova o diretório de dados e rode `pwm init` de novo.[/]"
-        )
-        raise typer.Exit(1)
+    if aes and not (vault_ok and sentinel_ok and env_ok):
+        crypto_ok = vault_ok and sentinel_ok
+        if not crypto_ok or not sys.stdin.isatty():
+            # Abort: report the status of ALL THREE restore pieces at once
+            # and the solution for each missing one (zero knowledge).
+            console.print(
+                f"[red]Locked: {len(aes)} encrypted profile(s) (.aes) found "
+                "but the restore state is incomplete[/]"
+            )
+            console.print(
+                f"  vault.json        : {'present' if vault_ok else 'missing'}\n"
+                f"  key-sentinel.aes  : {'present' if sentinel_ok else 'missing'}\n"
+                "  .env              : "
+                + (
+                    "present (ADMIN_PASSWORD_HASH)"
+                    if env_ok
+                    else "missing (ADMIN_PASSWORD_HASH)"
+                )
+            )
+            console.print("[red]Solution:[/]")
+            if not crypto_ok:
+                console.print(
+                    "[red]  - Restore `vault.json` + `key-sentinel.aes` from the\n"
+                    "    backup of the previous installation — zero knowledge:\n"
+                    "    without them the `.aes` files are unrecoverable, by\n"
+                    "    anyone, ever.[/]"
+                )
+            if not env_ok:
+                console.print(
+                    "[red]  - Restore `.env` from the backup (it only holds the\n"
+                    "    admin password hash), or run `pwm init` in a terminal\n"
+                    "    to set a new admin password.[/]"
+                )
+            console.print(
+                "[red]  - To start over instead (discarding the `.aes`): stop\n"
+                "    the service, remove the data directory and run `pwm init`\n"
+                "    again.[/]"
+            )
+            raise typer.Exit(1)
+        # Interactive + crypto intact: the missing .env is bootstrapped below.
 
     if aes:
         console.print(
-            "[yellow]Arquivos criptografados encontrados: você deve usar a "
-            "mesma senha da instalação anterior; pelo zero knowledge é "
-            "impossível recuperar sem ela.[/]"
+            "[yellow]Encrypted files found: you must use the same master "
+            "password as the previous installation; with zero knowledge, "
+            "recovery without it is impossible.[/]"
         )
 
     ensure_directories()
@@ -200,7 +231,6 @@ def init():
     # (cifrado pelo backup ou plaintext legado) abre/migra pós-unlock.
     # `PWM_INIT_MASTER_PASSWORD` é a fuga do modo não interativo (installer):
     # usada UMA vez na criação do cofre e jamais logada.
-    db_fresh = not DB_PATH.exists()
     if not vault_ok and not aes:
         from pwm import db
         from pwm.vault import derive_vault_key
@@ -210,7 +240,8 @@ def init():
             master = master_env.encode()
         else:
             master = typer.prompt(
-                "Senha mestra (cria o cofre: não há como recuperar sem ela)",
+                "Master password (creates the vault: it cannot be recovered "
+                "without it)",
                 hide_input=True,
                 confirmation_prompt=True,
             ).encode()
@@ -220,27 +251,25 @@ def init():
             initialize_db()
         finally:
             db.clear_database_key()
-        console.print("[green]Cofre criado e banco cifrado em repouso[/]")
+        console.print("[green]Vault created, database encrypted at rest[/]")
     else:
         try:
             initialize_db()
-        except Exception as e:  # noqa: BLE001 — DB existente cipher sem chave segue pós-unlock
-            if not (db_fresh and vault_ok):
-                console.print(f"[yellow]DB adiada ao unlock ({e})[/]")
+        except Exception:  # noqa: BLE001, S110 — SQLCipher é sempre cifrada em repouso; o unlock abre depois (esperado, não loga)
+            pass
 
-    settings = get_settings()
     if not settings.admin_password_hash:
-        console.print("[yellow]ADMIN_PASSWORD_HASH não encontrado no .env[/]")
+        console.print("[yellow]ADMIN_PASSWORD_HASH not found in .env[/]")
         pwd = typer.prompt(
-            "Defina a senha de admin", hide_input=True, confirmation_prompt=True
+            "Set the admin password", hide_input=True, confirmation_prompt=True
         )
         hashed = bcrypt.hashpw(pwd.encode(), bcrypt.gensalt()).decode()
 
         with open(ENV_FILE, "w") as f:
             f.write(f"ADMIN_PASSWORD_HASH={hashed}\n")
-        console.print("[green]Hash gerado e salvo em .env[/]")
+        console.print("[green]Hash saved to .env[/]")
     else:
-        console.print("[green].env já configurado[/]")
+        console.print("[green].env found[/]")
 
     # Hash bcrypt é alvo de brute-force offline: restrito ao dono,
     # inclusive em .env pré-existentes com permissão frouxa
@@ -286,32 +315,32 @@ def deps_check():
         mark = "✓" if info["writable"] else "✗"
         console.print(f"  {mark} {name}: {info['path']}")
     if not st["authorized"]:
-        console.print("[red]✗ stores externos do host sem autorização[/]")
+        console.print("[red]✗ host external stores not authorized[/]")
         console.print(
-            f"  opção A: {external.EXTERNAL_HOME_ENV}=$HOME  (raiz única dos 4 stores)"
+            f"  option A: {external.EXTERNAL_HOME_ENV}=$HOME  (single root for the 4 stores)"
         )
         console.print(
-            f"  opção B: {external.HOST_STORES_ENV}=1"
-            " na Environment= da unit do systemd"
+            f"  option B: {external.HOST_STORES_ENV}=1"
+            " in the Environment= of the systemd unit"
         )
         raise typer.Exit(1)
-    console.print("[green]✓ stores externos liberados[/]")
+    console.print("[green]✓ host external stores authorized[/]")
 
     if os.environ.get(SKIP_DEP_ENV) == "1":
-        console.print(f"[yellow]⚠️  deps-check pulado ({SKIP_DEP_ENV}=1)[/]")
+        console.print(f"[yellow]deps-check skipped ({SKIP_DEP_ENV}=1)[/]")
         return
 
     if firefoxpwa.cli_path() is None:
-        console.print("[red]✗ firefoxpwa não encontrado no PATH[/]")
-        console.print(f"  Instale o PWAsForFirefox: {FIREFOXPWA_INSTALL_URL}")
-        console.print(f"  Contorno: {SKIP_DEP_ENV}=1 na unit do systemd")
+        console.print("[red]✗ firefoxpwa not found in PATH[/]")
+        console.print(f"  Install PWAsForFirefox: {FIREFOXPWA_INSTALL_URL}")
+        console.print(f"  Workaround: {SKIP_DEP_ENV}=1 in the systemd unit")
         raise typer.Exit(1)
 
     # config.json ausente NÃO bloqueia: é criado no 1º uso do firefoxpwa
     if firefoxpwa.find_config_path() is None:
         console.print(
-            "[yellow]⚠️  config.json do firefoxpwa ainda não existe "
-            "(esperado na 1ª execução)[/]"
+            "[yellow]firefoxpwa config.json does not exist yet "
+            "(expected on 1st run)[/]"
         )
     console.print("[green]✓ firefoxpwa ok[/]")
 
@@ -335,7 +364,7 @@ def recovery(
         manifest = run_full_scan(strict=strict)
         console.print_json(data=manifest)
     else:
-        console.print("Use --full-scan para execução completa.")
+        console.print("Use --full-scan for a full run.")
 
 
 # ------------------------------------------------------------------
@@ -359,7 +388,7 @@ def db_verify_integrity():
         from pwm.vault import load_vault
 
         if load_vault() is not None:
-            console.print("[yellow]⏳ DB cifrado em repouso: verificação pós-unlock[/]")
+            console.print("[yellow]Encrypted at rest: verification deferred until unlock[/]")
             return  # exit 0 — ExecStartPre não deve travar o boot em FS-mode
         # DB "cifrado" SEM cofre = corrupção: cai no quick_check real (exit 1)
 

@@ -1,19 +1,19 @@
 #!/bin/bash
-# Smoke test pós-deploy — valida instalação fresca ou atualização.
-# Detecta systemd: se indisponível (ou serviço não instalado), valida direto.
+# Post-deploy smoke test — validates a fresh install or an update.
+# Detects systemd: if unavailable (or service not installed), validates directly.
 #
-#   PWM_PORT       porta (default: 8765, ou a lida da unit instalada)
-#   PWM_BIN        CLI a usar (default: ~/.local/bin/pwm, senão .venv do checkout)
-#   PWM_DATA_DIR   base de dados (default: a lida da unit instalada)
-#   PWM_TEST_PASSWORD  senha real → valida login 200 (bcrypt end-to-end)
-#   PWM_SKIP_DEP_FIREFOXPWA=1  pula a checagem do runtime firefoxpwa
+#   PWM_PORT       port (default: 8765, or the one read from the installed unit)
+#   PWM_BIN        CLI to use (default: ~/.local/bin/pwm, else the checkout .venv)
+#   PWM_DATA_DIR   data base (default: the one read from the installed unit)
+#   PWM_TEST_PASSWORD  real password -> validates login 200 (bcrypt end-to-end)
+#   PWM_SKIP_DEP_FIREFOXPWA=1  skips the firefoxpwa runtime check
 set -euo pipefail
 
 PORT="${PWM_PORT:-8765}"
 PASSWORD="${PWM_TEST_PASSWORD:-test}"
 
-ok()   { echo "  ok    $1"; }
-fail() { echo "  erro  $1"; exit 1; }
+ok()   { echo "  [ok]    $1"; }
+fail() { echo "  [error] $1"; exit 1; }
 
 echo "PWA Manager Smoke Test"
 
@@ -22,8 +22,8 @@ if command -v systemctl >/dev/null && systemctl --user list-unit-files 2>/dev/nu
   HAVE_SYSTEMD=1
 fi
 
-# Herda a config da unit instalada (porta/dados) quando não veio por env —
-# assim o teste valida a MESMA base que o serviço usa.
+# Inherits the installed unit's config (port/data) when not passed by env —
+# this way the test validates the SAME base the service uses.
 if [ "$HAVE_SYSTEMD" = "1" ]; then
   UNIT_ENV="$(systemctl --user show pwa-manager.service -p Environment --value 2>/dev/null || true)"
   for tok in $UNIT_ENV; do
@@ -40,63 +40,63 @@ if [ "$HAVE_SYSTEMD" = "1" ]; then
 fi
 
 BASE="http://127.0.0.1:${PORT}"
-echo "  porta ${PORT}${PWM_DATA_DIR:+ · dados $PWM_DATA_DIR}"
+echo "  [info]  port ${PORT}${PWM_DATA_DIR:+ · data $PWM_DATA_DIR}"
 
-# CLI: shim global instalado > venv do checkout (modo dev)
+# CLI: installed global shim > checkout .venv (dev mode)
 if [ -z "${PWM_BIN:-}" ]; then
   if [ -x "$HOME/.local/bin/pwm" ]; then PWM_BIN="$HOME/.local/bin/pwm"
   elif [ -x "$PWD/.venv/bin/pwm" ]; then PWM_BIN="$PWD/.venv/bin/pwm"
-  else fail "pwm não encontrado (PWM_BIN ou ~/.local/bin/pwm)"; fi
+  else fail "pwm not found (PWM_BIN or ~/.local/bin/pwm)"; fi
 fi
 
-# 1. Serviço ativo (quando gerenciado por systemd)
+# 1. Service active (when managed by systemd)
 if [ "$HAVE_SYSTEMD" = "1" ]; then
   systemctl --user is-active --quiet pwa-manager.service \
     && ok "service active" || fail "service inactive"
 else
-  echo "  info  systemd ausente/serviço não instalado — checagem direta"
+  echo "  [info]  systemd absent/service not installed — direct checks"
 fi
 
-# 1.5 Runtime firefoxpwa: dependência DURA (ExecStartPre deps-check bloqueia
-#     o start sem ele). Ver docs/firefoxpwa-guard-and-fresh-start.md.
+# 1.5 firefoxpwa runtime: HARD dependency (ExecStartPre deps-check blocks the
+#     start without it). See docs/firefoxpwa-guard-and-fresh-start.md.
 if [ "${PWM_SKIP_DEP_FIREFOXPWA:-0}" = "1" ]; then
-  echo "  info  firefoxpwa check pulado (PWM_SKIP_DEP_FIREFOXPWA)"
+  echo "  [info]  firefoxpwa check skipped (PWM_SKIP_DEP_FIREFOXPWA)"
 elif command -v firefoxpwa >/dev/null; then
-  ok "firefoxpwa runtime presente ($(command -v firefoxpwa))"
+  ok "firefoxpwa runtime present ($(command -v firefoxpwa))"
 else
-  fail "firefoxpwa ausente — https://pwasforfirefox.filips.si/installation"
+  fail "firefoxpwa missing — https://pwasforfirefox.filips.si/installation"
 fi
 
-# 2. API responde (login com senha ERRADA deve dar 401 = pipeline vivo)
+# 2. API responds (login with a WRONG password must give 401 = pipeline alive)
 CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/auth/login" \
   -H "Content-Type: application/json" -d '{"password":"__smoke-wrong__"}')
 { [ "$CODE" = "401" ] || [ "$CODE" = "500" ]; } \
-  && ok "API responsive (401/500 esperados sem credencial válida)" \
-  || fail "API devolveu ${CODE}"
+  && ok "API responsive (401/500 expected without valid credentials)" \
+  || fail "API returned ${CODE}"
 
-# Se a senha real foi fornecida e bate, login 200 prova bcrypt end-to-end
+# If the real password was provided and matches, login 200 proves bcrypt end-to-end
 CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/auth/login" \
   -H "Content-Type: application/json" -d "{\"password\":\"${PASSWORD}\"}")
-[ "$CODE" = "200" ] && ok "login OK com PWM_TEST_PASSWORD" \
-  || echo "  info  login skip (${CODE}) — defina PWM_TEST_PASSWORD para validar"
+[ "$CODE" = "200" ] && ok "login OK with PWM_TEST_PASSWORD" \
+  || echo "  [info]  login skipped (${CODE}) — set PWM_TEST_PASSWORD to validate"
 
-# 3. DB íntegro
+# 3. DB intact
 "$PWM_BIN" db verify-integrity > /dev/null \
   && ok "DB intact" || fail "DB integrity failed"
 
-# 4. Crypto funcional
+# 4. Crypto functional
 "$PWM_BIN" crypto-test > /dev/null \
   && ok "Crypto operational" || fail "Crypto broken"
 
-# 5. UI servida
+# 5. UI served
 curl -s "$BASE/" | grep -q "PWA Manager" && ok "UI accessible" \
   || fail "UI not serving"
 
-# 6. Logs sem críticos recentes
+# 6. Logs without recent criticals
 if [ "$HAVE_SYSTEMD" = "1" ]; then
   if journalctl --user -u pwa-manager.service --since "1 hour ago" \
        | grep -qi "critical\|fatal"; then
-    echo "  aviso Critical errors nos logs:"
+    echo "  [warn]  Critical errors in logs:"
     journalctl --user -u pwa-manager.service --since "1 hour ago" \
       | grep -i "critical\|fatal" | head -5
   else

@@ -234,3 +234,128 @@ jlog() { printf '%s\n' "$*" | systemd-cat --user -t pwa-install 2>/dev/null \
 4. Instalação real de atualização sobre a base existente: conferir mensagem
    única de upgrade, ausência de prompts, `journalctl --user -t pwa-install`
    com o resumo.
+
+---
+
+## Amendamentos (pós-implementação)
+
+### A1 — Tradução para en-us e refinamento de output
+
+- Saída de todo o fluxo (`install-service.sh`, `smoke-test.sh`, mensagens de
+  `pwm init`/`crypto-test` exibidas na instalação) em **en-us**.
+- Prefixos: `  [ok]    `, `  [info]  `, `  [warn]  `, `  [error] `.
+- Cabeçalho: `PWA Manager — install v<versão> (<commit>)` — versão do
+  `pyproject.toml` (tomllib); commit só com git, sem marcador "SUJO".
+- Removidas as linhas intermediárias de porta/CLI/unit: validação virou
+  `[ok] healthcheck: <unit> (status 200)` + `[ok] Web interface at <url>`.
+- Sumário indentado (`  Summary`), `mode: fresh|update`, **sem** linha de
+  commit (versão prevalece; commit quase irrelevante).
+- Frase de restauração (em-us): "Encrypted files found: you must use the
+  same master password as the previous installation; with zero knowledge,
+  recovery without it is impossible."
+
+### A2 — "DB deferred to unlock" removido por completo
+
+SQLCipher é **sempre** cifrada em repouso — a mensagem "DB deferred to
+unlock / unlock necessário antes de usar" é sempre verdadeira e inútil em
+stdout **e** em log. O `try/except` do `initialize_db()` no ramo de
+instalação existente agora engole silenciosamente; `db_fresh` e o import de
+`DB_PATH` saíram do `init`.
+
+### A3 — en-us no fluxo completo + abort estruturado
+
+- Prompts do `pwm init` traduzidos:
+  `Master password (creates the vault: it cannot be recovered without it)`,
+  `Master password (encrypted database)` (gate), `Denied: ...`.
+- `deps-check`, prints de `recovery` e logs do gate traduzidos (aparecem no
+  `journalctl` derramado quando o start falha).
+- **Abort com `.aes` > 0**: se `vault.json` / `key-sentinel.aes` / `.env`
+  (hash admin) estiver ausente, `pwm init` aborta listando o status das
+  **TRÊS** peças + `Solution:` com um bullet por peça faltante (+ escape
+  hatch de start-over). `.env` ausente com cripto íntegra em TTY faz
+  bootstrap com prompt (não aborta); em não-interativo aborta.
+  Instalador envolve com `[error] install aborted: see the cause and
+  solution above`.
+
+### A4 — Amostras de output por fluxo
+
+**Fresh install** (inputs obrigatórios: senha admin, depois senha mestra):
+
+```
+PWA Manager — install v0.1.0 (4f22ffa)
+  [info]  Requirements found: systemd --user, python 3.12.3, git, pypi network, firefoxpwa
+  [info]  DATA_DIR: /home/user/.local/share/pwa-manager
+  [info]  ENV_FILE: /home/user/.config/pwa-manager/.env
+Admin password (web UI):
+Repeat:
+  [ok]    admin hash saved to /home/user/.config/pwa-manager/.env (0600)
+Master password (creates the vault: it cannot be recovered without it):
+Repeat for confirmation:
+Vault created, database encrypted at rest
+.env found
+  [ok]    structure initialized (DB + dirs)
+  [ok]    healthcheck: /home/user/.config/systemd/user/pwa-manager.service (status 200)
+  [ok]    Web interface at http://127.0.0.1:8765
+
+  Summary
+  mode    : fresh
+  service : systemctl --user {start|stop|restart|status} pwa-manager
+  logs    : journalctl --user -u pwa-manager -f
+  CLI     : /home/user/.local/bin/pwm (pwm ...)
+  data    : /home/user/.local/share/pwa-manager
+  secret  : /home/user/.config/pwa-manager/.env
+  port    : 8765
+```
+
+**Update** (sem prompts; com `.aes` a linha amarela de senha mestra
+antecede `.env found`):
+
+```
+PWA Manager — install v0.1.0 (4f22ffa)
+  [info]  Requirements found: systemd --user, python 3.12.3, git, pypi network, firefoxpwa
+  [warn]  uvicorn old process on port 8765 329491 stopped
+  [info]  DATA_DIR: /home/user/.local/share/pwa-manager
+  [info]  ENV_FILE: /home/user/.config/pwa-manager/.env
+Encrypted files found: you must use the same master password as the previous installation; with zero knowledge, recovery without it is impossible.
+.env found
+  [ok]    Old installation detected, updating. Previous config: DB, service, metadata, env successfully loaded.
+  [ok]    healthcheck: /home/user/.config/systemd/user/pwa-manager.service (status 200)
+  [ok]    Web interface at http://127.0.0.1:8765
+
+  Summary
+  mode    : update
+  service : systemctl --user {start|stop|restart|status} pwa-manager
+  logs    : journalctl --user -u pwa-manager -f
+  CLI     : /home/user/.local/bin/pwm (pwm ...)
+  data    : /home/user/.local/share/pwa-manager
+  secret  : /home/user/.config/pwa-manager/.env
+  port    : 8765
+```
+
+**Abort** (todas as peças faltantes listadas + solução por peça; saída real
+do `pwm init` em sandbox, seguida do wrap do instalador):
+
+```
+Locked: 2 encrypted profile(s) (.aes) found but the restore state is incomplete
+  vault.json        : missing
+  key-sentinel.aes  : missing
+  .env              : missing (ADMIN_PASSWORD_HASH)
+Solution:
+  - Restore `vault.json` + `key-sentinel.aes` from the
+    backup of the previous installation — zero knowledge:
+    without them the `.aes` files are unrecoverable, by
+    anyone, ever.
+  - Restore `.env` from the backup (it only holds the
+    admin password hash), or run `pwm init` in a terminal
+    to set a new admin password.
+  - To start over instead (discarding the `.aes`): stop
+    the service, remove the data directory and run `pwm init`
+    again.
+  [error] install aborted: see the cause and solution above
+```
+
+Caso só o `.env` falte (cripto íntegra): mesmo formato, status
+`present`/`present`/`missing` e só os bullets de `.env` + start-over.
+Observação: se o start do serviço falhar depois do abort de unidade
+(deps-check etc.), o instalador derrama os últimos 30 linhas do
+`journalctl --user -u pwa-manager` — mensagens já em en-us.

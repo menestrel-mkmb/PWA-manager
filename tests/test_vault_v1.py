@@ -40,7 +40,11 @@ def test_init_blocks_with_archives_no_vault(app_env):
     _write_manager_aes(app_env)
     result = runner.invoke(cli.app, ["init"], input="admin-pass\nadmin-pass\n")
     assert result.exit_code == 1, result.output
-    assert "Bloqueio" in result.output
+    assert "Locked" in result.output
+    assert "vault.json        : missing" in result.output
+    assert "key-sentinel.aes  : missing" in result.output
+    assert "Solution:" in result.output
+    assert "zero knowledge" in result.output
     assert not (app_env / "vault.json").exists(), "init não pode criar cofre sob `.aes`"
 
 
@@ -52,17 +56,43 @@ def test_init_blocks_with_archives_vault_but_no_sentinel(app_env):
 
     result = runner.invoke(cli.app, ["init"], input="admin-pass\nadmin-pass\n")
     assert result.exit_code == 1, result.output
-    assert "Bloqueio" in result.output
+    assert "Locked" in result.output
+    assert "key-sentinel.aes  : missing" in result.output
+    assert "Solution:" in result.output
 
 
 def test_init_warns_but_proceeds_with_full_restore_state(app_env):
+    """Estado completo de restore = vault + sentinela + .env (hash admin)."""
+    from pwm.config import get_settings
+
     init_db()
     _vault_and_sentinel()
     _write_manager_aes(app_env)
-    result = runner.invoke(cli.app, ["init"], input="admin-pass\nadmin-pass\n")
+    (app_env.parent / ".env").write_text("ADMIN_PASSWORD_HASH=$2b$12$fixedhash\n")
+    get_settings.cache_clear()
+
+    result = runner.invoke(cli.app, ["init"])
     assert result.exit_code == 0, result.output
-    assert "Arquivos criptografados encontrados" in result.output
+    assert "Encrypted files found" in result.output
     assert (app_env / "vault.json").exists()
+
+
+def test_init_aborts_with_archives_but_missing_env(app_env):
+    """.aes > 0 + env ausente (não interativo) -> aborta listando TODAS as
+    peças do restore + solução (o hash admin só volta do backup)."""
+    init_db()
+    _vault_and_sentinel()
+    _write_manager_aes(app_env)
+
+    result = runner.invoke(cli.app, ["init"])
+    assert result.exit_code == 1, result.output
+    assert "Locked" in result.output
+    assert "vault.json        : present" in result.output
+    assert "key-sentinel.aes  : present" in result.output
+    assert ".env              : missing (ADMIN_PASSWORD_HASH)" in result.output
+    assert "Solution:" in result.output
+    assert "run `pwm init` in a terminal" in result.output
+    assert not (app_env.parent / ".env").exists()
 
 
 # ------------------------------------------------------------------ D2: guard

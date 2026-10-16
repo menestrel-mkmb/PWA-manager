@@ -18,7 +18,7 @@ def test_deps_check_fails_without_binary(app_env, monkeypatch):
     result = runner.invoke(app, ["deps-check"])
 
     assert result.exit_code == 1, result.output
-    assert "firefoxpwa não encontrado" in result.output
+    assert "firefoxpwa not found" in result.output
     assert "pwasforfirefox.filips.si" in result.output
 
 
@@ -40,7 +40,7 @@ def test_deps_check_missing_config_warns_but_passes(app_env, monkeypatch):
     result = runner.invoke(app, ["deps-check"])
 
     assert result.exit_code == 0, result.output
-    assert "ainda não existe" in result.output
+    assert "does not exist yet" in result.output
 
 
 def test_deps_check_skip_env_overrides_hard_block(app_env, monkeypatch):
@@ -51,7 +51,7 @@ def test_deps_check_skip_env_overrides_hard_block(app_env, monkeypatch):
     result = runner.invoke(app, ["deps-check"])
 
     assert result.exit_code == 0, result.output
-    assert "pulado" in result.output
+    assert "skipped" in result.output
 
 
 def test_skip_env_constant_never_documented_as_dotenv_key():
@@ -178,7 +178,7 @@ def test_deps_check_blocked_without_host_authorization(app_env, monkeypatch):
     result = runner.invoke(app, ["deps-check"])
 
     assert result.exit_code == 1, result.output
-    assert "sem autorização" in result.output
+    assert "not authorized" in result.output
     assert "PWM_EXTERNAL_HOME" in result.output
     assert "PWM_HOST_STORES" in result.output
 
@@ -193,7 +193,7 @@ def test_deps_check_ok_with_host_stores_flag(app_env, monkeypatch):
     result = runner.invoke(app, ["deps-check"])
 
     assert result.exit_code == 0, result.output
-    assert "stores externos liberados" in result.output
+    assert "host external stores authorized" in result.output
 
 
 def test_deps_check_ok_with_declared_root(app_env, monkeypatch):
@@ -205,7 +205,7 @@ def test_deps_check_ok_with_declared_root(app_env, monkeypatch):
     result = runner.invoke(app, ["deps-check"])
 
     assert result.exit_code == 0, result.output
-    assert "stores externos liberados" in result.output
+    assert "host external stores authorized" in result.output
 
 
 def test_host_stores_knobs_never_become_settings_keys():

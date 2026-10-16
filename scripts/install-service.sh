@@ -1,28 +1,28 @@
 #!/bin/bash
-# Instala o PWA Manager como RUNTIME DE PRODUÇÃO (docs/runtime-production.md).
+# Installs the PWA Manager as a PRODUCTION runtime (docs/runtime-production.md).
 #
-#   ./scripts/install-service.sh                    # instalacao (sem prompts)
-#   ./scripts/install-service.sh --custom-install   # instalacao interativa
-#   ./scripts/install-service.sh --dev              # reaproveita o checkout + .venv
-#   ./scripts/install-service.sh --smoke-test       # pos-validacao completa (smoke + apply)
-#   ./scripts/install-service.sh --offline          # sem rede: usa ./wheelhouse
-#   ./scripts/install-service.sh --uninstall        # remove servico + shim (mantem dados)
+#   ./scripts/install-service.sh                    # install (no prompts)
+#   ./scripts/install-service.sh --custom-install   # interactive install
+#   ./scripts/install-service.sh --dev              # reuses checkout + .venv
+#   ./scripts/install-service.sh --smoke-test       # full post-validation (smoke + apply)
+#   ./scripts/install-service.sh --offline          # no network: uses ./wheelhouse
+#   ./scripts/install-service.sh --uninstall        # removes service + shim (keeps data)
 #
-# O que a instalacao faz:
-#   1. preflight (systemd --user, python, rede, git, runtime firefoxpwa)
-#   2. prefixo de codigo      ~/.local/lib/pwa-manager      (fora do checkout)
-#   3. porta                  default 8765 (sugestao automatica se ocupada;
-#                             --custom-install pergunta)
-#   4. senha admin            prompt -> bcrypt -> ENV_FILE (0600)  [sempre pede]
-#   5. DATA_DIR / ENV_FILE    defaults XDG (--custom-install pergunta)
-#   6. migracao               repo/data + repo/.env -> paths escolhidos
-#   7. build                  venv + pip install .
-#   8. DB fresco              pwm init (idempotente; sem ele o start aborta)
-#   9. unit systemd --user    renderiza + enable --now
-#  10. shim                   ~/.local/bin/pwm no PATH
-#  11. pos-validacao          curl minimo (--smoke-test: smoke + apply e2e)
+# What the install does:
+#   1. preflight   (systemd --user, python, network, git, firefoxpwa runtime)
+#   2. code prefix ~/.local/lib/pwa-manager         (outside the checkout)
+#   3. port        default 8765 (auto-suggest if busy;
+#                  --custom-install asks)
+#   4. admin pwd   prompt -> bcrypt -> ENV_FILE (0600)  [always asks]
+#   5. DATA_DIR / ENV_FILE  XDG defaults (--custom-install asks)
+#   6. migration   repo/data + repo/.env -> chosen paths
+#   7. build       venv + pip install .
+#   8. fresh DB    pwm init (idempotent; without it the start aborts)
+#   9. unit        systemd --user render + enable --now
+#  10. shim        ~/.local/bin/pwm on PATH
+#  11. validation  minimal curl (--smoke-test: smoke + apply e2e)
 #
-# Avisos, erros e o resumo final tambem vao para o journal do usuario:
+# Warnings, errors and the final summary are also written to the user journal:
 #   journalctl --user -t pwa-install
 set -euo pipefail
 
@@ -46,19 +46,19 @@ OPT_DATA_DIR=""
 OPT_ENV_FILE=""
 OPT_PORT=""
 
-ok()      { echo "  ok    $1"; }
-info()    { echo "  info  $1"; }
-warn()    { echo "  aviso $1"; jlog "AVISO: $1"; }
-fail()    { echo "  erro  $1"; jlog "ERRO: $1"; exit 1; }
+ok()      { echo "  [ok]    $1"; }
+info()    { echo "  [info]  $1"; }
+warn()    { echo "  [warn]  $1"; jlog "WARN: $1"; }
+fail()    { echo "  [error] $1"; jlog "ERROR: $1"; exit 1; }
 
-# Loga no journal do usuario (-t pwa-install), sem abortar se indisponivel.
+# Logs to the user journal (-t pwa-install), never aborts if unavailable.
 jlog() {
   printf '%s\n' "$*" | systemd-cat --user -t pwa-install 2>/dev/null \
     || logger -t pwa-install "$*" 2>/dev/null \
     || true
 }
 
-join_by() { # $1=sep, resto=elementos
+join_by() { # $1=sep, rest=items
   local sep="$1" out="" e
   shift
   for e in "$@"; do out+="${out:+$sep}$e"; done
@@ -75,20 +75,20 @@ for arg in "$@"; do
     --keep-original)  FLAG_KEEP_ORIGINAL=1 ;;
     --custom-install) FLAG_CUSTOM=1 ;;
     --smoke-test)     FLAG_SMOKE=1 ;;
-    --yes|-y)         ;; # no-op: o padrao ja nao pergunta
+    --yes|-y)         ;; # no-op: the default already asks nothing
     --data-dir=*)     OPT_DATA_DIR="${arg#*=}" ;;
     --env-file=*)     OPT_ENV_FILE="${arg#*=}" ;;
     --port=*)         OPT_PORT="${arg#*=}" ;;
     -h|--help)        usage 0 ;;
-    *)                echo "argumento desconhecido: $arg"; usage 1 ;;
+    *)                echo "unknown argument: $arg"; usage 1 ;;
   esac
 done
 
 # ---------------------------------------------------------------- helpers ---
 
-# Prompt so existe em --custom-install com TTY; fora disso o default e
-# EXECUTADO, sem perguntar e sem imprimir "(auto)".
-prompt() { # $1=rotulo $2=default -> responde em $REPLY
+# Prompts exist only under --custom-install with a TTY; otherwise the
+# default is EXECUTED — no asking, no "(auto)" line.
+prompt() { # $1=label $2=default -> answer in $REPLY
   local label="$1" def="$2"
   if [ "$FLAG_CUSTOM" -eq 0 ] || [ ! -t 0 ]; then
     REPLY="$def"; return
@@ -98,22 +98,22 @@ prompt() { # $1=rotulo $2=default -> responde em $REPLY
   REPLY="${in:-$def}"
 }
 
-prompt_secret() { # $1=rotulo -> resposta em $REPLY (sem eco, com confirmacao)
+prompt_secret() { # $1=label -> answer in $REPLY (no echo, with confirmation)
   local label="$1" a="" b=""
   if [ ! -t 0 ]; then
-    fail "senha necessaria: rode em terminal interativo"
+    fail "password required: run in an interactive terminal"
   fi
   while true; do
     read -r -s -p "$label: " a; echo
-    read -r -s -p "Repita: " b; echo
-    [ -z "$a" ] && { echo "  senha vazia"; continue; }
+    read -r -s -p "Repeat: " b; echo
+    [ -z "$a" ] && { echo "  empty password"; continue; }
     [ "$a" = "$b" ] && break
-    echo "  senhas nao conferem"
+    echo "  passwords do not match"
   done
   REPLY="$a"
 }
 
-ask_yesno() { # $1=rotulo $2=s/n default -> 0=sim 1=nao
+ask_yesno() { # $1=label $2=y/n default -> 0=yes 1=no
   local label="$1" def="$2" in=""
   [ "$FLAG_CUSTOM" -eq 0 ] && { [ "$def" = "s" ]; return $?; }
   [ ! -t 0 ] && { [ "$def" = "s" ]; return $?; }
@@ -121,7 +121,7 @@ ask_yesno() { # $1=rotulo $2=s/n default -> 0=sim 1=nao
   case "${in:-$def}" in s|S|y|Y|sim) return 0 ;; *) return 1 ;; esac
 }
 
-port_free() { # $1=porta -> 0 se livre
+port_free() { # $1=port -> 0 if free
   python3 - "$1" <<'PY'
 import socket, sys
 s = socket.socket()
@@ -129,14 +129,14 @@ s.settimeout(0.4)
 try:
     s.connect(("127.0.0.1", int(sys.argv[1])))
 except OSError:
-    sys.exit(0)   # nada escutando -> livre
+    sys.exit(0)   # nothing listening -> free
 finally:
     s.close()
-sys.exit(1)       # conectou -> ocupada
+sys.exit(1)       # connected -> busy
 PY
 }
 
-port_listener() { # $1=porta -> "pid/cmd" ou vazio
+port_listener() { # $1=port -> "pid/cmd" or empty
   ss -ltnp 2>/dev/null | awk -v p=":$1" '$4 ~ p"$" {print $0}' \
     | sed -n 's/.*users:((\"\([^\"]*\)\",pid=\([0-9]*\).*/pid \2 (\1)/p' | head -1
 }
@@ -148,95 +148,106 @@ if [ "$MODE_INSTALL" -eq 0 ]; then
   rm -f "$UNIT_DST"
   systemctl --user daemon-reload
   rm -f "$SHIM_DST"
-  ok "servico e shim removidos"
-  info "dados preservados em: \$PWM_DATA_DIR / \$PWM_ENV_FILE (nao apagados)"
+  ok "service and shim removed"
+  info "data preserved in: \$PWM_DATA_DIR / \$PWM_ENV_FILE (not deleted)"
   exit 0
 fi
 
 # -------------------------------------------------------------- preflight ---
 
-echo "PWA Manager — instalacao de producao"
-
-REQS_OK=()
-command -v systemctl >/dev/null || fail "systemd indisponivel: instale o systemd"
-systemctl --user daemon-reload >/dev/null 2>&1 \
-  || fail "user systemd indisponivel (sem XDG_RUNTIME_DIR?)"
-REQS_OK+=("systemd --user")
-
 PYBIN="${PYTHON:-python3}"
-command -v "$PYBIN" >/dev/null || fail "python3 indisponivel"
-"$PYBIN" -c 'import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)' \
-  || fail "python >= 3.11 obrigatorio"
-REQS_OK+=("python $("$PYBIN" -c 'import sys; print(".".join(map(str, sys.version_info[:3])))')")
+VERSION="$("$PYBIN" -c '
+import tomllib, sys
+with open(sys.argv[1], "rb") as f:
+    print(tomllib.load(f)["project"]["version"])
+' "$REPO_DIR/pyproject.toml" 2>/dev/null || echo "0.0.0")"
 
-COMMIT="(sem git)"
-DIRTY=""
+COMMIT=""
 if command -v git >/dev/null && git -C "$REPO_DIR" rev-parse --short HEAD >/dev/null 2>&1; then
   COMMIT="$(git -C "$REPO_DIR" rev-parse --short HEAD)"
-  [ -n "$(git -C "$REPO_DIR" status --porcelain)" ] && DIRTY=" (checkout SUJO)"
+fi
+if [ -n "$COMMIT" ]; then
+  echo "PWA Manager — install v$VERSION ($COMMIT)"
+else
+  echo "PWA Manager — install v$VERSION"
+fi
+
+REQS_OK=()
+command -v systemctl >/dev/null || fail "systemd unavailable: install systemd"
+systemctl --user daemon-reload >/dev/null 2>&1 \
+  || fail "user systemd unavailable (no XDG_RUNTIME_DIR?)"
+REQS_OK+=("systemd --user")
+
+command -v "$PYBIN" >/dev/null || fail "python3 unavailable"
+"$PYBIN" -c 'import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)' \
+  || fail "python >= 3.11 required"
+REQS_OK+=("python $("$PYBIN" -c 'import sys; print(".".join(map(str, sys.version_info[:3])))')")
+
+if command -v git >/dev/null && [ -n "$COMMIT" ]; then
   REQS_OK+=("git")
 fi
 
 if [ "$FLAG_OFFLINE" -eq 0 ] && [ "$FLAG_DEV" -eq 0 ]; then
   curl -sI -m 8 https://pypi.org/simple/ -o /dev/null \
-    || fail "sem rede com pypi (use --offline com ./wheelhouse ou --dev)"
-  REQS_OK+=("rede pypi")
+    || fail "no pypi network (use --offline with ./wheelhouse or --dev)"
+  REQS_OK+=("pypi network")
 fi
 
-# Runtime firefoxpwa: e dependencia DURA do servico (ExecStartPre deps-check
-# aborta o start). Soft no preflight: instala o restante e avisa cedo com a
-# URL, para o usuario nao descobrir so no fim.
-# Ver docs/firefoxpwa-guard-and-fresh-start.md
+# firefoxpwa runtime: HARD dependency of the service (ExecStartPre deps-check
+# aborts the start). Soft in preflight: install the rest and warn early with
+# the URL so the user doesn't only find out at the end.
+# See docs/firefoxpwa-guard-and-fresh-start.md
 FWPWA_URL="https://pwasforfirefox.filips.si/installation"
 if command -v firefoxpwa >/dev/null; then
   FWPWA_MISSING=0
   REQS_OK+=("firefoxpwa")
 else
   FWPWA_MISSING=1
-  warn "firefoxpwa (PWAsForFirefox) nao encontrado no PATH"
-  info "o servico NAO vai subir sem ele: $FWPWA_URL"
-  info "se preferir rodar sem, adicione na unit: Environment=PWM_SKIP_DEP_FIREFOXPWA=1"
+  warn "firefoxpwa (PWAsForFirefox) not found in PATH"
+  info "the service will NOT start without it: $FWPWA_URL"
+  info "to run without it, add to the unit: Environment=PWM_SKIP_DEP_FIREFOXPWA=1"
 fi
 
 if [ ${#REQS_OK[@]} -gt 0 ]; then
-  info "Requerimentos encontrados: $(join_by ", " "${REQS_OK[@]}")"
+  info "Requirements found: $(join_by ", " "${REQS_OK[@]}")"
 fi
 
-# ------------------------------------------------------------- porta ---
+# ------------------------------------------------------------------- port ---
 
 PORT="$OPT_PORT"
 if [ -z "$PORT" ]; then
   if port_free "$PORT_DEFAULT"; then
-    prompt "Porta (127.0.0.1)" "$PORT_DEFAULT"
+    prompt "Port (127.0.0.1)" "$PORT_DEFAULT"
     PORT="$REPLY"
   else
     LISTENER="$(port_listener "$PORT_DEFAULT")"
-    warn "porta $PORT_DEFAULT ocupada${LISTENER:+ por $LISTENER}"
     SUG=""
     for ((p=8766; p<=PORT_SUGGEST_MAX; p++)); do
       if port_free "$p"; then SUG="$p"; break; fi
     done
-    [ -z "$SUG" ] && fail "nenhuma porta livre em 8766..$PORT_SUGGEST_MAX"
+    [ -z "$SUG" ] && fail "no free port in 8766..$PORT_SUGGEST_MAX"
     if echo "${LISTENER:-}" | grep -qi uvicorn; then
       UV_PID="$(echo "$LISTENER" | awk '{print $2}')"
-      if ask_yesno "  E o uvicorn antigo do checkout (modo teste). Encerra-lo agora?" "s"; then
-        kill "$UV_PID"; info "processo $UV_PID encerrado"; sleep 1
-        port_free "$PORT_DEFAULT" && SUG="$PORT_DEFAULT"   # default voltou a ficar livre
+      if ask_yesno "  Old uvicorn process from the checkout (test mode). Stop it now?" "s"; then
+        kill "$UV_PID"; sleep 1
+        warn "uvicorn old process on port $PORT_DEFAULT $UV_PID stopped"
+        port_free "$PORT_DEFAULT" && SUG="$PORT_DEFAULT"   # default became free again
       else
-        info "mantendo o processo: use outra porta"
+        info "keeping the process: using port $SUG"
       fi
+    else
+      warn "port $PORT_DEFAULT busy${LISTENER:+ ($LISTENER)}; using $SUG"
     fi
-    prompt "Porta" "$SUG"
+    prompt "Port" "$SUG"
     PORT="$REPLY"
   fi
 fi
-port_free "$PORT" || fail "porta $PORT ocupada"
-case "$PORT" in ''|*[!0-9]*) fail "porta invalida: $PORT" ;; esac
-info "porta: $PORT"
+port_free "$PORT" || fail "port $PORT busy"
+case "$PORT" in ''|*[!0-9]*) fail "invalid port: $PORT" ;; esac
 
-# ------------------------------------------------- paths (defaults XDG) ---
+# ------------------------------------------------- paths (XDG defaults) ---
 
-# --dev mantém o layout do checkout (repo/data + repo/.env) — nada migra.
+# --dev keeps the checkout layout (repo/data + repo/.env) — nothing migrates.
 if [ "$FLAG_DEV" -eq 1 ]; then
   DATA_DIR_DEFAULT="$REPO_DIR/data"
   ENV_FILE_DEFAULT="$REPO_DIR/.env"
@@ -249,51 +260,51 @@ ENV_FILE="$REPLY"
 info "DATA_DIR: $DATA_DIR"
 info "ENV_FILE: $ENV_FILE"
 
-# Todas as chamadas de CLI a partir daqui usam a MESMA base do servico.
+# Every CLI call from here on uses the SAME base as the service.
 export PWM_DATA_DIR="$DATA_DIR"
 export PWM_ENV_FILE="$ENV_FILE"
-# Guarda de stores do host (ES-D7): o installer opera no host de verdade,
-# então autoriza os 4 stores — mesma Environment= que vai para a unit.
+# Host stores guard (ES-D7): the installer operates on the real host, so it
+# authorizes all 4 stores — same Environment= that goes into the unit.
 export PWM_HOST_STORES="${PWM_HOST_STORES:-1}"
 
 mkdir -p "$DATA_DIR" "$(dirname "$ENV_FILE")"
 chmod 700 "$DATA_DIR" "$(dirname "$ENV_FILE")"
 
-# Instalacao anterior? Detectado ANTES da migracao: DB ja existe no
-# DATA_DIR ou ENV_FILE ja tem hash de admin. Em upgrade a migracao roda
-# silenciosa e o resultado vira UMA unica linha pos-init.
+# Previous installation? Detected BEFORE migration: DB already in DATA_DIR
+# or ENV_FILE already has an admin hash. On update the migration runs
+# silently and the result becomes ONE line after init.
 UPGRADE=0
 if [ -f "$DATA_DIR/persona_manager.db" ] \
    || { [ -f "$ENV_FILE" ] && grep -q '^ADMIN_PASSWORD_HASH=..*' "$ENV_FILE" 2>/dev/null; }; then
   UPGRADE=1
 fi
 
-# ------------------------------------------------------------- migracao ---
+# ------------------------------------------------------------- migration ---
 
 REPO_DATA="$REPO_DIR/data"
 if [ -d "$REPO_DATA" ] && [ ! -L "$REPO_DATA" ]; then
   if [ -f "$DATA_DIR/persona_manager.db" ]; then
-    [ "$UPGRADE" -eq 0 ] && warn "$DATA_DIR ja tem um DB; migracao de $REPO_DATA pulada"
+    [ "$UPGRADE" -eq 0 ] && warn "$DATA_DIR already has a DB; migration from $REPO_DATA skipped"
   else
-    [ "$UPGRADE" -eq 0 ] && info "migrando $REPO_DATA -> $DATA_DIR"
+    [ "$UPGRADE" -eq 0 ] && info "migrating $REPO_DATA -> $DATA_DIR"
     if [ "$FLAG_KEEP_ORIGINAL" -eq 1 ]; then
       cp -a "$REPO_DATA/." "$DATA_DIR/"
     else
-      # move conteudo, preserva o dir (o dev pode querer um symlink ali)
+      # move contents, keep the dir (the dev may want a symlink there)
       find "$REPO_DATA" -mindepth 1 -maxdepth 1 -exec mv -t "$DATA_DIR/" {} +
     fi
     if [ "$FLAG_KEEP_ORIGINAL" -eq 0 ] && [ -z "$(ls -A "$REPO_DATA" 2>/dev/null)" ]; then
-      if ask_yesno "  Apontar $REPO_DATA -> $DATA_DIR (symlink, dev enxerga a mesma base)?" "n"; then
+      if ask_yesno "  Point $REPO_DATA -> $DATA_DIR (symlink, dev sees the same base)?" "n"; then
         rmdir "$REPO_DATA" 2>/dev/null || true
         [ -e "$REPO_DATA" ] || ln -s "$DATA_DIR" "$REPO_DATA"
-        ok "symlink criado"
+        ok "symlink created"
       fi
     fi
   fi
 fi
 
 if [ -f "$REPO_DIR/.env" ] && [ ! -f "$ENV_FILE" ]; then
-  [ "$UPGRADE" -eq 0 ] && info "migrando $REPO_DIR/.env -> $ENV_FILE"
+  [ "$UPGRADE" -eq 0 ] && info "migrating $REPO_DIR/.env -> $ENV_FILE"
   if [ "$FLAG_KEEP_ORIGINAL" -eq 1 ]; then cp -a "$REPO_DIR/.env" "$ENV_FILE"
   else mv "$REPO_DIR/.env" "$ENV_FILE"; fi
   chmod 600 "$ENV_FILE"
@@ -301,41 +312,40 @@ fi
 
 # ----------------------------------------------------------------- build ---
 
-# bcrypt vem das dependencias do venv (python3 do sistema nao o tem),
-# por isso o build ANTES do prompt de senha.
+# bcrypt comes from the venv dependencies (system python3 doesn't have it),
+# hence the build BEFORE the password prompt.
 VENV_BIN="$PREFIX/venv/bin"
 if [ "$FLAG_DEV" -eq 1 ]; then VENV_BIN="$REPO_DIR/.venv/bin"; fi
 
 if [ "$FLAG_DEV" -eq 1 ]; then
-  [ -x "$REPO_DIR/.venv/bin/pwm" ] || fail "--dev exige .venv do checkout (pip install -e '.[dev]')"
-  info "modo --dev: usando $VENV_BIN"
+  [ -x "$REPO_DIR/.venv/bin/pwm" ] || fail "--dev requires the checkout .venv (pip install -e '.[dev]')"
+  info "mode --dev: using $VENV_BIN"
 else
   if [ ! -x "$VENV_BIN/pwm" ]; then
-    info "criando venv em $PREFIX/venv"
+    info "creating venv in $PREFIX/venv"
     mkdir -p "$PREFIX"
     "$PYBIN" -m venv "$PREFIX/venv"
   fi
   if [ "$FLAG_OFFLINE" -eq 1 ]; then
     ls "$REPO_DIR"/wheelhouse/*.whl >/dev/null 2>&1 \
-      || fail "--offline: coloque wheels em $REPO_DIR/wheelhouse"
+      || fail "--offline: put wheels in $REPO_DIR/wheelhouse"
     "$VENV_BIN/pip" install --no-index --find-links "$REPO_DIR/wheelhouse" pwa-manager
   else
     "$VENV_BIN/pip" install --quiet "$REPO_DIR"
   fi
-  ok "pwa-manager instalado (commit $COMMIT)"
 fi
 
 if [ -f "$DATA_DIR/persona_manager.db" ]; then
   "$VENV_BIN/pwm" db verify-integrity >/dev/null 2>&1 \
-    || warn "verify-integrity reportou problema (veja logs apos o start)"
+    || warn "verify-integrity reported a problem (see logs after start)"
 fi
 
-# ------------------------------------------------- senha admin (bcrypt) ---
+# ------------------------------------------------- admin password (bcrypt) ---
 
 if [ -f "$ENV_FILE" ] && grep -q '^ADMIN_PASSWORD_HASH=..*' "$ENV_FILE" 2>/dev/null; then
-  [ "$UPGRADE" -eq 0 ] && info "ENV_FILE ja tem hash de admin (mantido)"
+  [ "$UPGRADE" -eq 0 ] && info "ENV_FILE already has an admin hash (kept)"
 else
-  prompt_secret "Senha de admin (web UI)"
+  prompt_secret "Admin password (web UI)"
   PWD_HASH="$(printf '%s' "$REPLY" | "$VENV_BIN/python" -c '
 import bcrypt, sys
 print(bcrypt.hashpw(sys.stdin.buffer.read(), bcrypt.gensalt()).decode())')"
@@ -345,26 +355,26 @@ print(bcrypt.hashpw(sys.stdin.buffer.read(), bcrypt.gensalt()).decode())')"
   fi
   printf 'ADMIN_PASSWORD_HASH=%s\n' "$PWD_HASH" >> "$ENV_FILE"
   chmod 600 "$ENV_FILE"
-  ok "hash gravado em $ENV_FILE (0600)"
+  ok "admin hash saved to $ENV_FILE (0600)"
 fi
 
-# ------------------------------------------------ inicializacao (fresca) ---
+# ------------------------------------------------ initialization (fresh) ---
 #
-# Sem DB, o ExecStartPre `pwm recovery --strict` aborta (pwm/recovery.py:41
-# db_ok=DB_PATH.exists() + :130 SystemExit) e o installer morria em
-# "servico nao subiu". Rode ANTES do start e DEPOIS da migracao (acima),
-# que o initialize_db() e idempotente e preserva um repo/data migrado.
-# O hash de admin ja existe acima -> nao interativo.
-"$VENV_BIN/pwm" init || fail "pwm init falhou"
+# Without a DB, the ExecStartPre `pwm recovery --strict` aborts
+# (pwm/recovery.py:41 db_ok=DB_PATH.exists() + :130 SystemExit) and the
+# installer would die at "service did not start". Run BEFORE the start and
+# AFTER the migration (above): initialize_db() is idempotent and preserves
+# a migrated repo/data. The admin hash already exists above -> non-interactive.
+"$VENV_BIN/pwm" init || fail "install aborted: see the cause and solution above"
 if [ "$UPGRADE" -eq 1 ]; then
-  ok "Instalacao de atualizacao, contemplando configuracao anterior: DB, configuracao, metadados, arquivo env carregados com sucesso."
+  ok "Old installation detected, updating. Previous config: DB, service, metadata, env successfully loaded."
 else
-  ok "estrutura inicializada (DB + dirs)"
+  ok "structure initialized (DB + dirs)"
 fi
 
 # ------------------------------------------------------------ unit + start ---
 
-[ -f "$UNIT_SRC" ] || fail "unit fonte nao encontrada: $UNIT_SRC"
+[ -f "$UNIT_SRC" ] || fail "unit source not found: $UNIT_SRC"
 mkdir -p "$(dirname "$UNIT_DST")"
 sed -e "s|@@REPO_DIR@@|$REPO_DIR|g" \
     -e "s|@@VENV_BIN@@|$VENV_BIN|g" \
@@ -372,44 +382,42 @@ sed -e "s|@@REPO_DIR@@|$REPO_DIR|g" \
     -e "s|@@DATA_DIR@@|$DATA_DIR|g" \
     -e "s|@@ENV_FILE@@|$ENV_FILE|g" \
     "$UNIT_SRC" > "$UNIT_DST"
-ok "unit renderizada: $UNIT_DST (porta $PORT)"
 
 systemctl --user daemon-reload
 systemctl --user enable --now pwa-manager.service
 sleep 2
 if systemctl --user is-active --quiet pwa-manager.service; then
-  ok "servico ATIVO (http://127.0.0.1:$PORT)"
+  :
 else
   journalctl --user -u pwa-manager.service -n 30 --no-pager
   if [ "$FWPWA_MISSING" -eq 1 ]; then
-    fail "servico nao subiu: runtime firefoxpwa ausente -> $FWPWA_URL"
+    fail "service did not start: firefoxpwa runtime missing -> $FWPWA_URL"
   fi
-  fail "servico nao subiu"
+  fail "service did not start"
 fi
 
-# ------------------------------------------------------------ shim no PATH ---
+# ------------------------------------------------------------ shim on PATH ---
 
 mkdir -p "$(dirname "$SHIM_DST")"
 cat > "$SHIM_DST" <<SHIM
 #!/bin/sh
-# Gerado por scripts/install-service.sh — CLI global do PWA Manager.
-# Leva a CLI para os MESMOS dados do servico (PWM_DATA_DIR/PWM_ENV_FILE)
-# e autoriza os stores externos do host (ES-D8).
+# Generated by scripts/install-service.sh — global CLI of PWA Manager.
+# Points the CLI at the SAME data as the service (PWM_DATA_DIR/PWM_ENV_FILE)
+# and authorizes the host's external stores (ES-D8).
 export PWM_DATA_DIR="\${PWM_DATA_DIR:-$DATA_DIR}"
 export PWM_ENV_FILE="\${PWM_ENV_FILE:-$ENV_FILE}"
 export PWM_HOST_STORES="\${PWM_HOST_STORES:-1}"
 exec "$VENV_BIN/pwm" "\$@"
 SHIM
 chmod 755 "$SHIM_DST"
-ok "CLI global: $SHIM_DST"
 
-# ------------------------------------------------------- pos-validacao ---
+# ------------------------------------------------------- post-validation ---
 
 if [ "$FLAG_SMOKE" -eq 1 ]; then
   echo
-  echo "Pos-validacao"
+  echo "Post-validation"
   PATH="$(dirname "$SHIM_DST"):${PATH:-}" PWM_PORT="$PORT" PWM_BIN="$SHIM_DST" \
-    "$REPO_DIR/scripts/smoke-test.sh" || fail "smoke test falhou"
+    "$REPO_DIR/scripts/smoke-test.sh" || fail "smoke test failed"
 
   if [ -n "${PWM_TEST_PASSWORD:-}" ]; then
     BASE="http://127.0.0.1:$PORT"
@@ -417,11 +425,11 @@ if [ "$FLAG_SMOKE" -eq 1 ]; then
     BODY="$(printf '%s' "$PWM_TEST_PASSWORD" | "$PYBIN" -c 'import json,sys; print(json.dumps({"password": sys.stdin.read().strip()}))')"
     CODE="$(curl -s -o /dev/null -w '%{http_code}' -c "$JAR" -X POST "$BASE/api/auth/login" \
             -H 'Content-Type: application/json' -d "$BODY")"
-    [ "$CODE" = "200" ] || fail "login invalido (200 esperado, veio $CODE)"
+    [ "$CODE" = "200" ] || fail "login invalid (200 expected, got $CODE)"
     ok "login"
-    # /api/actions/apply depende de get_aes_key => a sessão precisa de unlock.
-    # Mesma deriva da UI (ui/lib/crypto.js): PBKDF2-SHA256, 256 bits, salt/iter
-    # estáveis de /api/config/crypto-params.
+    # /api/actions/apply depends on get_aes_key => the session must unlock.
+    # Same derivation as the UI (ui/lib/crypto.js): PBKDF2-SHA256, 256 bits,
+    # stable salt/iterations from /api/config/crypto-params.
     KEY_B64="$(curl -s -b "$JAR" "$BASE/api/config/crypto-params" \
       | PWM_TEST_PASSWORD="$PWM_TEST_PASSWORD" "$PYBIN" -c '
 import base64, hashlib, json, os, sys
@@ -433,50 +441,56 @@ print(base64.b64encode(dk).decode())')"
     UCODE="$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X POST "$BASE/api/auth/unlock" \
             -H 'Content-Type: application/json' \
             -d "{\"aes_key_b64\":\"$KEY_B64\",\"confirmed\":true}")"
-    [ "$UCODE" = "204" ] || fail "unlock veio ${UCODE} (apply exige chave na sessao)"
+    [ "$UCODE" = "204" ] || fail "unlock returned ${UCODE} (apply requires the key in the session)"
     ok "unlock"
-    # Prova do ReadWritePaths: apply descriptografa/criptografa + mexe no menu.
+    # Proves ReadWritePaths: apply decrypts/encrypts + touches the menu.
     curl -sN -b "$JAR" -X POST "$BASE/api/actions/apply" | "$PYBIN" -c '
 import json, sys
 raw = sys.stdin.read()
 blocks = [b for b in raw.split("\n\n") if "event: complete" in b]
 if not blocks:
-    print("  erro  apply sem evento complete"); sys.exit(1)
+    print("  [error] apply without complete event"); sys.exit(1)
 data = json.loads([l[5:].strip() for l in blocks[0].splitlines() if l.startswith("data:")][0])
 if data.get("failed"):
-    print("  erro  apply com falhas: %s" % data["failed"]); sys.exit(1)
-print("  ok    apply sem falhas (ReadWritePaths completo)")'
+    print("  [error] apply with failures: %s" % data["failed"]); sys.exit(1)
+print("  [ok]    apply without failures (ReadWritePaths complete)")'
   else
-    info "PWM_TEST_PASSWORD ausente: apply end-to-end pulado"
+    info "PWM_TEST_PASSWORD absent: apply end-to-end skipped"
   fi
 else
-  # Checagem minima inline: a UI servida responde na porta.
+  # Minimal inline validation: the served UI answers on the port.
   CODE="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/" || true)"
   case "$CODE" in
-    200|401) ok "API/UI responde (HTTP $CODE)" ;;
-    *)       fail "API/UI nao respondeu na porta $PORT (HTTP ${CODE:-sem resposta})" ;;
+    200)
+      ok "healthcheck: $UNIT_DST (status 200)"
+      ok "Web interface at http://127.0.0.1:$PORT"
+      ;;
+    *)
+      fail "healthcheck failed: $UNIT_DST (HTTP ${CODE:-no response})"
+      ;;
   esac
 fi
 
-# --------------------------------------------------------------- resumo ---
+# --------------------------------------------------------------- summary ---
 
-SUMMARY_STATUS=()
-[ "$UPGRADE" -eq 1 ] && SUMMARY_STATUS+=("modo      : atualizacao (configuracao anterior carregada)")
-[ "$UPGRADE" -eq 0 ] && SUMMARY_STATUS+=("modo      : instalacao fresca")
-[ "$FWPWA_MISSING" -eq 1 ] && SUMMARY_STATUS+=("pendencia : firefoxpwa ausente ($FWPWA_URL)")
+MODE_LABEL="fresh"
+[ "$UPGRADE" -eq 1 ] && MODE_LABEL="update"
 
 SUMMARY="$(cat <<EOF
-Instalacao concluida
-  servico : systemctl --user {start|stop|restart|status} pwa-manager
+
+  Summary
+  mode    : $MODE_LABEL
+  service : systemctl --user {start|stop|restart|status} pwa-manager
   logs    : journalctl --user -u pwa-manager -f
   CLI     : $SHIM_DST (pwm ...)
-  dados   : $DATA_DIR
-  segredo : $ENV_FILE
-  porta   : $PORT
-$(printf '%s\n' "${SUMMARY_STATUS[@]}")
-  commit  : $COMMIT$DIRTY
+  data    : $DATA_DIR
+  secret  : $ENV_FILE
+  port    : $PORT
 EOF
 )"
+if [ "$FWPWA_MISSING" -eq 1 ]; then
+  SUMMARY="$SUMMARY"$'\n'"  pending : firefoxpwa missing ($FWPWA_URL)"
+fi
 echo
 echo "$SUMMARY"
 jlog "$SUMMARY"
