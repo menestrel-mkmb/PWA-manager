@@ -6,6 +6,7 @@
 #   ./scripts/install-service.sh --dev              # reuses checkout + .venv
 #   ./scripts/install-service.sh --smoke-test       # full post-validation (smoke + apply)
 #   ./scripts/install-service.sh --offline          # no network: uses ./wheelhouse
+#   ./scripts/install-service.sh --migrate-checkout # COPY repo/data + repo/.env into XDG (fresh only)
 #   ./scripts/install-service.sh --uninstall        # removes service + shim (keeps data)
 #
 # What the install does:
@@ -15,7 +16,9 @@
 #                  --custom-install asks)
 #   4. admin pwd   prompt -> bcrypt -> ENV_FILE (0600)  [always asks]
 #   5. DATA_DIR / ENV_FILE  XDG defaults (--custom-install asks)
-#   6. migration   repo/data + repo/.env -> chosen paths
+#   6. checkout    prod IGNORES repo/data + repo/.env (warn);
+#                  --migrate-checkout copies them into the chosen paths
+#                  (copy only, never moves; fresh DATA_DIR only)
 #   7. build       venv + pip install .
 #   8. fresh DB    pwm init (idempotent; without it the start aborts)
 #   9. unit        systemd --user render + enable --now
@@ -39,7 +42,7 @@ PORT_SUGGEST_MAX=8790
 MODE_INSTALL=1
 FLAG_DEV=0
 FLAG_OFFLINE=0
-FLAG_KEEP_ORIGINAL=0
+FLAG_MIGRATE=0
 FLAG_CUSTOM=0
 FLAG_SMOKE=0
 OPT_DATA_DIR=""
@@ -65,14 +68,15 @@ join_by() { # $1=sep, rest=items
   printf '%s' "$out"
 }
 
-usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 for arg in "$@"; do
   case "$arg" in
     --uninstall)      MODE_INSTALL=0 ;;
     --dev)            FLAG_DEV=1 ;;
     --offline)        FLAG_OFFLINE=1 ;;
-    --keep-original)  FLAG_KEEP_ORIGINAL=1 ;;
+    --migrate-checkout) FLAG_MIGRATE=1 ;;
+    --keep-original)  ;; # deprecated no-op: migration is always a copy now
     --custom-install) FLAG_CUSTOM=1 ;;
     --smoke-test)     FLAG_SMOKE=1 ;;
     --yes|-y)         ;; # no-op: the default already asks nothing
@@ -270,9 +274,9 @@ export PWM_HOST_STORES="${PWM_HOST_STORES:-1}"
 mkdir -p "$DATA_DIR" "$(dirname "$ENV_FILE")"
 chmod 700 "$DATA_DIR" "$(dirname "$ENV_FILE")"
 
-# Previous installation? Detected BEFORE migration: DB already in DATA_DIR
-# or ENV_FILE already has an admin hash. On update the migration runs
-# silently and the result becomes ONE line after init.
+# Previous installation? Detected BEFORE the checkout block below: DB already
+# in DATA_DIR or ENV_FILE already has an admin hash. Based on XDG state only —
+# the checkout never influences UPGRADE.
 UPGRADE=0
 if [ -f "$DATA_DIR/persona_manager.db" ] \
    || { [ -f "$ENV_FILE" ] && grep -q '^ADMIN_PASSWORD_HASH=..*' "$ENV_FILE" 2>/dev/null; }; then
@@ -280,34 +284,36 @@ if [ -f "$DATA_DIR/persona_manager.db" ] \
 fi
 
 # ------------------------------------------------------------- migration ---
+#
+# Prod NEVER consumes checkout data: repo/data + repo/.env are ignored (with
+# a warning) unless --migrate-checkout. Even with the flag it is always a
+# COPY (never mv) into a fresh DATA_DIR/ENV_FILE only. --dev skips this
+# block entirely: the checkout layout IS the layout.
 
 REPO_DATA="$REPO_DIR/data"
-if [ -d "$REPO_DATA" ] && [ ! -L "$REPO_DATA" ]; then
-  if [ -f "$DATA_DIR/persona_manager.db" ]; then
-    [ "$UPGRADE" -eq 0 ] && warn "$DATA_DIR already has a DB; migration from $REPO_DATA skipped"
-  else
-    [ "$UPGRADE" -eq 0 ] && info "migrating $REPO_DATA -> $DATA_DIR"
-    if [ "$FLAG_KEEP_ORIGINAL" -eq 1 ]; then
-      cp -a "$REPO_DATA/." "$DATA_DIR/"
+if [ "$FLAG_DEV" -eq 0 ]; then
+  if [ "$FLAG_MIGRATE" -eq 1 ]; then
+    if [ -f "$DATA_DIR/persona_manager.db" ]; then
+      warn "--migrate-checkout skipped: $DATA_DIR already has a DB"
     else
-      # move contents, keep the dir (the dev may want a symlink there)
-      find "$REPO_DATA" -mindepth 1 -maxdepth 1 -exec mv -t "$DATA_DIR/" {} +
-    fi
-    if [ "$FLAG_KEEP_ORIGINAL" -eq 0 ] && [ -z "$(ls -A "$REPO_DATA" 2>/dev/null)" ]; then
-      if ask_yesno "  Point $REPO_DATA -> $DATA_DIR (symlink, dev sees the same base)?" "n"; then
-        rmdir "$REPO_DATA" 2>/dev/null || true
-        [ -e "$REPO_DATA" ] || ln -s "$DATA_DIR" "$REPO_DATA"
-        ok "symlink created"
+      if [ -d "$REPO_DATA" ] && [ ! -L "$REPO_DATA" ] && [ -n "$(ls -A "$REPO_DATA" 2>/dev/null)" ]; then
+        info "copying $REPO_DATA -> $DATA_DIR"
+        cp -a "$REPO_DATA/." "$DATA_DIR/"
+      fi
+      if [ -f "$REPO_DIR/.env" ] && [ ! -f "$ENV_FILE" ]; then
+        info "copying $REPO_DIR/.env -> $ENV_FILE"
+        cp -a "$REPO_DIR/.env" "$ENV_FILE"
+        chmod 600 "$ENV_FILE"
       fi
     fi
+  else
+    if [ -d "$REPO_DATA" ] && [ ! -L "$REPO_DATA" ] && [ -n "$(ls -A "$REPO_DATA" 2>/dev/null)" ]; then
+      warn "checkout data/ found — ignored; production uses DATA_DIR (run with --migrate-checkout to copy)"
+    fi
+    if [ -f "$REPO_DIR/.env" ]; then
+      warn "checkout .env found — ignored; production uses ENV_FILE (run with --migrate-checkout to copy)"
+    fi
   fi
-fi
-
-if [ -f "$REPO_DIR/.env" ] && [ ! -f "$ENV_FILE" ]; then
-  [ "$UPGRADE" -eq 0 ] && info "migrating $REPO_DIR/.env -> $ENV_FILE"
-  if [ "$FLAG_KEEP_ORIGINAL" -eq 1 ]; then cp -a "$REPO_DIR/.env" "$ENV_FILE"
-  else mv "$REPO_DIR/.env" "$ENV_FILE"; fi
-  chmod 600 "$ENV_FILE"
 fi
 
 # ----------------------------------------------------------------- build ---
@@ -363,8 +369,9 @@ fi
 # Without a DB, the ExecStartPre `pwm recovery --strict` aborts
 # (pwm/recovery.py:41 db_ok=DB_PATH.exists() + :130 SystemExit) and the
 # installer would die at "service did not start". Run BEFORE the start and
-# AFTER the migration (above): initialize_db() is idempotent and preserves
-# a migrated repo/data. The admin hash already exists above -> non-interactive.
+# AFTER the checkout block (above): initialize_db() is idempotent and
+# preserves a copied repo/data (--migrate-checkout). The admin hash already
+# exists above -> non-interactive.
 "$VENV_BIN/pwm" init || fail "install aborted: see the cause and solution above"
 if [ "$UPGRADE" -eq 1 ]; then
   ok "Old installation detected, updating. Previous config: DB, service, metadata, env successfully loaded."

@@ -114,6 +114,33 @@ def test_installer_has_custom_install_and_smoke_flags():
     assert "--smoke-test" in script
 
 
+def test_installer_migrate_checkout_is_opt_in():
+    """Prod ignora repo/data + repo/.env com aviso; so copia com a flag."""
+    from pathlib import Path
+
+    script = (
+        Path(__file__).resolve().parents[1] / "scripts" / "install-service.sh"
+    ).read_text(encoding="utf-8")
+
+    assert "--migrate-checkout" in script
+    assert "checkout data/ found — ignored" in script
+    assert "checkout .env found — ignored" in script
+    assert "--migrate-checkout skipped:" in script
+
+
+def test_installer_migrate_checkout_uses_copy_never_move():
+    """Migracao e sempre COPIA (cp -a); o mv destrutivo do checkout acabou."""
+    from pathlib import Path
+
+    script = (
+        Path(__file__).resolve().parents[1] / "scripts" / "install-service.sh"
+    ).read_text(encoding="utf-8")
+
+    assert 'cp -a "$REPO_DATA/." "$DATA_DIR/"' in script
+    assert "mv -t" not in script
+    assert "migrating $REPO_DATA" not in script
+
+
 def test_installer_does_not_enable_linger():
     """Decisao: o installer nao habilita nem reporta linger (operacao manual)."""
     from pathlib import Path

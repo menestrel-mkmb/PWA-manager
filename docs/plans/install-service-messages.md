@@ -359,3 +359,17 @@ Caso só o `.env` falte (cripto íntegra): mesmo formato, status
 Observação: se o start do serviço falhar depois do abort de unidade
 (deps-check etc.), o instalador derrama os últimos 30 linhas do
 `journalctl --user -u pwa-manager` — mensagens já em en-us.
+
+### A5 — migração do checkout: opt-in e nunca destrutiva
+
+Plano completo em `docs/plans/runtime-production-v2.md`. O instalador de
+prod **não consome mais `repo/data`/`repo/.env` por default** — sem a
+flag, ambos são ignorados com `warn` ("checkout data/ found — ignored;
+production uses DATA_DIR (run with --migrate-checkout to copy)"). A flag
+nova `--migrate-checkout` **copia** (`cp -a`, nunca `mv`), só em
+DATA_DIR sem DB; sem flag → aviso de skip. `--keep-original` virou no-op
+deprecado e a pergunta de symlink `repo/data → DATA_DIR` foi removida.
+Novos guards em `tests/test_deps_check.py`:
+`test_installer_migrate_checkout_is_opt_in` e
+`test_installer_migrate_checkout_uses_copy_never_move` (proíbe `mv -t` e
+a assinatura antiga `migrating $REPO_DATA`).

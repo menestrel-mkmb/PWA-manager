@@ -1,6 +1,8 @@
 # Runtime de produção v2 — migração do checkout é opt-in e nunca destrutiva
 
-> Status: PLANO (não implementado). Escopo: eliminar a migração silenciosa
+> Status: **IMPLEMENTADO** (guards em `tests/test_deps_check.py`,
+> verificação: `bash -n`, `pytest` + `ruff` limpos). Escopo: eliminar a
+> migração silenciosa
 > (`mv`) de `repo/data` e `repo/.env` para os paths de produção no
 > `scripts/install-service.sh`. O checkout é fonte de **código**, não de
 > dados — dados de produção nascem/apontam exclusivamente para os paths
