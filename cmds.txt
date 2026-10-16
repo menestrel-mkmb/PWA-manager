@@ -193,21 +193,23 @@ rm -rf data .env && pwm init
 
 
 ================================================================
-2.1 PRODUCAO (systemd --user + linger)  [docs/runtime-production.md]
+2.1 PRODUCAO (systemd --user)               [docs/runtime-production.md]
         Guia passo a passo de maquina nova: [docs/fresh-start.md]
         Guards + modal de sessao:           [docs/firefoxpwa-guard-and-fresh-start.md]
 ================================================================
 
-# Instalacao (preflight -> porta -> senha admin -> venv fora do checkout
-#             -> pwm init -> unit -> linger -> shim -> smoke-test):
+# Instalacao (preflight -> porta/paths sem prompts -> senha admin -> venv
+#             fora do checkout -> pwm init -> unit -> shim -> curl minimo):
 ./scripts/install-service.sh
-./scripts/install-service.sh --yes        # nao-interativo (defaults XDG)
-./scripts/install-service.sh --dev        # unit aponta pro .venv do checkout
-./scripts/install-service.sh --offline    # usa ./wheelhouse (sem rede)
-./scripts/install-service.sh --uninstall  # remove servico + shim (mantem dados)
+./scripts/install-service.sh --custom-install   # prompts: porta/paths/symlink/kill
+./scripts/install-service.sh --smoke-test       # + smoke-test.sh e apply e2e
+./scripts/install-service.sh --dev              # unit aponta pro .venv do checkout
+./scripts/install-service.sh --offline          # usa ./wheelhouse (sem rede)
+./scripts/install-service.sh --uninstall        # remove servico + shim (mantem dados)
 ./scripts/install-service.sh --help
 # O installer ja roda `pwm init` (idempotente): em maquina fresca o DB e
 # criado sozinho — sem ele o ExecStartPre --strict abortava o start.
+# Resumo final + avisos/erros ficam no journal: journalctl --user -t pwa-install
 
 # Prefixos (defaults XDG; o instalador aceita --data-dir= --env-file= --port=):
 #   codigo   ~/.local/lib/pwa-manager/venv
@@ -222,9 +224,9 @@ systemctl --user restart pwa-manager
 systemctl --user stop pwa-manager
 journalctl --user -u pwa-manager -f          # logs
 systemctl --user disable pwa-manager          # desliga o auto-start
-# SO ESCALA linger via `sudo loginctl enable-linger <outro-user>` (RP-D7):
+# Linger e MANUAL (o instalador nao toca em loginctl):
 loginctl show-user "$USER" -p Linger
-loginctl enable-linger "$USER"               # feito pelo instalador
+loginctl enable-linger "$USER"
 
 # Porta/dados vivem na UNIT (Environment=), NAO no .env:
 #   PWM_PORT / PWM_DATA_DIR / PWM_ENV_FILE / PWM_LOG_LEVEL

@@ -1,6 +1,6 @@
 # Plano — output da instalação do serviço
 
-> Status: PLANO (não implementado). Escopo: reformular o output/fluxo de
+> Status: IMPLEMENTADO. Escopo: reformular o output/fluxo de
 > `scripts/install-service.sh` e as mensagens do `pwm init` que aparecem
 > durante a instalação, conforme decisões registradas abaixo.
 

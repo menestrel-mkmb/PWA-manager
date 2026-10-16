@@ -6,7 +6,6 @@ from pathlib import Path
 import bcrypt
 import typer
 from rich.console import Console
-from rich.panel import Panel
 
 from pwm import firefoxpwa
 from pwm.config import DB_PATH, ENV_FILE, ensure_directories, get_settings
@@ -175,7 +174,7 @@ def init():
 
     if aes and (not vault_ok or not sentinel_ok):
         console.print(
-            "[red]⛔ Bloqueio: existem perfis criptografados "
+            "[red]Bloqueio: existem perfis criptografados "
             f"({len(aes)} `.aes`) mas o cofre está incompleto "
             f"(vault.json={vault_ok}, key-sentinel.aes={sentinel_ok}).[/]"
         )
@@ -189,8 +188,9 @@ def init():
 
     if aes:
         console.print(
-            "[yellow]⚠️  Restauração detectada: os `.aes` só abrem com a "
-            "senha mestra do backup de origem.[/]"
+            "[yellow]Arquivos criptografados encontrados: você deve usar a "
+            "mesma senha da instalação anterior; pelo zero knowledge é "
+            "impossível recuperar sem ela.[/]"
         )
 
     ensure_directories()
@@ -220,17 +220,17 @@ def init():
             initialize_db()
         finally:
             db.clear_database_key()
-        console.print("[green]✅ Cofre criado e banco cifrado em repouso[/]")
+        console.print("[green]Cofre criado e banco cifrado em repouso[/]")
     else:
         try:
             initialize_db()
         except Exception as e:  # noqa: BLE001 — DB existente cipher sem chave segue pós-unlock
             if not (db_fresh and vault_ok):
-                console.print(f"[yellow]⏳ DB adiada ao unlock ({e})[/]")
+                console.print(f"[yellow]DB adiada ao unlock ({e})[/]")
 
     settings = get_settings()
     if not settings.admin_password_hash:
-        console.print("[yellow]⚠️  ADMIN_PASSWORD_HASH não encontrado no .env[/]")
+        console.print("[yellow]ADMIN_PASSWORD_HASH não encontrado no .env[/]")
         pwd = typer.prompt(
             "Defina a senha de admin", hide_input=True, confirmation_prompt=True
         )
@@ -238,15 +238,13 @@ def init():
 
         with open(ENV_FILE, "w") as f:
             f.write(f"ADMIN_PASSWORD_HASH={hashed}\n")
-        console.print("[green]✅ Hash gerado e salvo em .env[/]")
+        console.print("[green]Hash gerado e salvo em .env[/]")
     else:
-        console.print("[green]✅ .env já configurado[/]")
+        console.print("[green].env já configurado[/]")
 
     # Hash bcrypt é alvo de brute-force offline: restrito ao dono,
     # inclusive em .env pré-existentes com permissão frouxa
     os.chmod(ENV_FILE, 0o600)
-
-    console.print(Panel("🏗️  Foundation inicializada com sucesso!", border_style="blue"))
 
 
 @app.command(name="crypto-test")
@@ -260,9 +258,9 @@ def crypto_test():
         encrypt_profile(test_data, test_pass, test_file)
         decrypted = decrypt_profile(test_file, test_pass)
         assert decrypted == test_data
-        console.print("[green]✅ Crypto round-trip OK[/]")
+        console.print("[green]Crypto round-trip OK[/]")
     except Exception as e:  # noqa: BLE001 — comando de diagnóstico deve reportar qualquer falha
-        console.print(f"[red]❌ Crypto FAILED: {e}[/]")
+        console.print(f"[red]Crypto FAILED: {e}[/]")
         raise typer.Exit(1)
     finally:
         if test_file.exists():

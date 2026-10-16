@@ -33,12 +33,12 @@ Restrições effective:
 - `--workers 1` obrigatório — sessão (`SecureSessionStore`) e watcher vivem no processo.
 - `ReadWritePaths` define as únicas escritas permitidas; RWI denied  4 escritas essenciais levam a no-op silencioso.
 - `MemoryMax=512M` compatível com streaming de criptografia (RAM constante, ~1 MiB por leitura).
-- `WantedBy=graphical-session.target`; `Linger=yes` após login (boot sem sessão interativa).
+- `WantedBy=graphical-session.target`. Linger **não** é habilitado pelo instalador (operação manual: `loginctl enable-linger $USER`); sem linger o serviço nasce no login.
 - Escalonamento é por usuário Linux: `systemctl --user`; instalador independente por usuário.
 
 ## Instalador (`scripts/install-service.sh`)
 
-Bandeiras: `--yes`, `--dev`, `--offline`, `--uninstall`, `--keep-original`, `--port=`, `--data-dir=`, `--env-file=`. Executa preflight (deps-check), `pwm init`, renderização da unidade, shim CLI `~/.local/bin/pwm` (mesmas variáveis do serviço), smoke test (`scripts/smoke-test.sh`); com `PWM_TEST_PASSWORD` executa apply end-to-end (login 200 + `POST /api/actions/apply` `failed == []`).
+Bandeiras: `--custom-install` (prompts interativos de porta/paths/symlink/kill), `--smoke-test` (pós-validação completa), `--dev`, `--offline`, `--uninstall`, `--keep-original`, `--port=`, `--data-dir=`, `--env-file=` (`--yes` é alias sem efeito: o padrão já não pergunta). Sem prompts por default: portas/paths usam os defaults (porta ocupada → kill do uvicorn do checkout ou sugestão automática); senha admin/mestre são os únicos inputs sempre pedidos. Executa preflight com linha `Requerimentos encontrados: ...`, `pwm init`, renderização da unidade, shim CLI `~/.local/bin/pwm` (mesmas variáveis do serviço) e um curl mínimo de API/UI; com `--smoke-test` roda `scripts/smoke-test.sh` e, com `PWM_TEST_PASSWORD`, apply end-to-end (login 200 + `POST /api/actions/apply` `failed == []`). Instalação anterior detectada → migração silenciosa + mensagem única de atualização. Avisos, erros e o resumo final vão para o journal do usuário: `journalctl --user -t pwa-install`.
 
 Layout: código `~/.local/lib/pwa-manager/venv` (pip install ., não-editável, pacotes `["pwm","adapter"]` + `force-include ui`), dados `~/.local/share/pwa-manager`, env `~/.config/pwa-manager/.env` chmod 0600.
 
@@ -110,6 +110,6 @@ Lidas em `pwm/config.py` (raiz de dados) e `pwm/external.py` (stores host). `.en
 | Sessão expirada (15 min) | modal → OK → re-login |
 | Loop de recovery | `pwm resolve --type <t> --id <i> --action <a>` por anomalia |
 | Página em branco | refresh forçado; `scripts/validate_phase4.sh` (dev) |
-| Boot após reboot | `Linger=yes` garante serviço antes do login gráfico |
+| Boot após reboot | Linger é manual (`loginctl enable-linger $USER`); sem ele o serviço nasce no login |
 | Erro `extra fields not permitted` | variável estranha no `.env` — mover para `Environment=` |
 | Erro `Read-only file system` | caminho fora do `ReadWritePaths` — revisar unit |

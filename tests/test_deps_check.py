@@ -102,6 +102,58 @@ def test_smoke_test_checks_firefoxpwa_runtime():
     assert "PWM_SKIP_DEP_FIREFOXPWA" in script
 
 
+def test_installer_has_custom_install_and_smoke_flags():
+    """Flags novas: prompts so com --custom-install; smoke so com --smoke-test."""
+    from pathlib import Path
+
+    script = (
+        Path(__file__).resolve().parents[1] / "scripts" / "install-service.sh"
+    ).read_text(encoding="utf-8")
+
+    assert "--custom-install" in script
+    assert "--smoke-test" in script
+
+
+def test_installer_does_not_enable_linger():
+    """Decisao: o installer nao habilita nem reporta linger (operacao manual)."""
+    from pathlib import Path
+
+    script = (
+        Path(__file__).resolve().parents[1] / "scripts" / "install-service.sh"
+    ).read_text(encoding="utf-8")
+
+    assert "loginctl" not in script
+
+
+def test_installer_logs_summary_to_journal():
+    """Avisos, erros e o resumo final vao para o journal do usuario."""
+    from pathlib import Path
+
+    script = (
+        Path(__file__).resolve().parents[1] / "scripts" / "install-service.sh"
+    ).read_text(encoding="utf-8")
+
+    assert "systemd-cat --user -t pwa-install" in script
+    assert "journalctl --user -t pwa-install" in script
+
+
+def test_installer_is_emoji_free():
+    """Saida da instalacao sem emojis — hierarquia via prefixo textual."""
+    import re
+    from pathlib import Path
+
+    script = (
+        Path(__file__).resolve().parents[1] / "scripts" / "install-service.sh"
+    ).read_text(encoding="utf-8")
+    smoke = (
+        Path(__file__).resolve().parents[1] / "scripts" / "smoke-test.sh"
+    ).read_text(encoding="utf-8")
+
+    emoji = re.compile("[\U0001F000-\U0001FAFF☀-➿️]")
+    assert not emoji.search(script), emoji.findall(script)
+    assert not emoji.search(smoke), emoji.findall(smoke)
+
+
 def test_unit_blocks_start_without_runtime():
     """G2: deps-check é o PRIMEIRO ExecStartPre — falha legível no journal."""
     from pathlib import Path

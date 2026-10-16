@@ -12,10 +12,10 @@ set -euo pipefail
 PORT="${PWM_PORT:-8765}"
 PASSWORD="${PWM_TEST_PASSWORD:-test}"
 
-ok()   { echo "  ✅ $1"; }
-fail() { echo "  ❌ $1"; exit 1; }
+ok()   { echo "  ok    $1"; }
+fail() { echo "  erro  $1"; exit 1; }
 
-echo "🔍 PWA Manager Smoke Test"
+echo "PWA Manager Smoke Test"
 
 HAVE_SYSTEMD=0
 if command -v systemctl >/dev/null && systemctl --user list-unit-files 2>/dev/null | grep -q pwa-manager; then
@@ -54,13 +54,13 @@ if [ "$HAVE_SYSTEMD" = "1" ]; then
   systemctl --user is-active --quiet pwa-manager.service \
     && ok "service active" || fail "service inactive"
 else
-  echo "  ℹ️  systemd ausente/serviço não instalado — checagem direta"
+  echo "  info  systemd ausente/serviço não instalado — checagem direta"
 fi
 
 # 1.5 Runtime firefoxpwa: dependência DURA (ExecStartPre deps-check bloqueia
 #     o start sem ele). Ver docs/firefoxpwa-guard-and-fresh-start.md.
 if [ "${PWM_SKIP_DEP_FIREFOXPWA:-0}" = "1" ]; then
-  echo "  ℹ️  firefoxpwa check pulado (PWM_SKIP_DEP_FIREFOXPWA)"
+  echo "  info  firefoxpwa check pulado (PWM_SKIP_DEP_FIREFOXPWA)"
 elif command -v firefoxpwa >/dev/null; then
   ok "firefoxpwa runtime presente ($(command -v firefoxpwa))"
 else
@@ -78,7 +78,7 @@ CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/auth/login" \
 CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/auth/login" \
   -H "Content-Type: application/json" -d "{\"password\":\"${PASSWORD}\"}")
 [ "$CODE" = "200" ] && ok "login OK com PWM_TEST_PASSWORD" \
-  || echo "  ℹ️  login skip (${CODE}) — defina PWM_TEST_PASSWORD para validar"
+  || echo "  info  login skip (${CODE}) — defina PWM_TEST_PASSWORD para validar"
 
 # 3. DB íntegro
 "$PWM_BIN" db verify-integrity > /dev/null \
@@ -96,7 +96,7 @@ curl -s "$BASE/" | grep -q "PWA Manager" && ok "UI accessible" \
 if [ "$HAVE_SYSTEMD" = "1" ]; then
   if journalctl --user -u pwa-manager.service --since "1 hour ago" \
        | grep -qi "critical\|fatal"; then
-    echo "  ⚠️  Critical errors nos logs:"
+    echo "  aviso Critical errors nos logs:"
     journalctl --user -u pwa-manager.service --since "1 hour ago" \
       | grep -i "critical\|fatal" | head -5
   else
@@ -104,4 +104,4 @@ if [ "$HAVE_SYSTEMD" = "1" ]; then
   fi
 fi
 
-echo "🎉 Smoke test PASSED"
+echo "Smoke test PASSED"

@@ -61,7 +61,7 @@ def test_init_warns_but_proceeds_with_full_restore_state(app_env):
     _write_manager_aes(app_env)
     result = runner.invoke(cli.app, ["init"], input="admin-pass\nadmin-pass\n")
     assert result.exit_code == 0, result.output
-    assert "Restauração detectada" in result.output
+    assert "Arquivos criptografados encontrados" in result.output
     assert (app_env / "vault.json").exists()
 
 
