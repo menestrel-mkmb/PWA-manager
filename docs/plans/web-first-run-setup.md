@@ -1,0 +1,227 @@
+# Web first-run setup — instalação sem senha + onboarding visual + wizard de troca
+
+> Status: **PLANO** (não implementado). Origem: pedido do dono — "quero só uma
+> forma VISUAL e via WEB de ter a instalação e a configuração do manager, ao
+> invés de ser apenas via terminal", **sem tocar no zero-knowledge**. Escopo
+> fechado: **SetupView (on-board) + wizard de troca de senha** (Fase 5/P3 do
+> mestre `docs/plans/vault-n-backup-v2.md`).
+
+## 0. Premissas e decisões fechadas
+
+| # | Decisão |
+|---|---|
+| D-a | **Instalador não pede senha nenhuma.** Fresh = só o manager (estrutura, serviço, unidade, shim). Senhas nascem na web no primeiro acesso. |
+| D-b | **Zero-knowledge intacto**: master existe só no browser (derivação PBKDF2 local; só 32 bytes viajam — mesmo contrato do `/auth/unlock` atual). `vault.json` guarda apenas `salt+iterations` → servidor pode criá-lo sem saber a senha. Admin = bcrypt em `ADMIN_PASSWORD_HASH` (0600) — mesmo nível de confiança do `/auth/login`. |
+| D-c | **Stateless em config válida**: com hash+cofre existentes o gerenciador não percebe "primeira vez" — login normal, sem tela de setup (bootstrap nega). |
+| D-d | **Onboarding com senha única**: um input de senha (medidor de força + confirmação) com checkbox **"usar a mesma senha (recomendado)" pré-marcado**; senhas diferentes = modo avançado. Preserva a senha única pós-onboarding (`ui/stores/auth.js` login → auto-unlock). |
+| D-e | **Estado virgem é estado de bootstrap** — rota pública nova (`/api/setup/bootstrap`) autorizada só nos estados não-logáveis; tudo fora disso continua exigindo JWT/login como hoje. |
+| D-f | **`.aes` > 0 nunca é sobrescrito** pela web: guards do init v1 valem também na API (bloqueio absoluto, sem escape remoto). |
+| D-g | CLI `pwm init` em TTY continua pedindo senha (ação humana explícita); só o instalador usa o modo estrutura-por-expressão. |
+
+## 1. Estado atual (auditoria — o que já existe)
+
+- **API de setup pronta e testada** (`adapter/routes/setup.py`, 7 testes em
+  `tests/test_vault_v1.py`): `GET /api/setup/state`, `POST /api/setup/inspect`
+  (salt+iterações do bundle), `POST /api/setup/restore-backup` (prova TODOS
+  os `.aes`, deselo pré-extração v3/D12, sentinela invalidada no fim).
+  Documentada em `docs/reference/api.md` §Setup.
+- **`SetupView` nunca existiu** (nem no histórico do git): a promessa de UI
+  mínima do plano v1 §4.6 ficou só no papel. FSM atual (`ui/stores/auth.js`):
+  `login → unlock → recovery → dashboard`.
+- **Troca de senha mestra**: CLI completo (`pwm vault change-master-password`
+  → `run_password_switch` em `pwm/vault.py:369`, 3 fases, retomável por
+  `runtime_state["vault"]`, re-selo D9). **Wizard UI (Fase 5/P3): não existe.**
+- **Troca de senha admin**: não existe (nem comando, nem rota — lacuna
+  registrada em `docs/plans/misc-one-pass-tp-rule-them-all.md:213`; fica
+  fora deste plano, exceto o "reset de admin" do §B2).
+- **Bloqueios atuais ao fluxo web**:
+  1. Cookie JWT só nasce no `/auth/login` (`adapter/routes/auth.py:100`) e
+     `get_session_id` exige JWT (`adapter/dependencies.py:27`) → no zero-hash
+     **nenhuma rota de setup é alcançável** (ovo-e-galinha).
+  2. `pwm recovery --strict` aborta sem DB (`pwm/recovery.py:61,169`) → o
+     serviço não sobe sem `pwm init` ter criado DB (que exige senha).
+  3. Login sem hash = 500 (`adapter/routes/auth.py:72`).
+
+## 2. Matriz de estados (fonte: `/api/setup/state` + `ADMIN_PASSWORD_HASH`)
+
+| # | hash | vault | sentinel | `.aes` | Tela |
+|---|---|---|---|---|---|
+| S1 | ✗ | ✗ | ✗ | 0 | **Onboarding**: criar senha única (admin+master) → initialize → unlock confirmed → sentinel |
+| S2 | ✓ | ✗ | ✗ | 0 | Login → crypto-params sem salt ⇒ guia "config incompleta: criar cofre novo" (sem dado a perder) |
+| S3 | ✗ | ✓ | ✓ | ≥0 | **Reset de admin** (paridade com o bootstrap TTY do `pwm init`: cripto íntegra, só o hash falta) → login normal |
+| S4 | ✗ | ✓ | ✗ | 0 | Reset de admin + unlock confirmed cria o sentinel |
+| S5 | ✗ | ✓ | ✗ | ≥0 | **Guia de backup incompleto** (nunca avançar) |
+| S6 | ✗ | ✗ | — | ≥0 | **Guia de bloqueio** (guards v1: cofre ausente com `.aes` → perda irrecuperável; escape = recolocar `vault.json`/sentinel ou start-over manual) |
+| S7 | ✓ | ✓ | ✗ | ≥0 | Login → unlock `confirmed=true` (mensagem atual `FIRST_RUN_CONFIRM_MESSAGE`) → sentinel |
+| S8 | ✓ | ✓ | ✓ | ≥0 | **Stateless**: login → senha única → dashboard (nenhuma tela de setup) |
+| S9 | (qualquer) | `vault_state.mode == "password_switch"` | — | — | Retomada do wizard de troca (Fase D) |
+
+Falhas de senha em qualquer tela: 401/409 com **guia** — "backup antigo
+restaurado, mas as senhas não coincidem; você precisa da senha antiga para
+restaurar os dados" + instrução de escape.
+
+## 3. Fase A — máquina virgem instala e sobe
+
+1. **`pwm/recovery.py`**: exceção *virgem* — `DB_PATH` inexistente **e**
+   `load_vault() is None` **e** 0 `.aes` **e** sem sentinel ⇒
+   `db_ok=None` (como FS-mode), `strict` não aborta, anomalias vazias.
+   Cobertura: teste unitário dos 4 flags combinados (não aborta) × flag
+   ausente (aborta como hoje).
+2. **`pwm init`**: env `PWM_INIT_STRUCTURE_ONLY=1` ⇒ cria só os dirs,
+   **zero prompts, zero vault, zero DB, zero hash**; os guards de abort
+   (`.aes` > 0 com `vault.json`/sentinel/`.env` faltando) continuam
+   obrigatórios (S5/S6 valem aqui). Sem a env, TTY = comportamento atual
+   (D-g).
+3. **`scripts/install-service.sh`**:
+   - remove o bloco `prompt_secret` de admin e o prompt de master;
+   - no fresh (UPGRADE=0) exporta `PWM_INIT_STRUCTURE_ONLY=1` antes do
+     `pwm init`; update inalterado (já é prompt-free);
+   - nova saída após o healthcheck:
+     `first-run: open http://127.0.0.1:<port> to create your passwords`
+     (e linha equivalente no Summary);
+   - `--custom-install` perde só os prompts de senha (paths/porta/kill
+     permanecem).
+4. **`scripts/smoke-test.sh`**: resposta 500 com
+   `"ADMIN_PASSWORD_HASH não configurado"` ⇒ reportar
+   `first-run pending (no admin hash)` e pular só as checagens de senha;
+   serviço + `GET /status` seguem obrigatórios.
+5. **DB no primeiro unlock**: `adapter/warmup.py:66` `initialize_db()`
+   idempotente cria schema cipher do zero (verificar com teste E2E que
+   arquivo novo nasce com `PRAGMA key`); import do `config.json` vivo já
+   roda no mesmo warmup ("copia o config e afins" — automático).
+
+## 4. Fase B — API de bootstrap (fecha o ovo-e-galinha)
+
+1. **`POST /api/setup/bootstrap`** (pública), autorizada **só** fora de S8:
+   - S1 → cria sessão (cookie igual ao login) + `state` completo;
+   - S3/S4 → cria sessão + flag `admin_reset_only` (reset de admin; prova
+     = cripto íntegra, mesma confiança do bootstrap TTY de hoje);
+   - demais (S5–S7) → **401** (login normal, D-c).
+2. **`POST /api/setup/initialize`** (sessão do bootstrap; corpos: só o hash
+   admin — a senha master NUNCA sai do browser):
+   - guards D-f (0 `.aes`, sem cofre existente);
+   - grava `ADMIN_PASSWORD_HASH` no `ENV_FILE` (0600) — idempotente;
+   - cria `vault.json` (salt aleatório) → resposta com
+     `{salt_b64, iterations}` (= crypto-params);
+   - cliente deriva localmente → `POST /auth/unlock {aes_key, confirmed}`
+     com a sessão do bootstrap → sentinel + warmup + dashboard.
+   - Reset de admin (S3/S4): rota irmã `POST /api/setup/admin-password`
+     (só hash; sem tocar no cofre).
+3. **Cara-crachá (salt fingerprint)**: `POST /api/setup/inspect` já devolve
+   `salt_b64` do bundle; a UI compara com o salt local
+   (`GET /config/crypto-params`) quando houver cofre local e **avisa antes
+   de restaurar** se divergirem (`salt_fp` — mesmo helper do CLI em
+   `pwm/vault.py`). Batida ≠ bloqueio: segue com aviso explícito.
+4. **Guias**: textos novos no `UnlockView`/restore (401/409):
+   - senha errada pós-restauração ⇒ "backup antigo restaurado, mas as
+     senhas não coincidem, você precisa da senha antiga…";
+   - sentinela órfã com 0 `.aes` ⇒ replace já suportado
+     (`replace_sentinel`);
+   - copy de tutorial: restauração exige a **mesma senha**; **troca de
+     senha não acontece aqui** — só depois do login, em modo seguro.
+5. `GET /api/setup/state` ganha `admin_hash_present` (+ expõe
+   `vault_state` já existente) — entra na matriz §2.
+
+## 5. Fase C — UI de onboarding
+
+1. **`ui/stores/auth.js`**: estado inicial `bootstrap` (chama
+   `/api/setup/bootstrap` no mount) → `setup` (S1/S3/S4) ou `login`
+   (401 ⇒ normal; S8 continua stateless). FSM:
+   `bootstrap → setup | login → unlock → (recovery) → dashboard`.
+2. **`SetupView`** (novo componente; nunca existiu):
+   - passo 1: senha única (input com **medidor de força** +
+     confirmação) — checkbox "usar a mesma senha (recomendado)" pré-marcado
+     ⇒ numa só tela define admin+master; desmarcado ⇒ dois passos
+     (admin, depois master) com medidor em cada;
+   - copy zero-knowledge ("não pode ser recuperada"), aviso de backup
+     ("guarde o `.env` + `vault.json` + `sentinel`");
+   - passo 2: submeter `initialize` → derivação local → unlock confirmed →
+     dashboard (senha única assume o restante);
+   - fluxos de guia (S5/S6) renderizados a partir do `state` (nunca
+     oferecem "continuar" quando `.aes` > 0 incompleto).
+3. **`ui/lib/strength.js`** (novo, sem dependências — repo não tem build
+   npm): scoring por comprimento/classes/padrões comuns + barra
+   (`fraca/média/forte`), exigência mínima configurada (ex.: ≥ 10 chars e
+   classe mista) com razão legível.
+4. **Restore no on-board** (`SetupView` etapa "Restaurar backup", herda o
+   contrato D7): upload → `inspect` → cara-crachá → `aes_key_b64` derivada
+   **no browser** com salt do bundle → `restore-backup` → sucesso ⇒
+   sentinela invalidada ⇒ próximo login cai no reconfirm (mensagem atual);
+   409 ⇒ guia §4.4.
+
+## 6. Fase D — wizard de troca de senha (Fase 5/P3 do mestre)
+
+1. **API** (nova, `adapter/routes/vault.py`):
+   - `POST /api/vault/password-switch` (sessão + `new_key_b64` derivada no
+     browser; `old_key` = `aes_key` da sessão) → roda
+     `run_password_switch(old, new)` (`pwm/vault.py:369`, `seal=False` —
+     D9 mantido) com **SSE** no padrão SSE-over-fetch de `ui/lib/api.js`;
+   - `GET /api/vault/password-switch/status` → fase atual
+     (`runtime_state["vault"]`) p/ retomada e pré-condições
+     (`in_use`, `pending`, conflito D4) traduzidas em motivos legíveis;
+   - precondições falham ⇒ 409 estruturado `{reason, hint}` (nunca
+     stacktrace).
+2. **UI** (pós-login, Configurações/Segurança): wizard com as 3 fases
+   visíveis (decrypt → reconfirm → reencrypt), barra de progresso via SSE,
+   retomada automática se `vault_state.mode == "password_switch"` (S9),
+   bloqueios exibidos com o motivo ("modo seguro" — nenhum perfil em uso,
+   `pwm pending` vazio, sem conflito D4).
+3. **Integração com o tutorial**: textos do on-board apontam para cá
+   ("trocar senha: depois do login, em Segurança — nunca durante
+   restauração"); textos do wizard reforçam a regra da restauração (mesma
+   senha, exceto sentinela órfã).
+
+## 7. Arquivos tocados
+
+| Arquivo | Mudança |
+|---|---|
+| `pwm/recovery.py` | exceção virgem (`db_ok=None`) |
+| `pwm/cli.py` | `PWM_INIT_STRUCTURE_ONLY` no `init` (+ guards intactos) |
+| `scripts/install-service.sh` | sem prompts de senha; env estrutura; linha `first-run: …` |
+| `scripts/smoke-test.sh` | caminho `first-run pending` no 500 de hash ausente |
+| `adapter/routes/setup.py` | `bootstrap`, `initialize`, `admin-password`; `state` + `admin_hash_present` |
+| `adapter/routes/vault.py` (novo) | `password-switch` SSE + status |
+| `ui/stores/auth.js` | estado `bootstrap`/`setup` na FSM |
+| `ui/components/SetupView.js` (novo) | onboarding + restore + guias |
+| `ui/components/ChangePasswordWizard.js` (novo) | wizard pós-login |
+| `ui/components/UnlockView.js` | copy de guia (401/409, restauração) |
+| `ui/lib/strength.js` (novo) | medidor de força sem deps |
+| testes | ver §8 |
+| docs | `runtime.md` (install sem senha + first-run), `api.md` (novas rotas + matriz), `operations.md` (troca via UI), `vault-n-backup-v2.md` (Fase 5 ao concluir) |
+
+## 8. Testes e aceitação
+
+- **T-recovery**: matriz virgem (4 flags) × não-virgem; `--strict` não
+  aborta só no virgem.
+- **T-init-structure**: estrutura-por-env não cria vault/DB/hash e **não
+  promove** estado com `.aes` incompleto (aborta igual).
+- **T-bootstrap**: S1 → 200+cookie; S8 → 401; S3/S4 → 200
+  `admin_reset_only`; S5–S7 → 401.
+- **T-initialize**: 0 `.aes` cria hash (0600)+vault+salt; re-chamada é
+  idempotente/recusa; com `.aes` > 0 → 409.
+- **T-restore-guia**: 409 com mensagem de guia; cara-crachá divergente
+  sinalizado na UI (nó do componente).
+- **T-password-switch**: rota SSE 3 fases happy path; precondição
+  falhando → 409 estruturado; retomada por fase (espelha T-change do CLI).
+- **T-installer**: fresh não contém `prompt_secret` no caminho; saída tem
+  `first-run:`; update inalterado; smoke virgin.
+- **Gates**: `pytest` completo, `ruff`, `node --check` em todos os `.js`
+  novos, `bash -n` nos scripts.
+- **E2E manual (checklist)**: fresh real → abrir URL → medidor → senha
+  única → dashboard; restore de bundle com senha certa/errada; wizard de
+  troca completo + kill no meio (retomada).
+
+## 9. Riscos a confirmar na implementação
+
+1. `initialize_db()` de zero a partir do warmup (arquivo novo + `PRAGMA
+   key`) — provar com teste E2E antes de mexer no instalador.
+2. Boot do adapter com `ENV_FILE` inexistente (`get_settings`) e sem
+   `vault.json` — lifespan em FS-mode já tolera cofre ausente? (verificar
+   `adapter/main.py`).
+3. Smoke/E2E existentes que pressupõem hash instalado — atualizar os
+   guards de teste junto com a mudança do instalador (não depois).
+4. `/config/crypto-params` pré-unlock com sessão do bootstrap — confirmar
+   que `get_session_id` basta (sim, `system.py:37`) e que o salt existe
+   após `initialize` (S1) mas não antes.
+5. Recusa explícita: nenhum caminho novo permite derivar/recriar vault
+   sob `.aes` existente (invariante v1 F1/F2 preservada — D-f).
