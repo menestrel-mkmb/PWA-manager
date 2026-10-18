@@ -14,6 +14,14 @@ import PasswordRequirements from "./PasswordRequirements.js";
 
 const STEPS = ["Backup", "Verificar", "Nova senha", "Conclusão"];
 
+// Fases ao vivo (eventos SSE `stage`) — o dono acompanha o que o backend
+// está fazendo SEM recorrer ao journalctl (feedback 2026-10-18).
+const STAGE_LABELS = {
+    decrypt: "Abrindo artefatos protegidos…",
+    rekey: "Criando o novo banco cifrado (SQLCipher)…",
+    reconfirm: "Gravando a sentinela da chave nova…",
+};
+
 export default {
     name: "ChangePasswordWizard",
     components: { PasswordRequirements },
@@ -29,6 +37,7 @@ export default {
         const pwd2 = ref("");
         const busy = ref(false);
         const phase = ref("");
+        const liveStage = ref("");
         const errorMsg = ref("");
         const result = ref(null);      // payload do evento `complete`
         const confirmed = ref(false);  // etapa de confirmação (D-d)
@@ -38,7 +47,7 @@ export default {
         const pre = computed(() => status.value?.preconditions);
         const stage = computed(() => status.value?.stage);
         // Retomada pós-reconfirm: a senha ATUAL (a nova) prova a sessão.
-        const resumeMode = computed(() => stage.value === "reencrypt");
+        const resumeMode = computed(() => stage.value === "reconfirm");
         const running = computed(() => !!stage.value && !result.value);
         // Checklist sempre visível (X/check): o item "coincidem" só quando
         // o campo de confirmação existe (resumeMode não o tem).
@@ -126,13 +135,14 @@ export default {
             busy.value = true;
             errorMsg.value = "";
             result.value = null;
+            liveStage.value = "";
             try {
                 const params = await Api.get("/config/crypto-params");
                 phase.value = "Derivando a nova chave (neste navegador)…";
                 const newKey = await CryptoUtil.deriveKey(
                     pwd.value, params.salt_b64, params.iterations,
                 );
-                phase.value = "Re-chaveando cofre, sentinelas e banco (fases)…";
+                phase.value = "Trocando senha mestra (fases ao vivo)…";
                 await Api.streamSSE(
                     "/vault/password-switch",
                     {
@@ -140,9 +150,15 @@ export default {
                         backup_id: backup.value.backup_id,
                     },
                     {
+                        stage: (data) => {
+                            liveStage.value = data.stage;
+                            phase.value = STAGE_LABELS[data.stage]
+                                || "Trocando senha mestra…";
+                        },
                         complete: (data) => {
                             result.value = data;
                             phase.value = "";
+                            liveStage.value = "";
                             if (data.reauth_required) {
                                 // Sessão invalidada de propósito: limpa o erro
                                 // para o próximo login não herdar a mensagem.
@@ -174,8 +190,8 @@ export default {
 
         return {
             auth, status, loading, step, steps: STEPS, backup, verified,
-            pwd, pwd2, busy, phase, errorMsg, result, confirmed, meter,
-            requirements, pre, stage, resumeMode, running, formOk,
+            pwd, pwd2, busy, phase, liveStage, errorMsg, result, confirmed,
+            meter, requirements, pre, stage, resumeMode, running, formOk,
             badgeClass, loadStatus, createBackup, verifyBackup,
             startConfirm, submit, backToLogin,
         };
@@ -198,6 +214,11 @@ export default {
               </div>
               <p class="small text-secondary" v-if="result.rekeyed !== undefined">
                 Banco re-chaveado: <strong>{{ result.rekeyed ? 'sim' : 'não precisou' }}</strong>.
+              </p>
+              <p class="small text-secondary">
+                Perfis <strong>não foram re-cifrados</strong>: seguem
+                desbloqueados (ciclo pós-first-run) — o próximo lock normal
+                re-sela com a chave nova.
               </p>
               <div class="alert alert-light border py-2 small" v-if="result.backup">
                 Backup pré-troca em <code>{{ result.backup.dir }}</code> —
@@ -288,10 +309,19 @@ export default {
               <!-- Saga step 3: nova senha (derivação no browser + SSE) -->
               <template v-else-if="step === 3">
                 <p class="text-secondary small">
-                  A chave nova é derivada <em>neste navegador</em> e re-chaveia
-                  cofre, sentinelas e banco. <strong>Não pode ser recuperada</strong>:
+                  A chave nova é derivada <em>neste navegador</em> e troca o
+                  banco (SQLCipher) e a sentinela. Os perfis <strong>não são
+                  re-cifrados</strong> — seguem desbloqueados (ciclo
+                  pós-first-run). A senha <strong>não pode ser recuperada</strong>:
                   guarde o backup dos dados ({{ backup?.dir }}) e a nova senha.
                 </p>
+
+                <!-- Fases ao vivo (SSE `stage`): troca nunca é muda na UI -->
+                <div v-if="busy" class="alert alert-primary py-2">
+                  <span class="spinner-border spinner-border-sm me-2"></span>
+                  <strong>Trocando senha mestra</strong>
+                  — {{ phase || 'preparando…' }}
+                </div>
 
                 <form @submit.prevent="startConfirm">
                   <div class="mb-2">

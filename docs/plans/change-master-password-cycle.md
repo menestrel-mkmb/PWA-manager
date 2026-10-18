@@ -143,11 +143,6 @@ Nova sequência interativa:
 
 ## 9. Riscos / consequências documentadas
 
-- **Retomada morta pós-crash na reencrypt** (aceito pelo dono): `.aes`
-  sob a chave nova + guard "sempre bloquear" → recuperação é pelo backup
-  pré-troca (personas/scripts) + `pwm lock` dos dirs restantes com a nova
-  senha; documentado em operations.md. Fases perigosas
-  (decrypt/rekey/reconfirm) continuam retomáveis (0 `.aes`).
 - Guard só nos **chamadores** (CLI/API), não dentro de
   `run_password_switch` — qualquer caminho novo futuro precisará chamar
   `switch_precondition()` (documentado no docstring).
@@ -157,3 +152,35 @@ Nova sequência interativa:
 - Backup pré-troca é plaintext por contrato (personas/scripts não são
   sensíveis — `pwm/personas.py:50`); fica em `data/backups/` no mesmo
   disco dos dados (cobre falha de fase/DB, não falha de hardware).
+
+## 10. Ciclo v2 — troca SEM re-encrypt (dono, 2026-10-18, noite)
+
+**Incidente real**: com o ciclo v1 (reencrypt-all) implementado, o dono
+executou a troca e o sistema saiu cifrando TODOS os perfis no fim
+(visível só no journalctl — nada na UI) — e, como o guard D1 vale
+**sempre**, o wizard amanheceu travado: "Bloqueio: Existem perfis
+criptografados (.aes)…" com `encrypted_profiles`. **Deadlock por
+desenho**: o reencrypt recriava os `.aes` que o guard recusa.
+
+**Decisão do dono**: a troca **NÃO cifra perfis** — decrypt-all já é
+pré-requisito (guard), então o pós-troca segue o **ciclo fresh-start**
+(idêntico ao pós-first-run): tudo desbloqueado, personas ativas.
+
+| Aspecto | v1 (revertido) | v2 (implementado) |
+|---|---|---|
+| Fases | decrypt → rekey → reconfirm → reencrypt | decrypt → rekey → reconfirm (fim) |
+| Perfis | re-cifrados com a chave nova | **seguem desbloqueados** (dirs) |
+| Metadados | re-selados com `meta_key_new` | seguem plaintext; o lock normal re-sela com a chave nova |
+| Pós-troca | guard `encrypted_profiles` travava o wizard | 0 `.aes` — ciclo segue felicidade |
+| Retomada | morta na reencrypt | todas as fases retomáveis (0 `.aes` sempre) |
+| UI | muda durante o switch (só journalctl) | **fases ao vivo** via eventos SSE `stage` (heartbeat 0,5 s observa `runtime_state`): "criando o novo banco cifrado (SQLCipher)…", "gravando a sentinela…" |
+
+- `rekey_database` JÁ é "criar novo SQLCipher e usar no lugar" (export
+  para tmp + replace atômico) — reuso integral.
+- Retomada final passa a `stage == "reconfirm"` (crash pós-troca de
+  sentinela): API, CLI e wizard alinhados.
+- O lock normal (`pwm lock` / logout) continua disponível para selar
+  tudo com a chave nova quando o dono quiser — o at-rest cifrado volta
+  a ser uma decisão de operação, não um efeito colateral da troca.
+- Testes reescritos para o v2 (`test_vault_v1`, `test_meta_v3`,
+  in-use movido para o chamador CLI); gates verdes (730+/ruff/node).

@@ -285,7 +285,6 @@ def _make_decrypted_profile_dirs():
 def test_password_switch_full_flow(app_env):
     init_db()
     from pwm.config import PROFILES_DIR, REAL_ARCHIVE_DIR
-    from pwm.crypto import decrypt_profile
 
     old_pwd, new_pwd = b"velha-mestra", b"nova-mestra"
     old_key = vault.derive_vault_key(old_pwd)
@@ -297,15 +296,14 @@ def test_password_switch_full_flow(app_env):
 
     assert result["complete"] is True
     assert vault.read_vault_state() is None, "transição encerrada = sem estado"
-    assert result["reencrypted"] == ["mgr1", "real1"]
-    assert not (PROFILES_DIR / "mgr1").exists()
-    assert not (REAL_ARCHIVE_DIR / "real1").exists()
-    assert (PROFILES_DIR / "mgr1.aes").exists()
-    assert (REAL_ARCHIVE_DIR / "real1.aes").exists()
+    # ciclo v2 (plano change-master-password-cycle §10): SEM re-encrypt —
+    # os perfis seguem DESBLOQUEADOS (fresh-start pós-first-run).
+    assert (PROFILES_DIR / "mgr1").is_dir()
+    assert (profiles_io.REAL_PROFILES_DIR / "real1").is_dir()
+    assert not (PROFILES_DIR / "mgr1.aes").exists()
+    assert not (REAL_ARCHIVE_DIR / "real1.aes").exists()
 
-    # Nova chave abre tudo; antiga não abre nada; sentinela = nova
-    plain = decrypt_profile(PROFILES_DIR / "mgr1.aes", vault.derive_vault_key(new_pwd))
-    assert b'user_pref("k", true);' in plain
+    # Sentinela = nova; antiga não confere mais
     assert vault.verify_sentinel(vault.derive_vault_key(new_pwd))
     assert not vault.verify_sentinel(old_key)
 
@@ -341,50 +339,31 @@ def test_password_switch_resumes_decrypt_stage(app_env):
     assert vault.verify_sentinel(vault.derive_vault_key(new_pwd))
     assert not vault.verify_sentinel(old_key)
 
-    # Estado final da troca: TUDO recifrado com a nova chave (decriptação
-    # feita, sentinela trocada, re-render completa — mesmo cenário do
-    # teste de fluxo completo, com apenas a fase 1 retomada).
-    from pwm.crypto import decrypt_profile
-
-    plain_real = decrypt_profile(
-        REAL_ARCHIVE_DIR / "real1.aes", vault.derive_vault_key(new_pwd)
-    )
-    with tarfile.open(fileobj=io.BytesIO(plain_real)) as tar:
-        assert tar.getnames() == ["user.js"]
-    assert (PROFILES_DIR / "mgr1.aes").exists()
+    # Estado final da troca (ciclo v2): a fase 1 foi retomada e concluída
+    # (real1 decifrado); nada é RE-cifrado — perfis seguem desbloqueados.
+    assert (profiles_io.REAL_PROFILES_DIR / "real1").is_dir()
+    assert not (REAL_ARCHIVE_DIR / "real1.aes").exists()
+    assert (PROFILES_DIR / "mgr1").is_dir()
+    assert not (PROFILES_DIR / "mgr1.aes").exists()
 
 
-def test_password_switch_resume_reencrypt_uses_new_sentinel(app_env):
-    """Crash pós-reconfirm: sentinela NOVA confere; fase 3 prossegue."""
+def test_password_switch_resume_post_reconfirm_uses_new_sentinel(app_env):
+    """Crash pós-reconfirm: sentinela NOVA confere; a retomada completa
+    (rekey idempotente) e NADA é re-cifrado — perfis seguem desbloqueados."""
     init_db()
     from pwm.config import PROFILES_DIR, REAL_ARCHIVE_DIR
 
     new_key = vault.derive_vault_key(b"nova")
     _vault_and_sentinel(new_key)  # crash após reconfirm
     _make_decrypted_profile_dirs()
-    vault.record_vault_state("password_switch", stage="reencrypt")
+    vault.record_vault_state("password_switch", stage="reconfirm")
 
     result = vault.run_password_switch(new_key, new_key)
     assert result["complete"] is True
-    assert (PROFILES_DIR / "mgr1.aes").exists()
-    assert (REAL_ARCHIVE_DIR / "real1.aes").exists()
-
-
-def test_password_switch_skips_in_use_profile(app_env, monkeypatch):
-    """Perfil real que abre no meio da fase 3: skipped, fase incompleta."""
-    init_db()
-
-    old_key = vault.derive_vault_key(b"velha")
-    new_key = vault.derive_vault_key(b"nova")
-    _vault_and_sentinel(old_key)
-    _make_decrypted_profile_dirs()
-    monkeypatch.setattr(profiles_io, "is_profile_in_use", lambda pid, use_lsof=False: pid == "real1")
-
-    result = vault.run_password_switch(old_key, new_key)
-    assert result["complete"] is False
-    assert result["stage"] == "reencrypt"
-    assert {"id": "real1", "reason": "in_use"} in result["skipped"]
-    assert vault.read_vault_state()["stage"] == "reencrypt", "retomável"
+    assert (PROFILES_DIR / "mgr1").is_dir()
+    assert (profiles_io.REAL_PROFILES_DIR / "real1").is_dir()
+    assert not (PROFILES_DIR / "mgr1.aes").exists()
+    assert not (REAL_ARCHIVE_DIR / "real1.aes").exists()
 
 
 def test_password_switch_reconfirm_requires_zero_archives(app_env):

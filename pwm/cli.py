@@ -1359,8 +1359,9 @@ def vault_change_master_password():
     Saga (change-master-password-cycle §6): início sinalizado → backup de
     personas+scripts (metade A) → verificação do backup (metade B) → código
     de autorização (A+B digitado) → nova senha (teste de força) → troca em
-    fases decrypt → rekey do SQLCipher → reconfirm → reencrypt (ordem P4) →
-    recarga do runtime (restart do serviço + re-login). Estado da fase em
+    fases decrypt → rekey do SQLCipher → reconfirm (ordem P4; ciclo v2 §10:
+    SEM re-encrypt — perfis seguem desbloqueados) → recarga do runtime
+    (restart do serviço + re-login). Estado da fase em
     `runtime_state["vault"]`; reexecutar retoma do primeiro estágio
     incompleto. Precondições (fonte única `pwm.vault.switch_precondition`):
     nenhum perfil `.aes`, nenhuma pendência de lock, nenhuma reconciliação
@@ -1445,8 +1446,9 @@ def vault_change_master_password():
             f"(fase '{stage or 'decrypt'}').[/]"
         )
 
-    if stage == "reencrypt":
-        # Chave digitada = nova; decrypt-stage é no-op aqui (sem `.aes`).
+    if stage == "reconfirm":
+        # Chave digitada = nova (sentinela já reescrita); decrypt-stage é
+        # no-op aqui (0 `.aes` — guard do chamador) e o rekey é idempotente.
         result = run_password_switch(key, key)
     else:
         old_key = key
@@ -1470,7 +1472,10 @@ def vault_change_master_password():
     _print_switch_report(result)
     if not result.get("complete"):
         raise typer.Exit(1)
-    console.print("[green]✅ Senha mestre alterada — perfis agora sob a nova chave.[/]")
+    console.print(
+        "[green]✅ Senha mestre alterada — DB e sentinela sob a chave nova; "
+        "perfis seguem desbloqueados (ciclo pós-first-run).[/]"
+    )
     console.print(
         "[yellow]Runtime: reinicie o serviço e relogue "
         "(a RAM/sessões guardam a chave antiga): "
@@ -1483,8 +1488,7 @@ def _print_switch_report(result: dict) -> None:
 
     console.print_json(json.dumps(
         {k: v for k, v in result.items()
-         if k in ("stage", "complete", "decrypted", "reencrypted",
-                  "skipped", "failed")},
+         if k in ("stage", "complete", "decrypted", "failed")},
         default=str,
     ))
     for f in result.get("failed", []):

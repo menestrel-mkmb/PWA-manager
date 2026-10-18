@@ -514,26 +514,30 @@ def verify_pre_switch_backup(backup_id: str) -> dict:
 
 
 def run_password_switch(old_key: bytes, new_key: bytes) -> dict:
-    """Troca de senha mestra por fases monotônicas retomáveis (v1 §4.5/D5).
+    """Troca de senha mestra por fases monotônicas retomáveis (v1 §4.5/D5;
+    ciclo v2 do plano change-master-password-cycle §10: SEM re-encrypt).
 
-    Fases: decrypt (chave velha) → **rekey do SQLCipher** (chave velha ainda
-    na RAM — P4) → reconfirm (sentinela nova) → reencrypt (perfis + selo de
-    metadados sob a chave nova).
+    Fases: decrypt (chave velha; no-op — o guard do chamador já exige
+    0 `.aes`) → **rekey do SQLCipher** (banco cifrado NOVO; chave velha
+    ainda na RAM — P4) → reconfirm (sentinela nova). Os perfis NÃO são
+    re-cifrados (decisão do dono, 2026-10-18): o guard garante tudo
+    descriptografado antes e o ciclo segue o fresh-start pós-first-run —
+    tudo continua aberto; o lock normal re-sela com a chave nova quando o
+    dono quiser (o selo dos metadados deriva da vault key).
 
-    Contrato de entrada: precondições já validadas pelo chamador (CLI/API) —
-    sem pendências, sem `reconcile_pending`, sem perfis em uso, e a sentinela
-    confere exatamente com a chave candidata (prova do chamador via
-    `verify_sentinel`, pois a senha nunca chega como bytes brutos aqui além
-    das chaves derivadas). Retomada: `vault.mode == "password_switch"`
-    decide a fase pelo estado do disco.
+    Contrato de entrada: precondições já validadas pelo chamador (CLI/API
+    via `switch_precondition`) — 0 perfis `.aes` (SEMPRE, inclusive
+    retomada), sem pendências, sem perfis em uso, e a sentinela confere
+    exatamente com a chave candidata (prova do chamador via
+    `verify_sentinel`, pois a senha nunca chega como bytes brutos aqui
+    além das chaves derivadas). Retomada: `vault.mode ==
+    "password_switch"` decide a fase pelo estado do disco.
     """
-    from pwm import session
-
     state = read_vault_state() or {}
     mode = state.get("mode")
     if mode == "db_migration":
         raise RuntimeError("Migração do cofre em andamento; conclua-a antes.")
-    del state, session
+    del state, mode
 
     # --- fase 1: decrypt-all (idempotente: presença de .aes decide) ---
     record_vault_state("password_switch", stage="decrypt")
@@ -567,26 +571,13 @@ def run_password_switch(old_key: bytes, new_key: bytes) -> dict:
     record_vault_state("password_switch", stage="reconfirm")
     stage_reconfirm = _switch_reconfirm(new_key)
 
-    # --- fase 4: reencrypt-all com a nova chave ---
-    record_vault_state("password_switch", stage="reencrypt")
-    stage_reencrypt = _switch_reencrypt(new_key)
-    if stage_reencrypt["failed"] or stage_reencrypt["skipped"]:
-        return {
-            "stage": "reencrypt",
-            "complete": False,
-            "rekeyed": rekeyed,
-            "reconfirm": stage_reconfirm,
-            **stage_reencrypt,
-        }
-
     clear_vault_state()
     return {
-        "stage": "reencrypt",
+        "stage": "reconfirm",
         "complete": True,
         "rekeyed": rekeyed,
         "decrypt": stage_decrypt,
         "reconfirm": stage_reconfirm,
-        **stage_reencrypt,
     }
 
 
@@ -650,63 +641,6 @@ def _switch_reconfirm(new_key: bytes) -> dict:
     invalidate_sentinel()
     create_sentinel(new_key)
     return {"created": True}
-
-
-def _switch_reencrypt(new_key: bytes) -> dict:
-    """Fase 3: cifra todos os diretórios resultantes com a nova chave.
-
-    Manager (pessoas) via `archive_profile`; perfis reais via `lock_profile`
-    com force=False e precondição de nenhum em uso (validada antes): um perfil
-    que abrir no meio vira `skipped/pending` e a fase fica retomável.
-    """
-    results: dict[str, list] = {"reencrypted": [], "skipped": [], "failed": []}
-    from pwm import config as _config
-    from pwm import profiles_io, session
-
-    if _config.PROFILES_DIR.exists():
-        dirs = sorted(
-            d for d in _config.PROFILES_DIR.iterdir()
-            if d.is_dir() and not d.name.startswith('.')
-        )
-        for d in dirs:
-            pid = d.name
-            try:
-                session.archive_profile(pid, new_key)
-                results["reencrypted"].append(pid)
-            except Exception as e:  # noqa: BLE001 — batch
-                results["failed"].append({"id": pid, "error": str(e)})
-
-    root = profiles_io.REAL_PROFILES_DIR
-    real_dirs = sorted(
-        d for d in root.iterdir()
-        if d.is_dir() and not d.name.startswith('.')
-    ) if root.is_dir() else []
-    for d in real_dirs:
-        pid = d.name
-        try:
-            res = session.lock_profile(pid, new_key)
-            if res.status == "locked":
-                results["reencrypted"].append(pid)
-            else:
-                results["skipped"].append({"id": pid, "reason": res.reason})
-        except Exception as e:  # noqa: BLE001
-            results["failed"].append({"id": pid, "error": str(e)})
-
-    # D9 (v3): re-sela TODO plaintext do inventário com `meta_key_new` (I3,
-    # idempotente). O plaintext aqui inclui o que a fase 1 deselou e o que o
-    # gate do CLI (`seal=False`) encontrou aberto. Conflito/falha abortam o
-    # switch (retomável) — selar pela metade com a sentinel nova seria o
-    # estado que o re-selo antigo do atexit não podia resolver.
-    from pwm import meta
-
-    meta_seal = meta.seal_all(new_key)
-    results["reencrypted"].extend(str(p) for p in meta_seal["sealed"])
-    results["failed"].extend(meta_seal["failed"])
-    results["skipped"].extend(
-        {"id": str(p), "reason": "seal_conflict"} for p in meta_seal["skipped"]
-    )
-
-    return results
 
 
 # ------------------------------------------------------------------

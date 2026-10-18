@@ -13,7 +13,6 @@ import json
 import tarfile
 from pathlib import Path
 
-import pytest
 from db_helpers import add_site, init_db
 from typer.testing import CliRunner
 
@@ -457,10 +456,9 @@ def _seed_profile_dirs():
     (real / "user.js").write_text('user_pref("r", false);\n')
 
 
-def test_password_switch_recrypts_sealed_metadata(app_env):
-    """D9: selo sob meta_key_old → re-selado sob meta_key_new (sem perda)."""
-    from pwm.crypto import decrypt_profile
-
+def test_password_switch_unseals_sealed_metadata(app_env):
+    """D9 no ciclo v2 (sem re-encrypt): selo sob meta_key_old é DESELADO na
+    fase decrypt e segue plaintext — o lock normal re-sela com a nova."""
     init_db()
     old_key = _vault_sentinel(_key("velha"))
     new_key = vault.derive_vault_key(b"nova")
@@ -471,39 +469,35 @@ def test_password_switch_recrypts_sealed_metadata(app_env):
     result = vault.run_password_switch(old_key, new_key)
     assert result["complete"] is True, result
 
-    meta_new = meta.derive_meta_key(new_key)
-    meta_old = meta.derive_meta_key(old_key)
     for plain, blob in contents.items():
-        assert _aes(plain).exists(), f"{plain.name}: re-selado na reencrypt"
-        assert decrypt_profile(_aes(plain), meta_new) == blob
-        with pytest.raises(PermissionError):
-            decrypt_profile(_aes(plain), meta_old)
+        assert plain.is_file(), f"{plain.name}: deselado (ciclo fresh-start)"
+        assert not _aes(plain).exists(), "nada é re-selado no switch"
+        assert plain.read_bytes() == blob, "conteúdo preservado"
 
-    unseal = meta.unseal_all(new_key)
-    assert not unseal["failed"], "inventário inteiro abre com a chave nova"
+    assert not meta.unseal_all(new_key)["sealed"], "inventário já está aberto"
     assert vault.verify_sentinel(new_key)
+    assert not vault.verify_sentinel(old_key)
 
 
-def test_password_switch_resume_reencrypt_seals_meta_with_new_key(app_env):
-    """Crash pós-reconfirm: plaintext de metadados é selado pela retomada —
-    o re-selo com a chave ANTIGA (atexit) não pode existir neste fluxo."""
+def test_password_switch_resume_post_reconfirm_keeps_meta_plain(app_env):
+    """Crash pós-reconfirm: plaintext de metadados NÃO é selado pela
+    retomada (ciclo v2, sem re-encrypt) — o lock normal sela depois."""
     from pwm.config import DATA_DIR
-    from pwm.crypto import decrypt_profile
 
     init_db()
     new_key = vault.derive_vault_key(b"nova")
     _vault_sentinel(new_key)  # sentinela já é da nova (crash pós-reconfirm)
     _seed_profile_dirs()
     _seal_targets(app_env)  # plaintext: deselado antes do crash
-    vault.record_vault_state("password_switch", stage="reencrypt")
+    vault.record_vault_state("password_switch", stage="reconfirm")
 
     result = vault.run_password_switch(new_key, new_key)
     assert result["complete"] is True
 
-    plain = decrypt_profile(
-        _aes(DATA_DIR / "addon-state.json"), meta.derive_meta_key(new_key)
+    assert (DATA_DIR / "addon-state.json").is_file()
+    assert not _aes(DATA_DIR / "addon-state.json").exists(), (
+        "nada é re-selado no switch (ciclo fresh-start)"
     )
-    assert plain == b'{"version": 1, "entries": {}}'
 
 
 def test_password_switch_aborts_when_meta_unseal_fails(app_env):
@@ -524,18 +518,17 @@ def test_password_switch_aborts_when_meta_unseal_fails(app_env):
     assert vault.verify_sentinel(old_key), "sentinela antiga intacta"
 
 
-def test_change_master_password_cli_gains_gate_and_recrypts_seal(
+def test_change_master_password_cli_gains_gate_and_keeps_cycle(
     app_env, monkeypatch
 ):
-    """F6.5 + D9 no CLI: comando toca DB cifrado (gate corrige o crash
-    DatabaseLockedError) e o selo sai re-cifrado com a chave nova.
+    """F6.5 no CLI: comando toca DB cifrado (gate corrige o crash
+    DatabaseLockedError) e o ciclo v2 mantém perfis/selo desbloqueados.
 
     Plano change-master-password-cycle: o CLI agora é um saga — backup
     forçado de personas+scripts, código de autorização split (A+B digitado)
     e teste de força da nova senha."""
     from pwm import profiles_io
     from pwm.config import PROFILES_DIR
-    from pwm.crypto import decrypt_profile
 
     _cipher_db()  # vault + sentinel sob MASTER; DB cipher sem chave na RAM
     _seed_profile_dirs()
@@ -560,13 +553,36 @@ def test_change_master_password_cli_gains_gate_and_recrypts_seal(
     new_key = vault.derive_vault_key(NEW.encode())
     assert vault.verify_sentinel(new_key)
     assert not vault.verify_sentinel(_key(MASTER)), "sentinela trocou"
-    assert _aes(PROFILES_DIR / "mgr1").exists(), "perfis sob a chave nova"
-    # gate sem re-selo no atexit (I7): quem selou foi a fase reencrypt —
-    # com a chave NOVA:
-    meta_new = meta.derive_meta_key(new_key)
+    # ciclo v2 (sem re-encrypt): perfis seguem desbloqueados, selo segue
+    # plaintext (o lock normal re-sela com a chave nova depois).
+    assert (PROFILES_DIR / "mgr1").is_dir(), "perfil segue desbloqueado"
+    assert not _aes(PROFILES_DIR / "mgr1").exists()
     for plain in contents:
-        assert _aes(plain).exists()
-        assert decrypt_profile(_aes(plain), meta_new) == contents[plain]
+        assert plain.is_file() and not _aes(plain).exists()
+
+
+def test_change_master_password_cli_blocks_in_use_profiles(
+    app_env, monkeypatch
+):
+    """Precondição do chamador: perfil em uso bloqueia a troca no CLI
+    (o switch pwm-level não toca perfis no ciclo v2 — recusa é na entrada)."""
+    from pwm import profiles_io
+
+    _cipher_db()
+    _seed_profile_dirs()
+
+    monkeypatch.setenv("PWM_INIT_MASTER_PASSWORD", MASTER)
+    monkeypatch.setattr(
+        profiles_io, "running_profile_dirs",
+        lambda: frozenset({profiles_io.REAL_PROFILES_DIR / "real1"}),
+    )
+    result = runner.invoke(
+        cli.app, ["vault", "change-master-password"],
+        input=f"{'a' * 28}{'b' * 28}\n{MASTER}\n",
+    )
+    assert result.exit_code == 1, result.output
+    assert "profiles_in_use" in result.output
+    assert vault.verify_sentinel(_key(MASTER)), "sentinela intacta"
 
 
 def test_change_master_password_cli_blocks_encrypted_profiles(

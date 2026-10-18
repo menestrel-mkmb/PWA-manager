@@ -157,9 +157,10 @@ async def password_switch(
     new_key = base64.b64decode(body.new_aes_key_b64)
     stage = await asyncio.to_thread(_switch_stage)
 
-    if stage == "reencrypt":
-        # Retomada pós-reconfirm: sentinela e DB já estão na chave NOVA; a
-        # sessão precisa tê-la provado no unlock (CLI: mesma lógica de fase).
+    if stage == "reconfirm":
+        # Retomada pós-reconfirm (ciclo v2: fase final — sentinela e DB já
+        # estão na chave NOVA); a sessão precisa tê-la provado no unlock
+        # (CLI: mesma lógica de fase).
         if new_key != aes_key:
             raise HTTPException(
                 400,
@@ -229,6 +230,10 @@ async def password_switch(
         raise
 
     async def event_generator():
+        # Fases ao vivo (plano change-master-password-cycle §10): a cada
+        # heartbeat o estágio registrado em runtime_state é observado; mudou
+        # → evento `stage` (UI mostra "criando banco cifrado…", "sentinela…").
+        last_stage = None
         while True:
             try:
                 event_type, data = await asyncio.wait_for(queue.get(), timeout=0.5)
@@ -237,6 +242,10 @@ async def password_switch(
                     break
             except TimeoutError:
                 yield ": heartbeat\n\n"
+                stage = await asyncio.to_thread(_switch_stage)
+                if stage and stage != last_stage:
+                    last_stage = stage
+                    yield f"event: stage\ndata: {json.dumps({'stage': stage})}\n\n"
 
     return StreamingResponse(
         event_generator(),
