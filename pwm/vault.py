@@ -6,9 +6,11 @@ Incluído no `export_bundle` para que o resgate pós-formatação não dependa
 do banco SQLite (Fase 6, decisão D1).
 """
 import base64
+import hashlib
 import io
 import json
 import os
+import re
 import tarfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -364,6 +366,151 @@ def clear_vault_state() -> None:
     from pwm.db import set_runtime_state
 
     set_runtime_state(VAULT_STATE_KEY, {})
+
+
+# ------------------------------------------------------------------
+# Pré-troca: precondição única + backup forçado (plano
+# change-master-password-cycle §3; saga D2/D3/D5, guard D1)
+# ------------------------------------------------------------------
+
+_PRE_SWITCH_PREFIX = "pre-switch-"
+_BACKUP_ID_RE = re.compile(r"[A-Za-z0-9-]+")
+
+
+def switch_precondition() -> tuple[str | None, str | None]:
+    """Primeira precondição que impede a troca: (reason, hint); ok = (None, None).
+
+    Fonte única de paridade CLI/API (D1): a troca NÃO roda com perfis
+    criptografados — nem iniciando, nem retomando. O guard vale nos
+    chamadores (CLI/API); `run_password_switch` segue assumindo o contrato
+    já validado.
+    """
+    from pwm import effective, meta, profiles_io
+
+    if archived_profiles():
+        return (
+            "encrypted_profiles",
+            (
+                "Existem perfis criptografados (.aes) — desbloqueie/restaure "
+                "todos os perfis (existam como diretórios no firefoxpwa) antes "
+                "de trocar a senha."
+            ),
+        )
+    if profiles_io.running_profile_dirs():
+        return (
+            "profiles_in_use",
+            "Feche os apps (PWAs/Firefox) que estão usando perfis e tente de novo.",
+        )
+    if effective.reconcile_pending() or effective.get_pending():
+        return (
+            "pending",
+            "Rode 'pwm sync' e garanta que 'pwm pending' esteja vazio antes da troca.",
+        )
+    if not sentinel_exists():
+        return (
+            "no_sentinel",
+            (
+                "O cofre nunca foi confirmado nesta instalação — desbloqueie "
+                "na tela de unlock."
+            ),
+        )
+    try:
+        state = read_vault_state() or {}
+    except Exception:  # noqa: BLE001 — DB cifrado sem chave na RAM: sem fase
+        state = {}
+    if state.get("mode") == "db_migration":
+        return ("db_migration", "Migração do cofre em andamento — conclua-a antes.")
+    if meta.conflicts():
+        return (
+            "meta_conflict",
+            (
+                "Plaintext e .aes dos metadados coexistem — desbloqueie o cofre "
+                "para resolver."
+            ),
+        )
+    return None, None
+
+
+def password_switch_backup_path(backup_id: str) -> Path:
+    """Resolve o dir do backup pré-troca; ValueError = id inválido (traversal)."""
+    name = backup_id.removeprefix(_PRE_SWITCH_PREFIX)
+    if backup_id == name or not _BACKUP_ID_RE.fullmatch(name):
+        raise ValueError(f"backup_id inválido: {backup_id!r}")
+    return config.BACKUP_DIR / backup_id
+
+
+def backup_personas_scripts() -> dict:
+    """Saga step 1 (D5): personas + scripts em `data/backups/pre-switch-<id>/`.
+
+    Plaintext por contrato (exports não sensíveis — `pwm/personas.py`). Falha
+    de escrita levanta: o chamador aborta a troca antes de qualquer fase.
+    """
+    from pwm import personas
+    from pwm import scripts as scripts_mod
+
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    backup_id = f"{_PRE_SWITCH_PREFIX}{stamp}-{os.urandom(2).hex()}"
+    backup_dir = config.BACKUP_DIR / backup_id
+    backup_dir.mkdir(parents=True, exist_ok=True)
+
+    payloads = {
+        "personas.json": personas.export_personas(include_profiles=True),
+        "scripts.json": scripts_mod.export_scripts(),
+    }
+    manifest: dict = {
+        "backup_id": backup_id,
+        "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "files": {},
+    }
+    for filename, payload in payloads.items():
+        data = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        target = backup_dir / filename
+        target.write_text(data, encoding="utf-8")
+        manifest["files"][filename] = {
+            "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+            "count": len(payload.get(filename.removesuffix(".json"), [])),
+        }
+    (backup_dir / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    log.info("backup pré-troca criado: %s", backup_dir)
+    return {
+        "backup_id": backup_id,
+        "dir": str(backup_dir),
+        "personas": manifest["files"]["personas.json"]["count"],
+        "scripts": manifest["files"]["scripts.json"]["count"],
+    }
+
+
+def verify_pre_switch_backup(backup_id: str) -> dict:
+    """Saga step 2: relê o backup do disco e prova integridade (sha256+parse).
+
+    FileNotFoundError = backup_id inexistente; RuntimeError = corrompido.
+    """
+    backup_dir = password_switch_backup_path(backup_id)
+    manifest_path = backup_dir / "manifest.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Backup inexistente: {backup_id}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    report: dict = {
+        "backup_id": backup_id,
+        "dir": str(backup_dir),
+        "files": {},
+    }
+    for filename, entry in sorted(manifest.get("files", {}).items()):
+        target = backup_dir / filename
+        if not target.is_file():
+            raise RuntimeError(f"Arquivo ausente no backup: {filename}")
+        digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        if digest != entry.get("sha256"):
+            raise RuntimeError(f"Checksum divergente: {filename}")
+        payload = json.loads(target.read_text(encoding="utf-8"))
+        count = len(payload.get(filename.removesuffix(".json"), []))
+        if count != entry.get("count"):
+            raise RuntimeError(f"Contagem divergente: {filename}")
+        report["files"][filename] = {"count": count}
+    return report
 
 
 def run_password_switch(old_key: bytes, new_key: bytes) -> dict:

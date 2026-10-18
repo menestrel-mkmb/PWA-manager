@@ -1053,13 +1053,18 @@ def test_setup_view_contract() -> None:
 
 def test_security_tab_hosts_password_switch_wizard() -> None:
     """D-4/D-8: aba Segurança no Dashboard monta o wizard que fala com
-    /vault/password-switch (SSE) e deriva a chave nova no browser."""
+    /vault/password-switch (SSE) e deriva a chave nova no browser.
+    Saga (change-master-password-cycle): backup forçado + verificação
+    antes do POST, com backup_id obrigatório no corpo."""
     dash = DASHBOARD_JS.read_text(encoding="utf-8")
     wizard = (UI / "components" / "ChangePasswordWizard.js").read_text(encoding="utf-8")
 
     assert "ChangePasswordWizard" in dash, "wizard fora do Dashboard"
     assert "'seguranca'" in dash, "aba Segurança ausente"
     assert "/vault/password-switch" in wizard, "rota SSE ausente"
+    assert "/vault/password-switch/backup" in wizard, "saga step 1 ausente"
+    assert "/vault/password-switch/verify-backup" in wizard, "saga step 2 ausente"
+    assert "backup_id" in wizard, "backup_id não vai no POST do switch"
     assert "reauth_required" in wizard, "fluxo de re-login pós-troca ausente"
     assert "deriveKey" in wizard, "chave nova não vem do browser"
     assert "preconditions" in wizard, "pré-condições (409) ignoradas"

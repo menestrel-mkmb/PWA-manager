@@ -1354,19 +1354,29 @@ def vault_import(
 
 @vault_app.command("change-master-password")
 def vault_change_master_password():
-    """Troca a senha mestre em fases retomáveis (plano v1 §4.5/D5).
+    """Troca a senha mestre em saga com backup forçado (plano v1 §4.5/D5).
 
-    decrypt → rekey do SQLCipher → reconfirm (sentinela nova) → reencrypt.
-    Estado da fase em `runtime_state["vault"]`; reexecutar retoma do primeiro
-    estágio incompleto. Precondições: serviço parado (recomendado), nenhuma
-    pendência de lock, nenhuma reconciliação pendente, nenhum perfil em uso.
+    Saga (change-master-password-cycle §6): início sinalizado → backup de
+    personas+scripts (metade A) → verificação do backup (metade B) → código
+    de autorização (A+B digitado) → nova senha (teste de força) → troca em
+    fases decrypt → rekey do SQLCipher → reconfirm → reencrypt (ordem P4) →
+    recarga do runtime (restart do serviço + re-login). Estado da fase em
+    `runtime_state["vault"]`; reexecutar retoma do primeiro estágio
+    incompleto. Precondições (fonte única `pwm.vault.switch_precondition`):
+    nenhum perfil `.aes`, nenhuma pendência de lock, nenhuma reconciliação
+    pendente, sentinel presente, nenhum conflito de selo.
     """
-    from pwm import effective, profiles_io
+    import hmac
+    import secrets
+
+    from pwm import strength
     from pwm.vault import (
+        backup_personas_scripts,
         derive_vault_key,
         read_vault_state,
         run_password_switch,
-        sentinel_exists,
+        switch_precondition,
+        verify_pre_switch_backup,
         verify_sentinel,
     )
 
@@ -1377,39 +1387,10 @@ def vault_change_master_password():
     # com a chave antiga pós-reconfirm seria perda de dados.
     _ensure_db_key(seal=False)
 
-    # Precondições (rígidas: a troca mexe em todos os perfis)
-    running = profiles_io.running_profile_dirs()
-    if running:
-        console.print(
-            f"[red]⛔ {len(running)} perfil(is) em uso — feche os apps "
-            "(PWAs/Firefox) e repita.[/]"
-        )
-        raise typer.Exit(1)
-    if effective.reconcile_pending() or effective.get_pending():
-        console.print(
-            "[red]⛔ Reconciliação pendente — rode 'pwm sync' e garanta "
-            "'pwm pending' vazio antes da troca.[/]"
-        )
-        raise typer.Exit(1)
-    if not sentinel_exists():
-        console.print(
-            "[red]⛔ Sem sentinel: o cofre nunca foi confirmado nesta "
-            "instalação — faça unlock na UI primeiro.[/]"
-        )
-        raise typer.Exit(1)
-
-    # v3/D9: conflito de selo não resolvido (coexistência D4) aborta — a
-    # fase reencrypt recusaria o re-selo pela metade.
-    from pwm import meta
-
-    meta_conflicts = meta.conflicts()
-    if meta_conflicts:
-        console.print(
-            "[red]⛔ Conflito de selo de metadados — plaintext e `.aes` "
-            "coexistem; resolva manualmente (desbloqueie o cofre) e repita:[/]"
-        )
-        for p in meta_conflicts:
-            console.print(f"  • {p}")
+    # Precondições rígidas (rígidas: a troca mexe em todos os perfis).
+    reason, hint = switch_precondition()
+    if reason:
+        console.print(f"[red]⛔ Troca bloqueada ({reason}) — {hint}[/]")
         raise typer.Exit(1)
 
     state = read_vault_state() or {}
@@ -1417,7 +1398,41 @@ def vault_change_master_password():
     if stage:
         console.print(f"[yellow]⏳ Retomando troca de senha na fase '{stage}'[/]")
 
-    # Prova da senha corrente: a sentinela arbite qual fase avança —
+    # Saga step 1: início sinalizado + backup (metade A do código sai aqui).
+    auth_code = secrets.token_hex(28)
+    console.print("[bold]Início da troca de senha — backup forçado[/]")
+    try:
+        backup = backup_personas_scripts()
+        verify_pre_switch_backup(backup["backup_id"])
+    except Exception as e:  # noqa: BLE001 — sem backup não há troca (D5)
+        console.print(f"[red]⛔ Backup pré-troca falhou: {e}[/]")
+        raise typer.Exit(1)
+    console.print(
+        f"[green]✅ Backup: {backup['personas']} persona(s), "
+        f"{backup['scripts']} script(s)[/] -> {backup['dir']}"
+    )
+    half_a = auth_code[:28]
+    console.print(f"  metade A do código de autorização: {half_a}")
+
+    # Saga step 2: verificação do backup (metade B sai aqui).
+    verify_pre_switch_backup(backup["backup_id"])
+    console.print("[green]✅ Backup verificado (sha256 ok)[/]")
+    half_b = auth_code[28:]
+    console.print(f"  metade B do código de autorização: {half_b}")
+
+    # Saga step 3: A+B digitado unido autoriza o pedido da senha nova.
+    for attempt in range(3):
+        joined = typer.prompt(
+            "Código de autorização (metade A + metade B)"
+        )
+        if hmac.compare_digest(joined, auth_code):
+            break
+        console.print("[red]Código não confere — junte as metades A+B.[/]")
+    else:
+        console.print("[red]⛔ Código de autorização esgotado — troca abortada.[/]")
+        raise typer.Exit(1)
+
+    # Prova da senha corrente: a sentinela arbitra qual fase avança —
     # decrypt/reconfirm pedem a senha ANTIGA; reencrypt (retomada pós-crash
     # do reconfirm) pede a NOVA, pois a sentinela já foi reescrita.
     while True:
@@ -1435,19 +1450,32 @@ def vault_change_master_password():
         result = run_password_switch(key, key)
     else:
         old_key = key
-        new_pwd = typer.prompt(
-            "Nova senha", hide_input=True, confirmation_prompt=True
-        ).encode()
-        new_key = derive_vault_key(new_pwd)
-        if new_key == old_key:
-            console.print("[red]A nova senha é idêntica à atual — nada a fazer.[/]")
-            raise typer.Exit(1)
+        while True:
+            new_pwd = typer.prompt(
+                "Nova senha", hide_input=True, confirmation_prompt=True
+            ).encode()
+            weak = strength.check_master_strength(new_pwd)
+            if weak:
+                console.print(f"[red]{weak}[/]")
+                continue
+            new_key = derive_vault_key(new_pwd)
+            if new_key == old_key:
+                console.print(
+                    "[red]A nova senha é idêntica à atual — nada a fazer.[/]"
+                )
+                raise typer.Exit(1)
+            break
         result = run_password_switch(old_key, new_key)
 
     _print_switch_report(result)
     if not result.get("complete"):
         raise typer.Exit(1)
     console.print("[green]✅ Senha mestre alterada — perfis agora sob a nova chave.[/]")
+    console.print(
+        "[yellow]Runtime: reinicie o serviço e relogue "
+        "(a RAM/sessões guardam a chave antiga): "
+        "systemctl --user restart pwa-manager[/]"
+    )
 
 
 def _print_switch_report(result: dict) -> None:

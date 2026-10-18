@@ -2,9 +2,13 @@
 
 O manager executa o MESMO `run_password_switch` do CLI por fases
 (decrypt → rekey do SQLCipher → reconfirm → reencrypt), com precondições
-em 409 estruturado, retomada automática pela fase registrada e SSE para o
-relatório final. Zero-knowledge intacto: a chave NOVA vem derivada no
-browser (PBKDF2), nunca a senha em claro.
+em 409 estruturado (fonte única: `pwm.vault.switch_precondition`),
+retomada automática pela fase registrada e SSE para o relatório final.
+Saga do plano change-master-password-cycle: step 1 backup de personas+
+scripts → step 2 verificação (sha256) → step 3 troca — o POST exige o
+`backup_id` verificado (guard server-side sem estado de saga no backend).
+Zero-knowledge intacto: a chave NOVA vem derivada no browser (PBKDF2),
+nunca a senha em claro.
 """
 import asyncio
 import base64
@@ -34,6 +38,9 @@ _REAUTH_MESSAGE = (
 
 class PasswordSwitchBody(BaseModel):
     new_aes_key_b64: str = Field(..., min_length=44, max_length=64)
+    # Saga step 1+2 (plano change-master-password-cycle §4): obrigatório —
+    # ausente/vazio → 409 `backup_required` (contrato, não 422).
+    backup_id: str | None = Field(None, min_length=1, max_length=128)
 
     @field_validator("new_aes_key_b64")
     @classmethod
@@ -47,44 +54,25 @@ class PasswordSwitchBody(BaseModel):
         return v
 
 
-def _preconditions() -> tuple[str | None, str | None]:
-    """Primeira precondição que impede a troca: (reason, hint); (None, None) = ok."""
-    from pwm import effective, meta, profiles_io
-    from pwm.vault import read_vault_state, sentinel_exists
+class BackupIdBody(BaseModel):
+    backup_id: str = Field(..., min_length=1, max_length=128)
 
-    if profiles_io.running_profile_dirs():
-        return (
-            "profiles_in_use",
-            "Feche os apps (PWAs/Firefox) que estão usando perfis e tente de novo.",
+
+def _backup_http_error(e: Exception, *, unknown_status: int) -> HTTPException:
+    """Mapeia falhas do backup pré-troca em 409/404 estruturados."""
+    if isinstance(e, ValueError):
+        return HTTPException(
+            400, {"reason": "backup_invalid", "hint": "backup_id malformado."}
         )
-    if effective.reconcile_pending() or effective.get_pending():
-        return (
-            "pending",
-            "Rode 'pwm sync' e garanta que 'pwm pending' esteja vazio antes da troca.",
+    if isinstance(e, FileNotFoundError):
+        return HTTPException(
+            unknown_status,
+            {"reason": "backup_unknown", "hint": "Crie o backup (step 1) e verifique (step 2)."},
         )
-    if not sentinel_exists():
-        return (
-            "no_sentinel",
-            (
-                "O cofre nunca foi confirmado nesta instalação — desbloqueie "
-                "na tela de unlock."
-            ),
-        )
-    try:
-        state = read_vault_state() or {}
-    except Exception:  # noqa: BLE001 — DB cifrado sem chave na RAM: sem fase
-        state = {}
-    if state.get("mode") == "db_migration":
-        return ("db_migration", "Migração do cofre em andamento — conclua-a antes.")
-    if meta.conflicts():
-        return (
-            "meta_conflict",
-            (
-                "Plaintext e .aes dos metadados coexistem — desbloqueie o cofre "
-                "para resolver."
-            ),
-        )
-    return None, None
+    hint = "Refaça o backup (step 1) e verifique (step 2) antes de trocar."
+    if isinstance(e, json.JSONDecodeError):
+        hint = "Backup ilegível (JSON corrompido) — refaça o backup (step 1)."
+    return HTTPException(409, {"reason": "backup_corrupt", "hint": hint})
 
 
 def _switch_stage() -> str | None:
@@ -99,16 +87,55 @@ def _switch_stage() -> str | None:
     return None
 
 
+async def _verified_backup(backup_id: str | None, *, unknown_status: int) -> dict:
+    """Prova o backup pré-troca (409 `backup_required` quando ausente)."""
+    from pwm.vault import verify_pre_switch_backup
+
+    if not backup_id:
+        raise HTTPException(
+            409,
+            {
+                "reason": "backup_required",
+                "hint": "Crie o backup de personas e scripts (step 1) e "
+                "verifique-o (step 2) antes de trocar a senha.",
+            },
+        )
+    try:
+        return await asyncio.to_thread(verify_pre_switch_backup, backup_id)
+    except (ValueError, FileNotFoundError, RuntimeError, KeyError, OSError,
+            json.JSONDecodeError) as e:
+        raise _backup_http_error(e, unknown_status=unknown_status) from e
+
+
 @router.get("/password-switch/status")
 async def password_switch_status(aes_key: bytes = Depends(get_aes_key)):
     """Estado + precondições para o wizard (pós-unlock; 403 sem chave)."""
-    reason, hint = await asyncio.to_thread(_preconditions)
+    from pwm.vault import switch_precondition
+
+    reason, hint = await asyncio.to_thread(switch_precondition)
     stage = await asyncio.to_thread(_switch_stage)
     return {
         "active": stage is not None,
         "stage": stage,
         "preconditions": {"ok": reason is None, "reason": reason, "hint": hint},
     }
+
+
+@router.post("/password-switch/backup")
+async def password_switch_backup(aes_key: bytes = Depends(get_aes_key)):
+    """Saga step 1 (D5): backup de personas+scripts (plaintext por contrato)."""
+    from pwm.vault import backup_personas_scripts
+
+    return await asyncio.to_thread(backup_personas_scripts)
+
+
+@router.post("/password-switch/verify-backup")
+async def password_switch_verify_backup(
+    body: BackupIdBody,
+    aes_key: bytes = Depends(get_aes_key),
+):
+    """Saga step 2: prova de integridade do backup (sha256 + parse)."""
+    return await _verified_backup(body.backup_id, unknown_status=404)
 
 
 @router.post("/password-switch")
@@ -119,11 +146,13 @@ async def password_switch(
     store: SecureSessionStore = Depends(get_session_store),
 ):
     """Executa a troca em fases; SSE `complete`/`error` com o relatório."""
-    from pwm.vault import run_password_switch, verify_sentinel
+    from pwm.vault import run_password_switch, switch_precondition, verify_sentinel
 
-    reason, hint = await asyncio.to_thread(_preconditions)
+    reason, hint = await asyncio.to_thread(switch_precondition)
     if reason:
         raise HTTPException(409, {"reason": reason, "hint": hint})
+
+    backup = await _verified_backup(body.backup_id, unknown_status=409)
 
     new_key = base64.b64decode(body.new_aes_key_b64)
     stage = await asyncio.to_thread(_switch_stage)
@@ -183,6 +212,9 @@ async def password_switch(
                     "reauth_required": True,
                     "message": _REAUTH_MESSAGE,
                 }
+            result = {**result, "backup": {
+                "backup_id": backup["backup_id"], "dir": backup["dir"],
+            }}
             queue.put_nowait(("complete", result))
         except Exception as e:  # falha vira evento, não conexão morta
             log.exception("password-switch falhou")

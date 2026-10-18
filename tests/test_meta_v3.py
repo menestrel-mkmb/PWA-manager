@@ -528,7 +528,11 @@ def test_change_master_password_cli_gains_gate_and_recrypts_seal(
     app_env, monkeypatch
 ):
     """F6.5 + D9 no CLI: comando toca DB cifrado (gate corrige o crash
-    DatabaseLockedError) e o selo sai re-cifrado com a chave nova."""
+    DatabaseLockedError) e o selo sai re-cifrado com a chave nova.
+
+    Plano change-master-password-cycle: o CLI agora é um saga — backup
+    forçado de personas+scripts, código de autorização split (A+B digitado)
+    e teste de força da nova senha."""
     from pwm import profiles_io
     from pwm.config import PROFILES_DIR
     from pwm.crypto import decrypt_profile
@@ -542,13 +546,18 @@ def test_change_master_password_cli_gains_gate_and_recrypts_seal(
     monkeypatch.setattr(
         profiles_io, "running_profile_dirs", lambda: frozenset()
     )  # host desta máquina tem firefoxpwa reais em /proc (scan ilude o sandbox)
+    # Código de autorização determinístico: metade A = 28×'a', B = 28×'b'.
+    monkeypatch.setattr("secrets.token_hex", lambda n: "a" * 28 + "b" * 28)
+    NEW = "n0va-chave-2026"
     result = runner.invoke(
         cli.app, ["vault", "change-master-password"],
-        input=f"{MASTER}\nnovinha\nnovinha\n",
+        input=f"{'a' * 28}{'b' * 28}\n{MASTER}\n{NEW}\n{NEW}\n",
     )
     assert result.exit_code == 0, result.output
+    assert "metade A do código de autorização" in result.output
+    assert "metade B do código de autorização" in result.output
 
-    new_key = vault.derive_vault_key(b"novinha")
+    new_key = vault.derive_vault_key(NEW.encode())
     assert vault.verify_sentinel(new_key)
     assert not vault.verify_sentinel(_key(MASTER)), "sentinela trocou"
     assert _aes(PROFILES_DIR / "mgr1").exists(), "perfis sob a chave nova"
@@ -558,6 +567,33 @@ def test_change_master_password_cli_gains_gate_and_recrypts_seal(
     for plain in contents:
         assert _aes(plain).exists()
         assert decrypt_profile(_aes(plain), meta_new) == contents[plain]
+
+
+def test_change_master_password_cli_blocks_encrypted_profiles(
+    app_env, monkeypatch
+):
+    """D1: com qualquer `.aes` de perfil presente, o CLI recusa a troca —
+    nem iniciar, nem retomar (recuperação = backup pré-troca)."""
+    from pwm import profiles_io
+    from pwm.config import PROFILES_DIR
+
+    _cipher_db()
+    _seed_profile_dirs()
+    (PROFILES_DIR / "p1.aes").write_bytes(b"perfil selado")
+
+    monkeypatch.setenv("PWM_INIT_MASTER_PASSWORD", MASTER)
+    monkeypatch.setattr(
+        profiles_io, "running_profile_dirs", lambda: frozenset()
+    )
+    monkeypatch.setattr("secrets.token_hex", lambda n: "a" * 28 + "b" * 28)
+    result = runner.invoke(
+        cli.app, ["vault", "change-master-password"],
+        input=f"{'a' * 28}{'b' * 28}\n{MASTER}\n",
+    )
+    assert result.exit_code == 1, result.output
+    assert "encrypted_profiles" in result.output
+    assert "não confere" not in result.output  # aborta ANTES do prompt de senha
+    assert vault.verify_sentinel(_key(MASTER)), "sentinela intacta"
 
 
 # ------------------------------------------------------------------ T-gate CLI (D10)

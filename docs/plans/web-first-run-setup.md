@@ -334,3 +334,27 @@ Testes: `test_db_verify_virgin_is_first_run_exit_0` e
 **Deploy em instalação já existente**: o venv de prod é non-editable →
 `systemctl --user reset-failed pwa-manager.service` (unit no start-limit) →
 re-executar `./scripts/install-service.sh` (re-pip-install + start).
+
+## 12. Correção pós-execução — router `/api/vault` nunca registrado + saga de troca (2026-10-18)
+
+**Sintoma**: na aba Segurança, o wizard mostrava "Not Found" vermelho e
+`GET /api/vault/password-switch/status → 404` — o botão "Revisar troca"
+ficava travado.
+
+**Causa**: `adapter/routes/vault.py` (Fase D) existia, mas o router
+**nunca foi registrado** em `adapter/main.py` (10 rotas inclusas, `vault`
+fora; `git log -S "vault.router"` = vazio). Nenhum teste cobria
+`app.routes` nem `/api/vault` — o 404 passou limpo.
+
+**Correção + evolução** (plano `docs/plans/change-master-password-cycle.md`,
+decisões do dono): `vault` registrado em `main.py`; guard novo
+**`encrypted_profiles`** em `pwm.vault.switch_precondition()` (fonte única
+CLI/API) — a troca **não roda com nenhum perfil `.aes`** (D1: vale sempre,
+inclusive retomadas); **saga com backup forçado** — UI em 4 passos
+(backup → verificação sha256 → nova senha → re-login) e CLI com código de
+autorização split (metade A pós-backup, metade B pós-verificação, A+B
+digitado unido autoriza a senha nova, agora com teste de força —
+`pwm/strength.py`, espelho de `ui/lib/strength.js`); o POST exige
+`backup_id` re-verificado no servidor. Testes: `tests/test_vault_api.py`
+(7, incl. a regressão do 404) + CLI/UI estáticos atualizados; docs em
+api/operations/ui/state-machines.

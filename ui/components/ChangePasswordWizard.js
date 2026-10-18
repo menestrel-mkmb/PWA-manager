@@ -1,13 +1,17 @@
 // ChangePasswordWizard — aba "Segurança": troca da senha mestra pós-login
-// (plano web-first-run Fase D-4/D-8). Deriva a chave NOVA no browser
-// (PBKDF2) e chama POST /vault/password-switch em SSE; a sessão é invalidada
-// no sucesso (reauth_required) — zero-knowledge intacto, a senha nunca sai
-// do navegador em claro.
+// (plano web-first-run Fase D-4/D-8 + saga change-master-password-cycle).
+// Saga em passos: 1) backup de personas+scripts (forçado, data/backups/
+// pre-switch-*) → 2) verificação (sha256) → 3) nova senha derivada no
+// browser (PBKDF2) + POST /vault/password-switch em SSE → 4) re-login
+// (reauth_required). O POST exige backup_id (guard server-side); a flag
+// do saga é só no cliente — recarregar recomeça com backup novo.
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useAuthStore } from "../stores/auth.js";
 import { Api } from "../lib/api.js";
 import { CryptoUtil } from "../lib/crypto.js";
 import { scorePassword } from "../lib/strength.js";
+
+const STEPS = ["Backup", "Verificar", "Nova senha", "Conclusão"];
 
 export default {
     name: "ChangePasswordWizard",
@@ -16,6 +20,9 @@ export default {
 
         const status = ref(null);
         const loading = ref(true);
+        const step = ref(1);
+        const backup = ref(null);   // payload do step 1 (backup_id, dir…)
+        const verified = ref(null); // payload do step 2 (prova sha256)
         const pwd = ref("");
         const pwd2 = ref("");
         const busy = ref(false);
@@ -39,6 +46,15 @@ export default {
             return meter.value.ok && pwd.value === pwd2.value && pwd.value !== "";
         });
 
+        function hintOf(e) {
+            return e?.detail?.hint || e?.detail?.message || e?.message || "Erro.";
+        }
+
+        function badgeClass(n) {
+            if (n < step.value) return "bg-success";
+            return n === step.value ? "bg-primary" : "bg-secondary";
+        }
+
         async function loadStatus() {
             try {
                 status.value = await Api.get("/vault/password-switch/status");
@@ -58,6 +74,35 @@ export default {
         });
         onUnmounted(() => pollTimer && clearInterval(pollTimer));
 
+        // Saga step 1: backup de personas+scripts (forçado pelo backend no POST)
+        async function createBackup() {
+            busy.value = true;
+            errorMsg.value = "";
+            try {
+                backup.value = await Api.post("/vault/password-switch/backup");
+                step.value = 2;
+            } catch (e) {
+                errorMsg.value = hintOf(e);
+            }
+            busy.value = false;
+        }
+
+        // Saga step 2: verificação do backup (sha256 + contagens)
+        async function verifyBackup() {
+            busy.value = true;
+            errorMsg.value = "";
+            try {
+                verified.value = await Api.post(
+                    "/vault/password-switch/verify-backup",
+                    { backup_id: backup.value.backup_id },
+                );
+                step.value = 3;
+            } catch (e) {
+                errorMsg.value = hintOf(e);
+            }
+            busy.value = false;
+        }
+
         function startConfirm() {
             if (!formOk.value) return;
             errorMsg.value = "";
@@ -66,6 +111,11 @@ export default {
 
         async function submit() {
             if (!confirmed.value || busy.value || !formOk.value) return;
+            if (!backup.value?.backup_id) {
+                errorMsg.value = "Backup pré-troca ausente — recomece no step 1.";
+                step.value = 1;
+                return;
+            }
             busy.value = true;
             errorMsg.value = "";
             result.value = null;
@@ -78,7 +128,10 @@ export default {
                 phase.value = "Re-chaveando cofre, sentinelas e banco (fases)…";
                 await Api.streamSSE(
                     "/vault/password-switch",
-                    { new_aes_key_b64: CryptoUtil.toBase64(newKey) },
+                    {
+                        new_aes_key_b64: CryptoUtil.toBase64(newKey),
+                        backup_id: backup.value.backup_id,
+                    },
                     {
                         complete: (data) => {
                             result.value = data;
@@ -92,13 +145,14 @@ export default {
                         error: (data) => {
                             const msg = data?.error || "Falha na troca.";
                             errorMsg.value = msg
-                                + " — o cofre fica na senha ANTIGA; tente de novo.";
+                                + " — o cofre fica na senha ANTIGA; o backup "
+                                + "pré-troca permite restaurar personas/scripts.";
                             phase.value = "";
                         },
                     },
                 );
             } catch (e) {
-                errorMsg.value = e.message;
+                errorMsg.value = hintOf(e);
                 phase.value = "";
             }
             busy.value = false;
@@ -112,9 +166,11 @@ export default {
         }
 
         return {
-            auth, status, loading, pwd, pwd2, busy, phase, errorMsg, result,
-            confirmed, meter, pre, stage, resumeMode, running, formOk,
-            loadStatus, startConfirm, submit, backToLogin,
+            auth, status, loading, step, steps: STEPS, backup, verified,
+            pwd, pwd2, busy, phase, errorMsg, result, confirmed, meter,
+            pre, stage, resumeMode, running, formOk,
+            badgeClass, loadStatus, createBackup, verifyBackup,
+            startConfirm, submit, backToLogin,
         };
     },
     template: `
@@ -136,6 +192,10 @@ export default {
               <p class="small text-secondary" v-if="result.rekeyed !== undefined">
                 Banco re-chaveado: <strong>{{ result.rekeyed ? 'sim' : 'não precisou' }}</strong>.
               </p>
+              <div class="alert alert-light border py-2 small" v-if="result.backup">
+                Backup pré-troca em <code>{{ result.backup.dir }}</code> —
+                guarde-o: ele restaura personas e scripts se algo falhar depois.
+              </div>
               <button class="btn btn-primary w-100" @click="backToLogin">
                 Entrar de novo
               </button>
@@ -146,7 +206,8 @@ export default {
               <div class="alert alert-danger">
                 A troca <strong>não concluiu</strong>. O cofre continua na
                 senha ANTIGA (outra fase pode ser retomada). Não apague nada —
-                use o backup dos dados se preciso.
+                restaure personas e scripts do backup pré-troca
+                ({{ result.backup?.dir || 'data/backups/' }}) se preciso.
               </div>
               <pre class="small bg-dark text-light p-2 rounded">{{ JSON.stringify(result, null, 1) }}</pre>
               <button class="btn btn-outline-secondary w-100" @click="result = null; loadStatus()">
@@ -166,74 +227,120 @@ export default {
             </template>
 
             <template v-else>
-              <p class="text-secondary small">
-                A chave nova é derivada <em>neste navegador</em> e re-chaveia
-                cofre, sentinelas e banco. <strong>Não pode ser recuperada</strong>:
-                guarde o backup dos dados e a nova senha.
-              </p>
+              <ol class="d-flex gap-2 list-unstyled small mb-3">
+                <li v-for="(label, i) in steps" :key="label"
+                    class="badge rounded-pill" :class="badgeClass(i + 1)">
+                  {{ i + 1 }}. {{ label }}
+                </li>
+              </ol>
 
               <div v-if="running"
                    class="alert alert-info py-2">
                 Uma troca anterior parou na fase
-                <code>{{ stage }}</code> — informe a senha
+                <code>{{ stage }}</code> — faça o backup pré-troca e informe a senha
                 <strong>{{ resumeMode ? 'ATUAL (a nova, já aplicada)' : 'NOVA' }}</strong>
                 para concluir.
               </div>
 
-              <form @submit.prevent="startConfirm">
-                <div class="mb-2">
-                  <label class="form-label">
-                    {{ resumeMode ? 'Senha atual (a nova)' : 'Nova senha mestra' }}
-                  </label>
-                  <input type="password" class="form-control" v-model="pwd"
-                         autocomplete="new-password" :disabled="busy" required>
-                  <div class="progress mt-1" style="height:6px;" v-if="!resumeMode">
-                    <div class="progress-bar" :class="{
-                        'bg-danger': meter.score <= 1,
-                        'bg-warning': meter.score === 2,
-                        'bg-success': meter.score >= 3}"
-                      :style="{ width: meter.percent + '%' }"></div>
+              <!-- Saga step 1: backup forçado de personas+scripts -->
+              <template v-if="step === 1">
+                <p class="text-secondary small">
+                  Antes de re-chavear, um backup de <strong>personas e
+                  scripts</strong> é gravado em <code>data/backups/</code>.
+                  Ele é a rede de segurança: se a troca falhar no meio,
+                  é dele que se restauram personas e scripts.
+                </p>
+                <button class="btn btn-primary w-100" :disabled="busy"
+                        @click="createBackup">
+                  <i class="bi bi-download me-1"></i>
+                  {{ busy ? 'Criando backup…' : 'Criar backup de personas e scripts' }}
+                </button>
+                <div v-if="backup" class="alert alert-light border py-2 small mt-3">
+                  <code>{{ backup.dir }}</code>
+                  ({{ backup.personas }} persona(s), {{ backup.scripts }} script(s))
+                </div>
+              </template>
+
+              <!-- Saga step 2: verificação do backup -->
+              <template v-else-if="step === 2">
+                <p class="text-secondary small">
+                  Backup criado em <code>{{ backup.dir }}</code>.
+                  Agora o servidor <strong>relê os arquivos do disco</strong>
+                  (sha256 + contagens) para provar que o backup está íntegro.
+                </p>
+                <button class="btn btn-primary w-100" :disabled="busy"
+                        @click="verifyBackup">
+                  <i class="bi bi-check2-square me-1"></i>
+                  {{ busy ? 'Verificando…' : 'Verificar backup' }}
+                </button>
+                <div v-if="verified" class="alert alert-success py-2 small mt-3">
+                  Backup verificado — pronto para trocar.
+                </div>
+              </template>
+
+              <!-- Saga step 3: nova senha (derivação no browser + SSE) -->
+              <template v-else-if="step === 3">
+                <p class="text-secondary small">
+                  A chave nova é derivada <em>neste navegador</em> e re-chaveia
+                  cofre, sentinelas e banco. <strong>Não pode ser recuperada</strong>:
+                  guarde o backup dos dados ({{ backup?.dir }}) e a nova senha.
+                </p>
+
+                <form @submit.prevent="startConfirm">
+                  <div class="mb-2">
+                    <label class="form-label">
+                      {{ resumeMode ? 'Senha atual (a nova)' : 'Nova senha mestra' }}
+                    </label>
+                    <input type="password" class="form-control" v-model="pwd"
+                           autocomplete="new-password" :disabled="busy" required>
+                    <div class="progress mt-1" style="height:6px;" v-if="!resumeMode">
+                      <div class="progress-bar" :class="{
+                          'bg-danger': meter.score <= 1,
+                          'bg-warning': meter.score === 2,
+                          'bg-success': meter.score >= 3}"
+                        :style="{ width: meter.percent + '%' }"></div>
+                    </div>
+                    <div class="form-text" v-if="!resumeMode && !meter.ok">{{ meter.reason }}</div>
                   </div>
-                  <div class="form-text" v-if="!resumeMode && !meter.ok">{{ meter.reason }}</div>
-                </div>
 
-                <div class="mb-3" v-if="!resumeMode">
-                  <label class="form-label">Confirmar nova senha</label>
-                  <input type="password" class="form-control" v-model="pwd2"
-                         autocomplete="new-password" :disabled="busy" required>
-                  <div class="form-text text-danger" v-if="pwd2 && pwd !== pwd2">
-                    As senhas não coincidem.
+                  <div class="mb-3" v-if="!resumeMode">
+                    <label class="form-label">Confirmar nova senha</label>
+                    <input type="password" class="form-control" v-model="pwd2"
+                           autocomplete="new-password" :disabled="busy" required>
+                    <div class="form-text text-danger" v-if="pwd2 && pwd !== pwd2">
+                      As senhas não coincidem.
+                    </div>
                   </div>
-                </div>
 
-                <!-- Confirmação explícita (D-d): nada roda sem este passo -->
-                <div class="alert alert-warning py-2 small" v-if="confirmed && !busy">
-                  Confirmar agora? Os arquivos protegidos serão re-chaveados
-                  com esta senha; a sessão atual será encerrada.
-                </div>
+                  <!-- Confirmação explícita (D-d): nada roda sem este passo -->
+                  <div class="alert alert-warning py-2 small" v-if="confirmed && !busy">
+                    Confirmar agora? Os arquivos protegidos serão re-chaveados
+                    com esta senha; a sessão atual será encerrada.
+                  </div>
 
-                <div class="d-flex gap-2">
-                  <button v-if="!confirmed" type="submit" class="btn btn-primary flex-fill"
-                          :disabled="!formOk || busy">
-                    Revisar troca
-                  </button>
-                  <template v-else>
-                    <button type="button" class="btn btn-danger flex-fill"
-                            :disabled="busy || !formOk" @click="submit">
-                      {{ busy ? (phase || 'Executando…') : 'Confirmar e trocar' }}
+                  <div class="d-flex gap-2">
+                    <button v-if="!confirmed" type="submit" class="btn btn-primary flex-fill"
+                            :disabled="!formOk || busy">
+                      Revisar troca
                     </button>
-                    <button type="button" class="btn btn-outline-secondary"
-                            :disabled="busy" @click="confirmed = false">
-                      Voltar
-                    </button>
-                  </template>
-                </div>
-              </form>
-
-              <div v-if="errorMsg" class="alert alert-danger mt-3 py-2 mb-0">
-                {{ errorMsg }}
-              </div>
+                    <template v-else>
+                      <button type="button" class="btn btn-danger flex-fill"
+                              :disabled="busy || !formOk" @click="submit">
+                        {{ busy ? (phase || 'Executando…') : 'Confirmar e trocar' }}
+                      </button>
+                      <button type="button" class="btn btn-outline-secondary"
+                              :disabled="busy" @click="confirmed = false">
+                        Voltar
+                      </button>
+                    </template>
+                  </div>
+                </form>
+              </template>
             </template>
+
+            <div v-if="errorMsg" class="alert alert-danger mt-3 py-2 mb-0">
+              {{ errorMsg }}
+            </div>
 
           </div>
         </div>

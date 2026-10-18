@@ -17,6 +17,7 @@ from adapter.routes import (
     setup,
     sites,
     system,
+    vault,
 )
 from pwm.db import DatabaseLockedError, initialize_db
 
@@ -206,6 +207,7 @@ app.include_router(sites.router)
 app.include_router(effective.router)
 app.include_router(scripts.router)
 app.include_router(addons.router)
+app.include_router(vault.router)
 
 # Serve UI estática (Fase 4 consome; mount por último para não sombrear /api)
 ui_dir = Path(__file__).parent.parent / "ui"

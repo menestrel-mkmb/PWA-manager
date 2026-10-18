@@ -1,10 +1,11 @@
 # Ciclo de troca de senha mestra — saga com backup forçado + guard de perfis `.aes`
 
-> Status: **PLANO (não implementado)**. Origem: revisão do ciclo de troca de
+> Status: **CONCLUÍDO** (2026-10-18). Origem: revisão do ciclo de troca de
 > senha na UI (aba Segurança) — dois problemas: (1) `GET
 > /api/vault/password-switch/status → 404` com alerta "Not Found" vermelho;
 > (2) ausência de guard quando existem perfis criptografados (`.aes`).
 > Decisões fechadas com o dono via entrevista (2026-10-18).
+> Gates: 730 pytest / ruff / node --check verdes.
 
 ## 1. Diagnóstico
 
