@@ -1068,3 +1068,8 @@ def test_security_tab_hosts_password_switch_wizard() -> None:
     assert "reauth_required" in wizard, "fluxo de re-login pós-troca ausente"
     assert "deriveKey" in wizard, "chave nova não vem do browser"
     assert "preconditions" in wizard, "pré-condições (409) ignoradas"
+    assert "PasswordRequirements" in wizard, (
+        "checklist de requisitos sempre-visível ausente"
+    )
+    strength = (UI / "lib" / "strength.js").read_text(encoding="utf-8")
+    assert "passwordRequirements" in strength, "checklist fora do módulo de força"

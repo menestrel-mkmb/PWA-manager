@@ -9,12 +9,14 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useAuthStore } from "../stores/auth.js";
 import { Api } from "../lib/api.js";
 import { CryptoUtil } from "../lib/crypto.js";
-import { scorePassword } from "../lib/strength.js";
+import { passwordRequirements, scorePassword } from "../lib/strength.js";
+import PasswordRequirements from "./PasswordRequirements.js";
 
 const STEPS = ["Backup", "Verificar", "Nova senha", "Conclusão"];
 
 export default {
     name: "ChangePasswordWizard",
+    components: { PasswordRequirements },
     setup() {
         const auth = useAuthStore();
 
@@ -38,6 +40,11 @@ export default {
         // Retomada pós-reconfirm: a senha ATUAL (a nova) prova a sessão.
         const resumeMode = computed(() => stage.value === "reencrypt");
         const running = computed(() => !!stage.value && !result.value);
+        // Checklist sempre visível (X/check): o item "coincidem" só quando
+        // o campo de confirmação existe (resumeMode não o tem).
+        const requirements = computed(() => passwordRequirements(
+            pwd.value, resumeMode.value ? null : pwd2.value,
+        ));
 
         const formOk = computed(() => {
             if (busy.value || result.value) return false;
@@ -168,7 +175,7 @@ export default {
         return {
             auth, status, loading, step, steps: STEPS, backup, verified,
             pwd, pwd2, busy, phase, errorMsg, result, confirmed, meter,
-            pre, stage, resumeMode, running, formOk,
+            requirements, pre, stage, resumeMode, running, formOk,
             badgeClass, loadStatus, createBackup, verifyBackup,
             startConfirm, submit, backToLogin,
         };
@@ -296,21 +303,20 @@ export default {
                     <div class="progress mt-1" style="height:6px;" v-if="!resumeMode">
                       <div class="progress-bar" :class="{
                           'bg-danger': meter.score <= 1,
-                          'bg-warning': meter.score === 2,
-                          'bg-success': meter.score >= 3}"
+                          'bg-warning': meter.score === 2 || (!meter.ok && meter.score > 2),
+                          'bg-success': meter.ok && meter.score >= 3}"
                         :style="{ width: meter.percent + '%' }"></div>
                     </div>
-                    <div class="form-text" v-if="!resumeMode && !meter.ok">{{ meter.reason }}</div>
                   </div>
 
                   <div class="mb-3" v-if="!resumeMode">
                     <label class="form-label">Confirmar nova senha</label>
                     <input type="password" class="form-control" v-model="pwd2"
                            autocomplete="new-password" :disabled="busy" required>
-                    <div class="form-text text-danger" v-if="pwd2 && pwd !== pwd2">
-                      As senhas não coincidem.
-                    </div>
                   </div>
+
+                  <!-- Requisitos sempre visíveis: X vermelho / check verde -->
+                  <PasswordRequirements :items="requirements" class="d-block mb-2" />
 
                   <!-- Confirmação explícita (D-d): nada roda sem este passo -->
                   <div class="alert alert-warning py-2 small" v-if="confirmed && !busy">

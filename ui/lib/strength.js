@@ -69,3 +69,33 @@ export function scorePassword(password) {
 
     return { score, percent, label: labels[score], ok, reason };
 }
+
+/**
+ * Checklist dos requisitos de senha — TODOS visíveis o tempo todo, com
+ * X vermelho enquanto não satisfeito e check verde quando satisfeito
+ * (feedback do dono, 2026-10-18). `confirm` != null acrescenta o item
+ * "As senhas coincidem" (com campo vazio = vermelho).
+ * @param {string} password
+ * @param {string|null} confirm
+ * @returns {{label: string, ok: boolean}[]}
+ */
+export function passwordRequirements(password, confirm = null) {
+    const pwd = password || "";
+    const classes = [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/]
+        .filter(re => re.test(pwd)).length;
+    const items = [
+        { label: "Pelo menos 10 caracteres", ok: pwd.length >= 10 },
+        {
+            label: "Misture tipos (letras, números, símbolos)",
+            ok: pwd !== "" && classes >= 2,
+        },
+        {
+            label: "Sem partes óbvias (ex.: senha, 123456)",
+            ok: pwd !== "" && !containsCommon(pwd),
+        },
+    ];
+    if (confirm !== null) {
+        items.push({ label: "As senhas coincidem", ok: pwd !== "" && pwd === confirm });
+    }
+    return items;
+}

@@ -5,7 +5,8 @@ import { computed, ref, watch } from "vue";
 import { useAuthStore } from "../stores/auth.js";
 import { Api } from "../lib/api.js";
 import { CryptoUtil } from "../lib/crypto.js";
-import { scorePassword } from "../lib/strength.js";
+import { passwordRequirements, scorePassword } from "../lib/strength.js";
+import PasswordRequirements from "./PasswordRequirements.js";
 
 // Mesmo helper do CLI (pwm/vault.py: salt[:8].hex()) — "cara-crachá"
 function saltFp(saltB64) {
@@ -17,6 +18,7 @@ function saltFp(saltB64) {
 
 export default {
     name: "SetupView",
+    components: { PasswordRequirements },
     setup() {
         const auth = useAuthStore();
 
@@ -54,6 +56,13 @@ export default {
         const meter = computed(() => scorePassword(pwd.value));
         const meterAdmin = computed(() => scorePassword(adminPwd.value));
         const meterMaster = computed(() => scorePassword(masterPwd.value));
+        // Checklist sempre visível (X vermelho / check verde) por par de
+        // senha — mesma fonte do `ok` que trava os botões.
+        const reqs = computed(() => passwordRequirements(pwd.value, pwd2.value));
+        const reqsAdmin = computed(() =>
+            passwordRequirements(adminPwd.value, adminPwd2.value));
+        const reqsMaster = computed(() =>
+            passwordRequirements(masterPwd.value, masterPwd2.value));
 
         const passwordFormOk = computed(() => {
             if (samePassword.value) {
@@ -214,7 +223,8 @@ export default {
             masterPwd, masterPwd2, busy, phase, errorMsg, successMsg,
             bundleInfo, localSaltFp, restorePwd, restoreBusy, restoreError,
             restoreSuccess, mode, vaultPresent, aesTotal, meter, meterAdmin,
-            meterMaster, passwordFormOk, guide, saltMismatch,
+            meterMaster, reqs, reqsAdmin, reqsMaster, passwordFormOk, guide,
+            saltMismatch,
             submitPassword, submitAdminReset, onBundlePicked, submitRestore,
             saltFp,
         };
@@ -250,11 +260,11 @@ export default {
                   <div class="progress mt-1" style="height:6px;">
                     <div class="progress-bar" :class="{
                         'bg-danger': meter.score <= 1,
-                        'bg-warning': meter.score === 2,
-                        'bg-success': meter.score >= 3}"
+                        'bg-warning': meter.score === 2 || (!meter.ok && meter.score > 2),
+                        'bg-success': meter.ok && meter.score >= 3}"
                       :style="{ width: meter.percent + '%' }"></div>
                   </div>
-                  <div class="form-text" v-if="!meter.ok">{{ meter.reason }}</div>
+                  <PasswordRequirements :items="reqs" class="d-block mt-1" />
                 </div>
                 <div class="mb-3">
                   <label class="form-label">Confirmar senha</label>
@@ -319,22 +329,16 @@ export default {
                     <div class="progress mt-1" style="height:6px;">
                       <div class="progress-bar" :class="{
                           'bg-danger': meter.score <= 1,
-                          'bg-warning': meter.score === 2,
-                          'bg-success': meter.score >= 3}"
+                          'bg-warning': meter.score === 2 || (!meter.ok && meter.score > 2),
+                          'bg-success': meter.ok && meter.score >= 3}"
                         :style="{ width: meter.percent + '%' }"></div>
-                    </div>
-                    <div class="form-text">
-                      <span v-if="!meter.ok">{{ meter.reason }}</span>
-                      <span v-else>Força: {{ meter.label }}</span>
                     </div>
                   </div>
                   <div class="mb-3">
                     <label class="form-label">Confirmar senha</label>
                     <input type="password" class="form-control" v-model="pwd2"
                            autocomplete="new-password" :disabled="busy" required>
-                    <div class="form-text text-danger" v-if="pwd2 && pwd !== pwd2">
-                      As senhas não coincidem.
-                    </div>
+                    <PasswordRequirements :items="reqs" class="d-block mt-1" />
                   </div>
                 </template>
 
@@ -346,16 +350,16 @@ export default {
                     <div class="progress mt-1" style="height:6px;">
                       <div class="progress-bar" :class="{
                           'bg-danger': meterAdmin.score <= 1,
-                          'bg-warning': meterAdmin.score === 2,
-                          'bg-success': meterAdmin.score >= 3}"
+                          'bg-warning': meterAdmin.score === 2 || (!meterAdmin.ok && meterAdmin.score > 2),
+                          'bg-success': meterAdmin.ok && meterAdmin.score >= 3}"
                         :style="{ width: meterAdmin.percent + '%' }"></div>
                     </div>
-                    <div class="form-text" v-if="!meterAdmin.ok">{{ meterAdmin.reason }}</div>
                   </div>
                   <div class="mb-2">
                     <label class="form-label">Confirmar senha de administrador</label>
                     <input type="password" class="form-control" v-model="adminPwd2"
                            autocomplete="new-password" :disabled="busy" required>
+                    <PasswordRequirements :items="reqsAdmin" class="d-block mt-1" />
                   </div>
                   <div class="mb-2">
                     <label class="form-label">Senha mestre (cofre)</label>
@@ -364,19 +368,16 @@ export default {
                     <div class="progress mt-1" style="height:6px;">
                       <div class="progress-bar" :class="{
                           'bg-danger': meterMaster.score <= 1,
-                          'bg-warning': meterMaster.score === 2,
-                          'bg-success': meterMaster.score >= 3}"
+                          'bg-warning': meterMaster.score === 2 || (!meterMaster.ok && meterMaster.score > 2),
+                          'bg-success': meterMaster.ok && meterMaster.score >= 3}"
                         :style="{ width: meterMaster.percent + '%' }"></div>
                     </div>
-                    <div class="form-text" v-if="!meterMaster.ok">{{ meterMaster.reason }}</div>
                   </div>
                   <div class="mb-3">
                     <label class="form-label">Confirmar senha mestre</label>
                     <input type="password" class="form-control" v-model="masterPwd2"
                            autocomplete="new-password" :disabled="busy" required>
-                    <div class="form-text text-danger" v-if="masterPwd2 && masterPwd !== masterPwd2">
-                      As senhas não coincidem.
-                    </div>
+                    <PasswordRequirements :items="reqsMaster" class="d-block mt-1" />
                   </div>
                 </template>
 
