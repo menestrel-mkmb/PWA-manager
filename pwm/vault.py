@@ -431,6 +431,50 @@ def switch_precondition() -> tuple[str | None, str | None]:
     return None, None
 
 
+def remediation_state() -> dict:
+    """Remédios disponíveis para o guard `encrypted_profiles` (plano §11.2).
+
+    Fonte única ao lado de `switch_precondition`: a UI do check da aba
+    Segurança usa isto para habilitar/desabilitar os DOIS botões de
+    remediação — "Descriptografar tudo" (persona desativada sela o site;
+    ativar tudo + apply descriptografa) e "Restaurar AES legados" (o apply
+    nunca toca no namespace manager; só `restore_all` consome).
+
+    `can_decrypt_all` exige site de fato selado (`sites_sealed > 0`) — sem
+    isso o botão reativaria personas à toa num bloqueio só-de-legados.
+    `can_restore_legacy` só abre com os sites já descriptografados: a
+    sequência A → B impede re-selo no meio do caminho.
+    """
+    from pwm import profiles_io
+    from pwm.db import managed_profile_ids
+
+    sealed_real = (
+        len(list(config.REAL_ARCHIVE_DIR.glob("*.aes")))
+        if config.REAL_ARCHIVE_DIR.exists()
+        else 0
+    )
+    sealed_manager = (
+        len(list(config.PROFILES_DIR.glob("*.aes")))
+        if config.PROFILES_DIR.exists()
+        else 0
+    )
+    sites_sealed = sum(
+        1
+        for pid in managed_profile_ids()
+        if profiles_io.archive_path(pid).exists()
+    )
+    sites_decrypted = sites_sealed == 0
+    total_sealed = sealed_real + sealed_manager
+    return {
+        "sealed_real": sealed_real,
+        "sealed_manager": sealed_manager,
+        "sites_sealed": sites_sealed,
+        "sites_decrypted": sites_decrypted,
+        "can_decrypt_all": sites_sealed > 0,
+        "can_restore_legacy": sites_decrypted and total_sealed > 0,
+    }
+
+
 def password_switch_backup_path(backup_id: str) -> Path:
     """Resolve o dir do backup pré-troca; ValueError = id inválido (traversal)."""
     name = backup_id.removeprefix(_PRE_SWITCH_PREFIX)

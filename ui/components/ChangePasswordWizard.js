@@ -10,8 +10,13 @@
 // rekey SQLCipher → reconfirm) → re-login (reauth_required). A senha
 // mestra ANTIGA é provada no POST (old_aes_key_b64, §3.4 do plano v3).
 // Trim de \r\n nos campos de senha (F2): ui/lib/crypto.js::trimPasswordEdges.
+// Remediação do guard (§11): no bloqueio `encrypted_profiles` o painel
+// mostra os 2 botões — "Descriptografar tudo" (enable-all + apply) e
+// "Restaurar AES legados" (`/actions/restore {all:true}`) — habilitados
+// pelo bloco `remediation` do status; sem CLI, sem console.
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useAuthStore } from "../stores/auth.js";
+import { useDashboardStore } from "../stores/dashboard.js";
 import { Api } from "../lib/api.js";
 import { CryptoUtil, trimPasswordEdges } from "../lib/crypto.js";
 import { passwordRequirements, scorePassword } from "../lib/strength.js";
@@ -30,6 +35,7 @@ export default {
     components: { PasswordRequirements },
     setup() {
         const auth = useAuthStore();
+        const store = useDashboardStore();
 
         const status = ref(null);
         const loading = ref(true);
@@ -136,6 +142,56 @@ export default {
                 errorMsg.value = e.message;
             } finally {
                 loading.value = false;
+            }
+        }
+
+        // ---- remediação do guard (plano §11): 2 botões do check ----
+        // `remedyBusy`: "" | "decrypt" | "restore" (spinner por botão).
+        const remedyBusy = ref("");
+        const rem = computed(() => status.value?.remediation);
+
+        // "Descriptografar tudo": persona desativada sela o site — ativar
+        // tudo + reconcile (SSE, progresso/toast na Atividade) deselibera
+        // todos os sites. Pré-requisito da troca (§11.2).
+        async function decryptAll() {
+            if (remedyBusy.value || !rem.value?.can_decrypt_all) return;
+            remedyBusy.value = "decrypt";
+            errorMsg.value = "";
+            try {
+                await Api.post("/personas/enable-all");
+                await store.runApply();
+            } catch (e) {
+                store.pushToast(`Falha ao descriptografar: ${hintOf(e)}`, "danger");
+            } finally {
+                remedyBusy.value = "";
+                loadStatus();
+            }
+        }
+
+        // "Restaurar AES legados": o apply nunca toca no namespace manager;
+        // só `restore_all` consome esses `.aes` (§11.2). Habilitado só com
+        // todos os sites descriptografados — sequência A → B sem re-selo.
+        async function restoreLegacy() {
+            if (remedyBusy.value || !rem.value?.can_restore_legacy) return;
+            remedyBusy.value = "restore";
+            errorMsg.value = "";
+            try {
+                const r = await Api.post("/actions/restore", { all: true });
+                const n = (r.restored || []).length;
+                if (r.failed?.length) {
+                    store.pushToast(
+                        `Restaurados ${n}; ${r.failed.length} falha(s): ` +
+                        r.failed.map(f => f.error).join("; "),
+                        "warning",
+                    );
+                } else {
+                    store.pushToast(`AES legados restaurados (${n}).`, "success");
+                }
+            } catch (e) {
+                store.pushToast(`Falha no restore: ${hintOf(e)}`, "danger");
+            } finally {
+                remedyBusy.value = "";
+                loadStatus();
             }
         }
 
@@ -353,6 +409,7 @@ export default {
             newM, newM2, newA, newA2, meterM, meterA, reqMaster, reqAdmin,
             badgeClass, loadStatus, verifyMaster, verifyAdmin, chooseScope,
             createBackup, verifyBackup, startConfirm, submit, backToLogin,
+            rem, remedyBusy, decryptAll, restoreLegacy,
         };
     },
     template: `
@@ -411,13 +468,45 @@ export default {
               </button>
             </template>
 
-            <!-- Pré-condição bloqueada: só guia, sem executar -->
+            <!-- Pré-condição bloqueada: guia + remédios do próprio guard -->
             <template v-else-if="pre && !pre.ok">
               <div class="alert alert-warning">
                 <strong>Bloqueio:</strong> {{ pre.hint }}
                 <div class="form-text mt-1">Código: <code>{{ pre.reason }}</code></div>
               </div>
-              <button class="btn btn-outline-secondary w-100" @click="loadStatus()">
+
+              <!-- §11: remediação SEM CLI/console — ancorada no reason
+                   encrypted_profiles (sempre a 1ª precondição). -->
+              <div v-if="pre.reason === 'encrypted_profiles'"
+                   class="d-grid gap-2 mb-2">
+                <button class="btn btn-warning"
+                        :disabled="!!remedyBusy || !rem?.can_decrypt_all"
+                        @click="decryptAll">
+                  <span v-if="remedyBusy === 'decrypt'"
+                        class="spinner-border spinner-border-sm me-1"
+                        role="status" aria-label="Descriptografando..."></span>
+                  <i v-else class="bi bi-unlock me-1"></i>
+                  Descriptografar tudo
+                </button>
+                <div class="form-text" v-if="rem && !rem.can_decrypt_all">
+                  Nenhum site está selado — nada a descriptografar aqui.
+                </div>
+                <button class="btn btn-outline-primary"
+                        :disabled="!!remedyBusy || !rem?.can_restore_legacy"
+                        @click="restoreLegacy">
+                  <span v-if="remedyBusy === 'restore'"
+                        class="spinner-border spinner-border-sm me-1"
+                        role="status" aria-label="Restaurando..."></span>
+                  <i v-else class="bi bi-arrow-counterclockwise me-1"></i>
+                  Restaurar AES legados
+                </button>
+                <div class="form-text" v-if="rem && !rem.can_restore_legacy">
+                  Disponível quando todos os sites estiverem descriptografados.
+                </div>
+              </div>
+
+              <button class="btn btn-outline-secondary w-100"
+                      :disabled="!!remedyBusy" @click="loadStatus()">
                 <i class="bi bi-arrow-clockwise me-1"></i>Verificar de novo
               </button>
             </template>

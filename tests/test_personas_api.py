@@ -170,3 +170,48 @@ async def test_import_replace_via_api_removes_and_protects_all(client):
     with get_connection() as conn:
         ids = {x["id"] for x in conn.execute("SELECT id FROM personas").fetchall()}
     assert ids == {"trab", "all"}  # balde protegido
+
+
+# ---------------------------------------------------- enable-all (plano §11)
+
+
+async def test_enable_all_requires_auth(client):
+    _seed()
+    assert (await client.post("/api/personas/enable-all")).status_code == 401
+
+
+async def test_enable_all_activates_and_marks_reconcile(client):
+    """§11.3: POST /personas/enable-all ativa as desativadas + marca
+    reconcile (espelha o toggle: publish_config + _request_reconcile);
+    a aplicação via SSE `/actions/apply` segue sendo da UI."""
+    _seed()
+    add_persona("off", "Desligada", enabled=False, sort=2)
+    await _auth(client)
+
+    r = await client.post("/api/personas/enable-all")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "enabled_all"
+    assert body["enabled"] == 1  # só a desligada mudou
+    assert body["reconcile_pending"] is True
+
+    with get_connection() as conn:
+        flags = conn.execute("SELECT enabled FROM personas").fetchall()
+    assert all(row["enabled"] == 1 for row in flags), "todas ativadas"
+
+
+async def test_enable_all_idempotent(client):
+    """§11.3: 2ª chamada não altera nada (`enabled: 0`), segue 200 e
+    mantém o contrato de reconcile."""
+    _seed()
+    add_persona("off", "Desligada", enabled=False, sort=2)
+    await _auth(client)
+
+    first = (await client.post("/api/personas/enable-all")).json()
+    assert first["enabled"] == 1
+
+    second_r = await client.post("/api/personas/enable-all")
+    assert second_r.status_code == 200
+    second = second_r.json()
+    assert second["enabled"] == 0
+    assert second["reconcile_pending"] is True

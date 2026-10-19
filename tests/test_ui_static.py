@@ -1091,6 +1091,20 @@ def test_security_tab_hosts_password_switch_wizard() -> None:
     assert 'value="both"' in wizard, "decisão ambas ausente"
     assert "trimPasswordEdges" in wizard, "trim de \\r\\n ausente (F2)"
 
+    # §11 (plano change-master-password-cycle-v2): remediação NO painel de
+    # bloqueio — 2 botões com gating do status, sem CLI nem console.
+    assert "encrypted_profiles" in wizard, "âncora do bloco de remediação ausente"
+    assert "Descriptografar tudo" in wizard, "botão A ausente"
+    assert "Restaurar AES legados" in wizard, "botão B ausente"
+    assert "/personas/enable-all" in wizard, "enable-all (backend do A) ausente"
+    assert "/actions/restore" in wizard, "restore-all (backend do B) ausente"
+    assert "rem?.can_decrypt_all" in wizard, "gating do botão A ausente"
+    assert "rem?.can_restore_legacy" in wizard, "gating do botão B ausente"
+    assert "decryptAll" in wizard and "restoreLegacy" in wizard, (
+        "ações dos botões ausentes"
+    )
+    assert "useDashboardStore" in wizard, "store do dashboard (runApply) não importado"
+
 
 def test_auth_honest_login_and_trim() -> None:
     """F1/F2/F3 (plano change-master-password-cycle-v2 §6): login honesto no

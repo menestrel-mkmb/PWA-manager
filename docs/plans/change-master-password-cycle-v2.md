@@ -1,9 +1,10 @@
 # Ciclo v3 de troca — duas senhas (mestra + admin) na troca de senha
 
-> Status: **CONCLUÍDO (código; 2026-10-18 noite)** — gates verdes: 744
-> pytest / ruff / node --check; deploy feito (`pip install . --no-deps` +
-> restart). **Pendente: §10.4** (migração do estado real: restore + mover
-> os 16 `.aes` — exige unlock do dono). Origem: incidente real de login
+> Status: **CONCLUÍDO (2026-10-19)** — §1-§10 código+docs em 2026-10-18
+> noite (744 pytest / ruff / node --check + deploy); **§10.4 executada
+> pelo dono** (2026-10-19: restore via console → estado verificado 16
+> dirs, 0 `.aes`); **§11 (remediação na UI) executada** — 750 pytest / ruff / node --check; deploy `pip install . --no-deps` + restart.
+> Origem: incidente real de login
 > (2026-10-18, 21:21 — "mesmo ctrl+c, senha incorreta") revelou que o ciclo
 > de troca ignora o modelo de DUAS senhas (mestra + admin): a troca muda
 > SÓ a mestra, a senha de admin **não tem fluxo de troca nenhuma** (o
@@ -250,7 +251,7 @@ Com o fix (10.3) implantado, os passos 1-2 passam a ser apenas o passo 1
 - `docs/plans/change-master-password-cycle.md`: ponteiro para §10 deste
   plano (o guard do ciclo v2 assume restore consumidor de `.aes`).
 
-## 11. Remediação na UI — 2 botões do check da aba Segurança (PENDENTE)
+## 11. Remediação na UI — 2 botões do check da aba Segurança (CONCLUÍDO)
 
 > Origem (dono, 2026-10-19): *"depender só da CLI é considerado erro, a
 > UI tem que ser equivalente"* — e detalhou o desenho: o check da aba
@@ -261,7 +262,11 @@ Com o fix (10.3) implantado, os passos 1-2 passam a ser apenas o passo 1
 > mas só foi possível com `fetch`/CLI passados pelo agente. O hint do
 > guard manda "restaure todos os perfis" e **nenhum botão da UI chama
 > `POST /actions/restore`**: o caminho sancionado não está exposto na
-> interface. Esta seção fecha o gap; **nada aqui foi implementado**.
+> interface. Esta seção fecha o gap.
+> **Executado (2026-10-19)**: gates verdes — 750 pytest (+6 novos) /
+> ruff / node --check; deploy `pip install . --no-deps` + restart.
+> §11.5 confirmada pelo dono ao executar: refino do A (`sites_sealed > 0`)
+> e ancoragem em `encrypted_profiles` saíram como especificado em §11.2.
 
 ### 11.1 Diagnóstico (só leitura)
 
@@ -343,7 +348,7 @@ requisito para a troca de senha"). Persona desativada depois volta a
 selar seu site no próximo apply — coerente com o guard, e
 `can_decrypt_all` reabre o botão nesse cenário.
 
-### 11.5 Pendências de confirmação (dono)
+### 11.5 Pendências de confirmação (dono) — resolvidas: "execute o plano" adotou o design de §11.2
 
 1. Refino do botão A: habilitar **só** quando `sites_sealed > 0`
    (evita reativar personas à toa num bloqueio só-de-legados).

@@ -8,7 +8,7 @@ import base64
 import json
 
 import pytest
-from db_helpers import init_db
+from db_helpers import add_site, init_db
 
 from pwm import profiles_io, vault
 
@@ -84,6 +84,62 @@ async def test_status_blocks_on_encrypted_profiles(client, vault_env, api_env):
     assert pre["ok"] is False
     assert pre["reason"] == "encrypted_profiles"
     assert ".aes" in pre["hint"]
+
+
+# ------------------------------------------------- remediação do guard (§11)
+
+
+async def test_status_includes_remediation(client, vault_env):
+    """§11.2: status expõe o bloco `remediation` (flags dos 2 botões do
+    check da aba Segurança) junto das precondições."""
+    await _auth(client, vault_env)
+    rem = (await client.get("/api/vault/password-switch/status")).json()[
+        "remediation"
+    ]
+    assert rem == {
+        "sealed_real": 0,
+        "sealed_manager": 0,
+        "sites_sealed": 0,
+        "sites_decrypted": True,
+        "can_decrypt_all": False,
+        "can_restore_legacy": False,  # 0 selos: nada a restaurar
+    }
+
+
+async def test_remediation_legacy_only_enables_restore(client, vault_env, api_env):
+    """§11.5.1: bloqueio SÓ-de-legado (`.aes` do manager, sites limpos) →
+    botão A disabled (`can_decrypt_all` False — não reativaria personas à
+    toa) e botão B enabled."""
+    await _auth(client, vault_env)
+    (api_env / "profiles" / "p1.aes").write_bytes(b"fake")
+
+    rem = (await client.get("/api/vault/password-switch/status")).json()[
+        "remediation"
+    ]
+    assert rem["sealed_manager"] == 1
+    assert rem["sites_sealed"] == 0
+    assert rem["sites_decrypted"] is True
+    assert rem["can_decrypt_all"] is False
+    assert rem["can_restore_legacy"] is True
+
+
+async def test_remediation_sealed_site_blocks_restore(client, vault_env, api_env):
+    """§11: site com perfil REAL selado → A enabled (há o que descriptografar),
+    B disabled até todos os sites estarem limpos (sequência A → B)."""
+    add_site("site-a")
+    await _auth(client, vault_env)
+    real_dir = api_env / "real-profiles"
+    real_dir.mkdir(exist_ok=True)
+    (real_dir / "profile-site-a.aes").write_bytes(b"fake")
+
+    rem = (await client.get("/api/vault/password-switch/status")).json()[
+        "remediation"
+    ]
+    assert rem["sealed_real"] == 1
+    assert rem["sites_sealed"] == 1
+    assert rem["sites_decrypted"] is False
+    assert rem["can_decrypt_all"] is True
+    assert rem["can_restore_legacy"] is False
 
 
 async def test_restore_unblocks_switch_guard(client, vault_env, api_env, monkeypatch):

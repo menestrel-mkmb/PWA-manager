@@ -166,15 +166,18 @@ async def _verified_backup(backup_id: str | None, *, unknown_status: int) -> dic
 
 @router.get("/password-switch/status")
 async def password_switch_status(aes_key: bytes = Depends(get_aes_key)):
-    """Estado + precondições para o wizard (pós-unlock; 403 sem chave)."""
-    from pwm.vault import switch_precondition
+    """Estado + precondições + remédios para o wizard (pós-unlock; 403 sem chave)."""
+    from pwm.vault import remediation_state, switch_precondition
 
     reason, hint = await asyncio.to_thread(switch_precondition)
     stage = await asyncio.to_thread(_switch_stage)
+    remediation = await asyncio.to_thread(remediation_state)
     return {
         "active": stage is not None,
         "stage": stage,
         "preconditions": {"ok": reason is None, "reason": reason, "hint": hint},
+        # plano §11.2: quais botões de remediação a UI deve habilitar
+        "remediation": remediation,
     }
 
 

@@ -52,7 +52,7 @@ Wizard de troca de senha — mestra e administrador (ciclo v3, plano
 
 | Rota | Req | Res |
 |---|---|---|
-| `GET /password-switch/status` | — | `{active, stage, preconditions: {ok, reason, hint}}` — pré-condições (fonte única `pwm.vault.switch_precondition`, CLI incluso): `encrypted_profiles`, `profiles_in_use`, `pending`, `no_sentinel`, `db_migration`, `meta_conflict` |
+| `GET /password-switch/status` | — | `{active, stage, preconditions: {ok, reason, hint}, remediation}` — pré-condições (fonte única `pwm.vault.switch_precondition`, CLI incluso): `encrypted_profiles`, `profiles_in_use`, `pending`, `no_sentinel`, `db_migration`, `meta_conflict`. `remediation` (fonte única `pwm.vault.remediation_state`, plano §11): `{sealed_real, sealed_manager, sites_sealed, sites_decrypted, can_decrypt_all, can_restore_legacy}` — flags que a UI usa para habilitar os 2 botões de remediação do check |
 | `POST /password-switch/verify-master` | `{aes_key_b64}` (`get_session_id`; **não exige unlock**) | `{ok: true}` — prova da senha mestra ATUAL via sentinel (§3.2); 401 `master_password_incorrect` |
 | `POST /password-switch/verify-admin` | `{admin_password}` (`get_session_id`; **não exige unlock e NÃO re-emite sessão** — o login re-emitiria o cookie e mataria a chave da RAM) | `{ok: true}` — prova da senha de administrador ATUAL via bcrypt (§3.1); 401 `admin_password_incorrect`; 409 `admin_hash_absent` |
 | `POST /admin-password` | `{current_admin_password, new_admin_password}` (`get_session_id`; piso 8 / teto 72 chars — medidor de força roda no cliente) | `{status: "ok"}` — troca de admin: prova do bcrypt da ATUAL → re-hash no `.env` (0600, `pwm.config.overwrite_admin_hash`). **Instantânea, sem saga** (D-c: toca só o hash); sessões existentes não são invalidadas; 401/409 idem verify-admin |
@@ -83,6 +83,7 @@ Wizard de troca de senha — mestra e administrador (ciclo v3, plano
 | `POST /{id}/delete` | — | `{status: "deleted", id}` | 400 se `all`; 404; cascatada de `persona_sites` |
 | `POST /{id}/sites` | `{site_ids[]}` | `{status: "saved", id, count, reconcile_pending: true}` | 404 |
 | `POST /{id}/toggle` | — | `{status: "toggled", id, reconcile_pending}` | 404 |
+| `POST /enable-all` | — | `{status: "enabled_all", enabled, reconcile_pending}` — ativa TODAS (`UPDATE ... WHERE enabled = 0`; `enabled` = alteradas, 0 = idempotente) + `publish_config` + reconcile (plano §11.3 — botão "Descriptografar tudo" da aba Segurança; a aplicação via SSE `/actions/apply` segue sendo da UI) | — |
 | `GET /export?profiles=` | — | envelope `pwm-personas` v1 + `Content-Disposition: attachment; filename="pwm-personas.json"`; `profiles=true` acrescenta vínculos site→perfil com estado computado no FS (`decrypted`/`locked`/`missing`) | — |
 | `POST /import` | `{personas[], sites[], profiles?[], replace=false}` | `{status: "imported", created, updated, removed, sites_created, sites_updated, linked, unlinked, reconcile_pending}` (merge por id; `replace` é CLI-only) | 400 `PersonaError` (formato/versão desconhecidos, `Entrada #N`, balde `all`, id duplicado) |
 

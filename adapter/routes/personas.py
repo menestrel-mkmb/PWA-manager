@@ -226,3 +226,27 @@ async def toggle_persona(persona_id: str, aes_key: bytes = Depends(get_aes_key))
 
     result = _request_reconcile()
     return {"status": "toggled", "id": persona_id, **result}
+
+
+@router.post("/enable-all")
+async def enable_all_personas(aes_key: bytes = Depends(get_aes_key)):
+    """Ativa TODAS as personas de uma vez (plano §11.3 — aba Segurança).
+
+    "Descriptografar tudo": persona desativada deixa o site inativo e o
+    apply SELA o perfil real dele — ativar tudo + reconcile é o
+    pré-requisito da troca de senha (tudo vira diretório). Espelha o
+    toggle (`UPDATE + publish_config + _request_reconcile`); idempotente,
+    `enabled` = personas alteradas (0 na 2ª chamada). A aplicação
+    (SSE `/actions/apply`) segue sendo da UI — mesmo contrato do toggle.
+    """
+    with get_connection() as conn:
+        cur = conn.execute(
+            "UPDATE personas SET enabled = 1, updated_at = CURRENT_TIMESTAMP"
+            " WHERE enabled = 0",
+        )
+        enabled = cur.rowcount
+
+    publish_config()
+
+    result = _request_reconcile()
+    return {"status": "enabled_all", "enabled": enabled, **result}
