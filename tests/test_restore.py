@@ -78,10 +78,43 @@ def test_restore_profile_roundtrip(app_env):
 
     assert restored.is_dir()
     assert (restored / "user.js").read_text() == 'pref("k", 1);\n'
+    # §10.3 (plano change-master-password-cycle-v2): a extração conferida
+    # CONSUME o `.aes` — paridade F11-D2 com unlock_profile; o guard da
+    # troca de senha desbloqueia com o restore.
+    assert not (app_env / "profiles" / "p1.aes").exists()
     # caches não são empacotados (reconstruídos pelo Firefox) e nenhum
     # temporário de pack/unpack fica para trás
     assert not (restored / "cache2").exists()
     assert not (app_env / "profiles" / ".restore-p1").exists()
+    assert not list((app_env / "profiles").glob(".unpack-*.tar"))
+
+
+def test_restore_failure_preserves_only_copy(app_env, monkeypatch):
+    """I3 intacto: extração que falha NUNCA apaga o `.aes` (única cópia) —
+    o unlink só acontece DEPOIS da extração conferida."""
+    from pwm import session
+    from pwm.crypto import encrypt_profile
+
+    init_db()
+    add_persona("p1")
+    secret = b"master-key"
+    encrypt_profile(
+        b"conteudo-tar-falso", secret, app_env / "profiles" / "p1.aes"
+    )
+
+    original = session.decrypt_profile_to_file
+
+    def broken(aes, key, dest):
+        original(aes, key, dest)
+        raise RuntimeError("falha pós-descriptografia")
+
+    monkeypatch.setattr(session, "decrypt_profile_to_file", broken)
+
+    with pytest.raises(RuntimeError):
+        restore_profile("p1", secret)
+
+    assert (app_env / "profiles" / "p1.aes").exists(), "única cópia preservada"
+    assert not (app_env / "profiles" / "p1").exists()
     assert not list((app_env / "profiles").glob(".unpack-*.tar"))
 
 
@@ -109,6 +142,25 @@ def test_restore_legacy_archive_with_caches_still_validates(app_env):
     assert (restored / "user.js").read_text() == 'pref("v", 1);\n'
     # cache legado veio no tar e validou contra o manifesto full do disco
     assert (restored / "cache2" / "junk").read_bytes() == b"\x00bin\x00"
+
+
+def test_sync_after_restore_has_no_pending_decrypt(app_env):
+    """§10.5: com o restore consumindo o `.aes`, dir+`.aes` nunca persiste —
+    run_sync não sinaliza `pending_decrypt` para a store restaurada."""
+    from pwm import sync
+
+    init_db()
+    add_persona("p1")
+    make_profile(app_env / "profiles", "p1")
+    secret = b"master-key"
+    secure_lock(secret)
+    restore_profile("p1", secret)
+
+    report = sync.run_sync()
+
+    pend = [a for a in report.anomalies if a["type"] == "pending_decrypt"]
+    assert not pend, f"pending_decrypt persistiu: {pend}"
+    assert report.fs_consistent
 
 
 def test_restore_refuses_existing_destination(app_env):

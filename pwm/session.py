@@ -242,7 +242,10 @@ def restore_profile(
     """Descriptografa `<id>.aes` e reconstrói o diretório do perfil.
 
     Fase 11 (F11-D3): extração conferida contra o manifesto do blob antes de
-    promover o diretório temporário; o archive só é lido, nunca apagado aqui.
+    promover o diretório temporário. Plano change-master-password-cycle-v2
+    §10.3: a extração conferida CONSUME o `.aes` (paridade F11-D2 com o
+    `unlock_profile` real) — dir vira o único estado e o guard da troca de
+    senha desbloqueia com o restore; falha na extração preserva o `.aes`.
 
     `ops_timeout` (Fase 3 do plano fix-abba): watchdog das rotas interativas
     — repassado ao `profile_ops()`; estourou → `OpLockTimeout` (a rota
@@ -280,6 +283,9 @@ def restore_profile(
             raise
         finally:
             plain_tar.unlink(missing_ok=True)
+        # §10.3: extração conferida → o `.aes` sai (paridade F11-D2 com
+        # unlock_profile; falha acima levantou ANTES, I3 preservado).
+        aes_path.unlink()
     log.info(
         "Perfil restaurado: %s (%d arquivos, %.1fs)",
         dest, files, time.monotonic() - started,

@@ -19,8 +19,12 @@
 
 ## 0. Contexto (por que existem 2 prompts hoje)
 
-Na prática é a **mesma string digitada duas vezes** — nada no código
-força que admin password e master password sejam iguais.
+Na prática É COMUM ser a mesma string digitada duas vezes — mas nada no
+código força que admin password e master password sejam iguais: **duas
+senhas distintas são um estado legítimo e suportado** (ciclo v3, plano
+`change-master-password-cycle-v2.md`: troca de mestra/admin/ambas com
+provas independentes). O sentinel existe para tornar a SENHA ÚNICA
+transparente, não para assumi-la.
 
 | | Senha 1 (admin, `.env`) | Senha 2 (master, unlock) |
 | :--- | :--- | :--- |

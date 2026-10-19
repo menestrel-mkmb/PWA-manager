@@ -1,6 +1,7 @@
 // Tela de unlock: derivação PBKDF2 no browser
 import { onMounted, ref } from "vue";
 import { useAuthStore } from "../stores/auth.js";
+import { trimPasswordEdges } from "../lib/crypto.js";
 
 export default {
     name: "UnlockView",
@@ -10,6 +11,8 @@ export default {
         const busy = ref(false);
         const phase = ref("Digite a master password");
         const field = ref(null);
+        // F3: diagnóstico honesto no 401 — quantos caracteres a tentativa tinha.
+        const attemptedLen = ref(0);
         // 409 {replacable:true} = sentinela órfã de restore manual antigo:
         // o MESMO valor de senha pode recriar a sentinela sem perda de dados
         // (o cofre continua abrindo — só a confirmação estava faltando).
@@ -35,11 +38,12 @@ export default {
             if (!masterPassword.value || busy.value) return;
             busy.value = true;
             canReplaceSentinel.value = false;
+            attemptedLen.value = masterPassword.value.length;
             try {
                 if (!cryptoParams) await fetchParams();
                 phase.value = "Derivando chave (PBKDF2)...";
                 await auth.unlock(
-                    masterPassword.value,
+                    trimPasswordEdges(masterPassword.value),
                     force ? { replaceSentinel: true } : {},
                 );
             } catch (e) {
@@ -51,7 +55,7 @@ export default {
             phase.value = "Digite a master password";
         }
 
-        return { auth, masterPassword, busy, phase, submit, field, canReplaceSentinel };
+        return { auth, masterPassword, busy, phase, submit, field, canReplaceSentinel, attemptedLen };
     },
     template: `
       <div class="d-flex align-items-center justify-content-center" style="height:100vh;">
@@ -95,6 +99,11 @@ export default {
               <div v-if="auth.errorMessage" class="alert alert-danger mt-3 py-2 mb-0">
                 {{ auth.errorMessage }}
               </div>
+              <p v-if="auth.errorMessage && attemptedLen"
+                 class="form-text text-secondary small mt-1 mb-0">
+                Tentativa: {{ attemptedLen }} caracteres — se colou, confira o
+                conteúdo do campo (quebras de linha nas pontas são removidas).
+              </p>
           </div>
         </div>
       </div>

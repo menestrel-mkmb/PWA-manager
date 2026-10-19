@@ -1,6 +1,9 @@
 # Ciclo v3 de troca — duas senhas (mestra + admin) na troca de senha
 
-> Status: **PLANO (não implementado)**. Origem: incidente real de login
+> Status: **CONCLUÍDO (código; 2026-10-18 noite)** — gates verdes: 744
+> pytest / ruff / node --check; deploy feito (`pip install . --no-deps` +
+> restart). **Pendente: §10.4** (migração do estado real: restore + mover
+> os 16 `.aes` — exige unlock do dono). Origem: incidente real de login
 > (2026-10-18, 21:21 — "mesmo ctrl+c, senha incorreta") revelou que o ciclo
 > de troca ignora o modelo de DUAS senhas (mestra + admin): a troca muda
 > SÓ a mestra, a senha de admin **não tem fluxo de troca nenhuma** (o

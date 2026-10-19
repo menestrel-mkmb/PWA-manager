@@ -1,20 +1,23 @@
-"""Wizard de troca de senha mestra (web-first-run Fase D — v1 §4.5/D5).
-
-O manager executa o MESMO `run_password_switch` do CLI por fases
-(decrypt → rekey do SQLCipher → reconfirm → reencrypt), com precondições
-em 409 estruturado (fonte única: `pwm.vault.switch_precondition`),
-retomada automática pela fase registrada e SSE para o relatório final.
-Saga do plano change-master-password-cycle: step 1 backup de personas+
+"""Wizard de troca de senha — mestra e admin (ciclo v3, plano
+change-master-password-cycle-v2). O manager executa o MESMO
+`run_password_switch` do CLI por fases (decrypt → rekey do SQLCipher →
+reconfirm), com precondições em 409 estruturado (fonte única:
+`pwm.vault.switch_precondition`), retomada automática pela fase
+registrada e SSE para o relatório final. Saga: step 1 backup de personas+
 scripts → step 2 verificação (sha256) → step 3 troca — o POST exige o
 `backup_id` verificado (guard server-side sem estado de saga no backend).
-Zero-knowledge intacto: a chave NOVA vem derivada no browser (PBKDF2),
-nunca a senha em claro.
+Zero-knowledge intacto: as chaves (velha e nova) vêm derivadas no browser
+(PBKDF2), nunca as senhas em claro — exceto a senha de ADMINISTRADOR, que
+por design vive em bcrypt server-side (mesma exposição do /auth/login).
+A senha mestra ANTIGA é provada no POST via sentinel (prompt de boa
+prática, §3.4 do plano v3).
 """
 import asyncio
 import base64
 import json
 import threading
 
+import bcrypt
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
@@ -35,23 +38,77 @@ _REAUTH_MESSAGE = (
     "(a sessão anterior guarda a chave antiga)."
 )
 
+_ADMIN_HASH_ABSENT = {
+    "reason": "admin_hash_absent",
+    "hint": "Nenhuma senha de administrador está configurada nesta instalação.",
+}
+
+_ADMIN_INCORRECT = {
+    "reason": "admin_password_incorrect",
+    "hint": "Senha de administrador incorreta.",
+}
+
+_MASTER_INCORRECT = {
+    "reason": "master_password_incorrect",
+    "hint": "Senha mestra incorreta.",
+}
+
+
+def _validate_aes_key_b64(v: str) -> str:
+    try:
+        key = base64.b64decode(v, validate=True)
+    except Exception as e:
+        raise ValueError("Chave AES inválida: deve ser base64 de 32 bytes") from e
+    if len(key) != 32:
+        raise ValueError("Chave AES inválida: deve ser base64 de 32 bytes")
+    return v
+
 
 class PasswordSwitchBody(BaseModel):
+    # v3 §3.4: a mestra ANTIGA é provada no POST (sentinel) — prompt de
+    # boa prática obrigatório, não basta a sessão destravada.
+    old_aes_key_b64: str = Field(..., min_length=44, max_length=64)
     new_aes_key_b64: str = Field(..., min_length=44, max_length=64)
     # Saga step 1+2 (plano change-master-password-cycle §4): obrigatório —
     # ausente/vazio → 409 `backup_required` (contrato, não 422).
     backup_id: str | None = Field(None, min_length=1, max_length=128)
 
-    @field_validator("new_aes_key_b64")
+    @field_validator("old_aes_key_b64", "new_aes_key_b64")
     @classmethod
     def validate_key(cls, v: str) -> str:
-        try:
-            key = base64.b64decode(v, validate=True)
-        except Exception as e:
-            raise ValueError("Chave AES inválida: deve ser base64 de 32 bytes") from e
-        if len(key) != 32:
-            raise ValueError("Chave AES inválida: deve ser base64 de 32 bytes")
-        return v
+        return _validate_aes_key_b64(v)
+
+
+class MasterVerifyBody(BaseModel):
+    aes_key_b64: str = Field(..., min_length=44, max_length=64)
+
+    @field_validator("aes_key_b64")
+    @classmethod
+    def validate_key(cls, v: str) -> str:
+        return _validate_aes_key_b64(v)
+
+
+class AdminVerifyBody(BaseModel):
+    # Verificação de senha EXISTENTE: sem piso de força (o que vale é o
+    # bcrypt); teto 72 chars evita ValueError do checkpw (teto bcrypt).
+    admin_password: str = Field(..., min_length=1, max_length=72)
+
+
+class AdminPasswordBody(BaseModel):
+    # Piso/teto do setup (§9 do plano v3): medidor de força roda no cliente;
+    # servidor só impõe o piso do onboarding + teto bcrypt (72 B).
+    current_admin_password: str = Field(..., min_length=1, max_length=72)
+    new_admin_password: str = Field(..., min_length=8, max_length=72)
+
+
+def _check_admin_password(password: str, hashed: str | None) -> bool:
+    """checkpw tolerante: ValueError (senha > 72 B) = não confere."""
+    if not hashed:
+        return False
+    try:
+        return bcrypt.checkpw(password.encode(), hashed.encode())
+    except ValueError:
+        return False
 
 
 class BackupIdBody(BaseModel):
@@ -138,6 +195,67 @@ async def password_switch_verify_backup(
     return await _verified_backup(body.backup_id, unknown_status=404)
 
 
+# ------------------------------------------------ ciclo v3: duas senhas ---
+# Senha de ADMINISTRADOR: prova (bcrypt) e troca (re-hash). A prova NÃO
+# re-emite sessão — o /auth/login re-emitiria o cookie e mataria a chave
+# AES da RAM da sessão atual. A troca de admin NÃO toca no cofre (D-c):
+# sem saga/backup, sem guard de perfis.
+
+
+@router.post("/password-switch/verify-admin")
+async def password_switch_verify_admin(
+    body: AdminVerifyBody,
+    session_id: str = Depends(get_session_id),
+) -> dict:
+    """Prova da senha de administrador ATUAL (v3 §3.1) → {ok: true} | 401."""
+    from pwm.config import get_settings
+
+    hashed = get_settings().admin_password_hash
+    if not hashed:
+        raise HTTPException(409, _ADMIN_HASH_ABSENT)
+    if not await asyncio.to_thread(
+        _check_admin_password, body.admin_password, hashed
+    ):
+        raise HTTPException(401, _ADMIN_INCORRECT)
+    return {"ok": True}
+
+
+@router.post("/password-switch/verify-master")
+async def password_switch_verify_master(
+    body: MasterVerifyBody,
+    session_id: str = Depends(get_session_id),
+) -> dict:
+    """Prova da senha mestra ATUAL via sentinel (v3 §3.2) → {ok: true} | 401."""
+    from pwm.vault import verify_sentinel
+
+    key = base64.b64decode(body.aes_key_b64)
+    if not await asyncio.to_thread(verify_sentinel, key):
+        raise HTTPException(401, _MASTER_INCORRECT)
+    return {"ok": True}
+
+
+@router.post("/admin-password")
+async def admin_password_change(
+    body: AdminPasswordBody,
+    session_id: str = Depends(get_session_id),
+) -> dict:
+    """Troca a senha de administrador (v3 §3.3): prova da ATUAL (bcrypt) →
+    re-hash da nova no ENV_FILE (0600). Instantânea — sem saga (D-c).
+    Sessões JWT existentes não são invalidadas."""
+    from pwm.config import get_settings, overwrite_admin_hash
+
+    hashed = get_settings().admin_password_hash
+    if not hashed:
+        raise HTTPException(409, _ADMIN_HASH_ABSENT)
+    if not await asyncio.to_thread(
+        _check_admin_password, body.current_admin_password, hashed
+    ):
+        raise HTTPException(401, _ADMIN_INCORRECT)
+    await asyncio.to_thread(overwrite_admin_hash, body.new_admin_password)
+    log.info("senha de administrador trocada (ciclo v3)")
+    return {"status": "ok"}
+
+
 @router.post("/password-switch")
 async def password_switch(
     body: PasswordSwitchBody,
@@ -154,14 +272,26 @@ async def password_switch(
 
     backup = await _verified_backup(body.backup_id, unknown_status=409)
 
+    old_key = base64.b64decode(body.old_aes_key_b64)
     new_key = base64.b64decode(body.new_aes_key_b64)
     stage = await asyncio.to_thread(_switch_stage)
 
+    # v3 §3.4: a prova da senha ATUAL vem do POST (o cliente re-deriva da
+    # senha digitada no wizard) — sentinel arbitra; a sessão destravada
+    # (get_aes_key) segue como gate de postura, não como prova.
+    if not await asyncio.to_thread(verify_sentinel, old_key):
+        raise HTTPException(
+            401,
+            {
+                "reason": "old_password_incorrect",
+                "hint": "A senha mestra ATUAL não confere com o cofre.",
+            },
+        )
+
     if stage == "reconfirm":
         # Retomada pós-reconfirm (ciclo v2: fase final — sentinela e DB já
-        # estão na chave NOVA); a sessão precisa tê-la provado no unlock
-        # (CLI: mesma lógica de fase).
-        if new_key != aes_key:
+        # estão na chave NOVA); o old_key postado acabou de prová-la.
+        if new_key != old_key:
             raise HTTPException(
                 400,
                 {
@@ -170,28 +300,10 @@ async def password_switch(
                     "a senha ATUAL (a nova já está aplicada).",
                 },
             )
-        if not await asyncio.to_thread(verify_sentinel, aes_key):
-            raise HTTPException(
-                401,
-                {
-                    "reason": "stale_session",
-                    "hint": "Entre de novo para provar a senha atual.",
-                },
-            )
-        run_args = (aes_key, aes_key)
     else:
-        if new_key == aes_key:
+        if new_key == old_key:
             raise HTTPException(400, "A nova senha é idêntica à atual — nada a fazer.")
-        if not await asyncio.to_thread(verify_sentinel, aes_key):
-            raise HTTPException(
-                401,
-                {
-                    "reason": "stale_session",
-                    "hint": "A sessão não corresponde à senha do cofre — "
-                    "desbloqueie de novo.",
-                },
-            )
-        run_args = (aes_key, new_key)
+    run_args = (old_key, new_key)
 
     if not _switch_lock.acquire(blocking=False):
         raise HTTPException(

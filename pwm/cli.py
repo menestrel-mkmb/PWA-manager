@@ -1354,23 +1354,31 @@ def vault_import(
 
 @vault_app.command("change-master-password")
 def vault_change_master_password():
-    """Troca a senha mestre em saga com backup forçado (plano v1 §4.5/D5).
+    """Troca as senhas — mestra e/ou administrador (ciclo v3, plano
+    change-master-password-cycle-v2 §5; paridade com o wizard web).
 
-    Saga (change-master-password-cycle §6): início sinalizado → backup de
-    personas+scripts (metade A) → verificação do backup (metade B) → código
-    de autorização (A+B digitado) → nova senha (teste de força) → troca em
-    fases decrypt → rekey do SQLCipher → reconfirm (ordem P4; ciclo v2 §10:
-    SEM re-encrypt — perfis seguem desbloqueados) → recarga do runtime
-    (restart do serviço + re-login). Estado da fase em
-    `runtime_state["vault"]`; reexecutar retoma do primeiro estágio
-    incompleto. Precondições (fonte única `pwm.vault.switch_precondition`):
-    nenhum perfil `.aes`, nenhuma pendência de lock, nenhuma reconciliação
+    Fluxo (§5): 1) "Senha mestra (atual)" provada no sentinel; 2) "Senha de
+    administrador (atual)" provada no bcrypt — o MESMO string que passa nas
+    duas = senha única detectada (troca AS DUAS com uma senha nova só);
+    divergentes → menu 1=mestra / 2=admin / 3=ambas. 3) Mestra: saga do
+    backup forçado (metades A/B do código de autorização) + teste de força
+    + `run_password_switch` (decrypt → rekey do SQLCipher → reconfirm;
+    ciclo v2 §10: SEM re-encrypt — perfis seguem desbloqueados). Admin:
+    re-hash no `.env` (0600), SEM saga (D-c) — executada ANTES da mestra
+    (a troca da mestra invalida a sessão/chave da RAM). Retomada (fase
+    gravada): conclui SÓ a mestra — o admin pode ter sido re-hashed antes
+    do crash (estado consistente por desenho; §9 do plano v3).
+    Precondições (fonte única `pwm.vault.switch_precondition`): nenhum
+    perfil `.aes`, nenhuma pendência de lock, nenhuma reconciliação
     pendente, sentinel presente, nenhum conflito de selo.
     """
     import hmac
     import secrets
 
+    import bcrypt
+
     from pwm import strength
+    from pwm.config import get_settings, overwrite_admin_hash
     from pwm.vault import (
         backup_personas_scripts,
         derive_vault_key,
@@ -1396,91 +1404,172 @@ def vault_change_master_password():
 
     state = read_vault_state() or {}
     stage = state.get("stage") if state.get("mode") == "password_switch" else None
+    resume = bool(stage)
     if stage:
         console.print(f"[yellow]⏳ Retomando troca de senha na fase '{stage}'[/]")
 
-    # Saga step 1: início sinalizado + backup (metade A do código sai aqui).
-    auth_code = secrets.token_hex(28)
-    console.print("[bold]Início da troca de senha — backup forçado[/]")
-    try:
-        backup = backup_personas_scripts()
-        verify_pre_switch_backup(backup["backup_id"])
-    except Exception as e:  # noqa: BLE001 — sem backup não há troca (D5)
-        console.print(f"[red]⛔ Backup pré-troca falhou: {e}[/]")
-        raise typer.Exit(1)
-    console.print(
-        f"[green]✅ Backup: {backup['personas']} persona(s), "
-        f"{backup['scripts']} script(s)[/] -> {backup['dir']}"
-    )
-    half_a = auth_code[:28]
-    console.print(f"  metade A do código de autorização: {half_a}")
-
-    # Saga step 2: verificação do backup (metade B sai aqui).
-    verify_pre_switch_backup(backup["backup_id"])
-    console.print("[green]✅ Backup verificado (sha256 ok)[/]")
-    half_b = auth_code[28:]
-    console.print(f"  metade B do código de autorização: {half_b}")
-
-    # Saga step 3: A+B digitado unido autoriza o pedido da senha nova.
-    for attempt in range(3):
-        joined = typer.prompt(
-            "Código de autorização (metade A + metade B)"
-        )
-        if hmac.compare_digest(joined, auth_code):
-            break
-        console.print("[red]Código não confere — junte as metades A+B.[/]")
-    else:
-        console.print("[red]⛔ Código de autorização esgotado — troca abortada.[/]")
-        raise typer.Exit(1)
-
-    # Prova da senha corrente: a sentinela arbitra qual fase avança —
-    # decrypt/reconfirm pedem a senha ANTIGA; reencrypt (retomada pós-crash
-    # do reconfirm) pede a NOVA, pois a sentinela já foi reescrita.
+    # v3 §5.1: prova da mestra ATUAL (boa prática, sempre — sentinel arbira).
     while True:
-        pwd = typer.prompt("Senha", hide_input=True).encode()
-        key = derive_vault_key(pwd)
-        if verify_sentinel(key):
+        master_pwd = typer.prompt(
+            "Senha mestra (atual)", hide_input=True
+        ).encode()
+        old_key = derive_vault_key(master_pwd)
+        if verify_sentinel(old_key):
             break
         console.print(
-            f"[red]Senha não confere com o sentinel atual "
+            f"[red]Senha mestra não confere com o sentinel atual "
             f"(fase '{stage or 'decrypt'}').[/]"
         )
 
-    if stage == "reconfirm":
-        # Chave digitada = nova (sentinela já reescrita); decrypt-stage é
-        # no-op aqui (0 `.aes` — guard do chamador) e o rekey é idempotente.
-        result = run_password_switch(key, key)
-    else:
-        old_key = key
+    # v3 §5.2: prova do admin ATUAL (bcrypt) + checagem de replicação —
+    # o MESMO string que abre as duas = senha única (decisão do dono: o
+    # fluxo dinâmico aproveita o input em vez de perguntar).
+    admin_hash = get_settings().admin_password_hash
+    admin_pwd: bytes | None = None
+    if admin_hash:
         while True:
-            new_pwd = typer.prompt(
-                "Nova senha", hide_input=True, confirmation_prompt=True
+            admin_pwd = typer.prompt(
+                "Senha de administrador (atual)", hide_input=True
             ).encode()
-            weak = strength.check_master_strength(new_pwd)
+            try:
+                ok = bcrypt.checkpw(admin_pwd, admin_hash.encode())
+            except ValueError:
+                ok = False
+            if ok:
+                break
+            console.print("[red]Senha de administrador não confere.[/]")
+
+    new_admin_pwd: bytes | None = None
+    new_master_pwd: bytes | None = None
+    change_master = change_admin = False
+
+    if resume:
+        # Retomada: conclui a mestra (admin decide-se antes do crash).
+        change_master = True
+    elif admin_pwd is None:
+        # Sem hash admin (instalação pré-login): nada de admin a trocar.
+        change_master = True
+    elif hmac.compare_digest(admin_pwd, master_pwd):
+        console.print(
+            "[green]🔐 Senha única detectada — a troca mudará AS DUAS "
+            "senhas (mestra e administrador).[/]"
+        )
+        change_master = change_admin = True
+    else:
+        choice = ""
+        while choice not in ("1", "2", "3"):
+            choice = typer.prompt(
+                "As senhas são diferentes. O que trocar? "
+                "[1] mestra, [2] admin, [3] ambas"
+            )
+        change_master = choice in ("1", "3")
+        change_admin = choice in ("2", "3")
+
+    if change_master and not resume:
+        # Saga step 1: início sinalizado + backup (metade A sai aqui).
+        auth_code = secrets.token_hex(28)
+        console.print("[bold]Início da troca de senha — backup forçado[/]")
+        try:
+            backup = backup_personas_scripts()
+            verify_pre_switch_backup(backup["backup_id"])
+        except Exception as e:  # noqa: BLE001 — sem backup não há troca (D5)
+            console.print(f"[red]⛔ Backup pré-troca falhou: {e}[/]")
+            raise typer.Exit(1)
+        console.print(
+            f"[green]✅ Backup: {backup['personas']} persona(s), "
+            f"{backup['scripts']} script(s)[/] -> {backup['dir']}"
+        )
+        console.print(f"  metade A do código de autorização: {auth_code[:28]}")
+
+        # Saga step 2: verificação do backup (metade B sai aqui).
+        verify_pre_switch_backup(backup["backup_id"])
+        console.print("[green]✅ Backup verificado (sha256 ok)[/]")
+        console.print(f"  metade B do código de autorização: {auth_code[28:]}")
+
+        # Saga step 3: A+B digitado unido autoriza o pedido da senha nova.
+        for attempt in range(3):
+            joined = typer.prompt(
+                "Código de autorização (metade A + metade B)"
+            )
+            if hmac.compare_digest(joined, auth_code):
+                break
+            console.print("[red]Código não confere — junte as metades A+B.[/]")
+        else:
+            console.print("[red]⛔ Código de autorização esgotado — troca abortada.[/]")
+            raise typer.Exit(1)
+
+    # Novas senhas (admin primeiro: a execução também é admin→mestra).
+    if change_admin and not (change_master and admin_pwd is not None
+                             and hmac.compare_digest(admin_pwd, master_pwd)):
+        while True:
+            new_admin_pwd = typer.prompt(
+                "Nova senha de administrador", hide_input=True,
+                confirmation_prompt=True,
+            ).encode()
+            weak = strength.check_master_strength(new_admin_pwd)
             if weak:
                 console.print(f"[red]{weak}[/]")
                 continue
-            new_key = derive_vault_key(new_pwd)
+            break
+    if change_master and not resume:
+        replicated_cli = (
+            change_admin and admin_pwd is not None
+            and hmac.compare_digest(admin_pwd, master_pwd)
+        )
+        while True:
+            new_master_pwd = typer.prompt(
+                "Nova senha (mestra e administrador)" if replicated_cli
+                else "Nova senha mestra",
+                hide_input=True, confirmation_prompt=True,
+            ).encode()
+            weak = strength.check_master_strength(new_master_pwd)
+            if weak:
+                console.print(f"[red]{weak}[/]")
+                continue
+            new_key = derive_vault_key(new_master_pwd)
             if new_key == old_key:
                 console.print(
                     "[red]A nova senha é idêntica à atual — nada a fazer.[/]"
                 )
                 raise typer.Exit(1)
             break
-        result = run_password_switch(old_key, new_key)
+        if replicated_cli:
+            # Replicada: a MESMA senha nova vira o hash do admin também.
+            new_admin_pwd = new_master_pwd
 
-    _print_switch_report(result)
-    if not result.get("complete"):
-        raise typer.Exit(1)
-    console.print(
-        "[green]✅ Senha mestre alterada — DB e sentinela sob a chave nova; "
-        "perfis seguem desbloqueados (ciclo pós-first-run).[/]"
-    )
-    console.print(
-        "[yellow]Runtime: reinicie o serviço e relogue "
-        "(a RAM/sessões guardam a chave antiga): "
-        "systemctl --user restart pwa-manager[/]"
-    )
+    # Execução: admin PRIMEIRO (a troca da mestra invalida a sessão/chave).
+    if change_admin and new_admin_pwd is not None:
+        overwrite_admin_hash(new_admin_pwd.decode())
+        console.print("[green]✅ Senha de administrador trocada (re-hash, 0600).[/]")
+
+    result = None
+    if change_master:
+        # Retomada pós-reconfirm: a chave digitada é a NOVA (sentinela já
+        # reescrita); decrypt-stage é no-op aqui (0 `.aes` — guard do
+        # chamador) e o rekey é idempotente.
+        result = (
+            run_password_switch(old_key, old_key) if resume
+            else run_password_switch(old_key, new_key)
+        )
+
+    if change_master:
+        _print_switch_report(result)
+        if not result.get("complete"):
+            raise typer.Exit(1)
+        console.print(
+            "[green]✅ Senha mestre alterada — DB e sentinela sob a chave nova; "
+            "perfis seguem desbloqueados (ciclo pós-first-run).[/]"
+        )
+        console.print(
+            "[yellow]Runtime: reinicie o serviço e relogue "
+            "(a RAM/sessões guardam a chave antiga): "
+            "systemctl --user restart pwa-manager[/]"
+        )
+    else:
+        console.print(
+            "[green]✅ Troca concluída: só a senha de administrador mudou "
+            "(sessões existentes seguem válidas).[/]"
+        )
 
 
 def _print_switch_report(result: dict) -> None:

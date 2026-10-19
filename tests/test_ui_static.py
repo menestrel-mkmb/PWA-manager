@@ -8,6 +8,8 @@ usuário na 8765.
 import re
 from pathlib import Path
 
+import pytest
+
 API_JS = Path(__file__).resolve().parents[1] / "ui" / "lib" / "api.js"
 PWA_MANAGER_JS = API_JS.parent / "pwa-manager.js"
 
@@ -153,7 +155,7 @@ def test_login_view_focuses_input_on_mount() -> None:
     assert '@submit.prevent="submit"' in src
     assert 'type="submit"' in src
     # o ref precisa ser exposto pelo setup para o binding do template funcionar
-    assert "return { auth, password, busy, submit, field };" in src
+    assert "return { auth, password, busy, submit, field, attemptedLen };" in src
 
 
 def test_unlock_view_focuses_input_on_mount() -> None:
@@ -1074,6 +1076,49 @@ def test_security_tab_hosts_password_switch_wizard() -> None:
     strength = (UI / "lib" / "strength.js").read_text(encoding="utf-8")
     assert "passwordRequirements" in strength, "checklist fora do módulo de força"
 
+    # ciclo v3 (plano change-master-password-cycle-v2 §4): provas das duas
+    # senhas atuais, decisão mestra/admin/ambas e troca de admin própria.
+    assert "/vault/password-switch/verify-master" in wizard, (
+        "prova da mestra ATUAL (sentinel) ausente"
+    )
+    assert "/vault/password-switch/verify-admin" in wizard, (
+        "prova do admin ATUAL (bcrypt) ausente"
+    )
+    assert "/vault/admin-password" in wizard, "troca do admin ausente"
+    assert "old_aes_key_b64" in wizard, "prompt da mestra antiga não vai no POST"
+    assert "AS DUAS" in wizard, "banner de senha única ausente"
+    assert "DIFERENTE" in wizard, "aviso de divergência ausente"
+    assert 'value="both"' in wizard, "decisão ambas ausente"
+    assert "trimPasswordEdges" in wizard, "trim de \\r\\n ausente (F2)"
+
+
+def test_auth_honest_login_and_trim() -> None:
+    """F1/F2/F3 (plano change-master-password-cycle-v2 §6): login honesto no
+    duplo gate (admin ok, mestra divergente), trim de \\r\\n nas pontas e
+    diagnóstico de contagem no 401."""
+    crypto = (UI / "lib" / "crypto.js").read_text(encoding="utf-8")
+    auth = (UI / "stores" / "auth.js").read_text(encoding="utf-8")
+    login = (UI / "components" / "LoginView.js").read_text(encoding="utf-8")
+    unlock = (UI / "components" / "UnlockView.js").read_text(encoding="utf-8")
+    setup = (UI / "components" / "SetupView.js").read_text(encoding="utf-8")
+
+    assert "trimPasswordEdges" in crypto, "helper de trim ausente"
+    assert "/^[\\r\\n]+|[\\r\\n]+$/" in crypto, (
+        "trim só de quebras de linha — NUNCA espaços"
+    )
+    assert "trimPasswordEdges(password.value)" in login, "login sem trim (F2)"
+    assert "trimPasswordEdges(masterPassword.value)" in unlock, "unlock sem trim (F2)"
+    assert "trimPasswordEdges" in setup, "setup sem trim (F2)"
+
+    assert "senha mestre é " in auth and "informe-a" in auth, (
+        "login honesto (F1): admin ok + mestra divergente tem que dizer"
+    )
+    assert "e.status === 401" in auth, "F1 deve distinguir 401 de outras falhas"
+
+    assert "attemptedLen" in login and "attemptedLen" in unlock, (
+        "diagnóstico de contagem no 401 ausente (F3)"
+    )
+
 
 def test_all_ui_js_parse_as_esm(tmp_path) -> None:
     """Gate ESM de verdade: `node --check` sobre cópia `.mjs` de cada ui/*.js.
@@ -1092,7 +1137,8 @@ def test_all_ui_js_parse_as_esm(tmp_path) -> None:
         probe = tmp_path / (src.stem + ".mjs")
         probe.write_bytes(src.read_bytes())
         proc = subprocess.run(
-            [node, "--check", str(probe)], capture_output=True, text=True
+            [node, "--check", str(probe)], capture_output=True, text=True,
+            check=False,
         )
         if proc.returncode != 0:
             first_err = proc.stderr.strip().splitlines()[-1]

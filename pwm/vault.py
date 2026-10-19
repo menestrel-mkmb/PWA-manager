@@ -392,8 +392,8 @@ def switch_precondition() -> tuple[str | None, str | None]:
             "encrypted_profiles",
             (
                 "Existem perfis criptografados (.aes) — desbloqueie/restaure "
-                "todos os perfis (existam como diretórios no firefoxpwa) antes "
-                "de trocar a senha."
+                "todos os perfis (os reais do firefoxpwa e as cópias do "
+                "manager, de volta a diretórios) antes de trocar a senha."
             ),
         )
     if profiles_io.running_profile_dirs():

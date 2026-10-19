@@ -20,6 +20,8 @@ from pwm import cli, db, meta, vault
 
 runner = CliRunner()
 MASTER = "mestra-v3"
+NEW = "n0va-chave-2026"
+NEW_ADMIN = "n0va-adm1n-2026"
 
 
 def _key(master: str = MASTER) -> bytes:
@@ -518,6 +520,19 @@ def test_password_switch_aborts_when_meta_unseal_fails(app_env):
     assert vault.verify_sentinel(old_key), "sentinela antiga intacta"
 
 
+def _seed_admin_hash(password: bytes = b"testpw") -> str:
+    """Hash admin no .env do sandbox (prova bcrypt do ciclo v3 §5.2)."""
+    import bcrypt
+
+    from pwm.config import get_settings
+
+    ENV_FILE = cli.ENV_FILE  # conftest redireciona o mesmo Path
+    hashed = bcrypt.hashpw(password, bcrypt.gensalt()).decode()
+    ENV_FILE.write_text(f"ADMIN_PASSWORD_HASH={hashed}\n")
+    get_settings.cache_clear()
+    return hashed
+
+
 def test_change_master_password_cli_gains_gate_and_keeps_cycle(
     app_env, monkeypatch
 ):
@@ -526,7 +541,8 @@ def test_change_master_password_cli_gains_gate_and_keeps_cycle(
 
     Plano change-master-password-cycle: o CLI agora é um saga — backup
     forçado de personas+scripts, código de autorização split (A+B digitado)
-    e teste de força da nova senha."""
+    e teste de força da nova senha. v3 §5: a mestra ATUAL vem PRIMEIRO
+    (sem hash admin no sandbox, o prompt de admin não aparece)."""
     from pwm import profiles_io
     from pwm.config import PROFILES_DIR
 
@@ -541,14 +557,15 @@ def test_change_master_password_cli_gains_gate_and_keeps_cycle(
     )  # host desta máquina tem firefoxpwa reais em /proc (scan ilude o sandbox)
     # Código de autorização determinístico: metade A = 28×'a', B = 28×'b'.
     monkeypatch.setattr("secrets.token_hex", lambda n: "a" * 28 + "b" * 28)
-    NEW = "n0va-chave-2026"
+
     result = runner.invoke(
         cli.app, ["vault", "change-master-password"],
-        input=f"{'a' * 28}{'b' * 28}\n{MASTER}\n{NEW}\n{NEW}\n",
+        input=f"{MASTER}\n{'a' * 28}{'b' * 28}\n{NEW}\n{NEW}\n",
     )
     assert result.exit_code == 0, result.output
     assert "metade A do código de autorização" in result.output
     assert "metade B do código de autorização" in result.output
+    assert "Senha mestra (atual)" in result.output
 
     new_key = vault.derive_vault_key(NEW.encode())
     assert vault.verify_sentinel(new_key)
@@ -610,6 +627,119 @@ def test_change_master_password_cli_blocks_encrypted_profiles(
     assert "encrypted_profiles" in result.output
     assert "não confere" not in result.output  # aborta ANTES do prompt de senha
     assert vault.verify_sentinel(_key(MASTER)), "sentinela intacta"
+
+
+# ------------------------------------------------------------------ ciclo v3 (duas senhas)
+
+
+def _change_password_cli(monkeypatch, inputs: str):
+    """Invocação padrão do comando no sandbox: gate via env, perfis livres
+    e código de autorização determinístico (metade A = 'a'*28, B = 'b'*28)."""
+    from pwm import profiles_io
+
+    monkeypatch.setenv("PWM_INIT_MASTER_PASSWORD", MASTER)
+    monkeypatch.setattr(profiles_io, "running_profile_dirs", lambda: frozenset())
+    monkeypatch.setattr("secrets.token_hex", lambda n: "a" * 28 + "b" * 28)
+    return runner.invoke(cli.app, ["vault", "change-master-password"], input=inputs)
+
+
+def test_change_master_password_cli_replicated_changes_both(app_env, monkeypatch):
+    """v3 §5: o MESMO string prova sentinel E bcrypt = senha única — as
+    DUAS trocam com uma senha nova só (decisão D-b do dono)."""
+    import bcrypt
+
+    from pwm.config import get_settings
+
+    _cipher_db()
+    _seed_profile_dirs()
+    old_admin_hash = _seed_admin_hash(MASTER.encode())  # replicada da mestra
+
+    result = _change_password_cli(
+        monkeypatch, f"{MASTER}\n{MASTER}\n{'a' * 28}{'b' * 28}\n{NEW}\n{NEW}\n"
+    )
+    assert result.exit_code == 0, result.output
+    assert "AS DUAS" in result.output
+
+    new_key = vault.derive_vault_key(NEW.encode())
+    assert vault.verify_sentinel(new_key), "mestra trocada"
+    assert not vault.verify_sentinel(_key(MASTER))
+    new_admin_hash = get_settings().admin_password_hash
+    assert new_admin_hash != old_admin_hash, "admin re-hashed"
+    assert bcrypt.checkpw(NEW.encode(), new_admin_hash.encode())
+    assert not bcrypt.checkpw(MASTER.encode(), new_admin_hash.encode())
+
+
+def test_change_master_password_cli_divergent_master_only(app_env, monkeypatch):
+    """v3 §5: senhas divergentes + opção 1 = SÓ a mestra (saga completo);
+    o hash do admin permanece o mesmo."""
+    from pwm.config import get_settings
+
+    _cipher_db()
+    _seed_profile_dirs()
+    ADMIN = "senha-admin-distinta"
+    old_admin_hash = _seed_admin_hash(ADMIN.encode())
+
+    result = _change_password_cli(
+        monkeypatch,
+        f"{MASTER}\n{ADMIN}\n1\n{'a' * 28}{'b' * 28}\n{NEW}\n{NEW}\n",
+    )
+    assert result.exit_code == 0, result.output
+    assert vault.verify_sentinel(vault.derive_vault_key(NEW.encode()))
+    assert get_settings().admin_password_hash == old_admin_hash, (
+        "admin intocado (só a mestra trocou)"
+    )
+
+
+def test_change_master_password_cli_admin_only(app_env, monkeypatch):
+    """v3 §5/D-c: opção 2 = SÓ a admin — re-hash instantâneo, SEM saga de
+    backup; sentinel e cofre intactos; sessões continuam válidas."""
+    import bcrypt
+
+    from pwm.config import get_settings
+
+    _cipher_db()
+    _seed_profile_dirs()
+    ADMIN = "senha-admin-distinta"
+    _seed_admin_hash(ADMIN.encode())
+    NEW_ADMIN = "n0va-adm1n-2026"
+
+    result = _change_password_cli(
+        monkeypatch, f"{MASTER}\n{ADMIN}\n2\n{NEW_ADMIN}\n{NEW_ADMIN}\n"
+    )
+    assert result.exit_code == 0, result.output
+    assert "só a senha de administrador mudou" in result.output
+    assert "backup forçado" not in result.output, "admin-only sem saga (D-c)"
+
+    new_admin_hash = get_settings().admin_password_hash
+    assert bcrypt.checkpw(NEW_ADMIN.encode(), new_admin_hash.encode())
+    assert not bcrypt.checkpw(ADMIN.encode(), new_admin_hash.encode())
+    assert vault.verify_sentinel(_key(MASTER)), "sentinela/cofre intactos"
+
+
+def test_change_master_password_cli_divergent_both(app_env, monkeypatch):
+    """v3 §5: opção 3 = ambas com senhas novas DISTINTAS — admin primeiro
+    (re-hash), depois a mestra (saga + run_password_switch)."""
+    import bcrypt
+
+    from pwm.config import get_settings
+
+    _cipher_db()
+    _seed_profile_dirs()
+    ADMIN = "senha-admin-distinta"
+    _seed_admin_hash(ADMIN.encode())
+    NEW_ADMIN = "n0va-adm1n-2026"
+
+    result = _change_password_cli(
+        monkeypatch,
+        f"{MASTER}\n{ADMIN}\n3\n{'a' * 28}{'b' * 28}\n"
+        f"{NEW_ADMIN}\n{NEW_ADMIN}\n{NEW}\n{NEW}\n",
+    )
+    assert result.exit_code == 0, result.output
+
+    assert vault.verify_sentinel(vault.derive_vault_key(NEW.encode()))
+    assert bcrypt.checkpw(
+        NEW_ADMIN.encode(), get_settings().admin_password_hash.encode()
+    ), "admin trocado com a senha própria"
 
 
 # ------------------------------------------------------------------ T-gate CLI (D10)

@@ -45,16 +45,25 @@ Rotas do onboarding web (`docs/plans/web-first-run-setup.md`): o instalador não
 | `POST /inspect` | multipart: bundle tar | `{salt_b64, iterations, format, version, aes_manager, aes_real}` (400 inválido) — cliente exibe `salt_fp` (8 primeiros bytes em hex) como cara-crachá |
 | `POST /restore-backup` | multipart: bundle + Form `aes_key_b64` (32 B) | 204 — valida manifest, **desela o selo local com a chave postada quando existe metadado `.aes`** (v3/D12: unseal ANTES de extrair; não abre → 409 genérico "salt ou senha mestra incorreta ou ausente"), prova **todos** os `.aes` (streaming, sem fim no disco), extrai (envelopes → `addon-envelopes/`), mescla scripts, invalida sentinela; 409 genérico; 400 chave/tar inválidos |
 
-## Vault — `/api/vault` (`get_aes_key`)
+## Vault — `/api/vault` (`get_aes_key` salvo onde indicado)
 
-Wizard de troca de senha mestra pós-login (Fase 5/P3; `run_password_switch` em fases decrypt → **rekey do SQLCipher** → reconfirm → reencrypt, retomável por `runtime_state`). Zero-knowledge: a chave nova é derivada no navegador (PBKDF2) e a rota recebe só `new_aes_key_b64`.
+Wizard de troca de senha — mestra e administrador (ciclo v3, plano
+`change-master-password-cycle-v2`; `run_password_switch` em fases decrypt → **rekey do SQLCipher** → reconfirm, retomável por `runtime_state`). Zero-knowledge: as CHAVES (velha e nova) são derivadas no navegador (PBKDF2) e as rotas recebem só os 32 B em b64 — a senha de ADMINISTRADOR é a exceção por design (vive em bcrypt server-side, mesma exposição do `/auth/login`).
 
 | Rota | Req | Res |
 |---|---|---|
 | `GET /password-switch/status` | — | `{active, stage, preconditions: {ok, reason, hint}}` — pré-condições (fonte única `pwm.vault.switch_precondition`, CLI incluso): `encrypted_profiles`, `profiles_in_use`, `pending`, `no_sentinel`, `db_migration`, `meta_conflict` |
+| `POST /password-switch/verify-master` | `{aes_key_b64}` (`get_session_id`; **não exige unlock**) | `{ok: true}` — prova da senha mestra ATUAL via sentinel (§3.2); 401 `master_password_incorrect` |
+| `POST /password-switch/verify-admin` | `{admin_password}` (`get_session_id`; **não exige unlock e NÃO re-emite sessão** — o login re-emitiria o cookie e mataria a chave da RAM) | `{ok: true}` — prova da senha de administrador ATUAL via bcrypt (§3.1); 401 `admin_password_incorrect`; 409 `admin_hash_absent` |
+| `POST /admin-password` | `{current_admin_password, new_admin_password}` (`get_session_id`; piso 8 / teto 72 chars — medidor de força roda no cliente) | `{status: "ok"}` — troca de admin: prova do bcrypt da ATUAL → re-hash no `.env` (0600, `pwm.config.overwrite_admin_hash`). **Instantânea, sem saga** (D-c: toca só o hash); sessões existentes não são invalidadas; 401/409 idem verify-admin |
 | `POST /password-switch/backup` | — | Saga step 1: `{backup_id, dir, personas, scripts}` — grava personas+scripts (`data/backups/pre-switch-<ts>/` + `manifest.json` com sha256/contagens); falha aborta a saga |
 | `POST /password-switch/verify-backup` | `{backup_id}` | Saga step 2: relê os arquivos do disco (sha256 + re-parse) → `{backup_id, dir, files: {<arq>: {count}}}`; 404 id desconhecido; 409 corrompido; 400 id malformado |
-| `POST /password-switch` | `{new_aes_key_b64, backup_id}` (b64 de 32 B; `backup_id` **obrigatório** — o servidor RE-VERIFICA o backup antes da troca) | SSE: heartbeat 0,5 s + eventos **`stage` ao vivo** (`{stage}` conforme `runtime_state`; decrypt → rekey do SQLCipher → reconfirm — **SEM re-encrypt de perfis**, ciclo v2/fresh-start: perfis seguem desbloqueados) → `complete` (relatório `{complete, stage, rekeyed?, failed[], backup: {backup_id, dir}}`; sessão **invalidada** no sucesso: `reauth_required: true` + mensagem de re-login) ou `error {error}`; 409 precondição/`backup_required`/`backup_unknown`/`backup_corrupt`/`already_running`; 400 senha idêntica; 401 sessão stale; retomada em `stage == "reconfirm"` (crash pós-troca de sentinela) exige `new == sessão atual` + sentinel da chave nova |
+| `POST /password-switch` | `{old_aes_key_b64, new_aes_key_b64, backup_id}` (b64 de 32 B; `old` = a mestra ANTIGA derivada no browser — **prova no sentinel**, §3.4; `backup_id` **obrigatório** — o servidor RE-VERIFICA o backup antes da troca) | SSE: heartbeat 0,5 s + eventos **`stage` ao vivo** (`{stage}` conforme `runtime_state`; decrypt → rekey do SQLCipher → reconfirm — **SEM re-encrypt de perfis**, ciclo v2/fresh-start: perfis seguem desbloqueados) → `complete` (relatório `{complete, stage, rekeyed?, failed[], backup: {backup_id, dir}}`; sessão **invalidada** no sucesso: `reauth_required: true` + mensagem de re-login) ou `error {error}`; 409 precondição/`backup_required`/`backup_unknown`/`backup_corrupt`/`already_running`; 400 senha idêntica/`resume_needs_current_password`; 401 `old_password_incorrect` (sentinel não confere); retomada em `stage == "reconfirm"` (crash pós-troca de sentinela) exige `old == new` |
+
+> Decisão mestra×admin (§2 do plano v3): a checagem "é replicada?" é do
+> CLIENTE — verifica as duas senhas (`verify-master` + `verify-admin`) e
+> compara; cada troca tem prova server-side independente, então um cliente
+> malicioso não pula nenhuma prova.
 
 ## Recovery — `/api/recovery` (`get_aes_key`)
 

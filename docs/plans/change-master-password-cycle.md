@@ -6,6 +6,11 @@
 > (2) ausência de guard quando existem perfis criptografados (`.aes`).
 > Decisões fechadas com o dono via entrevista (2026-10-18).
 > Gates: 730 pytest / ruff / node --check verdes.
+>
+> **Sucessor (ciclo v3 — duas senhas + fix do restore):**
+> `change-master-password-cycle-v2.md` — troca de mestra e/ou admin com
+> provas independentes, `old_aes_key_b64` no POST e o fix que faz o
+> restore consumir o `.aes` após extração conferida (§10).
 
 ## 1. Diagnóstico
 

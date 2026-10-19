@@ -13,7 +13,8 @@ mount ──bootstrap (POST /setup/bootstrap)──┬─ 200 onboarding/admin_r
 setup ──(initialize + derive + unlock confirmed)── finishUnlock ─→ dashboard
    └─(restore-backup multipart)── estado recarregado ─→ setup (pode virar admin_reset/S4)
 login ──(auto-unlock, confirmed=false)──┬─→ (sentinel ok)  finishUnlock ─→ recovery? n→ dashboard
-   │                                    └─→ unlock (tela)
+   │                                    └─→ unlock (tela) — **F1 (ciclo v3)**: login OK + 401 aqui = a mestra é
+   │                                        DIFERENTE da admin → mensagem honesta, não "senha incorreta" genérica
 unlock ──(confirmed=true; ou replace_sentinel em 409 replacable)── finishUnlock ─→ recovery | dashboard
 recovery ──(finalize; requires_auth=false)── dashboard
 dashboard ──(Encerrar sessão)── locking ──(wiped + 1,5 s)── login
@@ -23,7 +24,7 @@ locking: Dashboard permanece montado (navegação pelo SecureLockBtn)
 
 - 401 em qualquer chamada exceto `POST /auth/login` → modal "Sua sessão expirou" (idempotente) → OK → `login`.
 - `403` = sessão válida sem chave → fluxo unlock; `409 FIRST_RUN_CONFIRM_MESSAGE` → tela de confirmação; `409/401` de sentinela → tela unlock com mensagem (`{replacable: true}` → botão "confirmar/substituir sentinela").
-- Wizard de troca (`/api/vault/password-switch`): saga client-side em 4 passos (backup → verify → nova senha → re-login); pré-condições 409 estruturadas (fonte única com o CLI: `pwm.vault.switch_precondition`, incl. `encrypted_profiles` — **sempre** bloqueia com perfis `.aes`); `backup_id` obrigatório no POST (o servidor re-verifica o backup); sucesso invalida a sessão (a RAM guarda a chave antiga) → re-login. Flag do saga é só no cliente: recarregar a página recomeça com backup novo.
+- Wizard de troca (ciclo v3, plano `change-master-password-cycle-v2`): duas senhas — mestra via `/vault/password-switch/verify-master` (sentinel), admin via `/vault/password-switch/verify-admin` (bcrypt) e `/vault/admin-password` (re-hash 0600, sem saga — D-c); decisão mestra/admin/ambas é do cliente (provas server-side independentes); saga da mestra em passos (backup → verify → nova senha → re-login) com pré-condições 409 estruturadas (fonte única com o CLI: `pwm.vault.switch_precondition`, incl. `encrypted_profiles` — **sempre** bloqueia com perfis `.aes`); `old_aes_key_b64` obrigatório no POST (prova da mestra ANTIGA no sentinel) + `backup_id` obrigatório (o servidor re-verifica o backup); sucesso invalida a sessão (a RAM guarda a chave antiga) → re-login. Flag do saga é só no cliente: recarregar a página recomeça com backup novo.
 
 ## Sessão HTTP (`adapter/routes/auth.py` + `session_store.py`)
 
@@ -82,7 +83,7 @@ Todos os casos gravam `last_apply = {ts, ok, locked, unlocked, pending, failed, 
 `pwm/session.py` — cada perfil, sob `profile_ops()`:
 
 `lock_profile`: `noop` (sem dir) → `pending` (`in_use`, force=false) → `conflict` (`.aes` já existe `archive_exists`; ou `cleanup_failed`) → `locked` (snapshot triplo antes de `rmtree`).
-`unlock_profile`: `noop` (sem `.aes`; destino existe) → `unlocked` (extração verificada primeiro; `.aes` preservado em qualquer falha).
+`unlock_profile` (real) e `restore_profile` (manager): `noop` (sem `.aes`; destino existe) → `unlocked` (extração verificada primeiro; o `.aes` é CONSUMIDO só depois da conferência — F11-D2, plano `change-master-password-cycle-v2` §10.3; qualquer falha preserva o `.aes`, I3).
 
 `lock_all`: inclui `skipped` com motivos `in_use` | `archive_exists` | `deadline` (deadline 25 s no shutdown; `pwm lock --force` contorna `in_use`).
 

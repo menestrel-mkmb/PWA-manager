@@ -4,7 +4,7 @@
 import { computed, ref, watch } from "vue";
 import { useAuthStore } from "../stores/auth.js";
 import { Api } from "../lib/api.js";
-import { CryptoUtil } from "../lib/crypto.js";
+import { CryptoUtil, trimPasswordEdges } from "../lib/crypto.js";
 import { passwordRequirements, scorePassword } from "../lib/strength.js";
 import PasswordRequirements from "./PasswordRequirements.js";
 
@@ -104,8 +104,14 @@ export default {
             errorMsg.value = "";
             successMsg.value = "";
             try {
-                const admin = samePassword.value ? pwd.value : adminPwd.value;
-                const master = samePassword.value ? pwd.value : masterPwd.value;
+                // F2 (plano change-master-password-cycle-v2): trim de \r\n
+                // nas pontas — nunca espaços (senha legítima pode contê-los).
+                const admin = trimPasswordEdges(
+                    samePassword.value ? pwd.value : adminPwd.value,
+                );
+                const master = trimPasswordEdges(
+                    samePassword.value ? pwd.value : masterPwd.value,
+                );
                 let params;
                 if (!vaultPresent.value) {
                     phase.value = "Criando cofre e senha de administrador…";
@@ -140,7 +146,9 @@ export default {
             busy.value = true;
             errorMsg.value = "";
             try {
-                await Api.post("/setup/admin-password", { admin_password: pwd.value });
+                await Api.post("/setup/admin-password", {
+                    admin_password: trimPasswordEdges(pwd.value),
+                });
                 successMsg.value = "Senha de administrador atualizada.";
             } catch (e) {
                 errorMsg.value = e.message;
@@ -184,7 +192,7 @@ export default {
             try {
                 phase.value = "Derivando chave do backup (neste navegador)…";
                 const aesKey = await CryptoUtil.deriveKey(
-                    restorePwd.value,
+                    trimPasswordEdges(restorePwd.value),
                     bundleInfo.value.salt_b64,
                     bundleInfo.value.iterations || 600000,
                 );

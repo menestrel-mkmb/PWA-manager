@@ -63,7 +63,13 @@ export const useAuthStore = defineStore("auth", () => {
             await finishUnlock();
         } catch (e) {
             state.value = "unlock";
-            errorMessage.value = e.message;
+            // F1 (plano change-master-password-cycle-v2 §6): o login ACABOU de
+            // provar o bcrypt do admin — um 401 aqui é a mestra divergente,
+            // não "senha errada" genérica.
+            errorMessage.value = (e.status === 401)
+                ? "Senha de administrador correta — a senha mestre é "
+                  + "diferente; informe-a."
+                : e.message;
         }
     }
 

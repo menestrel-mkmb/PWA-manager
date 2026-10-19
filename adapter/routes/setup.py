@@ -7,7 +7,6 @@ deriva a chave com o salt DO BUNDLE (retornado pelo inspect) e envia os
 """
 import asyncio
 import base64
-import os
 import tarfile
 import tempfile
 from pathlib import Path
@@ -176,18 +175,11 @@ class PasswordBody(BaseModel):
 
 def _write_admin_hash(password: str) -> None:
     """Grava ADMIN_PASSWORD_HASH (0600) — nunca sobrescreve hash existente."""
-    import bcrypt
-
-    from pwm import config as _config
-    from pwm.config import get_settings
+    from pwm.config import get_settings, overwrite_admin_hash
 
     if get_settings().admin_password_hash:
         raise HTTPException(409, "admin password already set")
-    hashed = bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
-    _config.ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
-    _config.ENV_FILE.write_text(f"ADMIN_PASSWORD_HASH={hashed}\n")
-    os.chmod(_config.ENV_FILE, 0o600)
-    get_settings.cache_clear()
+    overwrite_admin_hash(password)
 
 
 def _classify_bootstrap(state: dict) -> str:

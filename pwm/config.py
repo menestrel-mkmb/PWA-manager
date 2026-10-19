@@ -58,6 +58,30 @@ def get_settings() -> Settings:
     return Settings(_env_file=str(ENV_FILE))
 
 
+# --------------------------------------------------------------- admin hash
+# Ciclo v3 (plano change-master-password-cycle-v2 §3.3): a troca da senha de
+# administrador vive aqui para servir CLI e rotas com o MESMO código (a
+# escrita é o .env inteiro — arquivo de propósito único, já era assim no
+# primeiro-run `_write_admin_hash`).
+
+
+def _persist_admin_hash(hashed: str) -> None:
+    """Escrita única do ADMIN_PASSWORD_HASH (0600) + cache-clear."""
+    ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
+    ENV_FILE.write_text(f"ADMIN_PASSWORD_HASH={hashed}\n")
+    os.chmod(ENV_FILE, 0o600)
+    get_settings.cache_clear()
+
+
+def overwrite_admin_hash(password: str) -> None:
+    """Sobrescreve ADMIN_PASSWORD_HASH (0600). A prova da senha admin ATUAL
+    é responsabilidade do chamador (bcrypt.checkpw antes de chamar)."""
+    import bcrypt
+
+    hashed = bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
+    _persist_admin_hash(hashed)
+
+
 def ensure_directories():
     """Cria estrutura de dados idempotente. Chamado no init."""
     for d in [DATA_DIR, PROFILES_DIR, BACKUP_DIR, REAL_ARCHIVE_DIR]:
