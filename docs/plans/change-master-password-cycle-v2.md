@@ -249,3 +249,108 @@ Com o fix (10.3) implantado, os passos 1-2 passam a ser apenas o passo 1
 - `docs/reference/ui.md`: hint do guard corrigido.
 - `docs/plans/change-master-password-cycle.md`: ponteiro para §10 deste
   plano (o guard do ciclo v2 assume restore consumidor de `.aes`).
+
+## 11. Remediação na UI — 2 botões do check da aba Segurança (PENDENTE)
+
+> Origem (dono, 2026-10-19): *"depender só da CLI é considerado erro, a
+> UI tem que ser equivalente"* — e detalhou o desenho: o check da aba
+> Segurança deve ter DOIS botões (um "descriptografar tudo" no espírito
+> do modo de instalação; outro "restaurar AES legados" condicionado).
+> Contexto: §10.4 executada pelo dono no mesmo dia (restore via console:
+> estado verificado = 16 dirs, 0 `.aes` em `profiles/`, guard limpo) —
+> mas só foi possível com `fetch`/CLI passados pelo agente. O hint do
+> guard manda "restaure todos os perfis" e **nenhum botão da UI chama
+> `POST /actions/restore`**: o caminho sancionado não está exposto na
+> interface. Esta seção fecha o gap; **nada aqui foi implementado**.
+
+### 11.1 Diagnóstico (só leitura)
+
+| Fato | Onde |
+|---|---|
+| Painel de bloqueio só GUIA: `pre.hint` + `pre.reason` + "Verificar de novo" — zero ação remediadora | `ui/components/ChangePasswordWizard.js:415-421` |
+| Status não informa qual remédio está disponível | `adapter/routes/vault.py:167-179` → `{active, stage, preconditions}` |
+| `encrypted_profiles` é SEMPRE a primeira precondição → âncora segura para os botões | `pwm/vault.py:390` |
+| Namespace **real** (`firefoxpwa/profiles/` ⇄ `data/real-profiles/*.aes`): gerido pelo APPLY — site com persona DESATIVADA fica selado por design (inativo → cifrado) | `lock_profile`/`unlock_profile`, `pwm/effective.py:504-558` |
+| Namespace **manager** (`data/profiles/*.aes`): selado no logout, o apply NUNCA toca — só `restore_all` consome. É o "AES legado" | `secure_lock`, `pwm/session.py:622+`; `restore_all` `pwm/session.py:343` |
+| Backend do botão 2 JÁ existe | `POST /actions/restore {all:true}` — `adapter/routes/actions.py:27-46` |
+| Descriptografa+libera sites via SSE JÁ existe | `store.runApply()` → `/actions/apply` → `converge_state` |
+| Padrão de mutação de persona = `UPDATE + publish_config() + _request_reconcile()` | `adapter/routes/personas.py:213-228` (toggle) |
+| Finish do apply limpa o flag de reconcile (precondição `pending` não fica presa) | `pwm/effective.py:174` |
+
+### 11.2 Design
+
+O `status` ganha bloco `remediation` (fonte única ao lado de
+`switch_precondition` — nova `remediation_state()` em `pwm/vault.py`):
+
+```json
+"remediation": {
+  "sealed_real": 0,
+  "sealed_manager": 16,
+  "sites_sealed": 0,
+  "sites_decrypted": true,
+  "can_decrypt_all": false,
+  "can_restore_legacy": true
+}
+```
+
+Derivação:
+- `sealed_real` / `sealed_manager` = glob dos dois namespaces;
+- `sites_sealed` = `SELECT DISTINCT profile_id FROM sites` com
+  `profiles_io.archive_path(pid)` existente (perfil real do site selado);
+- `sites_decrypted = sites_sealed == 0`;
+- `can_decrypt_all = sites_sealed > 0` (há site de fato a descriptografar);
+- `can_restore_legacy = sites_decrypted && (sealed_real + sealed_manager > 0)`.
+
+Fluxo no painel de bloqueio — renderizado **somente** quando
+`pre.reason === 'encrypted_profiles'`:
+
+1. **"Descriptografar tudo"** (`:disabled="!rem.can_decrypt_all || remedyBusy"`):
+   `POST /personas/enable-all` (novo) → `store.runApply()` → `loadStatus()`.
+   Efeito modo instalação: TODAS as personas `enabled=1` (persistente —
+   requisito declarado), config republicada, reconcile aplicado via SSE
+   (progresso na Atividade) → todos os sites descriptografados e liberados.
+2. **"Restaurar AES legados"** (`:disabled="!rem.can_restore_legacy || remedyBusy"`;
+   hint quando disabled: "disponível quando todos os sites estiverem
+   descriptografados"): `POST /actions/restore {all:true}` → `loadStatus()`.
+
+Propriedades do desenho:
+- **Mutuamente exclusivos por construção**: com site selado, B está
+  disabled; quando B habilita, os selos restantes são legado/orfãos —
+  exatamente os que o `restore_all` alcança e o apply não toca.
+- Sequência A → B → guard passa → wizard segue. Re-selo não volta: A
+  deixou tudo ativo (nada inativo para o próximo apply cifrar).
+- Com 0 selos `pre.ok=true` → painel e botões somem.
+- Sem CLI, sem console — a equivalência exigida pelo dono.
+
+### 11.3 Alterações por arquivo
+
+| # | Arquivo | Mudança |
+|---|---|---|
+| 1 | `pwm/vault.py` | nova `remediation_state() -> dict` (glob dos 2 namespaces + query de sites → `archive_path().exists()` por perfil) |
+| 2 | `adapter/routes/vault.py` | `password_switch_status` inclui `"remediation"` (`asyncio.to_thread`) |
+| 3 | `adapter/routes/personas.py` | `POST /api/personas/enable-all`: `UPDATE personas SET enabled = 1, updated_at = CURRENT_TIMESTAMP WHERE enabled = 0` + `publish_config()` + `_request_reconcile()` → `{status, enabled, reconcile_pending}` (idempotente; mirror do toggle, dep `get_aes_key`) |
+| 4 | `ui/components/ChangePasswordWizard.js` | bloco de remediação no template `pre && !pre.ok` (gate `encrypted_profiles`): 2 botões + `remedyBusy` + spinners + `loadStatus()` pós-ação; import `useDashboardStore` (padrão do `InstallModeToggle`) |
+| 5 | `tests/test_vault_api.py` | status com `remediation`; `can_restore_legacy` false com site selado / true com só legado |
+| 6 | `tests/test_personas_api.py` | `enable-all`: ativa tudo, idempotente (2ª chamada `enabled: 0`), `reconcile_pending: true` |
+| 7 | `tests/test_ui_static.py` | strings dos 2 botões, chamadas `/personas/enable-all` e `/actions/restore`, binding `:disabled` de B, gate `encrypted_profiles` |
+| 8 | Docs | `reference/api.md` (bloco `remediation` + `enable-all`), `reference/ui.md` (linha do wizard), `reference/operations.md` (remediação via UI — sem dependência de CLI) |
+
+### 11.4 Efeito colateral declarado
+
+O botão 1 é **persistente**: todas as personas ficam `enabled=1` depois
+da ação (requisito: "ativa todas as personas e libera todos os sites —
+requisito para a troca de senha"). Persona desativada depois volta a
+selar seu site no próximo apply — coerente com o guard, e
+`can_decrypt_all` reabre o botão nesse cenário.
+
+### 11.5 Pendências de confirmação (dono)
+
+1. Refino do botão A: habilitar **só** quando `sites_sealed > 0`
+   (evita reativar personas à toa num bloqueio só-de-legados).
+2. Ancoragem dos botões: **somente** no bloqueio `encrypted_profiles`
+   (não em `profiles_in_use`, `pending`, etc., cujos remédios são outros).
+
+### 11.6 Gates
+
+`pytest` + `ruff` + node --check → deploy `venv/bin/pip install
+. --no-deps` + `systemctl --user restart pwa-manager.service`.
