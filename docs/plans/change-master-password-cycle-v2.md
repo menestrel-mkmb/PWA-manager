@@ -145,3 +145,104 @@ Stepper dinâmico (passos pulados conforme o caminho):
   mesma exposição — sem rate limit por escopo).
 - bcrypt piso/teto: server `min_length=8, max_length=72`; medidor do
   cliente exige ≥10 + 2 classes (mesma regra do onboarding D-d).
+
+## 10. Fix: restore do manager apaga o `.aes` após extração conferida
+
+> Descoberto no diagnóstico do dono (2026-10-18, pós-incidente, antes da
+> implementação deste plano): a troca de senha ficou **bloqueada para
+> sempre** pelo guard `encrypted_profiles`, e o remédio que o próprio
+> guard anuncia **não funciona no código atual**. O dono aprovou o fix
+> (2026-10-18, noite): *"esse fix de deletar após confirmar a extração
+> era o que eu esperava"*.
+
+### 10.1 Diagnóstico comprovado (só leitura, produção real)
+
+- `data/profiles/` (prod: `~/.local/share/pwa-manager/profiles/`) contém
+  **16 `.aes`** — selos das stores de persona criados pelo **lock global
+  às 20:14:20 de 2026-10-18**, no mesmo segundo do `reconfirm` da troca
+  (journal: `sentinel da chave criado` → `Arquivando perfil <id>: 0
+  arquivos` ×16 → `Profile real criptografado` …). Estado **selado
+  normal** pós-lock — não é lixo nem corrupção.
+- **Conteúdo de cada `.aes` = tar VAZIO** (`10240 bytes` = tar de 0
+  arquivos; journal `0 arquivos, 0.0 MB` ×16). As mesmas 16 personas
+  estavam vazias desde a migração v1→v2:
+  `backups/legado-persona-vazio-20261006/` guarda **os mesmos 16 ids**
+  como archives de 49 B (overhead idêntico: `10289 - 10240 = 49`).
+  Os dados reais das personas vivem no **DB** (intacto, re-chaveado) e
+  nos **perfis reais** (94 dirs em `~/.local/share/firefoxpwa/profiles/`,
+  todos restaurados às 20:18) — esses `.aes` não carregam dado nenhum.
+- `switch_precondition()` confirmado ao vivo: `reason=encrypted_profiles`
+  com os 16 `.aes` — o wizard da troca está bloqueado AGORA.
+
+### 10.2 O trap (inconsistência guard × restore)
+
+| Fato | Prova |
+|---|---|
+| O guard conta TODOS os `.aes` dos dois namespaces, **com ou sem dir coexistente** | `pwm/vault.py:254-266` (`archived_profiles` = glob puro) |
+| O hint do guard manda **"desbloqueie/restaure todos os perfis"** | `pwm/vault.py:390-398` |
+| O restore do namespace manager **NÃO apaga o `.aes`** após extração conferida | `pwm/session.py:245` ("o archive só é lido, nunca apagado aqui") + nenhum `unlink` de `.aes` em `restore_profile` |
+| O restore do namespace REAL **apaga** o `.aes` após conferência | `pwm/session.py:607` (`unlock_profile`, F11-D2) |
+| Resoluções de `pending_decrypt` (dir + `.aes`) só **re-selam** ("completo", `sync.py:310-322`) ou **descartam o dir** ("descartar") | `sync.py:310-336` — nenhum caminho promove "dir e dropa o `.aes`" |
+| Resultado | restore → `dir + .aes` → guard **continua bloqueado** + sync cria `pending_decrypt` ×16; "completo" re-sela (bloqueado), "descartar" volta a selado (bloqueado) — **loop fechado: nenhum fluxo sanctionado pela UI desbloqueia a troca** |
+
+Contrato desejado (hint já promete): após restore, cada persona existe
+como **diretório apenas** → `archived_profiles()` vazio → guard passa →
+`pending_decrypt` nunca persiste.
+
+### 10.3 Desenho do fix
+
+1. **`restore_profile` (`pwm/session.py`, namespace manager)**: apagar o
+   `.aes` (`aes_path.unlink()`) **depois** da extração conferida
+   (`tmp.replace(dest)` + manifesto do blob conferido) — paridade
+   exata com `unlock_profile` (F11-D2): o `.aes` só sai DEPOIS de o
+   diretório estar completo e conferido; falha na extração preserva o
+   `.aes` (I3 intacto — a única cópia não morre sem prova).
+2. **`_switch_decrypt` (`pwm/vault.py:584`)**: continua idempotente —
+   com o fix, restaurar consome o `.aes`, então o guard do chamador
+   enxerga 0 `.aes` após o restore; nada muda no contrato.
+3. **`switch_precondition` hint**: ajustar o texto para os DOIS
+   namespaces ("restaure todos os perfis — reais (firefoxpwa) e cópias
+   do manager") — hoje menciona só "firefoxpwa".
+4. **`lock_all` / `archive_profile`**: nada muda (o re-selo continua
+   re-criptografando o dir sobre o `.aes` — caminho normal de lock).
+5. **Não fazer**: mudar `archived_profiles()` para ignorar `.aes` com
+   dir coexistente — deixaria `pending_decrypt` persistir como estado
+   "normal", quebrando a semântica da anomalia (recusado).
+
+### 10.4 Migração do estado atual (produção, 16 `.aes` vazios)
+
+Plano B aprovado como ponte (sem esperar o deploy do fix): usar o fluxo
+sancionado de restore e, na sequência, **mover** (nunca apagar) os 16
+`.aes` para `backups/` — mesmo mecanismo do `legado-persona-vazio-20261006`:
+
+1. `POST /actions/restore` `{all: true}` (ou restauração por persona na
+   UI) → nasce `dir + .aes` (16×).
+2. Mover os 16 `.aes` → `backups/legado-persona-vazio-20261018/`
+   (reversível; conteúdo = tar vazio, mas I3 é regra, não exceção).
+3. Estado resultante: 16 dirs (vazios, legacy) + 0 `.aes` em
+   `data/profiles/` → sync sem anomalia, guard desbloqueado, wizard
+   utilizável.
+
+Com o fix (10.3) implantado, os passos 1-2 passam a ser apenas o passo 1
+(o `.aes` já sai sozinho) — o Plano B fica obsoleto e vira história.
+
+### 10.5 Testes do fix
+
+- **`tests/test_restore.py`** (ou novo arquivo): restore de store manager
+  → dir criado E `.aes` removido; extração que falha (tar corrompido) →
+  `.aes` PRESERVADO (I3) e dir temporário limpo; dir-alvo já existente →
+  noop sem tocar no `.aes`.
+- **`tests/test_vault_api.py`**: após restore, `switch_precondition()`
+  NÃO retorna `encrypted_profiles`; com `.aes` selado (sem dir) o guard
+  AINDA bloqueia.
+- **`tests/test_sync*.py`**: após restore, `run_sync()` não sinaliza
+  `pending_decrypt` para a store restaurada.
+- **Gates**: `pytest`, `ruff`.
+
+### 10.6 Docs do fix
+
+- `docs/reference/operations.md`: ciclo de vida da store de persona
+  (dir ⇄ `.aes`) com a simetria restore↔lock dos dois namespaces.
+- `docs/reference/ui.md`: hint do guard corrigido.
+- `docs/plans/change-master-password-cycle.md`: ponteiro para §10 deste
+  plano (o guard do ciclo v2 assume restore consumidor de `.aes`).
