@@ -1073,3 +1073,28 @@ def test_security_tab_hosts_password_switch_wizard() -> None:
     )
     strength = (UI / "lib" / "strength.js").read_text(encoding="utf-8")
     assert "passwordRequirements" in strength, "checklist fora do módulo de força"
+
+
+def test_all_ui_js_parse_as_esm(tmp_path) -> None:
+    """Gate ESM de verdade: `node --check` sobre cópia `.mjs` de cada ui/*.js.
+
+    Como `.js` o node parseia como script e NÃO pega template literal
+    quebrado (crase crua fechando a string — incidente 2026-10-18: página
+    inteira em branco com gate verde)."""
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node indisponível")
+    broken: list[str] = []
+    for src in sorted(UI.rglob("*.js")):
+        probe = tmp_path / (src.stem + ".mjs")
+        probe.write_bytes(src.read_bytes())
+        proc = subprocess.run(
+            [node, "--check", str(probe)], capture_output=True, text=True
+        )
+        if proc.returncode != 0:
+            first_err = proc.stderr.strip().splitlines()[-1]
+            broken.append(f"{src.relative_to(UI.parent)}: {first_err}")
+    assert not broken, "JS inválido como ESM:\n" + "\n".join(broken)

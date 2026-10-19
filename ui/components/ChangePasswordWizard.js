@@ -316,7 +316,7 @@ export default {
                   guarde o backup dos dados ({{ backup?.dir }}) e a nova senha.
                 </p>
 
-                <!-- Fases ao vivo (SSE `stage`): troca nunca é muda na UI -->
+                <!-- Fases ao vivo (eventos SSE "stage"): troca nunca muda na UI -->
                 <div v-if="busy" class="alert alert-primary py-2">
                   <span class="spinner-border spinner-border-sm me-2"></span>
                   <strong>Trocando senha mestra</strong>
