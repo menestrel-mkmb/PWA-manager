@@ -258,14 +258,18 @@ Comportamento, em ordem:
 2. `systemctl --user daemon-reload` (necessário após o mount do ecryptfs).
 3. Lê `is-enabled`. Se não for `enabled`, roda
    `systemctl --user enable pwa-manager.service`.
-4. Lê `systemctl --user show -p WantedBy`. Se não contiver `default.target`,
-   imprime aviso de unit desatualizada e orienta rodar o installer; exit 1.
+4. Lê o `FragmentPath` e o `WantedBy` da seção `[Install]` do arquivo
+   instalado (não `systemctl show -p WantedBy`, que mistura o `[Install]` com
+   symlinks antigos de `default.target.wants`). Se não contiver
+   `default.target`, imprime aviso de unit desatualizada e orienta rodar o
+   installer; exit 1.
 5. Se não estiver `active`: `reset-failed` (ignora erro) + `start`.
 6. Confirma `is-active`. Em falha, imprime a dica
    `journalctl --user -u pwa-manager -n 50 --no-pager` e exit 1.
 7. Em sucesso, imprime `enabled`, `active`, `WantedBy` e `Linger`; exit 0.
-8. Espelha o resumo no journal do usuário (`systemd-cat --user -t pwa-service`),
-   best-effort, no mesmo espírito do `jlog` do installer.
+8. Espelha o resumo no journal do usuário (`systemd-cat -t pwa-service`;
+   `journalctl --user` filtra por UID), best-effort, no mesmo espírito do
+   `jlog` do installer.
 
 Regras:
 
@@ -417,13 +421,15 @@ Casos:
 4. `--uninstall` remove o autostart.
 5. `pwm service enable` em estado `enabled` + `inactive`: chama `start`.
 6. `pwm service enable` em estado `disabled`: chama `enable` e `start`.
-7. `pwm service enable` com `WantedBy` diferente de `default.target`: exit 1 e
-   mensagem para rodar o installer.
+7. `pwm service enable` com `[Install] WantedBy=graphical-session.target`
+   (mesmo com symlink antigo em `default.target.wants`): exit 1 e mensagem para
+   rodar o installer.
 8. `pwm service enable` é idempotente: duas execuções, exit 0, sem `enable`
    redundante na segunda.
 9. Guard existente `test_installer_does_not_enable_linger` continua passando
    (o installer não ganha `loginctl`).
 10. Nenhum caminho do comando contém `sudo`.
+11. Unit ausente e falha de `start` produzem exit 1 com dica de journal.
 
 Mockar `subprocess.run` e, quando necessário, `shutil.which`; não tocar no
 systemd real nos testes.

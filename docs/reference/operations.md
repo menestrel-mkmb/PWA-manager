@@ -129,17 +129,39 @@ Persistindo após resolução correta → bug confirmado; anexar manifesto no is
 2. PBKDF2 domina o custo (~0,06 s/perfil clipado) — CPU-bound
 3. Discos lentos afetam pouco
 
-## Serviço não sobe no reboot
+## Serviço não sobe no login/reboot
 
-`systemd --user` só existe com sessão ativa ou `Linger=yes`:
+1. **Target errado** (causa mais comum):
 
 ```bash
-loginctl show-user "$USER" -p Linger     # deve ser Linger=yes
+systemctl --user is-enabled pwa-manager
+UNIT="$(systemctl --user show pwa-manager -p FragmentPath --value)"
+grep -H '^WantedBy=' "$UNIT"
+```
+
+O esperado é `enabled` e `WantedBy=default.target` no arquivo instalado. Se
+aparecer `graphical-session.target`, a unit está velha:
+`./scripts/install-service.sh`. (`systemctl show -p WantedBy` mistura o
+`[Install]` com symlinks antigos; por isso o `grep` no `FragmentPath`.)
+
+2. **Checagem/reparo no login:**
+
+```bash
+pwm service enable
 systemctl --user status pwa-manager -l
 journalctl --user -u pwa-manager -n 50
 ```
 
-Linger ausente: `loginctl enable-linger "$USER"` (para outro usuário via `sudo`). Falha logo após o start: a primeira linha do log diz a causa.
+`pwm service enable` faz `daemon-reload`, habilita em `default.target` e
+inicia o serviço (idempotente, sem sudo).
+
+3. **Home criptografado (ecryptfs):** o `systemd --user` pode iniciar antes do
+   mount e não ler `~/.config/systemd/user`. O autostart
+   `~/.config/autostart/pwa-manager.desktop` roda `pwm service enable` no login
+   gráfico. Para SSH/TTY, rode o comando manualmente depois do login. Linger
+   não resolve esse caso: código e dados estão no home bloqueado.
+
+Falha logo após o start: a primeira linha do log diz a causa.
 
 ## `extra fields not permitted` no boot
 

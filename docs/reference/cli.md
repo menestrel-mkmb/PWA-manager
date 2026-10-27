@@ -11,6 +11,7 @@ Entrada: `pwm = "pwm.cli:app"` (Typer, `pyproject.toml`). Convenções: saída r
 | `pwm init` | — | valida estado cripto antes de alterar: `.aes` existentes com `vault.json`/sentinela incompletos → **exit 1 absoluto** ("começar do zero" = parar serviço, remover `DATA_DIR`, re-init); estado completo → aviso de restauração; instalação NOVA (sem vault, sem `.aes`): senha mestra (prompt ou `PWM_INIT_MASTER_PASSWORD`) → cria `vault.json` + **DB já cifrado**; gera hash bcrypt da senha admin em `.env` chmod 600 apenas se ausente |
 | `pwm crypto-test` | — | autoteste de criptografia |
 | `pwm deps-check` | — | valida host stores autorizados e `firefoxpwa` no PATH; exit 1 em bloqueio (não-binário faltante = warn) |
+| `pwm service enable` | — | `daemon-reload` + enable em `default.target` + start; idempotente, sem sudo; recusa unit antiga em `graphical-session.target` (exit 1) e espelha o resumo em `journalctl --user -t pwa-service` |
 | `pwm recovery` | `--full-scan --strict` | sem gate bloqueante (ExecStartPre): TTY pede senha (v3/D10: desela metadados e re-sela na saída); sem TTY segue sem chave e o manifesto sai **FS-mode** (`fs_mode: true`, `db_ok: null`, `config_ok: null` se o config vivo estiver selado, `requires_auth: true`, anomalies só de FS); `--strict` exit 1 apenas com veredicto real (corrupção comprovável: DB ilegível SEM cofre) |
 | `pwm merge` | — | gera config do DB (`generate_config`) |
 | `pwm sync` | — | run_sync leitura; relatório de anomalias |

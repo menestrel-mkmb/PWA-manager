@@ -195,6 +195,11 @@ ReadWritePaths=%h/.local/share/pwa-manager \
 
 ## 5. F3 — `scripts/install-service.sh` → installer interativo
 
+> **Atualização 2026-10-27:** o linger foi removido do installer (operação
+> manual) e a unit passou a `WantedBy=default.target`; o instalador agora grava
+> um autostart XDG que chama `pwm service enable` no login. Ver
+> `docs/plans/enable-on-boot.md`.
+
 Mantém `--uninstall`. Passos:
 
 1. **Preflight**: `systemctl --user` disponível · `python3 ≥ 3.11` · rede

@@ -33,8 +33,10 @@ Restrições effective:
 - `--workers 1` obrigatório — sessão (`SecureSessionStore`) e watcher vivem no processo.
 - `ReadWritePaths` define as únicas escritas permitidas; RWI denied  4 escritas essenciais levam a no-op silencioso.
 - `MemoryMax=512M` compatível com streaming de criptografia (RAM constante, ~1 MiB por leitura).
-- `WantedBy=graphical-session.target`. Linger **não** é habilitado pelo instalador (operação manual: `loginctl enable-linger $USER`); sem linger o serviço nasce no login.
+- `WantedBy=default.target`: o `enable` cria o vínculo no alvo padrão do `systemd --user`, ativado no login. `graphical-session.target` não é ativado por Cinnamon/GNOME — usá-lo deixava o `enable` inerte (`docs/plans/enable-on-boot.md`). Linger **não** é habilitado pelo instalador (operação manual) e não garante boot com home criptografado.
 - Escalonamento é por usuário Linux: `systemctl --user`; instalador independente por usuário.
+
+**Home criptografado (ecryptfs).** O `systemd --user` pode iniciar antes do mount do home (com `Linger=yes`, no boot) e não enxerga `~/.config/systemd/user`; ele não revarre depois do mount. O instalador grava `~/.config/autostart/pwa-manager.desktop`, que roda `pwm service enable` no login gráfico — depois do mount — e faz `daemon-reload` + `start`. Para SSH/TTY, rode `pwm service enable` após o login. `Linger=yes` não antecipa o serviço: a unit, o venv, o DB e o vault estão dentro do home bloqueado.
 
 ## Instalador (`scripts/install-service.sh`)
 
@@ -127,6 +129,7 @@ Lidas em `pwm/config.py` (raiz de dados) e `pwm/external.py` (stores host). `.en
 | Trocar a senha mestra | UI: aba **Segurança** (wizard SSE, sessão invalidada no fim → re-login); CLI: `pwm vault change-master-password` |
 | Loop de recovery | `pwm resolve --type <t> --id <i> --action <a>` por anomalia |
 | Página em branco | refresh forçado; `scripts/validate_phase4.sh` (dev) |
-| Boot após reboot | Linger é manual (`loginctl enable-linger $USER`); sem ele o serviço nasce no login |
+| Login após reboot | Autostart XDG roda `pwm service enable` depois do mount do home; o serviço fica `active` |
+| Boot antes do login | Impossível com home ecryptfs: código e dados só existem após o login; linger não resolve |
 | Erro `extra fields not permitted` | variável estranha no `.env` — mover para `Environment=` |
 | Erro `Read-only file system` | caminho fora do `ReadWritePaths` — revisar unit |
