@@ -23,7 +23,6 @@ After=network.target
 # e o verify do systemd avisa "Unknown key name".
 StartLimitIntervalSec=60
 StartLimitBurst=3
-After=graphical-session.target
 
 [Service]
 Type=simple
@@ -92,4 +91,6 @@ MemoryMax=512M
 CPUQuota=80%
 
 [Install]
-WantedBy=graphical-session.target
+# default.target = login. graphical-session.target não é ativado por
+# Cinnamon/GNOME e deixava o enable inerte (docs/plans/enable-on-boot.md).
+WantedBy=default.target
