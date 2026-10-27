@@ -7,7 +7,7 @@
 #   ./scripts/install-service.sh --smoke-test       # full post-validation (smoke + apply)
 #   ./scripts/install-service.sh --offline          # no network: uses ./wheelhouse
 #   ./scripts/install-service.sh --migrate-checkout # COPY repo/data + repo/.env into XDG (fresh only)
-#   ./scripts/install-service.sh --uninstall        # removes service + shim (keeps data)
+#   ./scripts/install-service.sh --uninstall        # removes service + shim + autostart (keeps data)
 #
 # What the install does:
 #   1. preflight   (systemd --user, python, network, git, firefoxpwa runtime)
@@ -21,9 +21,10 @@
 #                  (copy only, never moves; fresh DATA_DIR only)
 #   7. build       venv + pip install .
 #   8. fresh DB    pwm init (idempotent; without it the start aborts)
-#   9. unit        systemd --user render + enable --now
+#   9. unit        systemd --user render + disable/enable --now
 #  10. shim        ~/.local/bin/pwm on PATH
-#  11. validation  minimal curl (--smoke-test: smoke + apply e2e)
+#  11. autostart   ~/.config/autostart/pwa-manager.desktop (login)
+#  12. validation  minimal curl (--smoke-test: smoke + apply e2e)
 #
 # Warnings, errors and the final summary are also written to the user journal:
 #   journalctl --user -t pwa-install
@@ -33,6 +34,8 @@ REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 UNIT_SRC="$REPO_DIR/systemd/pwa-manager.service"
 UNIT_DST="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/pwa-manager.service"
 SHIM_DST="$HOME/.local/bin/pwm"
+AUTOSTART_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
+AUTOSTART_DST="$AUTOSTART_DIR/pwa-manager.desktop"
 
 PREFIX="$HOME/.local/lib/pwa-manager"
 DATA_DIR_DEFAULT="$HOME/.local/share/pwa-manager"
@@ -68,7 +71,7 @@ join_by() { # $1=sep, rest=items
   printf '%s' "$out"
 }
 
-usage() { sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 for arg in "$@"; do
   case "$arg" in
@@ -136,8 +139,8 @@ if [ "$MODE_INSTALL" -eq 0 ]; then
   systemctl --user disable --now pwa-manager.service 2>/dev/null || true
   rm -f "$UNIT_DST"
   systemctl --user daemon-reload
-  rm -f "$SHIM_DST"
-  ok "service and shim removed"
+  rm -f "$SHIM_DST" "$AUTOSTART_DST"
+  ok "service, shim and autostart removed"
   info "data preserved in: \$PWM_DATA_DIR / \$PWM_ENV_FILE (not deleted)"
   exit 0
 fi
@@ -370,6 +373,9 @@ sed -e "s|@@REPO_DIR@@|$REPO_DIR|g" \
     "$UNIT_SRC" > "$UNIT_DST"
 
 systemctl --user daemon-reload
+# `enable` não remove symlinks de um [Install] anterior; `disable` limpa o
+# graphical-session.target.wants de instalações antigas antes de reabilitar.
+systemctl --user disable pwa-manager.service 2>/dev/null || true
 systemctl --user enable --now pwa-manager.service
 sleep 2
 if systemctl --user is-active --quiet pwa-manager.service; then
@@ -396,6 +402,25 @@ export PWM_HOST_STORES="\${PWM_HOST_STORES:-1}"
 exec "$VENV_BIN/pwm" "\$@"
 SHIM
 chmod 755 "$SHIM_DST"
+
+# --------------------------------------------------------- login autostart ---
+#
+# Home criptografado (ecryptfs): o systemd --user pode iniciar antes do mount e
+# não enxerga ~/.config/systemd/user. O autostart XDG roda depois do login
+# (home montado) e faz daemon-reload + start via CLI (docs/plans/enable-on-boot.md).
+mkdir -p "$AUTOSTART_DIR"
+cat > "$AUTOSTART_DST" <<EOF
+[Desktop Entry]
+Type=Application
+Name=PWA Manager
+Comment=Garante o serviço systemd --user no login
+Exec=$VENV_BIN/pwm service enable
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+EOF
+chmod 644 "$AUTOSTART_DST"
+ok "autostart installed: $AUTOSTART_DST"
 
 # ------------------------------------------------------- post-validation ---
 
