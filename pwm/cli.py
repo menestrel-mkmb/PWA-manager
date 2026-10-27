@@ -362,6 +362,44 @@ def deps_check():
     console.print("[green]✓ firefoxpwa ok[/]")
 
 
+# ----------------------------------------------------------- systemd service ---
+
+service_app = typer.Typer(help="Serviço systemd --user")
+app.add_typer(service_app, name="service")
+
+
+@service_app.command("enable")
+def service_enable():
+    """Garante o serviço habilitado em default.target e ativo (idempotente).
+
+    Roda `daemon-reload` antes de checar: em home criptografado (ecryptfs) o
+    `systemd --user` pode iniciar antes do mount e só passa a enxergar
+    `~/.config/systemd/user` depois de um reload (docs/plans/enable-on-boot.md).
+    """
+    from pwm.service import ServiceError, ensure, log_to_journal
+
+    try:
+        result = ensure()
+    except ServiceError as exc:
+        console.print(f"[red]✗ {exc}[/]")
+        raise typer.Exit(1)
+
+    console.print(
+        f"[green]enabled[/]: {result.enabled}"
+        + (" (now)" if result.enabled_now else "")
+    )
+    console.print(
+        f"[green]active[/]: {result.active}"
+        + (" (started now)" if result.started_now else "")
+    )
+    console.print(f"wanted-by: {result.wanted_by}")
+    console.print(f"linger: {result.linger}")
+    log_to_journal(
+        f"pwa-manager: enabled={result.enabled} active={result.active} "
+        f"wanted_by={result.wanted_by} linger={result.linger}"
+    )
+
+
 @app.command()
 def recovery(
     full_scan: bool = typer.Option(False, "--full-scan"),
