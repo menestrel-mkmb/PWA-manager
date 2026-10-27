@@ -1,6 +1,6 @@
 # Iniciar o PWA Manager no login — estado atual, alvo e plano
 
-**Status:** proposta — nenhum código alterado
+**Status:** implementado no branch `feat/enable-on-boot`; deploy local validado
 **Data:** 2026-10-27
 **Fontes:** `systemd/pwa-manager.service`, `scripts/install-service.sh`, `pwm/cli.py`,
 `docs/reference/runtime.md`, `docs/reference/operations.md`, journal do usuário,
@@ -521,18 +521,17 @@ pytest tests/test_enable_on_boot.py tests/test_deps_check.py tests/test_packagin
 
 ---
 
-## 11. Decisões pendentes
+## 11. Decisões e pendências
 
-1. **Objetivo:** login (recomendado) ou boot sem login? Se boot for requisito
-   duro, é preciso mover código/dados para fora do home e criar unit de sistema
-   com `User=` (sudo), o que muda o modelo atual.
-2. **Escopo:** implementar o pacote completo (unit + installer + autostart +
-   `pwm service enable` + docs/testes) ou só a correção da unit/installer?
-   Recomendado: completo, porque só a unit não resolve o ecryptfs.
-3. **Linger:** desabilitar agora (`loginctl disable-linger "$USER"`) ou deixar
-   como está? Recomendado desabilitar; não há ganho com o home criptografado.
-4. **Plano histórico:** adicionar nota em `docs/plans/runtime-production.md`
-   (recomendado) ou deixá-lo como está?
+- **Objetivo:** login (decidido; boot sem login segue fora de escopo por
+  ecryptfs).
+- **Escopo:** pacote completo (decidido e implementado).
+- **Linger:** segue `Linger=yes`; o autostart cobre o login. Desabilitar é
+  opcional (`loginctl disable-linger "$USER"`) se o serviço não precisar
+  sobreviver ao logout.
+- **Plano histórico:** nota adicionada em
+  `docs/plans/runtime-production.md`.
+- **Reboot/login:** validação pendente (exige reiniciar a máquina).
 
 ---
 
@@ -560,3 +559,29 @@ Resultado-chave:
 - No boot, o manager não leu nenhuma unit do home; depois do `daemon-reload`,
   passou a listar `pwa-manager.service` em `default.target`.
 - O home é `ecryptfs`; o mount ocorre ~26 s depois do `user@1000` iniciar.
+
+---
+
+## 13. Resultado da implementação
+
+**Branch:** `feat/enable-on-boot` (commits por fase: plano, unit, installer,
+CLI, testes, docs e este registro).
+
+| Item | Resultado |
+|---|---|
+| Suíte completa | `pytest -q` verde |
+| Lint | `ruff check` verde nos arquivos alterados |
+| Shell | `bash -n scripts/install-service.sh` ok; `--help` ok |
+| Unit renderizada | `systemd-analyze --user verify` sem avisos |
+| Deploy | `./scripts/install-service.sh` concluído (update) |
+| `[Install]` instalado | `WantedBy=default.target` |
+| Symlink antigo | `graphical-session.target.wants` removido |
+| Autostart | `~/.config/autostart/pwa-manager.desktop` válido (`desktop-file-validate`) |
+| `pwm service enable` | exit 0; `enabled/active/wanted-by/linger`; idempotente |
+| HTTP | `http://127.0.0.1:8765/` → 200 |
+| Journal | `journalctl --user -t pwa-service` recebe o resumo |
+
+**Pendente:** validar o ciclo reboot → login gráfico (exige reiniciar a
+máquina). O autostart é o gatilho pós-mount; o `Linger=yes` atual não é
+necessário para login e pode ser desligado (`loginctl disable-linger "$USER"`)
+se o serviço não precisar sobreviver ao logout.
