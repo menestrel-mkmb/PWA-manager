@@ -226,6 +226,37 @@ export const useDashboardStore = defineStore("dashboard", () => {
         }
     }
 
+    // ES-D2: expiração de sessão apaga TUDO que a aba carregou — o Dashboard
+    // é desmontado em seguida, então nada resta no DOM. Preferências
+    // persistidas (installMode, lockOnLogout, addons) permanecem.
+    function reset() {
+        stopExternalPolling();
+        lastProgressAt = 0;
+        personas.value = [];
+        sites.value = [];
+        pending.value = [];
+        resultante.value = null;
+        log.value = [];
+        toasts.value = [];
+        scripts.value = [];
+        addonsList.value = [];
+        addonCapture.value = null;
+        scriptStatus.value = null;
+        scriptRun.value = null;
+        selectedScriptId.value = null;
+        selectedAddonId.value = null;
+        activePersonaId.value = null;
+        editingPersonaId.value = null;
+        currentMode.value = "runtime";
+        mainTab.value = "personas";
+        personaPage.value = "catalogo";
+        reconcilePending.value = false;
+        firefoxpwaOk.value = true;
+        activity.value = { running: false, phase: "", current: 0, total: 0, message: "" };
+        error.value = "";
+        loaded.value = false;
+    }
+
     async function togglePersona(personaId) {
         if (currentMode.value !== "runtime") {
             addLog("Saia do modo de edição antes de alternar personas.");
@@ -1311,6 +1342,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
         addonInstallMode, silentConsent, syncAddonInstallMode,
         setAddonInstallMode, setSilentConsent,
         load, addLog, togglePersona, createPersona, renamePersona, deletePersona,
+        reset,
         exportPersonas, importPersonas,
         enterEditMode, exitEditMode, savePersonaSites,
         setInstallMode, setLockOnLogout, selectPersona, selectEstadoAtual,
