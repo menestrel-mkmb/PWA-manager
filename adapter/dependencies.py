@@ -1,6 +1,7 @@
 """Extração e validação de sessão centralizada.
 
 Hierarquia de dependências (corrige o deadlock do fluxo original):
+  get_session_payload  → valida o JWT e devolve o payload (base das demais)
   get_session_id       → valida APENAS o JWT (usado pelo próprio /unlock,
                          que roda ANTES de qualquer chave existir)
   get_current_session  → JWT válido + chave derivada presente
@@ -24,8 +25,12 @@ def get_session_store() -> SecureSessionStore:
 cookie_scheme = APIKeyCookie(name="pwm_session", auto_error=False)
 
 
-def get_session_id(token: str = Depends(cookie_scheme)) -> str:
-    """Valida apenas o JWT e retorna o session id (sub)."""
+def get_session_payload(token: str = Depends(cookie_scheme)) -> dict:
+    """Valida apenas o JWT e devolve o payload decodificado.
+
+    Base de `get_session_id` e do `GET /auth/session`, que precisa do `exp`
+    para informar o tempo restante à UI (expiração proativa).
+    """
     if not token:
         raise HTTPException(401, "Não autenticado")
 
@@ -49,7 +54,11 @@ def get_session_id(token: str = Depends(cookie_scheme)) -> str:
             continue
     if payload is None:
         raise HTTPException(401, "Token inválido")
+    return payload
 
+
+def get_session_id(payload: dict = Depends(get_session_payload)) -> str:
+    """Valida apenas o JWT e retorna o session id (sub)."""
     session_id = payload.get("sub")
     if not session_id or not isinstance(session_id, str):
         raise HTTPException(401, "Token inválido")

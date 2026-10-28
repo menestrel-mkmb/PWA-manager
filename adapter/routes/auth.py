@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import math
 from datetime import UTC, datetime, timedelta
 
 import bcrypt
@@ -7,15 +8,13 @@ import jwt
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, field_validator
 
-from adapter.dependencies import get_session_id, get_session_store
+from adapter.dependencies import get_session_id, get_session_payload, get_session_store
 from adapter.session_store import SecureSessionStore
 from pwm.config import get_settings
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 SESSION_COOKIE = "pwm_session"
-JWT_TTL_MINUTES = 15
-COOKIE_MAX_AGE_SECONDS = JWT_TTL_MINUTES * 60
 
 # 409 do /unlock no fluxo automático (auto-unlock pós-login) quando ainda não
 # existe sentinel: o usuário confirma a senha mestre UMA vez na tela dedicada
@@ -70,6 +69,8 @@ def issue_session(response: Response) -> str:
     ANTES de existir hash para logar)."""
     store = get_session_store()
     session_id = store.create_session()
+    # ES-D4: prazo único (JWT + cookie + chave no store) vem das Settings.
+    ttl_seconds = get_settings().session_ttl_seconds
 
     # Fase 6: segredo dedicado (aleatório, no runtime_state) em vez do hash admin
     from pwm.security import get_jwt_secret
@@ -77,7 +78,7 @@ def issue_session(response: Response) -> str:
     token = jwt.encode(
         {
             "sub": session_id,
-            "exp": datetime.now(UTC) + timedelta(minutes=JWT_TTL_MINUTES),
+            "exp": datetime.now(UTC) + timedelta(seconds=ttl_seconds),
         },
         get_jwt_secret(),
         algorithm="HS256",
@@ -89,10 +90,25 @@ def issue_session(response: Response) -> str:
         httponly=True,
         samesite="strict",
         secure=False,  # secure=True em prod com HTTPS
-        max_age=COOKIE_MAX_AGE_SECONDS,
+        max_age=ttl_seconds,
         path="/",
     )
     return session_id
+
+
+@router.get("/session")
+async def session_info(payload: dict = Depends(get_session_payload)):
+    """Tempo restante da sessão, relativo (ES-D5).
+
+    A UI agenda a expiração proativa com `expires_in` — sem depender do
+    relógio do browser nem de polling. `ceil` garante >= 1 em token vivo
+    (zero aqui viraria loop de checagem no cliente).
+    """
+    exp = payload.get("exp")
+    if not isinstance(exp, (int, float)):
+        raise HTTPException(401, "Token inválido")
+    remaining = math.ceil(exp - datetime.now(UTC).timestamp())
+    return {"expires_in": max(1, remaining)}
 
 
 @router.post("/login")
