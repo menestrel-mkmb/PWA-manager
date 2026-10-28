@@ -4,7 +4,8 @@ Superfície do `adapter/` (FastAPI). Base `/api`, mesmo domínio; CORS apenas `h
 
 | Dependência | Exige | Falha | Usada em |
 |---|---|---|---|
-| `get_session_id` | Cookie JWT `pwm_session` (HS256, TTL 15 min) | 401 `Não autenticado` / `Sessão expirada` / `Token inválido` | rotas pré-unlock |
+| `get_session_payload` | Cookie JWT `pwm_session` (HS256) | 401 `Não autenticado` / `Sessão expirada` / `Token inválido` | `GET /auth/session` |
+| `get_session_id` | Cookie JWT `pwm_session` (HS256, TTL = `session_ttl_seconds`, default 15 min) | 401 `Não autenticado` / `Sessão expirada` / `Token inválido` | rotas pré-unlock |
 | `get_current_session` | JWT + chave registrada | 401 / 403 | rotas pós-unlock |
 | `get_aes_key` | JWT + chave 32 B na RAM (`session_store`) + **DB openable** (Fase 2) | 401 sem JWT · 403 sem chave · 403 `Unlock necessário` (FS-mode: DB cipher sem db_key) | maioria das rotas |
 
@@ -15,6 +16,7 @@ Mapeamento de erros de domínio: `ScriptError`→400, `AddonError`→400, `Looku
 | Rota | Req | Res | Erros |
 |---|---|---|---|
 | `POST /login` | `{password}` | `{status: "ok"}` + cookie HttpOnly JWT | 401 senha incorreta; 500 hash admin não configurado |
+| `GET /session` | — | `{expires_in}` — segundos restantes (relativo) do JWT; alimenta o timer de expiração proativa da UI | 401 sessão expirada/inválida |
 | `POST /unlock` | `{aes_key_b64, confirmed=true, replace_sentinel=false}` — b64 de 32 B exatos | 204 vazio | 401 sentinela não confere (com `.aes` existentes); 409 `{message SENTINEL_MISMATCH, replacable: true}` — sentinela divergente com 0 `.aes` (segunda tentativa com `replace_sentinel=true` substitui e segue); 409 ARCHIVE_KEY_MISMATCH; 409 first-run (sem sentinela, `confirmed=false`) |
 
 `confirmed=false` é o auto-unlock pós-login: valida a chave mas nunca cria sentinela nem a armazena.

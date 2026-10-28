@@ -24,7 +24,7 @@
 ### `class Settings(BaseSettings)`
 
 - **@purpose** carregar configurações de ambiente/`.env` com validação.
-- **@contract** campos: `admin_password_hash: str = ""`, `pbkdf2_iterations: int = 600_000`, `aes_key_size: int = 32` (256 bits), `session_ttl_seconds: int = 900` (15 min); errors: falha de boot com variável de configuração desconhecida (`extra="forbid"`); sideEffects: —.
+- **@contract** campos: `admin_password_hash: str = ""`, `pbkdf2_iterations: int = 600_000`, `aes_key_size: int = 32` (256 bits), `session_ttl_seconds: int = 900` (15 min — fonte única do prazo: claim `exp` do JWT, `max_age` do cookie e TTL da chave no `SecureSessionStore`); errors: falha de boot com variável de configuração desconhecida (`extra="forbid"`); sideEffects: —.
 - **@constraints** fonte de dados vinculada na instanciação (`_env_file`), não na classe — permite redirecionar para um `.env` temporário nos testes via patch de `ENV_FILE` + `get_settings.cache_clear()`.
 
 ## Funções

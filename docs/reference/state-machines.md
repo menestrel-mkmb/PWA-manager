@@ -4,7 +4,7 @@ Contratos transicionais. Fontes: `pwm/effective.py`, `pwm/session.py`, `pwm/sync
 
 ## Autenticação (UI — `ui/stores/auth.js`)
 
-Estados: `bootstrap | setup | login | unlock | recovery | locking | dashboard` (`auth.state`).
+Estados: `bootstrap | setup | login | unlock | recovery | locking | dashboard | expired` (`auth.state`).
 
 ```
 mount ──bootstrap (POST /setup/bootstrap)──┬─ 200 onboarding/admin_reset → setup (SetupView)
@@ -19,29 +19,33 @@ unlock ──(confirmed=true; ou replace_sentinel em 409 replacable)── finis
 recovery ──(finalize; requires_auth=false)── dashboard
 dashboard ──(Encerrar sessão)── locking ──(wiped + 1,5 s)── login
 dashboard ──(aba Segurança: troca de senha SSE)── reauth_required ─→ login
-locking: Dashboard permanece montado (navegação pelo SecureLockBtn)
+dashboard | recovery ──(timer da sessão, volta à aba ou 401/403)── expired ──(OK)── login
+expired: Dashboard DESMONTADO + `useDashboardStore().reset()` — nada no DOM
+locking: Dashboard permanece montado (navegação pelo SecureLockBtn); expiração é ignorada
 ```
 
-- 401 em qualquer chamada exceto `POST /auth/login` → modal "Sua sessão expirou" (idempotente) → OK → `login`.
-- `403` = sessão válida sem chave → fluxo unlock; `409 FIRST_RUN_CONFIRM_MESSAGE` → tela de confirmação; `409/401` de sentinela → tela unlock com mensagem (`{replacable: true}` → botão "confirmar/substituir sentinela").
+- Expiração proativa (plano `expire-session`): a UI agenda `expires_in` de `GET /auth/session` e chama `hardExpire()` no instante do vencimento, sem depender de requisição.
+- 401/403 em qualquer chamada exceto `POST /auth/login` e `POST /auth/unlock` → `hardExpire()` → modal "Sua sessão expirou" (idempotente) → OK → `login`.
+- `403 "Chave mestre não disponível"` na UI = sessão sem chave (restart/TTL) → `expired` (fail-closed); `409 FIRST_RUN_CONFIRM_MESSAGE` → tela de confirmação; `409/401` de sentinela → tela unlock com mensagem (`{replacable: true}` → botão "confirmar/substituir sentinela").
 - Wizard de troca (ciclo v3, plano `change-master-password-cycle-v2`): duas senhas — mestra via `/vault/password-switch/verify-master` (sentinel), admin via `/vault/password-switch/verify-admin` (bcrypt) e `/vault/admin-password` (re-hash 0600, sem saga — D-c); decisão mestra/admin/ambas é do cliente (provas server-side independentes); saga da mestra em passos (backup → verify → nova senha → re-login) com pré-condições 409 estruturadas (fonte única com o CLI: `pwm.vault.switch_precondition`, incl. `encrypted_profiles` — **sempre** bloqueia com perfis `.aes`); `old_aes_key_b64` obrigatório no POST (prova da mestra ANTIGA no sentinel) + `backup_id` obrigatório (o servidor re-verifica o backup); sucesso invalida a sessão (a RAM guarda a chave antiga) → re-login. Flag do saga é só no cliente: recarregar a página recomeça com backup novo.
 
 ## Sessão HTTP (`adapter/routes/auth.py` + `session_store.py`)
 
 ```
-sem cookie ──POST /auth/login── cookie JWT (15 min)
+sem cookie ──POST /auth/login── cookie JWT (TTL = session_ttl_seconds)
 JWT ok, sem chave ──POST /auth/unlock── chave 32 B na RAM (204)
    └─ warm-up pós-unlock (Fase 2 + v3): PRIMEIRO `meta.unseal_all(chave)`
      (selo dos metadados aberto — config vivo pronto p/ import/sync);
      db_key = HKDF(chave, "pwm-db") na RAM
      → migração SQLCipher (idempotente, F2.1) → schema/imports/sync/flags/watcher
-JWT expirado ──401 (qualquer rota)── wipe necessária do cliente
+JWT expirado ──401 (qualquer rota) OU timer da UI (GET /auth/session)──
+    hardExpire: Dashboard desmontado + stores limpas + modal "Sessão expirada"
 POST /actions/lock ──(opcional lock_all)── meta.seal_all (INCONDICIONAL, v3 D5)
    ── wipe da chave + cookie Max-Age=0
    └─ db_key também sai da RAM (post_lock_cleanup) — DB fica em repouso CIPHER
 lifespan shutdown ──lock_all(deadline 25 s, se lock_on_logout)── meta.seal_all
    (incondicional, no-op sem chave) ── store.wipe() total + post_lock_cleanup
-TTL 900 s — expiração preguiçosa (get_key/any_key/cleanup_expired)
+TTL session_ttl_seconds — expiração preguiçosa (get_key/any_key/cleanup_expired)
 ```
 
 **FS-mode (Fase 2/v2, R7 do mestre)**: boot com DB em repouso cifrado e sem chave — qualquer rota DB-dependent → `DatabaseLockedError` → **403 "Unlock necessário"** (handler global); tudo que exige DB roda no warm-up pós-unlock. Com DB plaintext (transição pré-F2.1 ou instalação nova), os passos rodam no lifespan como antes.

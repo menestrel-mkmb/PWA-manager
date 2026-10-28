@@ -127,4 +127,38 @@ progresso; o servidor conclui o trabalho.
 
 ## 6. Resultado da execução
 
-_(preenchido em F5)_
+**Status: implementado em 2026-10-28** (branch `feat/expire-session`), commits
+por fase: plano · backend · limpeza da store · timer/estado `expired` ·
+testes · docs.
+
+### Entregue
+
+| Fase | Arquivo | Entrega |
+| :-- | :--- | :--- |
+| F1 | `adapter/dependencies.py` | `get_session_payload()` extraído; `get_session_id` inalterado por fora. |
+| F1 | `adapter/routes/auth.py` | `session_ttl_seconds` é a única fonte (JWT + `max_age` + store); `GET /auth/session` → `{expires_in}` com `ceil` (mínimo 1). |
+| F2 | `ui/stores/dashboard.js` | `reset()` limpa dados/seleções/log/toasts/scripts/addons e para o polling; preferências persistidas permanecem. |
+| F3 | `ui/stores/auth.js` | `scheduleExpiry`/`checkSession`/`hardExpire`, estado `expired`, `reset()` da store, revalidação em `visibilitychange`/`focus`/`pageshow`, guarda de `locking`. |
+| F3 | `ui/lib/pwa-manager.js` | 401 **e** 403 (exceto `/auth/login` e `/auth/unlock`) disparam expiração. |
+| F4 | `tests/test_auth_flow.py`, `tests/test_ui_static.py` | Endpoint novo, timer, `reset` e tratamento de 403 cobertos. |
+| F5 | `docs/reference/*` | `ui-auth`, `adapter`, `api`, `config` e `state-machines` atualizados. |
+
+Suíte completa: **verde** (`.venv/bin/python -m pytest -q`).
+
+### Descobertas durante a execução (mudaram o plano)
+
+1. **`POST /auth/unlock` também devolve 401 para senha mestre errada.** O
+   cliente antigo já exibia o modal de expiração nesse caso (bug pré-existente:
+   o guard só cobria `/auth/login`). Com `hardExpire` isso passaria a limpar a
+   UI e matar o formulário de unlock. **Plano ajustado:** o filtro de "não é
+   expiração" passou a cobrir `/auth/login` **e** `/auth/unlock`; um 401 de
+   cookie morto nessa tela mostra a mensagem e o usuário volta pelo "Voltar".
+2. **`expires_in` truncado podia ser 0 com o token ainda vivo**, causando loop
+   de checagem imediata. **Plano ajustado:** `math.ceil` com piso 1 no servidor.
+3. **O filtro `isLoginPath` era público no cliente** — mantido o nome para não
+   quebrar o contrato; só a descrição passou a citar os dois endpoints.
+4. **`reset()` não deve zerar `addonInstallMode`/`silentConsent`/`installMode`/
+   `lockOnLogout`**: são preferências persistidas (`localStorage`/DB), não
+   dados da aba. **Plano ajustado:** explicitado em §3-F2.
+
+Nenhuma outra divergência: o restante foi executado como planejado.

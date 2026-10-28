@@ -1,6 +1,6 @@
 # Módulo `ui/stores/auth.js` — `useAuthStore`
 
-Store Pinia (setup style) da máquina de estados de autenticação. Estados de `state`: `login` | `unlock` | `recovery` | `locking` | `dashboard`.
+Store Pinia (setup style) da máquina de estados de autenticação. Estados de `state`: `bootstrap` | `setup` | `login` | `unlock` | `recovery` | `locking` | `dashboard` | `expired`.
 
 ## Estado exportado (refs)
 
@@ -8,16 +8,19 @@ Store Pinia (setup style) da máquina de estados de autenticação. Estados de `
 |---|---|---|---|
 | `state` | `Ref<string>` | `"login"` | Estado da máquina de autenticação. |
 | `errorMessage` | `Ref<string>` | `""` | Mensagem da última falha; limpo antes de cada tentativa e nos retornos para `login`. |
-| `sessionExpired` | `Ref<boolean>` | `false` | Modal "Sua sessão expirou"; só vira `true` fora do estado `login` (idempotente em N pedidos paralelos). |
+| `sessionExpired` | `Ref<boolean>` | `false` | Modal "Sua sessão expirou"; só vira `true` fora dos estados de senha/lock (idempotente em N pedidos paralelos). |
+| `expiresAt` | `Ref<number>` | `0` | Prazo absoluto da sessão em ms local (`Date.now() + expires_in*1000`), usado pelo timer e pela checagem ao voltar para a aba. |
 
 ### `currentView`
 
 - **@purpose** Nome do componente de view correspondente ao estado — mantém o Dashboard montado durante `locking` (o SecureLockBtn conduz o fluxo a partir do Dashboard montado).
 - **@contract**
+  - `"bootstrap"` → `null`
   - `"login"` → `"LoginView"`
   - `"unlock"` → `"UnlockView"`
   - `"recovery"` → `"RecoveryView"`
-  - default (`locking` incluído) → `"Dashboard"`
+  - `"expired"` → `null` — Dashboard desmontado: nenhum dado da aba fica no DOM.
+  - default (`locking` e `dashboard` incluídos) → `"Dashboard"`
 
 ## Actions
 
@@ -53,18 +56,28 @@ Store Pinia (setup style) da máquina de estados de autenticação. Estados de `
 - **@purpose** Volta da tela de unlock (ação "Voltar"), limpando a mensagem residual da tentativa anterior.
 - **@contract** `state.value = "login"`; `errorMessage.value = ""`.
 
+### `checkSession()`
+
+- **@purpose** Confirma o prazo com o servidor no instante do vencimento e reagenda; é o callback do timer e da volta à aba.
+- **@contract** `Api.get("/auth/session")`; `200` → `scheduleExpiry(body.expires_in)` (cobre sessão renovada em outra aba); `401`/`403`/falha de rede → `hardExpire()` (fail-closed); se `sessionExpired` já é `true`, não reagenda.
+
 ### `ackSessionExpired()`
 
 - **@purpose** Confirma o modal de sessão expirada e volta à tela de senha.
-- **@contract** `sessionExpired.value = false`; `errorMessage.value = ""`; `state.value = "login"`.
+- **@contract** limpa o timer e `expiresAt`; `sessionExpired.value = false`; `errorMessage.value = ""`; `state.value = "login"`.
 
 ### `handleSessionExpired()` *(interno — registrado via `onSessionExpired`)*
 
-- **@purpose** Trata 401 em qualquer chamada (exceto `/auth/login`), entendido como cookie morto.
-- **@contract**
-  - **retorna cedo** se `state.value === "login"` (já está no login) ou se `sessionExpired.value` é `true` (idempotente para N pedidos em paralelo).
-  - **sideEffects** `errorMessage.value = ""`; `sessionExpired.value = true`.
-- **@constraints** O estado vira `login` somente quando o usuário clica em OK (`ackSessionExpired`).
+- **@purpose** Trata 401/403 em qualquer chamada (exceto as de senha) como sessão morta, delegando a `hardExpire()`.
+- **@contract** idempotente via `sessionExpired`; o estado vira `login` somente quando o usuário clica em OK (`ackSessionExpired`).
+- **@constraints** 401 de `/auth/login` e `/auth/unlock` NÃO é expiração (senha errada) — filtrado no cliente HTTP.
+
+### Funções internas do ciclo de expiração
+
+- `scheduleExpiry(seconds)`: limpa o timer anterior, grava `expiresAt` e agenda `checkSession` com `expires_in` relativo do servidor.
+- `hardExpire()`: chamado pelo timer, pela checagem ao voltar à aba ou por 401/403. Limpa o timer, chama `useDashboardStore().reset()`, marca `sessionExpired` e muda para `state = "expired"`. Ignorado em `login`, `bootstrap`, `setup`, `expired` e `locking` (o secure lock em andamento termina no login).
+- `onReturnToTab()`: em `visibilitychange`/`focus`/`pageshow`, expira na hora se `Date.now() >= expiresAt`; senão revalida com `checkSession()` (timers de aba em segundo plano são estrangulados).
+- `finishUnlock()` agenda a primeira checagem ao entrar em `dashboard`/`recovery`.
 
 ## Funções internas (não exportadas — contrato referencial)
 

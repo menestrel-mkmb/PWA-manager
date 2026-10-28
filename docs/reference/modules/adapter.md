@@ -79,21 +79,29 @@ Contrato completo das rotas: [../api.md](../api.md).
 
 ## Dependências (`adapter/dependencies.py`)
 
-Extração e validação de sessão centralizada. Hierarquia: `get_session_id` valida só o JWT (usado pelo `/unlock`, que roda antes de qualquer chave existir); `get_current_session` exige JWT + chave derivada registrada; `get_aes_key` entrega a chave em bytes (endpoints protegidos). Cookie usado: `pwm_session` (via `APIKeyCookie(name="pwm_session", auto_error=False)`).
+Extração e validação de sessão centralizada. Hierarquia: `get_session_payload` valida o JWT e devolve o payload decodificado; `get_session_id` consome esse payload e expõe o `sub` (usado pelo `/unlock`, que roda antes de qualquer chave existir); `get_current_session` exige JWT + chave derivada registrada; `get_aes_key` entrega a chave em bytes (endpoints protegidos). Cookie usado: `pwm_session` (via `APIKeyCookie(name="pwm_session", auto_error=False)`).
 
 ### `get_session_store()`
 
 - **@purpose** Retorna o singleton process-level `SecureSessionStore`, criado com `ttl_seconds=get_settings().session_ttl_seconds`.
 - **@contract** Sem argumentos; retorno `SecureSessionStore`; sem efeitos colaterais.
 
-### `get_session_id(token)`
+### `get_session_payload(token)`
+
+- **@purpose** Valida o JWT e devolve o payload decodificado — base de `get_session_id` e do `GET /auth/session` (que usa o claim `exp`).
+- **@contract**
+  - **inputs** token extraído do cookie por `cookie_scheme` (`Depends` FastAPI).
+  - **outputs** `dict` (payload com `sub` e `exp`).
+  - **errors** `401 "Não autenticado"` se sem token; `401 "Sessão expirada"` se `jwt.ExpiredSignatureError`; `401 "Token inválido"` se nenhum segredo aceita o token.
+  - **Verificação do JWT:** tenta os segredos candidatos na ordem `[get_jwt_secret(), admin_password_hash]` (o segundo só entra em `candidates` se `admin_password_hash` estiver configurado); aceita `admin_password_hash` apenas como compat de tokens emitidos antes da migração; algoritmo fixo `HS256`.
+
+### `get_session_id(payload)`
 
 - **@purpose** Valida o JWT e retorna o session id (claim `sub`).
 - **@contract**
-  - **inputs** token extraído do cookie por `cookie_scheme` (`Depends` FastAPI).
+  - **inputs** payload via `Depends(get_session_payload)`.
   - **outputs** `str` (session id).
-  - **errors** Verificados contra o código: `401 "Não autenticado"` se sem token; `401 "Sessão expirada"` se `jwt.ExpiredSignatureError`; `401 "Token inválido"` se nenhum segredo aceita o token ou se `sub` está ausente/não é string.
-  - **Verificação do JWT:** tenta os segredos candidatos na ordem `[get_jwt_secret(), admin_password_hash]` (o segundo só entra em `candidates` se `admin_password_hash` estiver configurado); aceita `admin_password_hash` apenas como compat de tokens emitidos antes da migração; algoritmo fixo `HS256`.
+  - **errors** `401 "Token inválido"` se `sub` está ausente/não é string.
 - **@constraints** Nenhum acesso ao `session_store` (não exige chave).
 
 ### `get_current_session(session_id)`
