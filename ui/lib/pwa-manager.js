@@ -8,7 +8,8 @@
  * @param {{resolve(path: string): string,
  *          fetch(url: string, init?: object): Promise<Response>}} opts.transport
  * @param {(path: string) => boolean} [opts.isLoginPath]
- *        define quando um 401 NÃO é expiração de sessão (padrão: /auth/login)
+ *        define quando um 401 NÃO é expiração de sessão
+ *        (padrão: /auth/login e /auth/unlock — senha errada é 401)
  */
 export function createPwmClient({ transport, isLoginPath } = {}) {
     if (!transport || typeof transport.resolve !== "function"
@@ -16,7 +17,7 @@ export function createPwmClient({ transport, isLoginPath } = {}) {
         throw new Error("transport inválido: esperado { resolve, fetch }");
     }
     const isLogin = isLoginPath
-        || ((path) => path.startsWith("/auth/login"));
+        || ((path) => path.startsWith("/auth/login") || path.startsWith("/auth/unlock"));
 
     // Barramento de log para o ActionLog (eventos observáveis do sistema)
     const logListeners = new Set();
@@ -40,9 +41,11 @@ export function createPwmClient({ transport, isLoginPath } = {}) {
         sessionListeners.add(cb);
         return () => sessionListeners.delete(cb);
     }
-    // Senha errada no /auth/login também é 401, mas NÃO é expiração.
+    // Senha errada em /auth/login e em /auth/unlock também é 401, mas NÃO é
+    // expiração. 403 = chave ausente (servidor reiniciou / TTL da chave) e
+    // também significa "refaça o login" (ES-D6).
     function maybeSessionExpired(path, status) {
-        if (status === 401 && !isLogin(path)) emitSessionExpired();
+        if ((status === 401 || status === 403) && !isLogin(path)) emitSessionExpired();
     }
 
     async function request(path, options = {}) {

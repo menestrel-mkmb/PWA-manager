@@ -4,12 +4,16 @@ import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { Api, onLog, onSessionExpired } from "../lib/api.js";
 import { CryptoUtil } from "../lib/crypto.js";
+import { useDashboardStore } from "./dashboard.js";
 
 export const useAuthStore = defineStore("auth", () => {
-    const state = ref("bootstrap"); // bootstrap | setup | login | unlock | recovery | locking | dashboard
+    const state = ref("bootstrap"); // bootstrap | setup | login | unlock | recovery | locking | dashboard | expired
     const errorMessage = ref("");
     // Modal "Sua sessão expirou" (docs/firefoxpwa-guard-and-fresh-start.md §4)
     const sessionExpired = ref(false);
+    // Prazo absoluto da sessão (ms local) e timer da expiração proativa
+    const expiresAt = ref(0);
+    let expiryTimer = null;
     // Resposta do /setup/bootstrap (matriz S1–S9) — fonte da SetupView
     const setupState = ref(null);
     // Detalhe estruturado do último erro de unlock (ex.: {replacable: true})
@@ -23,6 +27,7 @@ export const useAuthStore = defineStore("auth", () => {
             case "login": return "LoginView";
             case "unlock": return "UnlockView";
             case "recovery": return "RecoveryView";
+            case "expired": return null; // nada protegido no DOM (ES-D2)
             default: return "Dashboard";
         }
     });
@@ -100,6 +105,8 @@ export const useAuthStore = defineStore("auth", () => {
         } else {
             state.value = "dashboard";
         }
+        // F3: o relógio da sessão começa com a aba pronta para uso.
+        checkSession();
     }
 
     async function unlock(masterPassword, opts = {}) {
@@ -135,28 +142,93 @@ export const useAuthStore = defineStore("auth", () => {
         unlockDetail.value = null;
     }
 
-    // 401 em qualquer chamada (exceto /auth/login) = cookie morto.
-    // Abre o modal; o estado só vira "login" quando o usuário clica em OK.
-    function handleSessionExpired() {
-        if (state.value === "login") return;   // já está no login
-        if (state.value === "bootstrap" || state.value === "setup") return;
-        if (sessionExpired.value) return;      // idempotente (N pedidos em paralelo)
+    // ---------------------------------------------------------------- ES
+    // Expiração proativa (docs/plans/expire-session.md): o browser agenda o
+    // instante exato informado pelo servidor, sem polling nem push.
+
+    function clearExpiryTimer() {
+        if (expiryTimer) {
+            clearTimeout(expiryTimer);
+            expiryTimer = null;
+        }
+    }
+
+    function scheduleExpiry(seconds) {
+        clearExpiryTimer();
+        const ms = Math.max(0, Number(seconds) || 0) * 1000;
+        expiresAt.value = Date.now() + ms;
+        expiryTimer = setTimeout(checkSession, ms);
+    }
+
+    // Confirma com o servidor no instante do vencimento: cobre sessão
+    // renovada em outra aba e timer atrasado por aba em segundo plano.
+    // Rede fora ou 401/403 → expira (fail-closed, ES-D7).
+    async function checkSession() {
+        clearExpiryTimer();
+        let body;
+        try {
+            body = await Api.get("/auth/session");
+        } catch {
+            hardExpire();
+            return;
+        }
+        if (sessionExpired.value) return; // 401/403 concorrente já expirou
+        scheduleExpiry(body?.expires_in);
+    }
+
+    // ES-D2: limpa as stores e desmonta o Dashboard — nada resta no DOM.
+    function hardExpire() {
+        if (sessionExpired.value) return;      // idempotente (N pedidos paralelos)
+        // 'locking' termina no login por conta própria; interromper perderia
+        // o progresso do secure lock (ES-D8).
+        if (["login", "bootstrap", "setup", "expired", "locking"].includes(state.value)) {
+            return;
+        }
+        clearExpiryTimer();
+        expiresAt.value = 0;
+        useDashboardStore().reset();
         errorMessage.value = "";
         sessionExpired.value = true;
+        state.value = "expired";
+    }
+
+    // 401/403 em qualquer chamada (exceto as de senha) = sessão morta.
+    // Abre o modal; o estado só vira "login" quando o usuário clica em OK.
+    function handleSessionExpired() {
+        hardExpire();
     }
 
     function ackSessionExpired() {
+        clearExpiryTimer();
+        expiresAt.value = 0;
         sessionExpired.value = false;
         errorMessage.value = "";
         state.value = "login";                 // volta para a tela de senha
     }
 
+    // Timer de aba em segundo plano é estrangulado: ao voltar para a aba,
+    // decide pelo prazo local e revalida com o servidor.
+    function onReturnToTab() {
+        if (state.value !== "dashboard" && state.value !== "recovery") return;
+        if (expiresAt.value && Date.now() >= expiresAt.value) {
+            hardExpire();
+            return;
+        }
+        checkSession();
+    }
+
+    document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) onReturnToTab();
+    });
+    window.addEventListener("focus", onReturnToTab);
+    window.addEventListener("pageshow", onReturnToTab);
+
     onSessionExpired(handleSessionExpired);
 
     return {
         state, errorMessage, currentView, sessionExpired, setupState,
-        unlockDetail, bootstrap, login, unlock, enterLockingMode,
+        unlockDetail, expiresAt, bootstrap, login, unlock, enterLockingMode,
         onLockComplete, backToLogin, ackSessionExpired,
-        postDerivedKey, finishUnlock,
+        postDerivedKey, finishUnlock, checkSession,
     };
 });
