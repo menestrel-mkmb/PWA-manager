@@ -96,6 +96,25 @@ def test_auth_store_handles_session_expiry() -> None:
     assert "state.value = \"login\"" in src
 
 
+def test_auth_store_schedules_proactive_expiry() -> None:
+    """ES-D3/D2 (docs/plans/expire-session.md): timer no browser, Dashboard
+    desmontado e stores limpas — o aviso não pode depender de uma requisição."""
+    src = AUTH_JS.read_text(encoding="utf-8")
+
+    assert "scheduleExpiry" in src, "nenhum timer de expiração agendado"
+    assert "checkSession" in src, "checagem com o servidor ausente"
+    assert "visibilitychange" in src, "retorno à aba não revalida"
+    assert "useDashboardStore().reset()" in src, "store não é limpa ao expirar"
+    assert 'case "expired": return null' in src, "Dashboard continuaria montado"
+
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+    assert "function reset()" in store, "reset() ausente na store"
+    assert "reset," in store, "reset() não exportado"
+
+    core = PWA_MANAGER_JS.read_text(encoding="utf-8")
+    assert "status === 403" in core, "403 de chave ausente não expira a sessão"
+
+
 def test_session_expired_modal_is_mounted_at_root() -> None:
     """Precisa viver na RAIZ (app.js), senão some junto com o Dashboard."""
     assert EXPIRED_MODAL.exists(), "SessionExpiredModal.js não criado"

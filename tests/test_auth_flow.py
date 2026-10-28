@@ -49,6 +49,18 @@ async def test_login_unconfigured_hash_returns_500(app_env):
 # ------------------------------------------------------- sessão expirada ---
 
 
+async def test_session_endpoint_reports_remaining_time(client):
+    """ES-D5 (docs/plans/expire-session.md): a UI agenda a expiração exata
+    com tempo RELATIVO, sem depender do relógio do browser."""
+    resp = await _login(client)
+    assert resp.status_code == 200
+
+    r = await client.get("/api/auth/session")
+
+    assert r.status_code == 200
+    assert 0 < r.json()["expires_in"] <= 900
+
+
 async def test_expired_jwt_returns_401_session_expired(client, api_env):
     """T14: JWT vencido -> 401 "Sessão expirada".
 
