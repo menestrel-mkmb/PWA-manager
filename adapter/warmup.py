@@ -56,9 +56,19 @@ def post_unlock_warmup(aes_key: bytes) -> None:
 
     try:
         if from_pwm_needs_migration():
-            migrated = db.migrate_db_to_cipher(aes_key)
-            if migrated:
-                log.info("Migração SQLCipher concluída no unlock")
+            from pwm import vault
+
+            if vault.load_vault() is None:
+                # Sem salt não há como rederivar a db_key depois do restart:
+                # cifrar aqui deixaria o DB inabrível. O próximo
+                # /config/crypto-params cria o cofre e um novo unlock migra.
+                log.warning(
+                    "Migração SQLCipher adiada: vault.json ausente (chave sem salt)"
+                )
+            else:
+                migrated = db.migrate_db_to_cipher(aes_key)
+                if migrated:
+                    log.info("Migração SQLCipher concluída no unlock")
     except Exception:
         log.exception("Falha na migração do DB (F2.1) — retrará no próximo unlock")
 

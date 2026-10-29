@@ -343,8 +343,11 @@ async def test_unlock_wrong_key_sentinel_pins_db_401(client):
     """Sentinela divergente com DB cifrado em repouso (Fase 2): 0 `.aes` mas
     o DB é conteúdo — chave que não o abre NÃO é substituível (401)."""
     from pwm.db import db_file_encrypted
-    from pwm.vault import sentinel_exists
+    from pwm.vault import load_or_create_vault, sentinel_exists
 
+    # Fluxo real: /config/crypto-params cria o cofre ANTES do unlock; sem
+    # salt o warm-up não pode cifrar o DB (ficaria inabrível após restart).
+    load_or_create_vault()
     await _login(client)
     r = await client.post(
         "/api/auth/unlock", json={"aes_key_b64": KEY_B64, "confirmed": True}
