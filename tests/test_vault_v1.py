@@ -459,6 +459,27 @@ async def test_setup_state_shape(client, api_env):
     assert body["vault_state"] is None
 
 
+async def test_setup_inspect_accepts_large_bundle(client, api_env, tmp_path):
+    """O upload é gravado por chunks; um bundle grande não pode estourar a RAM."""
+    await _login(client)
+    init_db()
+    vault.get_vault_salt()
+    bundle = vault.export_bundle(tmp_path / "b.tar.gz")
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"x" * (5 * 1024 * 1024))
+    repacked = tmp_path / "big.tar.gz"
+    with tarfile.open(bundle) as src, tarfile.open(repacked, "w:gz") as dst:
+        for member in src.getmembers():
+            dst.addfile(member, src.extractfile(member))
+        dst.add(big, arcname="big.bin")
+
+    resp = await client.post(
+        "/api/setup/inspect", files=_bundle_bytes(repacked.read_bytes())
+    )
+
+    assert resp.status_code == 200
+
+
 async def test_setup_inspect_returns_bundle_params(client, api_env, tmp_path):
     await _login(client)
     init_db()

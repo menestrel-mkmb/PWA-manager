@@ -87,16 +87,22 @@ def _peek_bundle(src: Path) -> dict:
     }
 
 
+async def _spool_upload(bundle: UploadFile, dest: Path) -> None:
+    """Grava o upload em disco por chunks (nunca o bundle inteiro na RAM)."""
+    with dest.open("wb") as out:
+        while chunk := await bundle.read(1024 * 1024):
+            out.write(chunk)
+
+
 @router.post("/inspect")
 async def setup_inspect(
     bundle: UploadFile,
     session_id: str = Depends(get_session_id),
 ) -> dict:
     """Lê manifest/vault do bundle e devolve os parâmetros de derivação."""
-    data = await bundle.read()
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / "bundle.tar.gz"
-        src.write_bytes(data)
+        await _spool_upload(bundle, src)
         try:
             payload = await asyncio.to_thread(_peek_bundle, src)
         except (tarfile.TarError, ValueError, KeyError, OSError) as e:
@@ -144,10 +150,9 @@ async def setup_restore(
     except Exception as e:
         raise HTTPException(400, "Chave AES inválida: deve ser base64 de 32 bytes") from e
 
-    data = await bundle.read()
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / "bundle.tar.gz"
-        src.write_bytes(data)
+        await _spool_upload(bundle, src)
         try:
             summary = await asyncio.to_thread(_restore_bundle, src, aes_key)
         except PermissionError as e:
