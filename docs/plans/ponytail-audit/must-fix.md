@@ -1,7 +1,8 @@
 # Plano de implementação — Must fix da auditoria ponytail
 
-> **Status: PROPOSTO — nenhum código alterado.** Origem:
-> [summary.md](summary.md) §3 (PA-01 … PA-07).
+> **Status: IMPLEMENTADO (2026-10-28) — branch `misc/audit-security`.**
+> Origem: [summary.md](summary.md) §3 (PA-01 … PA-07). Commits por fase em
+> §6; o F8 (gates) rodou verde (`pytest`, `ruff`).
 > Regra: **uma fase = um commit verde** (`pytest` + `ruff`), sem dependência
 > nova, sem camada nova, sem refatoração fora do escopo. Ordem escolhida para
 > fechar primeiro os caminhos que perdem chave/dado; as fases são independentes
@@ -378,3 +379,18 @@ necessidade (exceção: F7 atualiza o teste do instalador), `ruff` limpo,
 | F6 muda o parse do multipart | Os testes de restore existentes cobrem o contrato; o helper não altera o `UploadFile`. |
 | F7 reinicia o serviço durante o install | `Restart=on-failure` + healthcheck; o installer já falha visivelmente se a unit não subir. |
 | Regressão silenciosa em senha/sessão | Cada fase tem teste de regressão próprio; rodar a suíte inteira antes de cada commit. |
+
+---
+
+## 6. Execução
+
+| Fase | PA | Commit | Observação |
+| :--- | :--- | :--- | :--- |
+| F1 | PA-01 | `e568bc6` | `_persist_admin_hash` atualiza `os.environ`. |
+| F2 | PA-02 | `69dfc3b` | Guard de vault ilegível/DB cifrado + 409. |
+| F3 | PA-03 | `be3c6d0` | Prova da chave contra o DB no unlock sem sentinel. |
+| F4 | PA-04 | `cb0277d` | `seal_all` valida a chave antes de selar. |
+| F5 | PA-05 | `00f372f` | `store.wipe()` total no sucesso da troca. |
+| F6 | PA-06 | `896a138` | Upload em chunks de 1 MiB. |
+| F7 | PA-07 | `7b3265e` | Installer faz `enable` + `restart`. |
+| — | descoberta | `e2fb2f4` | Warm-up não cifra DB plaintext sem `vault.json`. |

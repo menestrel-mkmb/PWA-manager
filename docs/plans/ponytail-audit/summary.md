@@ -4,7 +4,10 @@
 > `scripts/`, `systemd/`, `tests/`, `docs/reference`) · Modo: somente leitura —
 > nenhum código foi alterado · Baseline: **755 testes passam**, `ruff check .`
 > limpo; `mypy` não foi executado nesta auditoria (gate do repo, não medido).
-> Plano de correção dos Must fix: [must-fix.md](must-fix.md).
+> Correções: Must fix e Should fix **implementados** na branch
+> `misc/audit-security` — ver [must-fix.md](must-fix.md) §6 e
+> [should-fix.md](should-fix.md) §6 (commits por fase). Nice to have continuam
+> propostos.
 
 ---
 
@@ -321,12 +324,12 @@ são medidos nessa carga, não em servidor compartilhado.
 
 ## 6. Veredito
 
-O desenho é cuidadoso e a suíte de testes é real, mas ainda não dá para chamar
-de pronto: dois caminhos podem perder o material que torna os dados legíveis
-(PA-01/PA-02), um sela metadados sob uma chave morta (PA-04) e um upgrade normal
-nunca carrega o código novo (PA-07). Os sete Must são mudanças pequenas e
-locais; nenhum exige nova camada ou dependência. Os Should são endurecimento e
-higiene, não reescrita.
+O desenho é cuidadoso e a suíte de testes é real. Na auditoria, dois caminhos
+podiam perder o material que torna os dados legíveis (PA-01/PA-02), um selava
+metadados sob uma chave morta (PA-04) e um upgrade normal nunca carregava o
+código novo (PA-07). **Todos os Must e Should foram corrigidos** na branch
+`misc/audit-security`, com teste de regressão por fase; os Nice continuam como
+dívida consciente. Nenhuma correção exigiu camada ou dependência nova.
 
 **Lean: −200 linhas, −0 dependências possíveis.** As 13 dependências de runtime
 são usadas; o código morto está concentrado em helpers de teste e numa função de

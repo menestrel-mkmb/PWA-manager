@@ -1,7 +1,8 @@
 # Plano de implementação — Should fix da auditoria ponytail
 
-> **Status: PROPOSTO — nenhum código alterado.** Origem:
-> [summary.md](summary.md) §4 (PA-08 … PA-13).
+> **Status: IMPLEMENTADO (2026-10-28) — branch `misc/audit-security`.**
+> Origem: [summary.md](summary.md) §4 (PA-08 … PA-13). Commits por fase em §6;
+> S7 rodou verde (`pytest`, `ruff`, validador local sem rede).
 > Pré-requisito recomendado: o ciclo [must-fix.md](must-fix.md) mergeado antes,
 > porque S3/S5 tocam `pwm/merge.py`, `adapter/routes/setup.py` e
 > `pwm/config.py` — os mesmos arquivos de F1/F2/F6. Sem dependência técnica
@@ -402,3 +403,17 @@ uma nota "implementado" por finding quando cada fase entrar.
 | Retenção apaga o backup que o usuário queria | Manter 5 + o mais recente sempre; documentar; constante ajustável. |
 | Guard de restore bloqueia recuperação legítima | Mensagem genérica + caminho CLI documentado; o happy path da mesma instalação continua 204. |
 | Regressão em senha/sessão | Cada fase tem teste próprio; rodar a suíte inteira antes de cada commit. |
+
+---
+
+## 6. Execução
+
+| Fase | PA | Commit | Observação |
+| :--- | :--- | :--- | :--- |
+| S1 | PA-08 | `09b290c` | Vendor local (~1,1 MB), validador e testes sem rede; CSP adiada. |
+| S2 | PA-09 | `6c52351` | 429 + `Retry-After` (5 falhas, 30 s→15 min) e bcrypt em thread. |
+| S3 | PA-10 | `378b85e` | Live atômico/0600 + `profile_ops`; delega a `publish_config`. |
+| — | ajuste S3 | `72848c0` | Teste do 404 de snapshot após o warm-up regenerar o live. |
+| S4 | PA-11 | `74d2e47` | `validate_admin_password` (72 bytes) → 400; `pwm init` reusa o helper. |
+| S5 | PA-12 | `01a50b6` | Restore recusa bundle que não abre DB/archives locais. |
+| S6 | PA-13 | `ac3dd12` | Retenção de 5 backups de add-on e de `user.js`. |
