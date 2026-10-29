@@ -103,9 +103,13 @@ async def test_missing_relink_and_restore_archive(client, api_env):
 async def test_config_drift_restore_snapshot_global_reset(client, api_env):
     init_db()
     live = api_env.parent / "live-config.json"
-    live.write_text("{quebrado")
 
     await _auth(client)
+    # Depois do unlock: o warm-up agora regenera live inválido (PA-10) e cria
+    # snapshot. Remove os snapshots para exercitar o 404 explícito.
+    live.write_text("{quebrado")
+    (api_env / "config.complete.json").unlink(missing_ok=True)
+    (api_env / "config.last_valid.json").unlink(missing_ok=True)
 
     resp = await client.post("/api/recovery/resolve", json={
         "type": "config_drift", "entity_id": "__global_reset__",
