@@ -701,6 +701,18 @@ async def test_initialize_short_password_rejected(fresh_client, app_env):
     assert resp.status_code == 422
 
 
+async def test_initialize_rejects_password_over_72_bytes(fresh_client, app_env):
+    await fresh_client.post("/api/setup/bootstrap")
+
+    resp = await fresh_client.post(
+        "/api/setup/initialize", json={"admin_password": "😀" * 40}
+    )
+
+    assert resp.status_code == 400
+    assert "72 bytes" in resp.json()["detail"]
+    assert not (app_env / "vault.json").exists()
+
+
 async def test_admin_password_sets_hash_and_is_once(fresh_client, app_env):
     _vault_and_sentinel()
     boot = await fresh_client.post("/api/setup/bootstrap")

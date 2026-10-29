@@ -3,7 +3,6 @@ import os
 import sys
 from pathlib import Path
 
-import bcrypt
 import typer
 from rich.console import Console
 
@@ -280,10 +279,13 @@ def init():
         pwd = typer.prompt(
             "Set the admin password", hide_input=True, confirmation_prompt=True
         )
-        hashed = bcrypt.hashpw(pwd.encode(), bcrypt.gensalt()).decode()
+        from pwm.config import overwrite_admin_hash
 
-        with open(ENV_FILE, "w") as f:
-            f.write(f"ADMIN_PASSWORD_HASH={hashed}\n")
+        try:
+            overwrite_admin_hash(pwd)
+        except ValueError as e:
+            console.print(f"[red]{e}[/]")
+            raise typer.Exit(1) from e
         console.print("[green]Hash saved to .env[/]")
     else:
         console.print("[green].env found[/]")

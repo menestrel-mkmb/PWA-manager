@@ -4,8 +4,7 @@ import stat
 import pytest
 from db_helpers import add_persona, add_site, assign, init_db
 
-from pwm import config
-from pwm import merge
+from pwm import config, merge
 from pwm.merge import generate_config, publish_config, write_config
 
 

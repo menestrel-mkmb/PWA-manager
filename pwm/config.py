@@ -77,11 +77,23 @@ def _persist_admin_hash(hashed: str) -> None:
     get_settings.cache_clear()
 
 
+MAX_BCRYPT_BYTES = 72
+
+
+def validate_admin_password(password: str) -> None:
+    """bcrypt só aceita 72 BYTES (não caracteres); multibyte estoura."""
+    if len(password.encode("utf-8")) > MAX_BCRYPT_BYTES:
+        raise ValueError(
+            "Senha muito longa: o máximo é 72 bytes (não caracteres)."
+        )
+
+
 def overwrite_admin_hash(password: str) -> None:
     """Sobrescreve ADMIN_PASSWORD_HASH (0600). A prova da senha admin ATUAL
     é responsabilidade do chamador (bcrypt.checkpw antes de chamar)."""
     import bcrypt
 
+    validate_admin_password(password)
     hashed = bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
     _persist_admin_hash(hashed)
 

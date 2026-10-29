@@ -254,7 +254,10 @@ async def admin_password_change(
         _check_admin_password, body.current_admin_password, hashed
     ):
         raise HTTPException(401, _ADMIN_INCORRECT)
-    await asyncio.to_thread(overwrite_admin_hash, body.new_admin_password)
+    try:
+        await asyncio.to_thread(overwrite_admin_hash, body.new_admin_password)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
     log.info("senha de administrador trocada (ciclo v3)")
     return {"status": "ok"}
 

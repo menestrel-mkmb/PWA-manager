@@ -1163,7 +1163,7 @@ def test_ui_index_has_no_remote_assets() -> None:
 
 def test_ui_vendor_closure() -> None:
     html = (UI / "index.html").read_text(encoding="utf-8")
-    block = re.search(r'<script type="importmap">(.*?)</script>', html, re.S)
+    block = re.search(r'<script type="importmap">(.*?)</script>', html, re.DOTALL)
     assert block, "importmap ausente"
 
     entries = re.findall(r'"([^"]+)":\s*"([^"]+)"', block.group(1))

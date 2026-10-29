@@ -5,10 +5,12 @@ import pytest
 from pydantic import ValidationError
 
 from pwm.config import (
+    MAX_BCRYPT_BYTES,
     Settings,
     ensure_directories,
     get_settings,
     overwrite_admin_hash,
+    validate_admin_password,
 )
 
 
@@ -40,6 +42,12 @@ def test_unknown_setting_rejected(app_env):
 
 def test_settings_are_cached(app_env):
     assert get_settings() is get_settings()
+
+
+def test_validate_admin_password_counts_bytes(app_env):
+    validate_admin_password("a" * MAX_BCRYPT_BYTES)
+    with pytest.raises(ValueError, match="72 bytes"):
+        validate_admin_password("😀" * 40)
 
 
 def test_overwrite_admin_hash_wins_over_loaded_env(app_env, monkeypatch):

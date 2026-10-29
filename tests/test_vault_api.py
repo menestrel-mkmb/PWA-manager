@@ -279,6 +279,25 @@ async def test_admin_password_change(client, vault_env):
     assert vault.verify_sentinel(vault_env)
 
 
+async def test_admin_password_change_rejects_over_72_bytes(client, vault_env):
+    from pwm.config import get_settings
+
+    await _auth(client, vault_env)
+    before = get_settings().admin_password_hash
+
+    r = await client.post(
+        "/api/vault/admin-password",
+        json={
+            "current_admin_password": "testpw",
+            "new_admin_password": "😀" * 40,
+        },
+    )
+
+    assert r.status_code == 400
+    assert "72 bytes" in r.json()["detail"]
+    assert get_settings().admin_password_hash == before
+
+
 async def test_admin_password_change_applies_without_restart(
     client, vault_env, api_env, monkeypatch
 ):

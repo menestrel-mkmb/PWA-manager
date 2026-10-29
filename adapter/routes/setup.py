@@ -178,13 +178,29 @@ class PasswordBody(BaseModel):
     admin_password: str = Field(..., min_length=8, max_length=72)
 
 
+def _validate_password(password: str) -> None:
+    """Piso/teto do bcrypt (72 BYTES) antes de criar cofre/gravar hash."""
+    from pwm.config import validate_admin_password
+
+    try:
+        validate_admin_password(password)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
 def _write_admin_hash(password: str) -> None:
     """Grava ADMIN_PASSWORD_HASH (0600) — nunca sobrescreve hash existente."""
-    from pwm.config import get_settings, overwrite_admin_hash
+    from pwm.config import get_settings
 
     if get_settings().admin_password_hash:
         raise HTTPException(409, "admin password already set")
-    overwrite_admin_hash(password)
+    _validate_password(password)
+    try:
+        from pwm.config import overwrite_admin_hash
+
+        overwrite_admin_hash(password)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
 
 
 def _classify_bootstrap(state: dict) -> str:
@@ -240,6 +256,9 @@ async def setup_initialize(
     if _aes_total(state) > 0:
         # Nunca gerar salt novo sob `.aes` (invariante v1 F1/F2).
         raise HTTPException(409, VAULT_MISMATCH)
+
+    # Antes de criar o cofre: senha inválida não pode deixar estado parcial.
+    _validate_password(body.admin_password)
 
     from pwm.config import get_settings
     from pwm.vault import VaultMissingError, load_or_create_vault
