@@ -11,7 +11,7 @@
 
 ## Funções internas (contrato observado)
 
-- Edição `_edit_at`: valida todas as operações antes de modificar (erro de índice aborta sem tocar o arquivo); aplica operações bottom-up (ordem decrescente de linha) para preservar índices; garante `content` terminando em `\n` em `add`/`replace`; usa leitura com `newline=""` + `splitlines(keepends=True)` para preservar os finais de linha exatos (`\r\n` sobrevive); rejeita o resultado se o total de `(` e `)` divergir (rollback); cria backup timestampado `user.js.YYYYmmdd_HHMMSS` em `.backups/` (mode 0700) antes de alterar arquivo existente; em falha desfaz a edição (arquivo original restaurado via backup, arquivo recém-criado pela edição é removido) e propaga `RuntimeError`.
+- Edição `_edit_at`: valida todas as operações antes de modificar (erro de índice aborta sem tocar o arquivo); aplica operações bottom-up (ordem decrescente de linha) para preservar índices; garante `content` terminando em `\n` em `add`/`replace`; usa leitura com `newline=""` + `splitlines(keepends=True)` para preservar os finais de linha exatos (`\r\n` sobrevive); rejeita o resultado se o total de `(` e `)` divergir (rollback); cria backup timestampado `user.js.YYYYmmdd_HHMMSS` em `.backups/` (mode 0700) antes de alterar arquivo existente e mantém só os últimos `USERJS_BACKUP_KEEP` (5), para o `.aes` do perfil não crescer sem limite; em falha desfaz a edição (arquivo original restaurado via backup, arquivo recém-criado pela edição é removido) e propaga `RuntimeError`.
 
 ### `edit_user_js(profile_id: str, operations: list[Operation]) -> Path`
 

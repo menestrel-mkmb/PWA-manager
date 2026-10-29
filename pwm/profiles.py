@@ -10,6 +10,8 @@ Operation = dict[str, Any]
 
 # Caches regeneráveis do Firefox (removidos antes de arquivar)
 CACHE_DIRS = ("cache2", "startupCache", "shader-cache")
+# Retenção dos backups do user.js (entram no .aes do perfil).
+USERJS_BACKUP_KEEP = 5
 
 
 def _parse_pref_value(raw: str) -> str:
@@ -45,6 +47,8 @@ def _edit_at(user_js: Path, operations: list[Operation], *, create: bool = False
         ts = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
         backup_path = backup_dir / f"user.js.{ts}"
         shutil.copy2(user_js, backup_path)
+        for old in sorted(backup_dir.glob("user.js.*"))[:-USERJS_BACKUP_KEEP]:
+            old.unlink(missing_ok=True)
 
     try:
         if created:

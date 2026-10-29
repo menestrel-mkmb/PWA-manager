@@ -107,7 +107,7 @@ Subconjunto de valores decodificado/encodado: `string`, `number`, `bool`, `null`
 
 - **@purpose** Cópia byte a byte dos diretórios do store + `manifest.json` com hash de cada arquivo.
 - **@contract** inputs: ids, diretório do perfil, diretórios de storage a copiar e envelope corrente; outputs: diretório do backup `.../<ts>/` criado sob `BACKUP_DIR/addon-store/<profile>/<addon>/`; errors: erros de filesystem propagam.
-- **@sideEffects** Cria árvores espelhadas com caminhos relativos ao perfil e grava `manifest.json` amarrando backup ↔ import pelo hash canônico do envelope.
+- **@sideEffects** Cria árvores espelhadas com caminhos relativos ao perfil e grava `manifest.json` amarrando backup ↔ import pelo hash canônico do envelope. Mantém os últimos `ADDON_BACKUP_KEEP` (5) por perfil × addon; grupos mais antigos (`<ts>/` e `<ts>.tar.aes`) são removidos juntos.
 - **@constraints** Timestamp UTC tem resolução de 1 s; colisão de diretório recebe sufixo `-N` (duas ações no mesmo segundo não colidem).
 
 ### `restore_backup(backup_dir: Path, profile_dir: Path, verify_hash: bool = True) -> int`
