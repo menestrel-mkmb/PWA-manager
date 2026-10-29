@@ -1,6 +1,6 @@
 # UI — contratos
 
-Vue 3 (CDN ESM, sem build) + Pinia; carregada por `<script type="module">` em `ui/index.html`. Sem vue-router: navegação por estado (`auth.currentView`) e tabs do store Components em `ui/components/`, stores em `ui/stores/`, utilitários em `ui/lib/`. Todo texto é pt-BR.
+Vue 3 + Pinia (ESM vendorizado em `ui/vendor/`, sem build e sem CDN); carregada por `<script type="module">` em `ui/index.html`. Sem vue-router: navegação por estado (`auth.currentView`) e tabs do store Components em `ui/components/`, stores em `ui/stores/`, utilitários em `ui/lib/`. Todo texto é pt-BR.
 
 ## Transporte (`ui/lib/pwa-manager.js` + transports, casca `ui/lib/api.js`, `ui/lib/crypto.js`)
 

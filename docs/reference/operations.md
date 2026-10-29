@@ -121,7 +121,7 @@ Persistindo após resolução correta → bug confirmado; anexar manifesto no is
 
 1. Hard refresh (`Ctrl+Shift+R`)
 2. Console: `Failed to resolve module specifier` = import map desatualizado
-3. Validador (dev): `scripts/validate_phase4.sh` (verifica CDN + fechamento transitivo)
+3. Validador (dev): `scripts/validate_phase4.sh` (verifica vendor local + fechamento transitivo, sem rede)
 
 ## Performance com muitos perfis
 

@@ -1153,6 +1153,34 @@ def test_auth_honest_login_and_trim() -> None:
     )
 
 
+def test_ui_index_has_no_remote_assets() -> None:
+    """A UI abre offline e não executa código de CDN (senha mestra)."""
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    assert not re.search(r'(src|href)="https?://', html)
+    assert "unpkg.com" not in html and "jsdelivr.net" not in html
+
+
+def test_ui_vendor_closure() -> None:
+    html = (UI / "index.html").read_text(encoding="utf-8")
+    block = re.search(r'<script type="importmap">(.*?)</script>', html, re.S)
+    assert block, "importmap ausente"
+
+    entries = re.findall(r'"([^"]+)":\s*"([^"]+)"', block.group(1))
+    assert {spec for spec, _ in entries} == {
+        "vue", "pinia", "vue-demi", "@vue/devtools-api"
+    }
+    for spec, target in entries:
+        assert target.startswith("./"), f"{spec} não é local: {target}"
+        assert (UI / target[2:]).is_file(), f"{spec} → arquivo ausente: {target}"
+
+    for js in (UI / "vendor").rglob("*.js"):
+        for rel in re.findall(
+            r"""from\s+['"](\./[^'"]+)['"]""", js.read_text(encoding="utf-8")
+        ):
+            assert (js.parent / rel).is_file(), f"{js.name} → {rel} ausente"
+
+
 def test_all_ui_js_parse_as_esm(tmp_path) -> None:
     """Gate ESM de verdade: `node --check` sobre cópia `.mjs` de cada ui/*.js.
 
