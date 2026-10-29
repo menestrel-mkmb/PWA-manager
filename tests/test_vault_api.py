@@ -279,6 +279,37 @@ async def test_admin_password_change(client, vault_env):
     assert vault.verify_sentinel(vault_env)
 
 
+async def test_admin_password_change_applies_without_restart(
+    client, vault_env, api_env, monkeypatch
+):
+    """O hash antigo vive em os.environ (load_dotenv); a troca precisa
+    atualizar o ambiente para valer no processo atual — sem restart."""
+    from pwm.config import get_settings
+
+    old_hash = (api_env.parent / ".env").read_text().strip().split("=", 1)[1]
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH", old_hash)
+    get_settings.cache_clear()
+
+    await _auth(client, vault_env)
+    r = await client.post(
+        "/api/vault/admin-password",
+        json={
+            "current_admin_password": "testpw",
+            "new_admin_password": "nova-admin-2026",
+        },
+    )
+    assert r.status_code == 200
+
+    assert (
+        await client.post(
+            "/api/auth/login", json={"password": "nova-admin-2026"}
+        )
+    ).status_code == 200
+    assert (
+        await client.post("/api/auth/login", json={"password": "testpw"})
+    ).status_code == 401
+
+
 # -------------------------------------------- old_aes_key_b64 no POST (§3.4)
 
 async def test_switch_requires_old_password(client, vault_env):

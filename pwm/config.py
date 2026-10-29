@@ -70,6 +70,10 @@ def _persist_admin_hash(hashed: str) -> None:
     ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
     ENV_FILE.write_text(f"ADMIN_PASSWORD_HASH={hashed}\n")
     os.chmod(ENV_FILE, 0o600)
+    # load_dotenv já exportou o hash antigo para o processo: sem atualizar o
+    # ambiente, Settings (que lê env antes do .env) devolveria o hash velho
+    # até o restart.
+    os.environ["ADMIN_PASSWORD_HASH"] = hashed
     get_settings.cache_clear()
 
 
