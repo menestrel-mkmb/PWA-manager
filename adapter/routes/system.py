@@ -4,7 +4,7 @@ import base64
 import json
 from pathlib import Path
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from adapter.dependencies import get_aes_key, get_session_id
@@ -42,12 +42,16 @@ async def crypto_params(_: str = Depends(get_session_id)):
     Salt e iterações vêm do `vault.json` (Fase 7): garante que a chave do
     browser seja idêntica à de `derive_vault_key` (mesmo após rescue).
     """
-    from pwm.vault import get_vault_iterations
+    from pwm.vault import VaultMissingError, get_vault_iterations
 
     settings = get_settings()
-    salt = get_session_salt()
+    try:
+        salt = get_session_salt()
+        iterations = get_vault_iterations()
+    except VaultMissingError as e:
+        raise HTTPException(409, str(e)) from e
     return {
-        "iterations": get_vault_iterations(),
+        "iterations": iterations,
         "hash": "SHA-256",
         "key_size": settings.aes_key_size,
         "salt_b64": base64.b64encode(salt).decode(),

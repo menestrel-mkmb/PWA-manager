@@ -237,9 +237,12 @@ async def setup_initialize(
         raise HTTPException(409, VAULT_MISMATCH)
 
     from pwm.config import get_settings
-    from pwm.vault import load_or_create_vault
+    from pwm.vault import VaultMissingError, load_or_create_vault
 
-    created = await asyncio.to_thread(load_or_create_vault)
+    try:
+        created = await asyncio.to_thread(load_or_create_vault)
+    except VaultMissingError as e:
+        raise HTTPException(409, VAULT_MISMATCH) from e
     _write_admin_hash(body.admin_password)
     issue_session(response)
     log.info("first-run initialize: vault + admin hash criados")

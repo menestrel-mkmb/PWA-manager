@@ -110,12 +110,23 @@ def _migrate_from_db() -> dict | None:
     return data
 
 
+def _local_db_is_encrypted() -> bool:
+    """True quando o DB em disco é SQLCipher (não tem header SQLite)."""
+    from pwm import db
+
+    return config.DB_PATH.exists() and db.db_file_encrypted(config.DB_PATH)
+
+
 def load_or_create_vault() -> dict:
     """Retorna o vault existente, promove do DB, ou cria um novo.
 
     Guard (plano v1 §4.2/D2): com `.aes` existentes e cofre ausente/ilegível
     levanta `VaultMissingError` (409 nas superfícies HTTP) — gerar salt novo
     aqui sob escreve a única referência que abre os archives.
+
+    O mesmo vale para o próprio `vault.json` ilegível e para o DB cifrado: o
+    salt é a única forma de derivar a `db_key`; sobrescrever o arquivo (ou
+    criar outro salt) torna o DB inabrível.
     """
     existing = load_vault()
     if existing:
@@ -123,6 +134,17 @@ def load_or_create_vault() -> dict:
     migrated = _migrate_from_db()
     if migrated:
         return migrated
+
+    if _vault_path().exists():
+        raise VaultMissingError(
+            f"{VAULT_MISSING} — vault.json existe mas está ilegível; "
+            "restaure-o do backup antes de continuar."
+        )
+    if _local_db_is_encrypted():
+        raise VaultMissingError(
+            f"{VAULT_MISSING} — DB cifrado sem vault.json; "
+            "restaure o vault.json do backup antes de continuar."
+        )
 
     if archived_profiles():
         raise VaultMissingError(

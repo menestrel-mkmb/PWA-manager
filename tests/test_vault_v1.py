@@ -174,6 +174,27 @@ def test_load_or_create_vault_creates_normally_without_archives(app_env):
     assert (app_env / "vault.json").exists()
 
 
+def test_load_or_create_vault_refuses_corrupt_vault(app_env):
+    path = app_env / "vault.json"
+    path.write_text('{"salt_b64": "broken"')
+    before = path.read_bytes()
+
+    with pytest.raises(vault.VaultMissingError):
+        vault.load_or_create_vault()
+
+    assert path.read_bytes() == before, "vault ilegível não pode ser sobrescrito"
+
+
+def test_load_or_create_vault_refuses_new_salt_over_cipher_db(app_env):
+    # header não-SQLite = DB cifrado para efeito do guard
+    (app_env / "persona_manager.db").write_bytes(b"X" * 100)
+
+    with pytest.raises(vault.VaultMissingError):
+        vault.load_or_create_vault()
+
+    assert not (app_env / "vault.json").exists()
+
+
 # ------------------------------------------------------------------ D4: export
 
 
@@ -416,6 +437,15 @@ async def test_setup_state_requires_jwt(client):
     assert (await client.get("/api/setup/state")).status_code == 401
 
 
+async def test_crypto_params_409_when_vault_unreadable(client, app_env):
+    await _login(client)
+    (app_env / "vault.json").write_text("{")
+
+    resp = await client.get("/api/config/crypto-params")
+
+    assert resp.status_code == 409
+
+
 async def test_setup_state_shape(client, api_env):
     await _login(client)
     init_db()
@@ -615,6 +645,19 @@ async def test_initialize_requires_bootstrap_session(fresh_client, app_env):
         "/api/setup/initialize", json={"admin_password": "segura123"}
     )
     assert resp.status_code == 401
+
+
+async def test_initialize_refuses_corrupt_vault(fresh_client, app_env):
+    boot = await fresh_client.post("/api/setup/bootstrap")
+    assert boot.status_code == 200
+    (app_env / "vault.json").write_text("{")
+
+    resp = await fresh_client.post(
+        "/api/setup/initialize", json={"admin_password": "segura123"}
+    )
+
+    assert resp.status_code == 409
+    assert (app_env / "vault.json").read_text() == "{"
 
 
 async def test_initialize_refuses_under_archives(fresh_client, app_env):
