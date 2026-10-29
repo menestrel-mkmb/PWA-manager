@@ -13,7 +13,7 @@ import pytest
 from db_helpers import init_db
 from typer.testing import CliRunner
 
-from pwm import cli, profiles_io, vault
+from pwm import cli, db, profiles_io, vault
 
 runner = CliRunner()
 
@@ -428,6 +428,24 @@ def _bundle_bytes(src: bytes) -> dict:
     }
 
 
+FOREIGN_MASTER = b"foreign-master"
+
+
+def _foreign_bundle(tmp_path):
+    """Bundle de OUTRA instalação (vault/salt B) e a chave B."""
+    vault.load_or_create_vault()
+    key_b = vault.derive_vault_key(FOREIGN_MASTER)
+    return vault.export_bundle(tmp_path / "foreign.tar.gz"), key_b
+
+
+def _local_vault(app_env, master: bytes = b"local-master"):
+    """Troca o vault B por um local (A); devolve a chave A."""
+    (app_env / "vault.json").unlink(missing_ok=True)
+    vault.invalidate_sentinel()
+    vault.load_or_create_vault()
+    return vault.derive_vault_key(master)
+
+
 async def _login(client):
     resp = await client.post("/api/auth/login", json={"password": "testpw"})
     assert resp.status_code == 200
@@ -552,6 +570,47 @@ async def test_setup_restore_backup_wrong_key_409_generic(client, api_env, tmp_p
     )
     assert resp.status_code == 409
     assert resp.json()["detail"] == "salt ou senha mestra incorreta ou ausente"
+
+
+async def test_restore_refuses_bundle_that_does_not_open_local_db(
+    client, api_env, tmp_path
+):
+    bundle, key_b = _foreign_bundle(tmp_path)
+    key_a = _local_vault(api_env)
+    salt_a = vault.get_vault_salt()
+    init_db()
+    db.set_database_key(db.derive_db_key(key_a))
+    assert db.migrate_db_to_cipher(key_a)
+    db.clear_database_key()
+
+    await _login(client)
+    resp = await client.post(
+        "/api/setup/restore-backup",
+        files=_bundle_bytes(bundle.read_bytes()),
+        data={"aes_key_b64": base64.b64encode(key_b).decode()},
+    )
+
+    assert resp.status_code == 409
+    assert vault.get_vault_salt() == salt_a, "salt local preservado"
+    assert db.key_opens_database(db.derive_db_key(key_a)), "DB local ainda abre"
+
+
+async def test_restore_refuses_bundle_that_does_not_open_local_archives(
+    client, api_env, tmp_path
+):
+    bundle, key_b = _foreign_bundle(tmp_path)
+    key_a = _local_vault(api_env)
+    archive = _write_manager_aes(api_env, key=key_a)
+
+    await _login(client)
+    resp = await client.post(
+        "/api/setup/restore-backup",
+        files=_bundle_bytes(bundle.read_bytes()),
+        data={"aes_key_b64": base64.b64encode(key_b).decode()},
+    )
+
+    assert resp.status_code == 409
+    assert archive.exists(), "archive local preservado"
 
 
 async def test_setup_restore_backup_invalid_key_400(client, api_env, tmp_path):

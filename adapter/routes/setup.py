@@ -113,8 +113,23 @@ async def setup_inspect(
 
 def _restore_bundle(src: Path, aes_key: bytes) -> dict:
     """Prova TODOS os `.aes` e importa; erro → ValueError com motivo."""
-    from pwm import meta
-    from pwm.vault import import_bundle, validate_bundle_key
+    from pwm import db, meta
+    from pwm.vault import (
+        archived_profiles,
+        import_bundle,
+        key_opens_any_archive,
+        validate_bundle_key,
+    )
+
+    # PA-12: o bundle traz vault.json, mas NUNCA o DB local nem os `.aes`
+    # locais que ele não substitui. A chave postada precisa abrir o que fica.
+    local_archives = archived_profiles()
+    if local_archives and not key_opens_any_archive(aes_key, local_archives):
+        raise PermissionError(VAULT_MISMATCH)
+    if db.db_file_encrypted() and not db.key_opens_database(
+        db.derive_db_key(aes_key)
+    ):
+        raise PermissionError(VAULT_MISMATCH)
 
     # v3/D12: com metadado SELADO local, o unseal com a chave postada vem
     # ANTES da extração — extrair sobre `.json.aes` criaria coexistência em
