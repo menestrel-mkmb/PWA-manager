@@ -122,22 +122,24 @@ def _stop_watcher():
 
 
 def _sync_live_config():
-    """Sincroniza config vivo (LIVE_CONFIG_PATH) com o DB."""
+    """Sincroniza config vivo (LIVE_CONFIG_PATH) com o DB.
+
+    Delega a escrita para `publish_config` (atômica + `profile_ops`); um
+    config vivo truncado é tratado como drift, nunca como 500.
+    """
     from pwm.config import LIVE_CONFIG_PATH
-    from pwm.merge import generate_config
+    from pwm.merge import generate_config, publish_config
+
     expected = generate_config()
-    if LIVE_CONFIG_PATH.exists():
-        current = json.loads(LIVE_CONFIG_PATH.read_text())
-    else:
+    try:
+        current = (
+            json.loads(LIVE_CONFIG_PATH.read_text()) if LIVE_CONFIG_PATH.exists()
+            else {}
+        )
+    except (OSError, ValueError):
         current = {}
     if current != expected:
-        from pwm import external
-
-        external.assert_writable(LIVE_CONFIG_PATH)  # ES-6
-        LIVE_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        LIVE_CONFIG_PATH.write_text(
-            json.dumps(expected, indent=2, ensure_ascii=False) + "\n"
-        )
+        publish_config()
 
 
 @router.get("/settings/install-mode")
