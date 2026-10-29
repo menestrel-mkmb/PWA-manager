@@ -21,7 +21,7 @@
 #                  (copy only, never moves; fresh DATA_DIR only)
 #   7. build       venv + pip install .
 #   8. fresh DB    pwm init (idempotent; without it the start aborts)
-#   9. unit        systemd --user render + disable/enable --now
+#   9. unit        systemd --user render + disable/enable/restart
 #  10. shim        ~/.local/bin/pwm on PATH
 #  11. autostart   ~/.config/autostart/pwa-manager.desktop (login)
 #  12. validation  minimal curl (--smoke-test: smoke + apply e2e)
@@ -376,7 +376,10 @@ systemctl --user daemon-reload
 # `enable` não remove symlinks de um [Install] anterior; `disable` limpa o
 # graphical-session.target.wants de instalações antigas antes de reabilitar.
 systemctl --user disable pwa-manager.service 2>/dev/null || true
-systemctl --user enable --now pwa-manager.service
+systemctl --user enable pwa-manager.service
+# restart (não start): em upgrade a unit já está ativa e um start simples
+# deixaria o processo antigo rodando o código velho.
+systemctl --user restart pwa-manager.service
 sleep 2
 if systemctl --user is-active --quiet pwa-manager.service; then
   :

@@ -76,7 +76,7 @@ def test_installer_bootstraps_db_before_start():
     assert '"$VENV_BIN/pwm" init' in script
     assert "PWM_INIT_STRUCTURE_ONLY=1" in script
     assert script.index('"$VENV_BIN/pwm" init') < script.index(
-        "systemctl --user enable --now"
+        "systemctl --user restart pwa-manager.service"
     )
 
 

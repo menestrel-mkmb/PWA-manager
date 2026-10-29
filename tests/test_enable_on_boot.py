@@ -30,8 +30,12 @@ def test_unit_starts_on_login_not_graphical_session():
 
 def test_installer_purges_stale_enablement():
     script = _installer()
-    assert script.index("systemctl --user disable pwa-manager.service") < script.index(
-        "systemctl --user enable --now"
+    disable = script.index("systemctl --user disable pwa-manager.service")
+    enable = script.index("systemctl --user enable pwa-manager.service")
+    restart = script.index("systemctl --user restart pwa-manager.service")
+    assert disable < enable < restart
+    assert "systemctl --user enable --now" not in script, (
+        "upgrade precisa reiniciar o processo"
     )
 
 
