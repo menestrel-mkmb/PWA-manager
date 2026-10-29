@@ -376,6 +376,14 @@ async def test_saga_backup_verify_switch(client, vault_env, api_env):
     new_key = vault.derive_vault_key(NEW_MASTER.encode())
     await _auth(client, vault_env)
 
+    # Segunda aba/sessão com a chave ANTIGA: precisa morrer na troca.
+    from httpx import ASGITransport, AsyncClient
+
+    from adapter.main import app
+
+    other = AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+    await _auth(other, vault_env)
+
     # step 1: backup de personas+scripts
     r = await client.post("/api/vault/password-switch/backup")
     assert r.status_code == 200
@@ -416,6 +424,11 @@ async def test_saga_backup_verify_switch(client, vault_env, api_env):
     assert not vault.verify_sentinel(vault_env)
     r = await client.get("/api/vault/password-switch/status")
     assert r.status_code in (401, 403), "sessão invalidada no sucesso"
+
+    # a outra sessão perdeu a chave antiga (JWT pode continuar válido)
+    r = await other.get("/api/personas")
+    assert r.status_code == 403, "outra sessão não pode seguir com a chave antiga"
+    await other.aclose()
 
 
 async def test_switch_resume_post_reconfirm(client, vault_env):

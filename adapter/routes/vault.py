@@ -263,7 +263,6 @@ async def admin_password_change(
 async def password_switch(
     body: PasswordSwitchBody,
     aes_key: bytes = Depends(get_aes_key),
-    session_id: str = Depends(get_session_id),
     store: SecureSessionStore = Depends(get_session_store),
 ):
     """Executa a troca em fases; SSE `complete`/`error` com o relatório."""
@@ -320,9 +319,10 @@ async def password_switch(
         try:
             result = run_password_switch(*run_args)
             if result.get("complete"):
-                # A sessão guarda a chave ANTIGA: wipe força novo login/unlock
-                # (o warmup do próximo unlock re-derivou a db_key nova).
-                store.wipe(session_id)
+                # TODAS as sessões guardam a chave ANTIGA: wipe total força
+                # novo login/unlock (o warmup do próximo unlock re-deriva a
+                # db_key nova). Uma aba esquecida não pode continuar válida.
+                store.wipe()
                 result = {
                     **result,
                     "reauth_required": True,
