@@ -41,6 +41,15 @@ def _key_is_replaceable(aes_key: bytes) -> bool:
     return db.key_opens_database(db.derive_db_key(aes_key))
 
 
+def _local_db_rejects_key(aes_key: bytes) -> bool:
+    """True quando o DB em repouso é cifrado e a chave NÃO o abre."""
+    from pwm import db
+
+    if not db.db_file_encrypted():
+        return False
+    return not db.key_opens_database(db.derive_db_key(aes_key))
+
+
 class UnlockRequest(BaseModel):
     aes_key_b64: str
     # false = fluxo automático pós-login (senha única); true = confirmação
@@ -146,7 +155,8 @@ async def unlock(
 
     - sentinel existe  → verify ok: grava/204; falha: 401 (não grava);
     - sem sentinel     → confirmed: PROVA a chave contra os `.aes` existentes
-                         e só então cria o sentinel + grava/204;
+                         (ou contra o DB cifrado quando não há `.aes`) e só
+                         então cria o sentinel + grava/204;
                          automático: 409 com a mensagem de primeira execução.
 
     docs/fix-vault-key-mismatch.md §2: o sentinel se valida contra ele mesmo,
@@ -189,10 +199,16 @@ async def unlock(
                 raise HTTPException(401, "Senha mestre incorreta.")
     elif body.confirmed:
         archives = await asyncio.to_thread(archived_profiles)
-        if archives and not await asyncio.to_thread(
-            key_opens_any_archive, aes_key, archives
-        ):
-            raise HTTPException(409, ARCHIVE_KEY_MISMATCH)
+        if archives:
+            if not await asyncio.to_thread(
+                key_opens_any_archive, aes_key, archives
+            ):
+                raise HTTPException(409, ARCHIVE_KEY_MISMATCH)
+        elif await asyncio.to_thread(_local_db_rejects_key, aes_key):
+            # 0 `.aes` não significa "qualquer chave serve": o DB cifrado é
+            # a única prova restante. Sem isto um typo criaria um sentinel
+            # envenenado e a senha correta seria recusada depois.
+            raise HTTPException(401, "Senha mestre incorreta.")
         await asyncio.to_thread(create_sentinel, aes_key)
     else:
         raise HTTPException(409, FIRST_RUN_CONFIRM_MESSAGE)

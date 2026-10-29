@@ -562,6 +562,31 @@ async def test_login_wrong_password_with_ciphered_db_401_not_403(client):
     assert "pwm_session" not in resp.cookies
 
 
+async def test_unlock_without_sentinel_rejects_wrong_key_on_cipher_db(client):
+    """0 `.aes` + DB cifrado: o DB é a prova; chave errada não pode criar
+    sentinel (envenenaria o próximo unlock com a senha correta)."""
+    from pwm.vault import sentinel_exists
+
+    vault_key = _cipher_db_and_simulate_restart()
+    await _login(client)
+
+    wrong = base64.b64encode(b"\x02" * 32).decode()
+    r = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": wrong, "confirmed": True}
+    )
+    assert r.status_code == 401
+    assert not sentinel_exists()
+    assert get_session_store().any_key() is None
+
+    right = base64.b64encode(vault_key).decode()
+    r = await client.post(
+        "/api/auth/unlock", json={"aes_key_b64": right, "confirmed": True}
+    )
+    assert r.status_code == 204
+    assert sentinel_exists()
+    assert get_session_store().any_key() is not None
+
+
 async def test_pre_restart_dedicated_token_rejected_when_locked(client):
     """T-token-antigo: token assinado com o segredo dedicado (que agora está
     dentro do DB cifrado) não valida com cofre fechado → 401 "Token inválido".
