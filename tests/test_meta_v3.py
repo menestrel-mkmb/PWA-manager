@@ -141,6 +141,24 @@ def test_seal_roundtrip_all_file_tiers(app_env):
         assert plain.read_bytes() == blob, f"{plain.name} íntegro no roundtrip"
 
 
+def test_seal_all_refuses_key_that_does_not_match(app_env):
+    """Chave que o lock recusou não pode selar: o plaintext seria apagado e
+    o `.aes` ficaria sob uma meta_key que o próximo unlock não deriva."""
+    key = _vault_sentinel(_key())
+    live = _live_path(app_env)
+    live.write_text('{"a": 1}\n')
+
+    report = meta.seal_all(b"\x09" * 32)
+
+    assert report["sealed"] == []
+    assert report["failed"][0]["id"] == "vault_key"
+    assert live.exists(), "plaintext preservado"
+    assert not _aes(live).exists()
+
+    ok = meta.seal_all(key)
+    assert live.name in {p.name for p in ok["sealed"]}
+
+
 def test_seal_and_unseal_are_idempotent(app_env):
     key = _vault_sentinel(_key())
     contents = _seal_targets(app_env)

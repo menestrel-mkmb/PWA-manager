@@ -256,7 +256,24 @@ def seal_all(vault_key: bytes, only: set[Path] | None = None) -> dict[str, list[
     `only` (D10): re-selo do conjunto rastreado pelo processo CLI — restringe
     o passe aos caminhos que ESTE processo deselou (nunca sela em cima de
     sessão alheia do adapter).
+
+    Chave divergente não sela: `lock_all` pode ter recusado a mesma chave
+    (sessão velha/senha errada) e selar aqui guardaria o plaintext sob uma
+    `meta_key` que o próximo unlock não deriva — e o plaintext já teria sido
+    apagado.
     """
+    from pwm.vault import VaultKeyMismatch, assert_key_matches_archives
+
+    try:
+        assert_key_matches_archives(vault_key)
+    except VaultKeyMismatch as e:
+        log.warning("Selo abortado (chave divergente): %s", e)
+        return {
+            "sealed": [],
+            "skipped": [],
+            "failed": [{"id": "vault_key", "error": str(e)}],
+        }
+
     meta_key = derive_meta_key(vault_key)
     results: dict[str, list[Any]] = {"sealed": [], "skipped": [], "failed": []}
     with profile_ops():
