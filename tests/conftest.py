@@ -59,6 +59,9 @@ def app_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # Fase 2: chave de páginas do DB é estado de PROCESSO — sem limpeza entre
     # testes, a chave do teste anterior vaza e cifra o DB do próximo.
     db.clear_database_key()
+    from adapter.routes.auth import _reset_login_throttle
+
+    _reset_login_throttle()
     monkeypatch.setattr(recovery, "DB_PATH", fake_db)
     monkeypatch.setattr(recovery, "PROFILES_DIR", profiles_dir)
     monkeypatch.setattr(recovery, "MANIFEST_PATH", tmp_path / "manifest.json")
@@ -87,6 +90,7 @@ def app_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     get_settings.cache_clear()
     yield data_dir
     db.clear_database_key()  # higiene da chave de DB entre testes (Fase 2)
+    _reset_login_throttle()
     desktop.detect_de.cache_clear()
     get_settings.cache_clear()
 

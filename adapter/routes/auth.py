@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import math
+import time
 from datetime import UTC, datetime, timedelta
 
 import bcrypt
@@ -26,6 +27,37 @@ FIRST_RUN_CONFIRM_MESSAGE = (
     "OBS.: isso garante que você não perca seus dados, e só será "
     "requisitada nessa primeira execução."
 )
+
+# Throttle do login (PA-09): o bind é loopback, mas qualquer processo/usuário
+# local alcança a porta. "Consecutivas" = reset no sucesso; o bloqueio dobra
+# até o teto. Estado em RAM: um restart zera (serviço single-user).
+LOGIN_MAX_FAILURES = 5
+LOGIN_BLOCK_BASE_SECONDS = 30
+LOGIN_BLOCK_MAX_SECONDS = 900
+_login_failures = 0
+_login_blocked_until = 0.0
+_login_block_seconds = float(LOGIN_BLOCK_BASE_SECONDS)
+
+
+def _now() -> float:
+    return time.monotonic()
+
+
+def _reset_login_throttle() -> None:
+    global _login_failures, _login_blocked_until, _login_block_seconds
+    _login_failures = 0
+    _login_blocked_until = 0.0
+    _login_block_seconds = float(LOGIN_BLOCK_BASE_SECONDS)
+
+
+def _record_login_failure() -> None:
+    global _login_failures, _login_blocked_until, _login_block_seconds
+    _login_failures += 1
+    if _login_failures >= LOGIN_MAX_FAILURES:
+        _login_blocked_until = _now() + _login_block_seconds
+        _login_block_seconds = min(
+            _login_block_seconds * 2, LOGIN_BLOCK_MAX_SECONDS
+        )
 
 
 class LoginRequest(BaseModel):
@@ -127,8 +159,20 @@ async def login(body: LoginRequest, response: Response):
     if not settings.admin_password_hash:
         raise HTTPException(500, "ADMIN_PASSWORD_HASH não configurado. Rode 'pwm init'.")
 
+    now = _now()
+    if now < _login_blocked_until:
+        retry = max(1, math.ceil(_login_blocked_until - now))
+        raise HTTPException(
+            429,
+            "Muitas tentativas de login. Aguarde e tente de novo.",
+            headers={"Retry-After": str(retry)},
+        )
+
     try:
-        valid = bcrypt.checkpw(
+        # bcrypt é CPU-bound: fora do event loop (uma tentativa bloqueava o
+        # loop por ~0,3 s, inclusive o SSE do apply).
+        valid = await asyncio.to_thread(
+            bcrypt.checkpw,
             body.password.encode(),
             settings.admin_password_hash.encode(),
         )
@@ -136,8 +180,10 @@ async def login(body: LoginRequest, response: Response):
         valid = False
 
     if not valid:
+        _record_login_failure()
         raise HTTPException(401, "Senha incorreta")
 
+    _reset_login_throttle()
     issue_session(response)
     return {"status": "ok"}
 
