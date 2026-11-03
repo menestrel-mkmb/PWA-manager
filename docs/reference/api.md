@@ -50,7 +50,7 @@ Rotas do onboarding web (`docs/plans/web-first-run-setup.md`): o instalador não
 ## Vault — `/api/vault` (`get_aes_key` salvo onde indicado)
 
 Wizard de troca de senha — mestra e administrador (ciclo v3, plano
-`change-master-password-cycle-v2`; `run_password_switch` em fases decrypt → **rekey do SQLCipher** → reconfirm, retomável por `runtime_state`). Zero-knowledge: as CHAVES (velha e nova) são derivadas no navegador (PBKDF2) e as rotas recebem só os 32 B em b64 — a senha de ADMINISTRADOR é a exceção por design (vive em bcrypt server-side, mesma exposição do `/auth/login`).
+`change-master-password-cycle-v3`; `run_password_switch` em fases decrypt → **rekey do SQLCipher** → reconfirm, retomável por `runtime_state`). Zero-knowledge: as CHAVES (velha e nova) são derivadas no navegador (PBKDF2) e as rotas recebem só os 32 B em b64 — a senha de ADMINISTRADOR é a exceção por design (vive em bcrypt server-side, mesma exposição do `/auth/login`).
 
 | Rota | Req | Res |
 |---|---|---|
@@ -62,10 +62,16 @@ Wizard de troca de senha — mestra e administrador (ciclo v3, plano
 | `POST /password-switch/verify-backup` | `{backup_id}` | Saga step 2: relê os arquivos do disco (sha256 + re-parse) → `{backup_id, dir, files: {<arq>: {count}}}`; 404 id desconhecido; 409 corrompido; 400 id malformado |
 | `POST /password-switch` | `{old_aes_key_b64, new_aes_key_b64, backup_id}` (b64 de 32 B; `old` = a mestra ANTIGA derivada no browser — **prova no sentinel**, §3.4; `backup_id` **obrigatório** — o servidor RE-VERIFICA o backup antes da troca) | SSE: heartbeat 0,5 s + eventos **`stage` ao vivo** (`{stage}` conforme `runtime_state`; decrypt → rekey do SQLCipher → reconfirm — **SEM re-encrypt de perfis**, ciclo v2/fresh-start: perfis seguem desbloqueados) → `complete` (relatório `{complete, stage, rekeyed?, failed[], backup: {backup_id, dir}}`; sessão **invalidada** no sucesso: `reauth_required: true` + mensagem de re-login) ou `error {error}`; 409 precondição/`backup_required`/`backup_unknown`/`backup_corrupt`/`already_running`; 400 senha idêntica/`resume_needs_current_password`; 401 `old_password_incorrect` (sentinel não confere); retomada em `stage == "reconfirm"` (crash pós-troca de sentinela) exige `old == new` |
 
-> Decisão mestra×admin (§2 do plano v3): a checagem "é replicada?" é do
-> CLIENTE — verifica as duas senhas (`verify-master` + `verify-admin`) e
-> compara; cada troca tem prova server-side independente, então um cliente
-> malicioso não pula nenhuma prova.
+> Decisão mestra×admin (§4.2 do plano v3): a checagem "é replicada?" é do
+> CLIENTE — no estado replicado a mesma senha passa em `verify-master` +
+> `verify-admin`; no divergente as **DUAS** provas são obrigatórias em
+> **qualquer** caminho (inclusive "só admin"). Cada troca tem prova
+> server-side independente, então um cliente malicioso não pula nenhuma prova.
+>
+> UI: os 401 de `verify-master`, `verify-admin`, `/admin-password` e do SSE
+> `/password-switch` são resposta de prova (senha errada) e **não** disparam
+> o modal de sessão expirada; `/status`, `/backup` e `/verify-backup`
+> continuam expirando.
 
 ## Recovery — `/api/recovery` (`get_aes_key`)
 

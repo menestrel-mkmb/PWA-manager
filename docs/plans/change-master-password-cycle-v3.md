@@ -1,6 +1,9 @@
 # Ciclo v3 de troca de senha — verificação do ciclo de vida (mestra × admin)
 
-> Status: **DIAGNÓSTICO (2026-10-28; rev. 2026-11-03)** — nenhum código alterado.
+> Status: **IMPLEMENTADO (2026-11-03)** — fases 0–3 na branch
+> `refactor/change-master-password-v3.md`; backend intocado.
+> **Commits:** Fase 0 `678744c`; Fase 1 `0a0ce2b`; Fase 2 `1cf6a58`;
+> Fase 3 este commit (docs/gates).
 > Origem: pedido do dono para verificar se o fluxo de troca chegou a um
 > ponto estável e funcional, com quatro transições explícitas:
 > iguais→iguais, iguais→diferentes, diferentes→iguais, diferentes→diferentes.
@@ -297,7 +300,7 @@ transições; `switch_precondition` já bloqueia `encrypted_profiles`.
 
 | # | Arquivo | Mudança |
 |---|---|---|
-| 3.1 | `docs/reference/ui.md`, `operations.md`, `api.md` | formulário único, matriz das 4 transições, 401 de prova ≠ sessão expirada |
+| 3.1 | `docs/reference/ui.md`, `operations.md`, `api.md`, `state-machines.md` | formulário único, matriz das 4 transições, 401 de prova ≠ sessão expirada |
 | 3.2 | gates | `pytest` direcionado, `ruff`, `node --check` |
 
 ## 7. Decisões do dono (2026-11-03)
@@ -318,16 +321,17 @@ transições; `switch_precondition` já bloqueia `encrypted_profiles`.
 
 ## 8. Riscos
 
-- Até o fix §2.5, **não usar o wizard** com senhas divergentes: o dashboard é
-  desmontado (stores reset) e é preciso login de novo.
-- Até o fix §2.1, **não usar o wizard** para trocar a mestra: em “ambas” ele
-  pode trocar o admin e falhar na mestra, deixando o estado divergente.
-- O wizard nunca criou o estado “2 senhas diferentes”; ao habilitar
-  iguais→diferentes, testar os 4 sentidos **e o login** (admin nova + unlock
+- ~~Até o fix §2.5, não usar o wizard com senhas divergentes~~ — **resolvido
+  na Fase 0 (`678744c`)**: o 401 de prova não abre mais “Sessão expirada”.
+- ~~Até o fix §2.1, não usar o wizard para trocar a mestra~~ — **resolvido na
+  Fase 1 (`0a0ce2b`)**: a chave nova vem da senha NOVA e o admin replicado é
+  provado pelo mesmo string da mestra.
+- O wizard agora cria os 4 estados; falta teste de comportamento (só há
+  asserts estáticos): testar os 4 sentidos **e o login** (admin nova + unlock
   da mestra nova; admin antiga deve falhar).
-- Sem o aviso de §4.4, um setup com `.aes` aceitaria uma mestra nova e o
-  unlock falharia — ou criaria um vault com duas chaves. O aviso é bloqueante
-  justamente para impedir esse estado.
+- O aviso de §4.4 está implementado na Fase 2 (`1cf6a58`); sem ele, um setup
+  com `.aes` aceitaria uma mestra nova e o unlock falharia — o bloqueio
+  impede esse estado.
 - Retomada pós-crash em `decrypt`/`rekey` continua frágil: o sentinel só
   muda em `reconfirm`; depois de um rekey interrompido o unlock exige a
   senha nova + substituição explícita do sentinel. Recuperável, mas hostil.
@@ -356,6 +360,10 @@ restore continuam disponíveis.
 Gates: `pytest tests/test_ui_static.py tests/test_vault_api.py
 tests/test_meta_v3.py`, `ruff check`, `node --check` em cada `ui/**/*.js`
 tocado.
+
+**Resultado (2026-11-03):** `112 passed` nos três arquivos de teste;
+suíte completa também verde; `ruff check` limpo; ESM gate (`node --check` de
+todos os `ui/**/*.js`) verde.
 
 ## 10. Fora de escopo — recuperação via CLI (objetivo macro)
 
