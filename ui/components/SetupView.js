@@ -5,8 +5,10 @@ import { computed, ref, watch } from "vue";
 import { useAuthStore } from "../stores/auth.js";
 import { Api } from "../lib/api.js";
 import { CryptoUtil, trimPasswordEdges } from "../lib/crypto.js";
-import { passwordRequirements, scorePassword } from "../lib/strength.js";
-import PasswordRequirements from "./PasswordRequirements.js";
+import { scorePassword } from "../lib/strength.js";
+import PasswordPairFields from "./PasswordPairFields.js";
+
+const ENCRYPTED_PROFILES = "Perfis criptografados detectados — a migração de chaves anteriores deve ser feita.";
 
 // Mesmo helper do CLI (pwm/vault.py: salt[:8].hex()) — "cara-crachá"
 function saltFp(saltB64) {
@@ -18,7 +20,7 @@ function saltFp(saltB64) {
 
 export default {
     name: "SetupView",
-    components: { PasswordRequirements },
+    components: { PasswordPairFields },
     setup() {
         const auth = useAuthStore();
 
@@ -52,17 +54,11 @@ export default {
             const a = bootState.value.archives || {};
             return (a.manager || 0) + (a.real || 0);
         });
+        const encryptedProfiles = computed(() => aesTotal.value > 0);
 
         const meter = computed(() => scorePassword(pwd.value));
         const meterAdmin = computed(() => scorePassword(adminPwd.value));
         const meterMaster = computed(() => scorePassword(masterPwd.value));
-        // Checklist sempre visível (X vermelho / check verde) por par de
-        // senha — mesma fonte do `ok` que trava os botões.
-        const reqs = computed(() => passwordRequirements(pwd.value, pwd2.value));
-        const reqsAdmin = computed(() =>
-            passwordRequirements(adminPwd.value, adminPwd2.value));
-        const reqsMaster = computed(() =>
-            passwordRequirements(masterPwd.value, masterPwd2.value));
 
         const passwordFormOk = computed(() => {
             if (samePassword.value) {
@@ -82,6 +78,7 @@ export default {
                     title: "Bloqueio: cofre ausente com arquivos protegidos",
                     body: "O vault.json está ausente, mas existem arquivos "
                         + ".aes criptografados neste diretório de dados. "
+                        + ENCRYPTED_PROFILES + " "
                         + "Avançar causaria perda irrecuperável dos dados. "
                         + "Escape: recolocar vault.json e key-sentinel.aes "
                         + "(do backup dos dados) ou recomeçar manualmente — "
@@ -92,7 +89,8 @@ export default {
                 title: "Bloqueio: backup incompleto",
                 body: "Existem arquivos .aes, mas a sentinela nunca foi "
                     + "confirmada nesta instalação (backup restaurado pela "
-                    + "metade ou cofre divergente). Não avance às cegas: "
+                    + "metade ou cofre divergente). " + ENCRYPTED_PROFILES
+                    + " Não avance às cegas: "
                     + "restaure também vault.json/key-sentinel.aes, ou "
                     + "recomece manualmente.",
             };
@@ -230,9 +228,9 @@ export default {
             auth, tab, samePassword, pwd, pwd2, adminPwd, adminPwd2,
             masterPwd, masterPwd2, busy, phase, errorMsg, successMsg,
             bundleInfo, localSaltFp, restorePwd, restoreBusy, restoreError,
-            restoreSuccess, mode, vaultPresent, aesTotal, meter, meterAdmin,
-            meterMaster, reqs, reqsAdmin, reqsMaster, passwordFormOk, guide,
-            saltMismatch,
+            restoreSuccess, mode, vaultPresent, aesTotal, encryptedProfiles,
+            meter, meterAdmin, meterMaster, passwordFormOk, guide,
+            saltMismatch, ENCRYPTED_PROFILES,
             submitPassword, submitAdminReset, onBundlePicked, submitRestore,
             saltFp,
         };
@@ -260,25 +258,14 @@ export default {
                 O cofre está íntegro — falta só a senha de administrador.
                 A senha mestre NÃO muda aqui.
               </p>
+              <div v-if="encryptedProfiles" class="alert alert-warning py-2 small">
+                {{ ENCRYPTED_PROFILES }}
+                <div class="mt-1">O reset grava só o hash — não toca no cofre.</div>
+              </div>
               <form @submit.prevent="submitAdminReset">
-                <div class="mb-2">
-                  <label class="form-label">Nova senha de administrador</label>
-                  <input type="password" class="form-control" v-model="pwd"
-                         autocomplete="new-password" :disabled="busy" required>
-                  <div class="progress mt-1" style="height:6px;">
-                    <div class="progress-bar" :class="{
-                        'bg-danger': meter.score <= 1,
-                        'bg-warning': meter.score === 2 || (!meter.ok && meter.score > 2),
-                        'bg-success': meter.ok && meter.score >= 3}"
-                      :style="{ width: meter.percent + '%' }"></div>
-                  </div>
-                  <PasswordRequirements :items="reqs" class="d-block mt-1" />
-                </div>
-                <div class="mb-3">
-                  <label class="form-label">Confirmar senha</label>
-                  <input type="password" class="form-control" v-model="pwd2"
-                         autocomplete="new-password" :disabled="busy" required>
-                </div>
+                <PasswordPairFields v-model="pwd" v-model:second="pwd2"
+                                    label="Nova senha de administrador"
+                                    class="mb-3" :disabled="busy" />
                 <button type="submit" class="btn btn-primary w-100"
                         :disabled="busy || !meter.ok || pwd !== pwd2 || !pwd">
                   {{ busy ? 'Gravando…' : 'Definir senha' }}
@@ -319,7 +306,18 @@ export default {
                 </li>
               </ul>
 
-              <form v-if="tab === 'password'" @submit.prevent="submitPassword">
+              <div v-if="tab === 'password' && encryptedProfiles"
+                   class="alert alert-warning">
+                <div><strong>{{ ENCRYPTED_PROFILES }}</strong></div>
+                <div class="small mt-1">
+                  Restaure o backup ou abra os <code>.aes</code> com a senha
+                  mestra antiga (CLI). Criar uma mestra nova agora deixaria
+                  esses perfis inacessíveis.
+                </div>
+              </div>
+
+              <form v-if="tab === 'password' && !encryptedProfiles"
+                    @submit.prevent="submitPassword">
                 <div class="form-check mb-3">
                   <input class="form-check-input" type="checkbox"
                          id="same-pwd" v-model="samePassword">
@@ -329,64 +327,22 @@ export default {
                   </label>
                 </div>
 
-                <template v-if="samePassword">
-                  <div class="mb-2">
-                    <label class="form-label">Senha única</label>
-                    <input type="password" class="form-control" v-model="pwd"
-                           autocomplete="new-password" :disabled="busy" required>
-                    <div class="progress mt-1" style="height:6px;">
-                      <div class="progress-bar" :class="{
-                          'bg-danger': meter.score <= 1,
-                          'bg-warning': meter.score === 2 || (!meter.ok && meter.score > 2),
-                          'bg-success': meter.ok && meter.score >= 3}"
-                        :style="{ width: meter.percent + '%' }"></div>
-                    </div>
-                  </div>
-                  <div class="mb-3">
-                    <label class="form-label">Confirmar senha</label>
-                    <input type="password" class="form-control" v-model="pwd2"
-                           autocomplete="new-password" :disabled="busy" required>
-                    <PasswordRequirements :items="reqs" class="d-block mt-1" />
-                  </div>
-                </template>
+                <PasswordPairFields v-if="samePassword"
+                                    v-model="pwd" v-model:second="pwd2"
+                                    label="Senha única"
+                                    class="mb-3" :disabled="busy" />
 
                 <template v-else>
-                  <div class="mb-2">
-                    <label class="form-label">Senha de administrador (login)</label>
-                    <input type="password" class="form-control" v-model="adminPwd"
-                           autocomplete="new-password" :disabled="busy" required>
-                    <div class="progress mt-1" style="height:6px;">
-                      <div class="progress-bar" :class="{
-                          'bg-danger': meterAdmin.score <= 1,
-                          'bg-warning': meterAdmin.score === 2 || (!meterAdmin.ok && meterAdmin.score > 2),
-                          'bg-success': meterAdmin.ok && meterAdmin.score >= 3}"
-                        :style="{ width: meterAdmin.percent + '%' }"></div>
-                    </div>
-                  </div>
-                  <div class="mb-2">
-                    <label class="form-label">Confirmar senha de administrador</label>
-                    <input type="password" class="form-control" v-model="adminPwd2"
-                           autocomplete="new-password" :disabled="busy" required>
-                    <PasswordRequirements :items="reqsAdmin" class="d-block mt-1" />
-                  </div>
-                  <div class="mb-2">
-                    <label class="form-label">Senha mestre (cofre)</label>
-                    <input type="password" class="form-control" v-model="masterPwd"
-                           autocomplete="new-password" :disabled="busy" required>
-                    <div class="progress mt-1" style="height:6px;">
-                      <div class="progress-bar" :class="{
-                          'bg-danger': meterMaster.score <= 1,
-                          'bg-warning': meterMaster.score === 2 || (!meterMaster.ok && meterMaster.score > 2),
-                          'bg-success': meterMaster.ok && meterMaster.score >= 3}"
-                        :style="{ width: meterMaster.percent + '%' }"></div>
-                    </div>
-                  </div>
-                  <div class="mb-3">
-                    <label class="form-label">Confirmar senha mestre</label>
-                    <input type="password" class="form-control" v-model="masterPwd2"
-                           autocomplete="new-password" :disabled="busy" required>
-                    <PasswordRequirements :items="reqsMaster" class="d-block mt-1" />
-                  </div>
+                  <PasswordPairFields v-model="adminPwd"
+                                      v-model:second="adminPwd2"
+                                      label="Senha de administrador (login)"
+                                      confirm-label="Confirmar senha de administrador"
+                                      class="mb-2" :disabled="busy" />
+                  <PasswordPairFields v-model="masterPwd"
+                                      v-model:second="masterPwd2"
+                                      label="Senha mestre (cofre)"
+                                      confirm-label="Confirmar senha mestre"
+                                      class="mb-3" :disabled="busy" />
                 </template>
 
                 <button type="submit" class="btn btn-primary w-100"

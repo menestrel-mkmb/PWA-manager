@@ -1085,19 +1085,38 @@ def test_onboarding_wired_in_app_and_auth() -> None:
 
 def test_setup_view_contract() -> None:
     """SetupView: senha única pré-marcada, medidor de força, restore com
-    cara-crachá de salt e guias bloqueadas sem 'continuar'."""
+    cara-crachá de salt, guias bloqueadas sem 'continuar' e o aviso/bloqueio
+    de perfis criptografados (§4.4 do cycle-v3)."""
     setup = (UI / "components" / "SetupView.js").read_text(encoding="utf-8")
     strength = (UI / "lib" / "strength.js").read_text(encoding="utf-8")
 
     assert "scorePassword" in setup, "medidor fora da SetupView"
     assert "scorePassword" in strength, "módulo de força ausente"
     assert "samePassword = ref(true)" in setup, "checkbox não pré-marcado"
+    assert "PasswordPairFields" in setup, "formulário compartilhado ausente"
     assert "/setup/initialize" in setup and "/setup/admin-password" in setup
     assert "/setup/inspect" in setup and "/setup/restore-backup" in setup
     # salt_fp = 8 primeiros bytes em hex (pwm/vault.py) — "cara-crachá"
     assert "slice(0, 8)" in setup, "cara-crachá de salt ausente"
     # bloqueio S5/S6 nunca oferece continuação
     assert "Bloqueio" in setup and "guide" in setup
+
+    # §4.4: qualquer .aes bloqueia a criação da mestra; admin_reset só avisa.
+    copy = (
+        "Perfis criptografados detectados — a migração de chaves "
+        "anteriores deve ser feita."
+    )
+    assert copy in setup, "copy de perfis criptografados ausente"
+    assert "encryptedProfiles" in setup and "aesTotal" in setup, (
+        "detecção de .aes fora da SetupView"
+    )
+    assert "tab === 'password' && !encryptedProfiles" in setup, (
+        "formulário de criação não é bloqueado pelos .aes"
+    )
+    assert "mode === 'admin_reset'" in setup, "reset de admin sumiu"
+    assert "O reset grava só o hash" in setup, (
+        "admin_reset não avisa que só mexe no hash"
+    )
 
 
 def test_security_tab_hosts_password_switch_wizard() -> None:
@@ -1117,14 +1136,13 @@ def test_security_tab_hosts_password_switch_wizard() -> None:
     assert "reauth_required" in wizard, "fluxo de re-login pós-troca ausente"
     assert "deriveKey" in wizard, "chave nova não vem do browser"
     assert "preconditions" in wizard, "pré-condições (409) ignoradas"
-    assert "PasswordRequirements" in wizard, (
-        "checklist de requisitos sempre-visível ausente"
+    assert "PasswordPairFields" in wizard, (
+        "formulário compartilhado com o setup ausente"
     )
     strength = (UI / "lib" / "strength.js").read_text(encoding="utf-8")
     assert "passwordRequirements" in strength, "checklist fora do módulo de força"
 
-    # ciclo v3 (plano change-master-password-cycle-v2 §4): provas das duas
-    # senhas atuais, decisão mestra/admin/ambas e troca de admin própria.
+    # ciclo v3 (§4): provas reais, formulário único e atalho só-admin.
     assert "/vault/password-switch/verify-master" in wizard, (
         "prova da mestra ATUAL (sentinel) ausente"
     )
@@ -1133,9 +1151,29 @@ def test_security_tab_hosts_password_switch_wizard() -> None:
     )
     assert "/vault/admin-password" in wizard, "troca do admin ausente"
     assert "old_aes_key_b64" in wizard, "prompt da mestra antiga não vai no POST"
-    assert "AS DUAS" in wizard, "banner de senha única ausente"
+    assert "senha única detectada" in wizard.lower(), (
+        "banner de senha única ausente"
+    )
     assert "DIFERENTE" in wizard, "aviso de divergência ausente"
-    assert 'value="both"' in wizard, "decisão ambas ausente"
+    assert "obrigatórias nesta troca" in wizard, (
+        "estado divergente não exige as duas atuais"
+    )
+    assert "decision" not in wizard and "chooseScope" not in wizard, (
+        "radio mestra/admin/ambas ainda no caminho principal"
+    )
+    assert 'value="both"' not in wizard, "decisão três-vias ainda no template"
+    assert "continueFlow" in wizard and "startAdminOnly" in wizard, (
+        "caminho principal/atalho só-admin ausentes"
+    )
+    assert "Trocar só a senha de administrador" in wizard, (
+        "atalho só-admin ausente"
+    )
+    assert "samePassword" in wizard and "sameAsCurrent" in wizard, (
+        "checkbox/estado atual do par novo ausentes"
+    )
+    assert "Usar a mesma senha para administrador e mestre" in wizard, (
+        "checkbox fora do formulário da troca"
+    )
     assert "trimPasswordEdges" in wizard, "trim de \\r\\n ausente (F2)"
 
     # §11 (plano change-master-password-cycle-v2): remediação NO painel de
@@ -1173,6 +1211,36 @@ def test_password_switch_derives_from_new_and_proves_replicated_admin() -> None:
     assert "resetCurrentProof" in wizard, (
         "recomeço pós-falha não guia a senha admin NOVA"
     )
+
+
+def test_password_form_shared_by_setup_and_switch() -> None:
+    """§4.1/2.5: setup e troca usam a MESMA fonte de formulário (1 ou 2
+    pares, medidor e checklist); só o wizard prova as senhas atuais antes."""
+    setup = (UI / "components" / "SetupView.js").read_text(encoding="utf-8")
+    wizard = (UI / "components" / "ChangePasswordWizard.js").read_text(
+        encoding="utf-8",
+    )
+    pair = (UI / "components" / "PasswordPairFields.js").read_text(
+        encoding="utf-8",
+    )
+    strength = (UI / "lib" / "strength.js").read_text(encoding="utf-8")
+
+    assert "PasswordPairFields" in setup and "PasswordPairFields" in wizard, (
+        "formulário de criação não é compartilhado"
+    )
+    for token in ("passwordRequirements", "scorePassword", "PasswordRequirements"):
+        assert token in pair, f"regra {token} fora da fonte única"
+    assert "passwordRequirements" in strength, "checklist fora do módulo de força"
+
+    # 1 par unificado × 2 pares independentes nos dois fluxos.
+    assert 'v-if="samePassword"' in setup and "v-else" in setup
+    assert 'v-if="unify"' in wizard and "v-else" in wizard
+    assert 'v-model="adminPwd"' in setup and 'v-model:second="adminPwd2"' in setup
+    assert 'v-model="masterPwd"' in setup and 'v-model:second="masterPwd2"' in setup
+    assert 'v-model="newA"' in wizard and 'v-model:second="newA2"' in wizard
+    assert 'v-model="newM"' in wizard and 'v-model:second="newM2"' in wizard
+    label = "Usar a mesma senha para administrador e mestre"
+    assert label in setup and label in wizard, "checkbox divergente entre os fluxos"
 
 
 def test_auth_honest_login_and_trim() -> None:

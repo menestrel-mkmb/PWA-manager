@@ -1,15 +1,16 @@
 // ChangePasswordWizard — aba "Segurança": troca de senhas mestra/admin
-// (ciclo v3, plano change-master-password-cycle-v2 §4). O wizard pede as
-// DUAS senhas ATUAIS com provas reais (mestra via sentinel, admin via
-// bcrypt — zero-knowledge impede o servidor comparar) e D-b aproveita o
-// MESMO input: passou nas duas = senha única detectada (troca AS DUAS com
-// uma senha nova só); falhou no admin = divergentes → decisão
-// mestra/admin/ambas. Troca só de admin pula o saga (D-c: toca só o hash).
-// Saga da mestra: 1) backup forçado (backup_id obrigatório e re-verificado
-// server-side) → 2) verificação (sha256) → 3) troca em SSE (decrypt →
-// rekey SQLCipher → reconfirm) → re-login (reauth_required). A senha
-// mestra ANTIGA é provada no POST (old_aes_key_b64, §3.4 do plano v3).
-// Trim de \r\n nos campos de senha (F2): ui/lib/crypto.js::trimPasswordEdges.
+// (ciclo v3, plano change-master-password-cycle-v3 §4). O wizard pede as
+// senhas ATUAIS com provas reais (mestra via sentinel, admin via bcrypt —
+// zero-knowledge impede o servidor comparar): 1 senha no estado replicado,
+// 2 no divergente. O formulário novo é o MESMO do setup (1 ou 2 pares,
+// checkbox "mesma senha"); a única diferença é a prova das atuais. "Só
+// admin" continua como atalho separado (D-c: toca só o hash) e, no estado
+// divergente, também exige as duas atuais. Saga da mestra: 1) backup
+// forçado (backup_id obrigatório e re-verificado server-side) → 2)
+// verificação (sha256) → 3) troca em SSE (decrypt → rekey SQLCipher →
+// reconfirm) → re-login (reauth_required). A senha mestra ANTIGA é provada
+// no POST (old_aes_key_b64, §3.4 do plano v3). Trim de \r\n nos campos de
+// senha (F2): ui/lib/crypto.js::trimPasswordEdges.
 // Remediação do guard (§11): no bloqueio `encrypted_profiles` o painel
 // mostra os 2 botões — "Descriptografar tudo" (enable-all + apply) e
 // "Restaurar AES legados" (`/actions/restore {all:true}`) — habilitados
@@ -20,7 +21,7 @@ import { useDashboardStore } from "../stores/dashboard.js";
 import { Api } from "../lib/api.js";
 import { CryptoUtil, trimPasswordEdges } from "../lib/crypto.js";
 import { passwordRequirements, scorePassword } from "../lib/strength.js";
-import PasswordRequirements from "./PasswordRequirements.js";
+import PasswordPairFields from "./PasswordPairFields.js";
 
 // Fases ao vivo (eventos SSE `stage`) — o dono acompanha o que o backend
 // está fazendo SEM recorrer ao journalctl (feedback 2026-10-18).
@@ -32,7 +33,7 @@ const STAGE_LABELS = {
 
 export default {
     name: "ChangePasswordWizard",
-    components: { PasswordRequirements },
+    components: { PasswordPairFields },
     setup() {
         const auth = useAuthStore();
         const store = useDashboardStore();
@@ -60,8 +61,9 @@ export default {
         const verifying = ref(false);
         let oldKeyB64 = "";            // chave derivada da mestra ATUAL (RAM)
 
-        // ---- decisão (só quando divergentes) ----
-        const decision = ref("master"); // master | admin | both
+        // ---- escopo: par (mestra+admin) ou atalho só-admin ----
+        const adminOnly = ref(false);
+        const samePassword = ref(true); // par novo unificado (SetupView)
 
         // ---- novas senhas ----
         const newM = ref("");
@@ -74,18 +76,26 @@ export default {
         const resumeMode = computed(() => stage.value === "reconfirm");
         const running = computed(() => !!stage.value && !result.value);
 
-        // Escopo efetivo da troca (o que realmente vai mudar).
+        // Escopo efetivo: o caminho principal sempre grava o PAR (iguais ou
+        // diferentes); "só admin" é atalho separado (D-c).
         const scope = computed(() => {
             if (resumeMode.value) return "master";
-            if (!masterOk.value) return null;
-            if (replicated.value) return "both";
-            if (adminOk.value) return decision.value;
-            return null;
+            if (adminOnly.value) return "admin";
+            if (noAdmin.value) return "master";
+            return "both";
         });
         const masterIncluded = computed(() =>
             scope.value === "master" || scope.value === "both");
         const adminIncluded = computed(() =>
             scope.value === "admin" || scope.value === "both");
+        // "Mesma senha" só vale no par principal; só-admin usa o par do admin.
+        const unify = computed(() =>
+            adminIncluded.value && !adminOnly.value && samePassword.value);
+        // Nova mestra igual à atual: o backend recusa (400) — barra antes.
+        const sameAsCurrent = computed(() =>
+            masterIncluded.value && !resumeMode.value && masterOk.value
+            && newM.value !== ""
+            && trimPasswordEdges(newM.value) === trimPasswordEdges(curMaster.value));
 
         // Stepper dinâmico (D-c): admin-only pula backup/verificar.
         const steps = computed(() => {
@@ -120,8 +130,9 @@ export default {
             if (masterIncluded.value && !(
                 meterM.value.ok && newM.value !== "" && newM.value === newM2.value
             )) return false;
-            // Replicada: a senha do admin É a da mestra (um par só).
-            if (adminIncluded.value && !replicated.value && !(
+            if (sameAsCurrent.value) return false;
+            // Unificada: a senha do admin É a nova da mestra (um par só).
+            if (adminIncluded.value && !unify.value && !(
                 meterA.value.ok && newA.value !== "" && newA.value === newA2.value
             )) return false;
             return true;
@@ -238,13 +249,15 @@ export default {
                         admin_password: trimPasswordEdges(curMaster.value),
                     });
                     replicated.value = true;
-                    advanceAfterCurrent();
+                    adminOk.value = true;
+                    samePassword.value = true;
+                    divergent.value = false;
                 } catch (e) {
                     if (e.status === 401) {
                         divergent.value = true; // pede a senha de admin
+                        samePassword.value = false;
                     } else if (e.status === 409) {
                         noAdmin.value = true;   // só a mestra existe
-                        advanceAfterCurrent();
                     } else {
                         errorMsg.value = hintOf(e);
                     }
@@ -272,8 +285,18 @@ export default {
             verifying.value = false;
         }
 
-        function chooseScope() {
-            if (!adminOk.value || !decision.value) return;
+        // Caminho principal: sempre o PAR novo (as duas atuais já provadas).
+        function continueFlow() {
+            if (!adminOk.value && !noAdmin.value) return;
+            adminOnly.value = false;
+            advanceAfterCurrent();
+        }
+
+        // Atalho separado: grava só o hash do admin (D-c). Em divergente as
+        // duas atuais já foram provadas; em replicada uma prova vale pelas duas.
+        function startAdminOnly() {
+            if (!adminOk.value) return;
+            adminOnly.value = true;
             advanceAfterCurrent();
         }
 
@@ -323,6 +346,8 @@ export default {
             replicated.value = false;
             divergent.value = false;
             noAdmin.value = false;
+            adminOnly.value = false;
+            samePassword.value = true;
             curMaster.value = "";
             curAdmin.value = "";
             oldKeyB64 = "";
@@ -349,7 +374,7 @@ export default {
                             replicated.value ? curMaster.value : curAdmin.value,
                         ),
                         new_admin_password: trimPasswordEdges(
-                            replicated.value ? newM.value : newA.value,
+                            unify.value ? newM.value : newA.value,
                         ),
                     });
                     adminChanged.value = true;
@@ -437,11 +462,12 @@ export default {
 
         return {
             auth, status, loading, busy, phase, liveStage, errorMsg, result,
-            adminDone, confirmed, pre, stage, resumeMode, running, steps,
-            currentPhase, phaseIdx, formOk, curMaster, curAdmin, masterOk,
-            adminOk, replicated, divergent, noAdmin, verifying, decision,
-            newM, newM2, newA, newA2, meterM, meterA, reqMaster, reqAdmin,
-            badgeClass, loadStatus, verifyMaster, verifyAdmin, chooseScope,
+            adminDone, adminChanged, confirmed, pre, stage, resumeMode, running,
+            steps, currentPhase, phaseIdx, formOk, curMaster, curAdmin,
+            masterOk, adminOk, replicated, divergent, noAdmin, verifying,
+            adminOnly, samePassword, masterIncluded, adminIncluded, unify,
+            sameAsCurrent, newM, newM2, newA, newA2, badgeClass, loadStatus,
+            verifyMaster, verifyAdmin, continueFlow, startAdminOnly,
             createBackup, verifyBackup, startConfirm, submit, backToLogin,
             rem, remedyBusy, decryptAll, restoreLegacy,
         };
@@ -464,6 +490,10 @@ export default {
               </div>
               <p class="small text-secondary" v-if="result.rekeyed !== undefined">
                 Banco re-chaveado: <strong>{{ result.rekeyed ? 'sim' : 'não precisou' }}</strong>.
+              </p>
+              <p class="small text-secondary" v-if="adminChanged">
+                A senha de administrador <strong>também foi trocada</strong> —
+                use a nova no próximo login.
               </p>
               <p class="small text-secondary">
                 Perfis <strong>não foram re-cifrados</strong>: seguem
@@ -561,12 +591,12 @@ export default {
                 para concluir.
               </div>
 
-              <!-- Passo: senhas atuais (provas reais das duas — D-a/D-b) -->
+              <!-- Passo: senhas atuais (1 ou 2 provas reais — D-a/D-b) -->
               <template v-if="currentPhase === 'senhas'">
                 <p class="text-secondary small">
                   Este gerenciador tem <strong>duas senhas</strong>: a de
-                  administrador (login) e a mestra (cofre). Elas são provadas
-                  de verdade para decidir o caminho da troca.
+                  administrador (login) e a mestra (cofre). Confirme quantas
+                  existem hoje — a troca só libera com todas provadas.
                 </p>
 
                 <div class="mb-2">
@@ -579,64 +609,45 @@ export default {
                   {{ verifying ? 'Verificando…' : (masterOk ? 'Senha mestra verificada' : 'Verificar senha mestra') }}
                 </button>
 
-                <!-- D-b: mesmo string provou as duas = senha única -->
                 <div v-if="replicated" class="alert alert-success py-2 small mb-2">
-                  Senha única detectada — a troca mudará
-                  <strong>AS DUAS</strong> senhas (mestra e administrador)
-                  com uma senha nova só.
+                  Senha única detectada — a mestra e a administradora são o
+                  mesmo string. As duas foram provadas.
                 </div>
 
-                <!-- Sem hash admin: só a mestra existe nesta instalação -->
                 <div v-else-if="noAdmin" class="alert alert-light border py-2 small mb-2">
-                  Não há senha de administrador configurada — a troca mudará
-                  apenas a senha mestra.
+                  Não há senha de administrador configurada — só a mestra
+                  existe nesta instalação.
                 </div>
 
-                <div v-else-if="masterOk">
-                  <!-- Divergente: pede a senha de admin separada -->
-                  <div v-if="!adminOk" class="mb-2">
-                    <div class="alert alert-warning py-2 small">
-                      Senha mestra correta — a senha de administrador é
-                      <strong>DIFERENTE</strong>. Informe-a.
-                    </div>
-                    <label class="form-label">Senha de administrador (atual)</label>
-                    <input type="password" class="form-control" v-model="curAdmin"
-                           autocomplete="off" :disabled="verifying" required>
-                    <button class="btn btn-primary w-100 mt-2" :disabled="!curAdmin || verifying"
-                            @click="verifyAdmin">
-                      {{ verifying ? 'Verificando…' : 'Verificar senha de administrador' }}
-                    </button>
+                <!-- Divergente: as DUAS atuais são obrigatórias (§4.2). -->
+                <div v-else-if="divergent && !adminOk" class="mb-2">
+                  <div class="alert alert-warning py-2 small">
+                    Senha mestra correta — a senha de administrador é
+                    <strong>DIFERENTE</strong>. Informe-a: as duas são
+                    obrigatórias nesta troca.
                   </div>
-                  <!-- Decisão (dono): mestra / admin / ambas -->
-                  <div v-else>
-                    <div class="alert alert-info py-2 small mb-2">
-                      As duas senhas são diferentes. Escolha o que trocar:
-                    </div>
-                    <div class="form-check">
-                      <input class="form-check-input" type="radio" id="dec-master"
-                             value="master" v-model="decision">
-                      <label class="form-check-label small" for="dec-master">
-                        Só a senha mestra (com o saga de backup)
-                      </label>
-                    </div>
-                    <div class="form-check">
-                      <input class="form-check-input" type="radio" id="dec-admin"
-                             value="admin" v-model="decision">
-                      <label class="form-check-label small" for="dec-admin">
-                        Só a senha de administrador (instantâneo, sem saga)
-                      </label>
-                    </div>
-                    <div class="form-check">
-                      <input class="form-check-input" type="radio" id="dec-both"
-                             value="both" v-model="decision">
-                      <label class="form-check-label small" for="dec-both">
-                        As duas (com senhas novas distintas)
-                      </label>
-                    </div>
-                    <button class="btn btn-primary w-100 mt-2" @click="chooseScope">
-                      Continuar
-                    </button>
+                  <label class="form-label">Senha de administrador (atual)</label>
+                  <input type="password" class="form-control" v-model="curAdmin"
+                         autocomplete="off" :disabled="verifying" required>
+                  <button class="btn btn-primary w-100 mt-2" :disabled="!curAdmin || verifying"
+                          @click="verifyAdmin">
+                    {{ verifying ? 'Verificando…' : 'Verificar senha de administrador' }}
+                  </button>
+                </div>
+
+                <!-- Todas as atuais provadas: par (principal) ou só-admin -->
+                <div v-if="replicated || adminOk || noAdmin">
+                  <div v-if="divergent && adminOk" class="alert alert-info py-2 small mb-2">
+                    As duas senhas atuais foram provadas. O caminho principal
+                    troca o par; "só admin" grava apenas o hash.
                   </div>
+                  <button class="btn btn-primary w-100 mt-2" @click="continueFlow">
+                    Continuar
+                  </button>
+                  <button v-if="!noAdmin" class="btn btn-outline-secondary w-100 mt-2"
+                          @click="startAdminOnly">
+                    Trocar só a senha de administrador (instantâneo, sem saga)
+                  </button>
                 </div>
               </template>
 
@@ -676,15 +687,9 @@ export default {
                 </div>
               </template>
 
-              <!-- Passo: nova(s) senha(s) -->
+              <!-- Passo: nova(s) senha(s) — MESMO formulário do setup (§4.1) -->
               <template v-else-if="currentPhase === 'nova'">
-                <p class="text-secondary small" v-if="replicated">
-                  Uma senha nova só, para a <strong>mestra E a
-                  administradora</strong> (estão replicadas hoje). A chave é
-                  derivada <em>neste navegador</em>; a senha
-                  <strong>não pode ser recuperada</strong>.
-                </p>
-                <p class="text-secondary small" v-else-if="resumeMode">
+                <p class="text-secondary small" v-if="resumeMode">
                   A troca já passou do re-key — informe a senha
                   <strong>ATUAL (a nova, já aplicada)</strong> para concluir.
                 </p>
@@ -710,50 +715,45 @@ export default {
                            autocomplete="off" :disabled="busy" required>
                   </div>
 
-                  <!-- Mestra (ou a comum da replicada) -->
-                  <template v-if="masterIncluded && !resumeMode">
-                    <div class="mb-2">
-                      <label class="form-label">
-                        {{ replicated ? 'Nova senha (mestra e administrador)' : 'Nova senha mestra' }}
+                  <template v-else>
+                    <div v-if="adminIncluded && masterIncluded" class="form-check mb-3">
+                      <input class="form-check-input" type="checkbox"
+                             id="wiz-same-pwd" v-model="samePassword" :disabled="busy">
+                      <label class="form-check-label small" for="wiz-same-pwd">
+                        Usar a mesma senha para administrador e mestre
                       </label>
-                      <input type="password" class="form-control" v-model="newM"
-                             autocomplete="new-password" :disabled="busy" required>
-                      <div class="progress mt-1" style="height:6px;">
-                        <div class="progress-bar" :class="{
-                            'bg-danger': meterM.score <= 1,
-                            'bg-warning': meterM.score === 2 || (!meterM.ok && meterM.score > 2),
-                            'bg-success': meterM.ok && meterM.score >= 3}"
-                          :style="{ width: meterM.percent + '%' }"></div>
-                      </div>
                     </div>
-                    <div class="mb-3">
-                      <label class="form-label">Confirmar nova senha</label>
-                      <input type="password" class="form-control" v-model="newM2"
-                             autocomplete="new-password" :disabled="busy" required>
-                    </div>
-                    <PasswordRequirements :items="reqMaster" class="d-block mb-2" />
-                  </template>
 
-                  <!-- Admin (só-admin ou ambas divergentes) -->
-                  <template v-if="adminIncluded && !replicated">
-                    <div class="mb-2">
-                      <label class="form-label">Nova senha de administrador</label>
-                      <input type="password" class="form-control" v-model="newA"
-                             autocomplete="new-password" :disabled="busy" required>
-                      <div class="progress mt-1" style="height:6px;">
-                        <div class="progress-bar" :class="{
-                            'bg-danger': meterA.score <= 1,
-                            'bg-warning': meterA.score === 2 || (!meterA.ok && meterA.score > 2),
-                            'bg-success': meterA.ok && meterA.score >= 3}"
-                          :style="{ width: meterA.percent + '%' }"></div>
-                      </div>
+                    <PasswordPairFields v-if="unify"
+                                        v-model="newM" v-model:second="newM2"
+                                        label="Nova senha única (mestra e administrador)"
+                                        class="mb-3" :disabled="busy" />
+                    <template v-else>
+                      <PasswordPairFields v-if="adminIncluded"
+                                          v-model="newA" v-model:second="newA2"
+                                          label="Nova senha de administrador"
+                                          confirm-label="Confirmar senha de administrador"
+                                          class="mb-2" :disabled="busy" />
+                      <PasswordPairFields v-if="masterIncluded"
+                                          v-model="newM" v-model:second="newM2"
+                                          label="Nova senha mestra"
+                                          confirm-label="Confirmar nova senha mestra"
+                                          class="mb-3" :disabled="busy" />
+                    </template>
+
+                    <div v-if="unify" class="alert alert-info py-2 small">
+                      A mesma senha nova será gravada para administrador e mestra.
                     </div>
-                    <div class="mb-3">
-                      <label class="form-label">Confirmar senha de administrador</label>
-                      <input type="password" class="form-control" v-model="newA2"
-                             autocomplete="new-password" :disabled="busy" required>
+                    <div v-else-if="adminIncluded && masterIncluded"
+                         class="alert alert-light border py-2 small">
+                      As duas senhas novas são independentes — podem ser
+                      iguais ou diferentes.
                     </div>
-                    <PasswordRequirements :items="reqAdmin" class="d-block mb-2" />
+
+                    <div v-if="sameAsCurrent" class="alert alert-warning py-2 small">
+                      A nova senha mestra é igual à atual — o servidor recusa
+                      a troca (a chave não mudaria). Escolha outra.
+                    </div>
                   </template>
 
                   <!-- Confirmação explícita (D-d): nada roda sem este passo -->
