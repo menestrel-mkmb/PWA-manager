@@ -8,6 +8,9 @@
 > bloqueio ANTERIOR aos bugs abaixo — o passo 1 morre em “Sessão expirada”
 > (§2.5). O dono também fechou o alvo de produto: setup e troca equivalentes,
 > com 1 ou 2 senhas (§4).
+> **Rev. 2026-11-03 (2):** requisito duro das 2 senhas atuais no estado
+> divergente (§4.2); aviso de perfis criptografados no setup (§4.4);
+> recuperação via CLI registrada como fora de escopo (§10).
 > Antecessores: `change-master-password-cycle.md` (v2),
 > `change-master-password-cycle-v2.md` (v3 — duas senhas).
 > Branch observada: `feat/expire-session`; reprodução em
@@ -163,8 +166,9 @@ assimetria é intencional e permanece.
 | **Diferentes → diferentes** | Morre no 401 do `verify-admin` (§2.5). Depois do fix: “só admin” funciona (instantâneo, sem saga); “só mestra” e “ambas” falham no 400 (§2.1); em “ambas” o admin já foi trocado antes. | Confirma 2 atuais → checkbox desmarcado → 2 pares novos → admin primeiro, saga da mestra → re-login. | bug |
 
 O atalho **“só admin”** (equivalente ao `admin_reset` do setup) permanece
-como ação separada: prova a admin atual, regrava o hash, sem saga e sem
-re-login. Ele não substitui a equivalência de §4.
+como ação separada: grava só o hash, sem saga e sem re-login. Em estado
+**divergente**, ele também exige as **DUAS** senhas atuais — a mestra é
+provada mesmo sem ser usada (§4.2). Ele não substitui a equivalência de §4.
 
 ## 4. Alvo: setup e troca equivalentes (dono, 2026-11-03)
 
@@ -189,11 +193,15 @@ já autenticado confirma as senhas ATUAIS antes — sejam 1 ou 2.
 1. **Prova das senhas atuais** — o “adendo” do dono: antes do formulário,
    confirmar **1 senha** (replicadas) ou **2** (divergentes), com prova real
    (sentinel + bcrypt; o servidor nunca compara strings).
+   **Requisito não negociável:** no estado divergente, as **DUAS** senhas
+   atuais são obrigatórias em **QUALQUER** caminho — inclusive “só admin” e
+   “só mestra”, mesmo quando a prova não for usada pela troca. Não existe
+   caminho que confirme só uma. No estado replicado, 1 prova vale pelas duas.
 2. **Tudo descriptografado** — a troca da mestra só começa com
    `switch_precondition().ok`; `encrypted_profiles` bloqueia e a UI mostra a
    remediação da §11 do v2 (Descriptografar tudo / Restaurar AES legados). O
-   onboarding não tem esse passo porque nasce sem perfis; o `admin_reset`
-   também não toca no cofre.
+   onboarding não tem esse passo porque nasce sem perfis; se houver `.aes`,
+   §4.4 bloqueia. O `admin_reset` também não toca no cofre.
 3. **Backup forçado + verificação** antes do rekey da mestra.
 4. **Re-login** quando a mestra muda (`reauth_required`).
 
@@ -205,10 +213,35 @@ já autenticado confirma as senhas ATUAIS antes — sejam 1 ou 2.
   pares. O radio “mestra/admin/ambas” sai do caminho principal.
 - O checkbox começa no estado atual (replicadas → marcado; divergentes →
   desmarcado) para não surpreender, mas pode ser mudado nos dois sentidos.
-- Trocar só a mestra deixa de ser um caminho próprio: o par novo exige a
-  admin também; repetir a admin atual é um no-op visível (re-hash do mesmo
-  valor).
-- O atalho “só admin” continua como ação separada (§3).
+- Trocar só a mestra deixa de ser um caminho próprio: as duas atuais são
+  provadas e o par novo exige a admin também; repetir a admin atual no par
+  novo é um no-op visível (re-hash do mesmo valor).
+- O atalho “só admin” continua como ação separada (§3) e, em estado
+  divergente, também prova as duas atuais.
+
+### 4.4 Setup com perfis criptografados
+
+Se o setup encontrar **qualquer** `.aes` (contagem `manager + real` maior
+que zero em `/setup/state`), a tela mostra:
+
+> **Perfis criptografados detectados — a migração de chaves anteriores deve
+> ser feita.**
+
+Regra por tela:
+
+| Tela | Ação |
+|---|---|
+| Setup que define/altera a mestra | Aviso + **bloqueia** a criação até a migração; não mostra “Criar e entrar”. |
+| `admin_reset` (só hash) | Aviso informativo; o reset continua permitido — não toca no cofre. |
+| `blocked` (S5/S6) | O guia existente incorpora a mesma copy. |
+
+Migração: restaurar backup ou abrir os `.aes` com a mestra antiga (CLI). A
+UI não tem como descriptografar sem a chave antiga, então não oferece
+“continuar assim mesmo”.
+
+Esse aviso é a contraparte do guard `encrypted_profiles` da troca (§4.2) e
+cobre restore parcial — a matriz S1–S6 já evita a maior parte dos casos, mas
+o aviso é a rede de segurança.
 
 ## 5. O que já está sólido
 
@@ -254,7 +287,8 @@ admin aparece; “Sessão expirada” só aparece com cookie/chave mortos.
 | 2.3 | `ChangePasswordWizard.js` | `scope` = `"both"` sempre que a mestra entra; “só admin” vira ação separada |
 | 2.4 | `ChangePasswordWizard.js` | aviso ao unificar (senha nova igual para as duas) e ao separar; nada de rótulo “distintas” sem validar a diferença |
 | 2.5 | `SetupView.js` / novo component | extrair o bloco de criação para os dois fluxos usarem a MESMA fonte (evita divergir de novo) |
-| 2.6 | `tests/test_ui_static.py` | pinar 1×2 senhas, mesmas regras nos dois fluxos e o guard `encrypted_profiles` antes do formulário |
+| 2.6 | `tests/test_ui_static.py` | pinar 1×2 senhas, mesmas regras nos dois fluxos, o guard `encrypted_profiles` antes do formulário e a copy de §4.4 |
+| 2.7 | `SetupView.js` | detectar `aesTotal > 0` e mostrar “Perfis criptografados detectados — a migração de chaves anteriores deve ser feita.”; bloquear a criação da mestra, manter `admin_reset` e o restore |
 
 Sem mudança de backend: `admin-password` + `password-switch` já cobrem as 4
 transições; `switch_precondition` já bloqueia `encrypted_profiles`.
@@ -277,6 +311,10 @@ transições; `switch_precondition` já bloqueia `encrypted_profiles`.
    (tudo descriptografado + backup).
 4. **Escopo**: a decisão mestra/admin/ambas sai do caminho principal; “só
    admin” permanece como atalho separado.
+5. **Estado divergente**: as duas senhas atuais são obrigatórias em qualquer
+   caminho, inclusive “só admin”/“só mestra”; nenhuma prova é dispensada.
+6. **Setup com `.aes`**: mostrar o aviso de perfis criptografados e bloquear
+   a definição de nova mestra até a migração das chaves antigas.
 
 ## 8. Riscos
 
@@ -287,6 +325,9 @@ transições; `switch_precondition` já bloqueia `encrypted_profiles`.
 - O wizard nunca criou o estado “2 senhas diferentes”; ao habilitar
   iguais→diferentes, testar os 4 sentidos **e o login** (admin nova + unlock
   da mestra nova; admin antiga deve falhar).
+- Sem o aviso de §4.4, um setup com `.aes` aceitaria uma mestra nova e o
+  unlock falharia — ou criaria um vault com duas chaves. O aviso é bloqueante
+  justamente para impedir esse estado.
 - Retomada pós-crash em `decrypt`/`rekey` continua frágil: o sentinel só
   muda em `reconfirm`; depois de um rekey interrompido o unlock exige a
   senha nova + substituição explícita do sentinel. Recuperável, mas hostil.
@@ -302,10 +343,48 @@ transições; `switch_precondition` já bloqueia `encrypted_profiles`.
 | **Diferentes→diferentes** | Confirma 2 atuais; checkbox desmarcado; 2 senhas novas; ambas provam a nova. |
 
 Comuns a todos: nenhum caminho de troca de mestra prossegue com
-`encrypted_profiles`; backup
-verificado antes do rekey; falha parcial avisa que o admin já mudou; 401 de
-prova nunca abre “Sessão expirada”.
+`encrypted_profiles`; backup verificado antes do rekey; falha parcial avisa
+que o admin já mudou; 401 de prova nunca abre “Sessão expirada”; em estado
+divergente, **as duas senhas atuais são exigidas em todos os caminhos**,
+inclusive “só admin”/“só mestra”.
+
+Setup: com `archives.manager + archives.real` maior que 0, mostra a copy de
+§4.4 (“Perfis criptografados detectados — a migração de chaves anteriores
+deve ser feita.”) e não cria/troca a mestra; `admin_reset` (só hash) e o
+restore continuam disponíveis.
 
 Gates: `pytest tests/test_ui_static.py tests/test_vault_api.py
 tests/test_meta_v3.py`, `ruff check`, `node --check` em cada `ui/**/*.js`
 tocado.
+
+## 10. Fora de escopo — recuperação via CLI (objetivo macro)
+
+> **NÃO IMPLEMENTAR AGORA.** Registro de intenção do dono; não entra nas
+> fases 0–3 nem no aceite desta entrega.
+
+Cenário: a pessoa perdeu os arquivos de configuração (`vault.json`/`.env`),
+mas ainda tem perfis `.aes` no disco. A CLI deve oferecer uma tentativa de
+**recriar a MESMA senha mestra**, provando-a contra um perfil cifrado.
+
+Desenho macro:
+
+| Item | Direção |
+|---|---|
+| Oráculo | abrir um `.aes` (decrypt check em streaming). Já existe `pwm/vault.py::key_opens_any_archive` (`:291`) — não materializa plaintext. |
+| Derivação sem `vault.json` | o salt (16 B) está no header PWM2 de cada `.aes`; as **iterações** não estão — recuperar do backup ou assumir o default e tratar falha como tentativa. |
+| Rate limit | **3 tentativas por hora**; ledger de tentativas em um arquivo auxiliar (“wrapper”) ao lado dos dados. |
+| Lockout | **3 falhas** no período bloqueiam novas tentativas até o próximo intervalo. |
+| Recuperação | sucesso → recriar config/vault com a mesma mestra; falha → mensagem honesta, sem apagar nada. |
+
+Perguntas abertas (não decididas):
+
+1. Onde vive o ledger (arquivo do cofre, XDG, ao lado dos `.aes`?) e como
+   sobrevive a cópia/restore.
+2. Relógio e janela: “3 por hora” móvel ou por hora cheia; reset manual.
+3. Iterações antigas: tentar uma lista de valores ou exigir o backup.
+4. Qual perfil testar (menor? mais recente?) e como lidar com `.aes`
+   corrompido — o oráculo não pode dar falso negativo.
+5. Threat model: rate limit no CLI **não** impede ataque offline com cópia
+   dos arquivos; o limite é dissuasão operacional, não segurança cripto.
+6. Evitar lockout permanente quando o usuário erra 3 vezes e a máquina fica
+   semanas parada.
