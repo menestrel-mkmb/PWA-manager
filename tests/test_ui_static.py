@@ -68,6 +68,34 @@ def test_api_js_emits_session_expired_signal() -> None:
     assert src.count("maybeSessionExpired(") >= 3
 
 
+def test_password_proof_401_is_not_session_expiry() -> None:
+    """Rev. 2026-11-03 (§2.5): 401 das provas de senha é ramo do wizard.
+
+    Match exato: /status, /backup e /verify-backup NÃO entram na isenção —
+    sessão morta neles continua abrindo o modal de expiração.
+    """
+    src = API_JS.read_text(encoding="utf-8")
+
+    assert "PASSWORD_PROOF_PATHS" in src, "isenção das provas de senha ausente"
+    for path in (
+        "/vault/password-switch/verify-master",
+        "/vault/password-switch/verify-admin",
+        "/vault/admin-password",
+        "/vault/password-switch",
+    ):
+        assert f'"{path}"' in src, f"prova {path} fora da isenção"
+    assert "isLoginPath: isProofPath" in src, "filtro não chega ao cliente"
+
+    proof_block = src[src.index("PASSWORD_PROOF_PATHS"):src.index("const client")]
+    for path in (
+        "/vault/password-switch/status",
+        "/vault/password-switch/backup",
+        "/vault/password-switch/verify-backup",
+    ):
+        assert path not in proof_block, f"{path} não pode ser isento"
+    assert ".has(path)" in src, "isenção por prefixo expiraria /status"
+
+
 def test_pwa_manager_core_has_no_spa_assumptions() -> None:
     """Fase F (D-i): o núcleo é puro — sem window/DOM/baseUrl; todo IO passa
     pelo contrato { resolve, fetch } do transport."""

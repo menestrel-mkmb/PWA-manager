@@ -12,8 +12,25 @@ const BASE_URL =
         ? "http://127.0.0.1:8765/api"
         : "/api";
 
+// 401 de prova de senha NÃO é sessão expirada (plano cycle-v3 §2.5): o
+// wizard usa o 401 de verify-admin para detectar senhas divergentes e o
+// backend devolve 401 por contrato nas rotas de prova. Match EXATO — os
+// demais caminhos de /vault/password-switch continuam expirando.
+const PASSWORD_PROOF_PATHS = new Set([
+    "/vault/password-switch/verify-master",
+    "/vault/password-switch/verify-admin",
+    "/vault/admin-password",
+    "/vault/password-switch", // SSE: old_password_incorrect
+]);
+
+const isProofPath = path =>
+    path.startsWith("/auth/login")
+    || path.startsWith("/auth/unlock")
+    || PASSWORD_PROOF_PATHS.has(path);
+
 const client = createPwmClient({
     transport: browserTransport({ baseUrl: BASE_URL }),
+    isLoginPath: isProofPath,
 });
 
 // Re-exports dos barramentos (contrato dos componentes + test_ui_static):
