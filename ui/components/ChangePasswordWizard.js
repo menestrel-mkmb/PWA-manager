@@ -45,6 +45,7 @@ export default {
         const errorMsg = ref("");
         const result = ref(null);      // payload do evento `complete` (mestra)
         const adminDone = ref(false);  // conclusão do caminho admin-only
+        const adminChanged = ref(false); // admin já re-hasheado nesta troca
         const confirmed = ref(false);  // confirmação explícita (D-d)
         let pollTimer = null;
 
@@ -314,6 +315,22 @@ export default {
             confirmed.value = true;
         }
 
+        // Falha parcial (admin trocado, mestra não): a senha admin ATUAL do
+        // usuário é a NOVA. Volta ao passo 1 para provar o estado real.
+        function resetCurrentProof() {
+            masterOk.value = false;
+            adminOk.value = false;
+            replicated.value = false;
+            divergent.value = false;
+            noAdmin.value = false;
+            curMaster.value = "";
+            curAdmin.value = "";
+            oldKeyB64 = "";
+            currentPhase.value = "senhas";
+            confirmed.value = false;
+            adminChanged.value = false;
+        }
+
         async function submit() {
             if (!confirmed.value || busy.value || !formOk.value) return;
             busy.value = true;
@@ -326,11 +343,16 @@ export default {
                 if (adminIncluded.value) {
                     phase.value = "Trocando a senha de administrador…";
                     await Api.post("/vault/admin-password", {
-                        current_admin_password: trimPasswordEdges(curAdmin.value),
+                        // Replicada: curAdmin nunca foi preenchido — a prova
+                        // do admin é o MESMO string da mestra (D-b).
+                        current_admin_password: trimPasswordEdges(
+                            replicated.value ? curMaster.value : curAdmin.value,
+                        ),
                         new_admin_password: trimPasswordEdges(
                             replicated.value ? newM.value : newA.value,
                         ),
                     });
+                    adminChanged.value = true;
                 }
                 if (masterIncluded.value) {
                     if (!backup.value?.backup_id) {
@@ -345,7 +367,11 @@ export default {
                     // Retomada: a senha informada é a ATUAL (= a nova já
                     // aplicada) — old == new é o contrato da retomada.
                     const newKey = await CryptoUtil.deriveKey(
-                        trimPasswordEdges(curMaster.value),
+                        // §2.1: fora da retomada a chave vem da senha NOVA
+                        // (curMaster é a ATUAL, provada no sentinel).
+                        trimPasswordEdges(
+                            resumeMode.value ? curMaster.value : newM.value,
+                        ),
                         params.salt_b64, params.iterations,
                     );
                     phase.value = "Trocando senha mestra (fases ao vivo)…";
@@ -374,13 +400,16 @@ export default {
                             },
                             error: (data) => {
                                 const msg = data?.error || "Falha na troca.";
+                                const partial = adminChanged.value;
                                 errorMsg.value = msg
                                     + " — o cofre fica na senha ANTIGA; o backup "
                                     + "pré-troca permite restaurar personas/scripts."
-                                    + (adminIncluded.value
-                                        ? " (A senha de administrador JÁ foi trocada.)"
+                                    + (partial
+                                        ? " (A senha de administrador JÁ foi "
+                                          + "trocada — recomece com a senha NOVA.)"
                                         : "");
                                 phase.value = "";
+                                if (partial) resetCurrentProof();
                             },
                         },
                     );
@@ -388,8 +417,13 @@ export default {
                     adminDone.value = true;
                 }
             } catch (e) {
-                errorMsg.value = hintOf(e);
+                const partial = adminChanged.value;
+                errorMsg.value = hintOf(e) + (partial
+                    ? " — a senha de administrador JÁ foi trocada; recomece "
+                      + "informando a senha de administrador NOVA."
+                    : "");
                 phase.value = "";
+                if (partial) resetCurrentProof();
             }
             busy.value = false;
             confirmed.value = false;

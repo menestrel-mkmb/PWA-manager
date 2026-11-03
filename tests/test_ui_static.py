@@ -1153,6 +1153,28 @@ def test_security_tab_hosts_password_switch_wizard() -> None:
     assert "useDashboardStore" in wizard, "store do dashboard (runApply) não importado"
 
 
+def test_password_switch_derives_from_new_and_proves_replicated_admin() -> None:
+    """§2.1/§2.2/§2.3 (rev. 2026-11-03): a chave nova não pode sair da
+    mestra ATUAL; o admin replicado é provado pelo mesmo string da mestra;
+    falha parcial avisa que o admin já mudou."""
+    wizard = (UI / "components" / "ChangePasswordWizard.js").read_text(
+        encoding="utf-8",
+    )
+
+    assert "resumeMode.value ? curMaster.value : newM.value" in wizard, (
+        "chave nova ainda derivada da senha ATUAL"
+    )
+    assert "replicated.value ? curMaster.value : curAdmin.value" in wizard, (
+        "admin replicado ainda envia current_admin_password vazio"
+    )
+    assert "adminChanged" in wizard and "JÁ foi trocada" in wizard, (
+        "falha parcial sem aviso honesto"
+    )
+    assert "resetCurrentProof" in wizard, (
+        "recomeço pós-falha não guia a senha admin NOVA"
+    )
+
+
 def test_auth_honest_login_and_trim() -> None:
     """F1/F2/F3 (plano change-master-password-cycle-v2 §6): login honesto no
     duplo gate (admin ok, mestra divergente), trim de \\r\\n nas pontas e
