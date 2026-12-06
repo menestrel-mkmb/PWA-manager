@@ -41,6 +41,10 @@ Entrada: `pwm = "pwm.cli:app"` (Typer, `pyproject.toml`). Convenções: saída r
 | Comando | Efeito |
 |---|---|
 | `toggle <app_id> [--hide]` | `toggle_visibility` — renomeio `.desktop`↔`.deskcrypt` + upsert `desktop_files` + `update-desktop-database` |
+| `doctor [--json]` | Diagnóstico read-only da colisão de `StartupWMClass` que agrupa PWAs no ícone do browser (KDE Plasma 6.8) |
+| `fix-kde [--dry-run] [--restore] [--no-rebuild]` | Cria override em `~/.local/share/applications` sem `StartupWMClass` (backup `.pwm.bak` quando reescreve arquivo do usuário) + `kbuildsycoca6`; `--restore` desfaz |
+
+**KDE Plasma 6.8:** ao resolver uma janela, o Plasma compara `resourceName` com `StartupWMClass` antes de `desktopFileName`/app_id. Como o runtime do firefoxpwa herda o `RemotingName` do navegador (`librewolf`, `firefox`), todas as janelas `FFPWA-*` casam com o launcher do navegador instalado pelo sistema. `doctor` detecta a colisão; `fix-kde` sombreia o `.desktop` do sistema no diretório do usuário com o mesmo nome e sem essa chave. Os launchers `FFPWA-*` nunca são alterados.
 
 ## `pwm catalog`
 

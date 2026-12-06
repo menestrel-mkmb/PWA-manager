@@ -1153,6 +1153,113 @@ def desktop_toggle(
     console.print(f"[green]✅ {app_id}: {state}[/] -> {result_path}")
 
 
+@desktop_app.command("doctor")
+def desktop_doctor(
+    as_json: bool = typer.Option(False, "--json", help="Saída JSON"),
+):
+    """Diagnostica a colisão de StartupWMClass que agrupa PWAs no KDE."""
+    from pwm.desktop import diagnose_kde_grouping
+
+    report = diagnose_kde_grouping()
+    if as_json:
+        console.print_json(data=report.as_dict())
+        return
+
+    console.print(f"Desktop: [bold]{report.desktop_env.value}[/]")
+    if report.runtime_name:
+        console.print(f"Runtime: [bold]{report.runtime_name}[/] ({report.runtime_source})")
+    else:
+        console.print("[red]Runtime do firefoxpwa não encontrado.[/]")
+        return
+
+    active = [c for c in report.collisions if c.status == "active"]
+    protected = [c for c in report.collisions if c.status == "protected"]
+    for collision in active:
+        console.print(
+            f"[yellow]⚠️  {collision.desktop_id}[/]: "
+            f"StartupWMClass={collision.startup_wm_class} "
+            f"({collision.scope}) -> {collision.path}"
+        )
+        console.print(f"   override proposto: {collision.shadow_path}")
+    for collision in protected:
+        console.print(
+            f"[yellow]⚠️  {collision.desktop_id}[/]: launcher FFPWA com "
+            f"StartupWMClass={collision.startup_wm_class}; não será alterado."
+        )
+    if report.already_shadowed:
+        console.print(
+            "[green]✅ Já corrigido por override:[/] "
+            + ", ".join(report.already_shadowed)
+        )
+    if active:
+        console.print(
+            "\n[bold]Corrija com:[/] pwm desktop fix-kde"
+            "  (ou veja o plano com --dry-run)"
+        )
+    elif not protected:
+        console.print("[green]✅ Nenhuma colisão de StartupWMClass.[/]")
+
+
+@desktop_app.command("fix-kde")
+def desktop_fix_kde(
+    dry_run: bool = typer.Option(False, "--dry-run", help="Só mostra o plano"),
+    restore: bool = typer.Option(False, "--restore", help="Remove os overrides"),
+    rebuild: bool = typer.Option(
+        True, "--rebuild/--no-rebuild", help="Atualiza o cache do KDE"
+    ),
+):
+    """Corrige o agrupamento de PWAs no KDE Plasma 6.8 (reversível)."""
+    from pwm.desktop import (
+        KdeGroupingError,
+        fix_kde_grouping,
+        restore_kde_grouping,
+    )
+
+    try:
+        if restore:
+            result = restore_kde_grouping(dry_run=dry_run, rebuild=rebuild)
+        else:
+            result = fix_kde_grouping(dry_run=dry_run, rebuild=rebuild)
+    except KdeGroupingError as exc:
+        console.print(f"[red]✗ {exc}[/]")
+        raise typer.Exit(1)
+
+    for collision in result.skipped:
+        console.print(
+            f"[yellow]⚠️  {collision.desktop_id}: launcher FFPWA protegido;"
+            " não alterado.[/]"
+        )
+
+    if not result.changed:
+        if restore:
+            console.print("[yellow]Nenhum override do PWA Manager encontrado.[/]")
+        else:
+            console.print("[green]✅ Nada a corrigir.[/]")
+        return
+
+    action = "seria" if dry_run else "foi"
+    if restore:
+        for path in result.changed:
+            console.print(f"{action} restaurado: {path}")
+    else:
+        for path in result.changed:
+            console.print(f"{action} criado/atualizado: {path}")
+        for backup in result.backups:
+            console.print(f"backup: {backup}")
+
+    if not dry_run and result.cache_command:
+        console.print(f"[green]✅ Cache do KDE atualizado ({result.cache_command}).[/]")
+    elif not dry_run and rebuild:
+        console.print(
+            "[yellow]kbuildsycoca não encontrado; faça logout/login para "
+            "reavaliar os launchers.[/]"
+        )
+    if not restore:
+        console.print(
+            "Reabra as janelas dos PWAs se o agrupamento ainda persistir."
+        )
+
+
 @app.command()
 def resolve(
     anomaly_type: str = typer.Option(..., "--type", help="ex.: orphan_archive"),

@@ -5,7 +5,7 @@ import stat
 from db_helpers import add_persona, add_site, init_db, make_profile
 from typer.testing import CliRunner
 
-from pwm import config
+from pwm import config, external
 from pwm import desktop as desktop_mod
 from pwm.cli import app
 
@@ -533,3 +533,50 @@ def test_persona_import_errors_cli(app_env, tmp_path):
     result = runner.invoke(app, ["persona", "import", str(invalid)])
     assert result.exit_code == 1
     assert "Versão não suportada" in result.output
+
+
+# ---------------------------------------------------- KDE Plasma 6.8: grouping
+
+
+def _prepare_kde_collision(app_env):
+    runtime = external.runtime_dir()
+    runtime.mkdir(parents=True, exist_ok=True)
+    (runtime / "application.ini").write_text(
+        "[App]\nName=LibreWolf\nRemotingName=librewolf\n"
+    )
+    system_apps = app_env.parent / "system-share" / "applications"
+    system_apps.mkdir(parents=True, exist_ok=True)
+    system_apps.joinpath("librewolf.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=LibreWolf\n"
+        "Exec=/usr/lib/librewolf/librewolf %u\n"
+        "StartupWMClass=librewolf\n"
+    )
+    return system_apps
+
+
+def test_desktop_doctor_json_reports_collision(app_env):
+    _prepare_kde_collision(app_env)
+
+    result = runner.invoke(app, ["desktop", "doctor", "--json"])
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["runtime_name"] == "librewolf"
+    assert payload["needs_fix"] is True
+    assert payload["collisions"][0]["desktop_id"] == "librewolf.desktop"
+
+
+def test_desktop_fix_kde_cli_is_reversible(app_env):
+    _prepare_kde_collision(app_env)
+
+    fixed = runner.invoke(app, ["desktop", "fix-kde", "--no-rebuild"])
+    assert fixed.exit_code == 0, fixed.output
+    target = desktop_mod.APPS_DIR / "librewolf.desktop"
+    assert target.exists()
+    assert desktop_mod.read_startup_wmclass(target) is None
+
+    restored = runner.invoke(
+        app, ["desktop", "fix-kde", "--restore", "--no-rebuild"]
+    )
+    assert restored.exit_code == 0, restored.output
+    assert not target.exists()

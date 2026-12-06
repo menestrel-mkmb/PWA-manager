@@ -43,6 +43,11 @@ def app_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     fake_live_cfg = tmp_path / "live-config.json"
     fake_apps_dir = tmp_path / "applications"
     fake_apps_dir.mkdir()
+    # Diretório de aplicações "do sistema" isolado: `desktop doctor` e
+    # `fix-kde` não podem escanear /usr/share real nos testes.
+    fake_system_share = tmp_path / "system-share"
+    (fake_system_share / "applications").mkdir(parents=True)
+    monkeypatch.setenv("XDG_DATA_DIRS", str(fake_system_share))
 
     monkeypatch.setattr(config, "DATA_DIR", data_dir)
     monkeypatch.setattr(config, "PROFILES_DIR", profiles_dir)
