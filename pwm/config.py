@@ -98,6 +98,32 @@ def overwrite_admin_hash(password: str) -> None:
     _persist_admin_hash(hashed)
 
 
+def restore_admin_hash(hashed: str) -> None:
+    """Restaura um hash bcrypt já calculado (env.bak do backup pré-troca).
+
+    Preserva outras linhas do `.env` (se existirem); grava 0600 e atualiza o
+    ambiente/cache para o processo atual.
+    """
+    if not hashed or not hashed.startswith(("$2a$", "$2b$", "$2y$")):
+        raise ValueError("Hash de admin inválido no env.bak.")
+    lines: list[str] = []
+    if ENV_FILE.exists():
+        try:
+            lines = [
+                line
+                for line in ENV_FILE.read_text(encoding="utf-8").splitlines()
+                if not line.startswith("ADMIN_PASSWORD_HASH=")
+            ]
+        except OSError:
+            lines = []
+    lines.append(f"ADMIN_PASSWORD_HASH={hashed}")
+    ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
+    ENV_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.chmod(ENV_FILE, 0o600)
+    os.environ["ADMIN_PASSWORD_HASH"] = hashed
+    get_settings.cache_clear()
+
+
 def ensure_directories():
     """Cria estrutura de dados idempotente. Chamado no init."""
     for d in [DATA_DIR, PROFILES_DIR, BACKUP_DIR, REAL_ARCHIVE_DIR]:

@@ -1,8 +1,9 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from adapter.dependencies import get_session_store
@@ -28,6 +29,15 @@ async def lifespan(app: FastAPI):
 
     setup_logging()
     print("🔐 PWA Manager Adapter iniciando...")
+    # v4: marker `active` com lock livre = serviço reiniciou no meio da
+    # manutenção; vira `interrupted` (não apaga o marker). O lock órfão é
+    # limpo pelo próprio flock (processo morto).
+    try:
+        from pwm import maintenance
+
+        maintenance.reconcile_startup()
+    except Exception as e:  # noqa: BLE001 — nunca derrubar o boot
+        print(f"⚠️  Reconcile do lock de manutenção falhou: {e}")
     # F2.2 (FS-mode): DB em repouso cifrado sem chave = BOOT SEM DB. O
     # initialize_db é idempotente — roda de novo pós-unlock (adapter/warmup).
     try:
@@ -123,6 +133,28 @@ def _lifespan_shutdown() -> None:
     store = get_session_store()
     key = store.any_key()
     if key is not None:
+        # v4: durante/pós manutenção pendente, o lock de shutdown é uma
+        # mutação e deve ser pulado; os perfis seguem descriptografados e a
+        # recuperação decide o próximo passo.
+        try:
+            from pwm import maintenance
+
+            marker = maintenance.read_marker() or {}
+            if (
+                maintenance.lock_is_held()
+                or marker.get("state") in maintenance.BLOCKING_STATES
+            ):
+                print(
+                    "⏸️  Manutenção pendente: lock de shutdown pulado "
+                    "(perfis seguem como estão)"
+                )
+                store.wipe()
+                from adapter.warmup import post_lock_cleanup
+
+                post_lock_cleanup()
+                return
+        except Exception as e:  # noqa: BLE001 — nunca segurar o shutdown
+            print(f"⚠️  Checagem de manutenção no shutdown falhou: {e}")
         # Fase 11 (F11-E1): "criptografar tudo ao encerrar" é opcional.
         # Sem estado gravado (ou se a leitura falhar) -> criptografa (padrão).
         try:
@@ -171,6 +203,60 @@ def _lifespan_shutdown() -> None:
 
 
 app = FastAPI(title="PWA Manager v2 API", lifespan=lifespan)
+
+
+# v4: guard de mutações. O middleware cobre todas as rotas HTTP; as rotas do
+# wizard de senha são a exceção porque elas mesmas decidem lock/marker/resume.
+# Login/unlock/renew e bootstrap/inspect são pré-sessão/read-only.
+_MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+_MAINTENANCE_ALLOWED_EXACT = {
+    "/api/auth/login",
+    "/api/auth/unlock",
+    "/api/auth/renew",
+    "/api/setup/bootstrap",
+    "/api/setup/inspect",
+}
+_MAINTENANCE_ALLOWED_PREFIXES = ("/api/vault/password-switch",)
+
+
+def _maintenance_allowed(path: str) -> bool:
+    return path in _MAINTENANCE_ALLOWED_EXACT or any(
+        path.startswith(prefix) for prefix in _MAINTENANCE_ALLOWED_PREFIXES
+    )
+
+
+@app.middleware("http")
+async def maintenance_guard(request: Request, call_next):
+    if request.method in _MUTATING_METHODS and not _maintenance_allowed(
+        request.url.path
+    ):
+        from pwm import maintenance
+
+        try:
+            maintenance.guard_mutation()
+        except maintenance.MaintenanceBlocked as e:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": {
+                        "reason": "maintenance_blocked",
+                        "hint": e.hint,
+                        "state": e.state,
+                    }
+                },
+            )
+        except maintenance.MaintenanceLocked as e:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": {
+                        "reason": "maintenance_locked",
+                        "hint": str(e),
+                        "state": e.metadata.get("state"),
+                    }
+                },
+            )
+    return await call_next(request)
 
 
 @app.exception_handler(DatabaseLockedError)

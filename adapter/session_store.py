@@ -28,6 +28,34 @@ class SecureSessionStore:
             expires = time.monotonic() + self._ttl
             self._store[session_id] = (bytes(aes_key), expires)
 
+    def renew(self, session_id: str, ttl_seconds: int | None = None) -> bool:
+        """Renova a janela da sessão sem trocar a chave.
+
+        v4: cada renovação abre uma nova janela de 15 min; não há teto
+        absoluto entre renovações. Devolve False se a sessão já expirou ou
+        não existe (o chamador responde 401 e pede re-login).
+        """
+        ttl = self._ttl if ttl_seconds is None else int(ttl_seconds)
+        with self._lock:
+            entry = self._store.get(session_id)
+            if entry is None:
+                return False
+            key, expires = entry
+            if time.monotonic() > expires:
+                self._store.pop(session_id, None)
+                return False
+            self._store[session_id] = (key, time.monotonic() + ttl)
+            return True
+
+    def remaining(self, session_id: str) -> int:
+        """Segundos restantes da janela atual (0 se ausente/expirada)."""
+        with self._lock:
+            entry = self._store.get(session_id)
+            if entry is None:
+                return 0
+            _key, expires = entry
+            return max(0, int(expires - time.monotonic()))
+
     def get_key(self, session_id: str) -> bytes | None:
         """Retorna chave se válida e não expirada. Thread-safe."""
         with self._lock:

@@ -12,8 +12,10 @@ import json
 import os
 import re
 import tarfile
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from pwm import config
 from pwm.crypto import decrypt_check, decrypt_profile, derive_key, encrypt_profile
@@ -399,13 +401,19 @@ _PRE_SWITCH_PREFIX = "pre-switch-"
 _BACKUP_ID_RE = re.compile(r"[A-Za-z0-9-]+")
 
 
-def switch_precondition() -> tuple[str | None, str | None]:
+def switch_precondition(
+    *, allow_resume: bool = False
+) -> tuple[str | None, str | None]:
     """Primeira precondição que impede a troca: (reason, hint); ok = (None, None).
 
     Fonte única de paridade CLI/API (D1): a troca NÃO roda com perfis
     criptografados — nem iniciando, nem retomando. O guard vale nos
     chamadores (CLI/API); `run_password_switch` segue assumindo o contrato
     já validado.
+
+    v4: `allow_resume=True` permite sentinel ausente quando o cofre já está
+    em `password_switch` (crash entre a remoção do sentinel e o rekey). Uma
+    troca NOVA continua exigindo sentinel.
     """
     from pwm import effective, meta, profiles_io
 
@@ -428,18 +436,21 @@ def switch_precondition() -> tuple[str | None, str | None]:
             "pending",
             "Rode 'pwm sync' e garanta que 'pwm pending' esteja vazio antes da troca.",
         )
-    if not sentinel_exists():
-        return (
-            "no_sentinel",
-            (
-                "O cofre nunca foi confirmado nesta instalação — desbloqueie "
-                "na tela de unlock."
-            ),
-        )
     try:
         state = read_vault_state() or {}
     except Exception:  # noqa: BLE001 — DB cifrado sem chave na RAM: sem fase
         state = {}
+    if not sentinel_exists():
+        if allow_resume and state.get("mode") == "password_switch":
+            pass  # retomada: o DB decide qual mestra abre o cofre
+        else:
+            return (
+                "no_sentinel",
+                (
+                    "O cofre nunca foi confirmado nesta instalação — "
+                    "desbloqueie na tela de unlock."
+                ),
+            )
     if state.get("mode") == "db_migration":
         return ("db_migration", "Migração do cofre em andamento — conclua-a antes.")
     if meta.conflicts():
@@ -505,66 +516,385 @@ def password_switch_backup_path(backup_id: str) -> Path:
     return config.BACKUP_DIR / backup_id
 
 
-def backup_personas_scripts() -> dict:
-    """Saga step 1 (D5): personas + scripts em `data/backups/pre-switch-<id>/`.
+LATEST_BACKUP_NAME = "pre-switch-latest.json"
+_BACKUP_REQUIRED_FILES = ("personas.json", "scripts.json")
 
-    Plaintext por contrato (exports não sensíveis — `pwm/personas.py`). Falha
-    de escrita levanta: o chamador aborta a troca antes de qualquer fase.
+
+def _profile_state(profile_id: str) -> str:
+    from pwm import profiles_io
+
+    if profiles_io.profile_path(profile_id).is_dir():
+        return "decrypted"
+    if profiles_io.archive_path(profile_id).exists():
+        return "locked"
+    return "missing"
+
+
+def _snapshot_from_conn(conn: Any) -> dict:
+    """Snapshot canônico numa única conexão (v4).
+
+    Inclui personas reais, sites vinculados, vínculo de profiles, `all_enabled`
+    e scripts. Exclui `all` e sites só em `all` (warning separado).
     """
-    from pwm import personas
-    from pwm import scripts as scripts_mod
+    persona_rows = conn.execute(
+        "SELECT id, name, enabled, sort_order FROM personas"
+        " WHERE id != 'all' ORDER BY sort_order, name"
+    ).fetchall()
+    all_row = conn.execute(
+        "SELECT enabled FROM personas WHERE id = 'all'"
+    ).fetchone()
 
+    personas: list[dict] = []
+    linked_site_ids: set[str] = set()
+    for row in persona_rows:
+        links = conn.execute(
+            "SELECT app_id FROM persona_sites WHERE persona_id = ?"
+            " ORDER BY app_id",
+            (row["id"],),
+        ).fetchall()
+        site_ids = sorted(link["app_id"] for link in links)
+        linked_site_ids.update(site_ids)
+        personas.append({
+            "id": row["id"],
+            "name": row["name"],
+            "enabled": bool(row["enabled"]),
+            "sort_order": row["sort_order"],
+            "site_ids": site_ids,
+        })
+
+    sites: list[dict] = []
+    profiles: list[dict] = []
+    if linked_site_ids:
+        placeholders = ",".join("?" * len(linked_site_ids))
+        site_rows = conn.execute(
+            f"SELECT app_id, name, url, icon_url, profile_id FROM sites"
+            f" WHERE app_id IN ({placeholders}) ORDER BY app_id",
+            sorted(linked_site_ids),
+        ).fetchall()
+        for row in site_rows:
+            sites.append({
+                "app_id": row["app_id"],
+                "name": row["name"],
+                "url": row["url"],
+                "icon_url": row["icon_url"],
+            })
+            if row["profile_id"]:
+                profiles.append({
+                    "app_id": row["app_id"],
+                    "profile_id": row["profile_id"],
+                    "state": _profile_state(row["profile_id"]),
+                })
+
+    scripts = []
+    for row in conn.execute(
+        "SELECT id, title, description, prefs, sort_order FROM scripts"
+        " ORDER BY title COLLATE NOCASE, sort_order"
+    ).fetchall():
+        scripts.append({
+            "id": row["id"],
+            "title": row["title"],
+            "description": row["description"],
+            "prefs": json.loads(row["prefs"]),
+            "sort_order": row["sort_order"],
+        })
+
+    return {
+        "personas": personas,
+        "sites": sites,
+        "profiles": profiles,
+        "all_enabled": bool(all_row["enabled"]) if all_row is not None else False,
+        "scripts": scripts,
+    }
+
+
+def _canonical_snapshot(snapshot: dict) -> dict:
+    """Remove campos voláteis para o hash de comparação."""
+    return {
+        "personas": snapshot.get("personas", []),
+        "sites": snapshot.get("sites", []),
+        "profiles": [
+            {"app_id": p.get("app_id"), "profile_id": p.get("profile_id")}
+            for p in snapshot.get("profiles", [])
+        ],
+        "all_enabled": bool(snapshot.get("all_enabled")),
+        "scripts": snapshot.get("scripts", []),
+    }
+
+
+def snapshot_hash(snapshot: dict) -> str:
+    canonical = _canonical_snapshot(snapshot)
+    blob = json.dumps(
+        canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
+
+
+def snapshot_counts(snapshot: dict) -> dict:
+    return {
+        "personas": len(snapshot.get("personas", [])),
+        "sites": len(snapshot.get("sites", [])),
+        "profiles": len(snapshot.get("profiles", [])),
+        "scripts": len(snapshot.get("scripts", [])),
+    }
+
+
+def unlinked_sites(*, conn: Any | None = None) -> list[dict]:
+    """Sites sem vínculo com persona além de `all` (warning do backup)."""
+    from pwm.db import get_connection
+
+    def _query(c: Any) -> list[dict]:
+        rows = c.execute(
+            "SELECT s.app_id, s.name, s.url FROM sites s"
+            " WHERE NOT EXISTS ("
+            "   SELECT 1 FROM persona_sites ps"
+            "   WHERE ps.app_id = s.app_id AND ps.persona_id != 'all'"
+            " ) ORDER BY s.name COLLATE NOCASE, s.app_id"
+        ).fetchall()
+        return [
+            {"app_id": r["app_id"], "name": r["name"], "url": r["url"]}
+            for r in rows
+        ]
+
+    if conn is not None:
+        return _query(conn)
+    with get_connection() as c:
+        return _query(c)
+
+
+def _salt_fp_current() -> str:
+    vault = load_vault()
+    if not vault or not vault.get("salt_b64"):
+        return ""
+    try:
+        return _salt_fp(base64.b64decode(vault["salt_b64"]))
+    except Exception:  # noqa: BLE001 — descritor ilegível não quebra backup
+        return ""
+
+
+def _latest_path() -> Path:
+    return config.BACKUP_DIR / LATEST_BACKUP_NAME
+
+
+def latest_backup() -> dict | None:
+    """Ponteiro do backup mais recente criado (latest da operação)."""
+    path = _latest_path()
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def is_latest_backup(backup_id: str) -> bool:
+    latest = latest_backup()
+    return bool(latest and latest.get("backup_id") == backup_id)
+
+
+def _write_latest(backup_id: str, operation_id: str, created_at: str) -> None:
+    path = _latest_path()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(
+        json.dumps(
+            {
+                "backup_id": backup_id,
+                "operation_id": operation_id,
+                "created_at": created_at,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    os.chmod(tmp, 0o600)
+    tmp.replace(path)
+
+
+def _write_backup_file(path: Path, payload: dict) -> None:
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    os.chmod(path, 0o600)
+
+
+def _write_env_bak(backup_dir: Path) -> str | None:
+    """Copia só a linha ADMIN_PASSWORD_HASH do .env para env.bak 0600."""
+    env = config.ENV_FILE
+    if not env.is_file():
+        return None
+    try:
+        lines = env.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    hash_line = next(
+        (line.strip() for line in lines if line.startswith("ADMIN_PASSWORD_HASH=")),
+        None,
+    )
+    if not hash_line or hash_line == "ADMIN_PASSWORD_HASH=":
+        return None
+    target = backup_dir / "env.bak"
+    target.write_text(hash_line + "\n", encoding="utf-8")
+    os.chmod(target, 0o600)
+    return str(target)
+
+
+def backup_personas_scripts(
+    *,
+    operation_id: str | None = None,
+    acknowledge_unlinked: bool = False,
+) -> dict:
+    """Saga step 1 (v4): snapshot canônico de personas/sites/scripts.
+
+    Plaintext por contrato. Grava manifest com `state_sha256`, contagens,
+    `salt_fp`, `operation_id`, `unlinked_sites` e `env.bak` (0600). Atualiza
+    o ponteiro `pre-switch-latest`. Falha de escrita aborta a saga.
+    """
+    from pwm.db import get_connection
+
+    operation_id = operation_id or uuid.uuid4().hex
+    created_at = datetime.now(UTC).isoformat(timespec="seconds")
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    backup_id = f"{_PRE_SWITCH_PREFIX}{stamp}-{os.urandom(2).hex()}"
-    backup_dir = config.BACKUP_DIR / backup_id
-    backup_dir.mkdir(parents=True, exist_ok=True)
 
+    with get_connection() as conn:
+        snapshot = _snapshot_from_conn(conn)
+        unlinked = unlinked_sites(conn=conn)
+
+    backup_dir: Path | None = None
+    backup_id = ""
+    for _ in range(3):
+        candidate = f"{_PRE_SWITCH_PREFIX}{stamp}-{os.urandom(4).hex()}"
+        target = config.BACKUP_DIR / candidate
+        try:
+            target.mkdir(parents=True, exist_ok=False, mode=0o700)
+        except FileExistsError:
+            continue
+        backup_dir = target
+        backup_id = candidate
+        break
+    if backup_dir is None:
+        raise RuntimeError("Não foi possível reservar o diretório do backup.")
+    os.chmod(backup_dir, 0o700)
+
+    personas_payload = {
+        "format": "pwm-personas",
+        "version": 1,
+        "exported_at": created_at,
+        "personas": snapshot["personas"],
+        "sites": snapshot["sites"],
+        "profiles": snapshot["profiles"],
+        "all_enabled": snapshot["all_enabled"],
+    }
+    scripts_payload = {
+        "format": "pwm-scripts",
+        "version": 1,
+        "exported_at": created_at,
+        "scripts": snapshot["scripts"],
+    }
     payloads = {
-        "personas.json": personas.export_personas(include_profiles=True),
-        "scripts.json": scripts_mod.export_scripts(),
+        "personas.json": personas_payload,
+        "scripts.json": scripts_payload,
     }
     manifest: dict = {
         "backup_id": backup_id,
-        "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "operation_id": operation_id,
+        "created_at": created_at,
+        "salt_fp": _salt_fp_current(),
+        "state_sha256": snapshot_hash(snapshot),
+        "counts": snapshot_counts(snapshot),
+        "acknowledge_unlinked": bool(acknowledge_unlinked),
+        "unlinked_sites": unlinked,
         "files": {},
     }
     for filename, payload in payloads.items():
-        data = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
         target = backup_dir / filename
-        target.write_text(data, encoding="utf-8")
+        _write_backup_file(target, payload)
         manifest["files"][filename] = {
             "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
             "count": len(payload.get(filename.removesuffix(".json"), [])),
         }
-    (backup_dir / "manifest.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    env_bak = _write_env_bak(backup_dir)
+    if env_bak:
+        manifest["env_bak"] = env_bak
+    _write_backup_file(backup_dir / "manifest.json", manifest)
+    _write_latest(backup_id, operation_id, created_at)
     log.info("backup pré-troca criado: %s", backup_dir)
     return {
         "backup_id": backup_id,
+        "operation_id": operation_id,
         "dir": str(backup_dir),
-        "personas": manifest["files"]["personas.json"]["count"],
-        "scripts": manifest["files"]["scripts.json"]["count"],
+        "created_at": created_at,
+        "personas": manifest["counts"]["personas"],
+        "sites": manifest["counts"]["sites"],
+        "profiles": manifest["counts"]["profiles"],
+        "scripts": manifest["counts"]["scripts"],
+        "unlinked_sites": unlinked,
+    }
+
+
+def _load_backup_payloads(backup_dir: Path) -> tuple[dict, dict]:
+    personas_payload = json.loads(
+        (backup_dir / "personas.json").read_text(encoding="utf-8")
+    )
+    scripts_payload = json.loads(
+        (backup_dir / "scripts.json").read_text(encoding="utf-8")
+    )
+    if not isinstance(personas_payload, dict) or not isinstance(
+        scripts_payload, dict
+    ):
+        raise TypeError("Payload de backup inválido.")
+    return personas_payload, scripts_payload
+
+
+def _snapshot_from_backup(personas_payload: dict, scripts_payload: dict) -> dict:
+    return {
+        "personas": personas_payload.get("personas", []),
+        "sites": personas_payload.get("sites", []),
+        "profiles": personas_payload.get("profiles", []),
+        "all_enabled": bool(personas_payload.get("all_enabled")),
+        "scripts": scripts_payload.get("scripts", []),
     }
 
 
 def verify_pre_switch_backup(backup_id: str) -> dict:
-    """Saga step 2: relê o backup do disco e prova integridade (sha256+parse).
+    """Saga step 2 (v4): valida manifest/arquivos/estrutura do backup.
 
-    FileNotFoundError = backup_id inexistente; RuntimeError = corrompido.
+    FileNotFoundError = id inexistente; RuntimeError = corrompido. A
+    comparação com o estado atual é feita por `compare_backup_to_current`.
     """
     backup_dir = password_switch_backup_path(backup_id)
     manifest_path = backup_dir / "manifest.json"
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Backup inexistente: {backup_id}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise TypeError("Manifest do backup inválido.")
+    if manifest.get("backup_id") not in (None, backup_id):
+        raise RuntimeError("Manifest de outro backup.")
+    files = manifest.get("files")
+    if not isinstance(files, dict):
+        raise TypeError("Manifest sem mapa de arquivos.")
+    missing = [name for name in _BACKUP_REQUIRED_FILES if name not in files]
+    if missing:
+        raise RuntimeError(f"Manifest sem arquivo obrigatório: {missing[0]}")
     report: dict = {
         "backup_id": backup_id,
+        "operation_id": manifest.get("operation_id"),
+        "created_at": manifest.get("created_at"),
+        "salt_fp": manifest.get("salt_fp"),
+        "state_sha256": manifest.get("state_sha256"),
+        "counts": manifest.get("counts", {}),
+        "unlinked_sites": manifest.get("unlinked_sites", []),
         "dir": str(backup_dir),
         "files": {},
     }
-    for filename, entry in sorted(manifest.get("files", {}).items()):
+    for filename in _BACKUP_REQUIRED_FILES:
+        entry = files.get(filename)
+        if not isinstance(entry, dict):
+            raise TypeError(f"Entrada de arquivo inválida: {filename}")
         target = backup_dir / filename
         if not target.is_file():
             raise RuntimeError(f"Arquivo ausente no backup: {filename}")
@@ -572,14 +902,211 @@ def verify_pre_switch_backup(backup_id: str) -> dict:
         if digest != entry.get("sha256"):
             raise RuntimeError(f"Checksum divergente: {filename}")
         payload = json.loads(target.read_text(encoding="utf-8"))
-        count = len(payload.get(filename.removesuffix(".json"), []))
-        if count != entry.get("count"):
+        if not isinstance(payload, dict):
+            raise TypeError(f"Payload inválido: {filename}")
+        key = filename.removesuffix(".json")
+        items = payload.get(key)
+        if not isinstance(items, list):
+            raise TypeError(f"Lista inválida: {filename}")
+        if len(items) != entry.get("count"):
             raise RuntimeError(f"Contagem divergente: {filename}")
-        report["files"][filename] = {"count": count}
+        report["files"][filename] = {"count": len(items)}
+    personas_payload, scripts_payload = _load_backup_payloads(backup_dir)
+    snapshot = _snapshot_from_backup(personas_payload, scripts_payload)
+    expected = manifest.get("state_sha256")
+    if expected and snapshot_hash(snapshot) != expected:
+        raise RuntimeError("Hash do snapshot do backup não confere.")
+    report["snapshot"] = snapshot
     return report
 
 
-def run_password_switch(old_key: bytes, new_key: bytes) -> dict:
+def _diff_snapshot(backup: dict, current: dict) -> dict:
+    def by_id(items: list[dict], key: str) -> dict:
+        return {str(item.get(key)): item for item in items if item.get(key)}
+
+    diffs: dict[str, Any] = {
+        "personas_added": [],
+        "personas_removed": [],
+        "personas_changed": [],
+        "sites_added": [],
+        "sites_removed": [],
+        "sites_changed": [],
+        "scripts_added": [],
+        "scripts_removed": [],
+        "scripts_changed": [],
+        "all_enabled_changed": False,
+        "profiles_changed": [],
+    }
+    b_personas = by_id(backup.get("personas", []), "id")
+    c_personas = by_id(current.get("personas", []), "id")
+    diffs["personas_added"] = sorted(set(c_personas) - set(b_personas))
+    diffs["personas_removed"] = sorted(set(b_personas) - set(c_personas))
+    for pid in sorted(set(b_personas) & set(c_personas)):
+        if b_personas[pid] != c_personas[pid]:
+            diffs["personas_changed"].append(pid)
+
+    b_sites = by_id(backup.get("sites", []), "app_id")
+    c_sites = by_id(current.get("sites", []), "app_id")
+    diffs["sites_added"] = sorted(set(c_sites) - set(b_sites))
+    diffs["sites_removed"] = sorted(set(b_sites) - set(c_sites))
+    for app_id in sorted(set(b_sites) & set(c_sites)):
+        if b_sites[app_id] != c_sites[app_id]:
+            diffs["sites_changed"].append(app_id)
+
+    b_scripts = by_id(backup.get("scripts", []), "id")
+    c_scripts = by_id(current.get("scripts", []), "id")
+    diffs["scripts_added"] = sorted(set(c_scripts) - set(b_scripts))
+    diffs["scripts_removed"] = sorted(set(b_scripts) - set(c_scripts))
+    for sid in sorted(set(b_scripts) & set(c_scripts)):
+        if b_scripts[sid] != c_scripts[sid]:
+            diffs["scripts_changed"].append(sid)
+
+    diffs["all_enabled_changed"] = bool(backup.get("all_enabled")) != bool(
+        current.get("all_enabled")
+    )
+    b_profiles = {
+        (p.get("app_id"), p.get("profile_id"))
+        for p in backup.get("profiles", [])
+    }
+    c_profiles = {
+        (p.get("app_id"), p.get("profile_id"))
+        for p in current.get("profiles", [])
+    }
+    diffs["profiles_changed"] = sorted(
+        [list(x) for x in b_profiles ^ c_profiles]
+    )
+    return diffs
+
+
+def compare_backup_to_current(
+    backup_id: str,
+    *,
+    require_latest: bool = True,
+) -> dict:
+    """Compara o backup C com o estado atual (v4).
+
+    Retorna `{ok, reason, differences, backup_counts, current_counts,
+    unlinked_sites, ...}`. Não levanta para stale/latest: o chamador mapeia
+    em 409. Levanta para backup inexistente/corrompido.
+    """
+    from pwm.db import get_connection
+
+    report = verify_pre_switch_backup(backup_id)
+    if require_latest and not is_latest_backup(backup_id):
+        return {
+            "ok": False,
+            "reason": "backup_not_current",
+            "hint": "Este backup não é o mais recente; verifique o último.",
+            "latest": latest_backup(),
+            **{k: report[k] for k in (
+                "backup_id", "operation_id", "created_at", "salt_fp",
+                "counts", "unlinked_sites",
+            )},
+        }
+    with get_connection() as conn:
+        current = _snapshot_from_conn(conn)
+        current_unlinked = unlinked_sites(conn=conn)
+    backup_snapshot = report.pop("snapshot")
+    backup_hash = snapshot_hash(backup_snapshot)
+    current_hash = snapshot_hash(current)
+    manifest_salt = report.get("salt_fp")
+    current_salt = _salt_fp_current()
+    if manifest_salt and current_salt and manifest_salt != current_salt:
+        return {
+            "ok": False,
+            "reason": "backup_wrong_installation",
+            "hint": "O backup veio de outra instalação (salt divergente).",
+            "backup_counts": snapshot_counts(backup_snapshot),
+            "current_counts": snapshot_counts(current),
+            "unlinked_sites": current_unlinked,
+            **{k: report[k] for k in (
+                "backup_id", "operation_id", "created_at", "salt_fp", "counts",
+            )},
+        }
+    if backup_hash == current_hash:
+        return {
+            "ok": True,
+            "backup_counts": snapshot_counts(backup_snapshot),
+            "current_counts": snapshot_counts(current),
+            "unlinked_sites": current_unlinked,
+            **{k: report[k] for k in (
+                "backup_id", "operation_id", "created_at", "salt_fp", "counts",
+            )},
+        }
+    return {
+        "ok": False,
+        "reason": "backup_stale",
+        "hint": "O estado atual mudou depois do backup; crie um novo backup.",
+        "backup_counts": snapshot_counts(backup_snapshot),
+        "current_counts": snapshot_counts(current),
+        "differences": _diff_snapshot(backup_snapshot, current),
+        "unlinked_sites": current_unlinked,
+        **{k: report[k] for k in (
+            "backup_id", "operation_id", "created_at", "salt_fp", "counts",
+        )},
+    }
+
+
+def restore_admin_from_backup(backup_id: str) -> bool:
+    """Restaura só o hash da admin do env.bak (rollback de falha tratada)."""
+    from pwm.config import restore_admin_hash
+
+    env_bak = password_switch_backup_path(backup_id) / "env.bak"
+    if not env_bak.is_file():
+        return False
+    line = env_bak.read_text(encoding="utf-8").strip()
+    if not line.startswith("ADMIN_PASSWORD_HASH="):
+        return False
+    restore_admin_hash(line.split("=", 1)[1])
+    return True
+
+
+def restore_pre_switch_backup(
+    backup_id: str,
+    *,
+    restore_admin: bool = True,
+    key: bytes | None = None,
+) -> dict:
+    """One-click restore (v4): replace personas/scripts + env.bak.
+
+    Não exige igualdade com o estado atual (o restore é para o estado
+    pré-troca). Não apaga sites, `all`/`temp-new`, `desktop_files` nem o DB.
+    """
+    from pwm import personas
+    from pwm import scripts as scripts_mod
+    from pwm.config import restore_admin_hash
+
+    report = verify_pre_switch_backup(backup_id)
+    backup_dir = Path(report["dir"])
+    personas_payload, scripts_payload = _load_backup_payloads(backup_dir)
+    p_report = personas.import_personas(
+        personas_payload,
+        replace=True,
+        key=key,
+        protected_ids={"all", "temp-new"},
+    )
+    s_report = scripts_mod.import_scripts(scripts_payload, replace=True)
+    admin_restored = False
+    env_bak = backup_dir / "env.bak"
+    if restore_admin and env_bak.is_file():
+        line = env_bak.read_text(encoding="utf-8").strip()
+        if line.startswith("ADMIN_PASSWORD_HASH="):
+            restore_admin_hash(line.split("=", 1)[1])
+            admin_restored = True
+    return {
+        "backup_id": backup_id,
+        "personas": p_report,
+        "scripts": s_report,
+        "admin_restored": admin_restored,
+    }
+
+
+def run_password_switch(
+    old_key: bytes,
+    new_key: bytes,
+    *,
+    lock: Any | None = None,
+) -> dict:
     """Troca de senha mestra por fases monotônicas retomáveis (v1 §4.5/D5;
     ciclo v2 do plano change-master-password-cycle §10: SEM re-encrypt).
 
@@ -605,8 +1132,33 @@ def run_password_switch(old_key: bytes, new_key: bytes) -> dict:
         raise RuntimeError("Migração do cofre em andamento; conclua-a antes.")
     del state, mode
 
+    # v4: prova a chave antiga no sentinel, mas só remove o sentinel depois
+    # que a fase decrypt passou. Se decrypt/metadados falharem, DB e sentinel
+    # continuam antigos e consistentes. Depois do rekey, o sentinel nunca é
+    # antigo: ele é removido antes do rekey e recriado no reconfirm.
+    sentinel_was_present = sentinel_exists()
+    if sentinel_was_present and not verify_sentinel(old_key):
+        # Recuperação de crash v3 (DB já rekeyado, sentinel antigo): se a
+        # chave atual abre o DB e é a própria retomada old==new, o sentinel
+        # é obsoleto e pode ser removido; o reconfirm cria o novo.
+        from pwm import db as _db_resume
+
+        if old_key == new_key and _db_resume.key_opens_database(
+            _db_resume.derive_db_key(old_key)
+        ):
+            invalidate_sentinel()
+            sentinel_was_present = False
+        else:
+            raise VaultKeyMismatch(SENTINEL_MISMATCH)
+    if lock is not None:
+        lock.update(phase="decrypt")
+        lock.check("decrypt")
+
     # --- fase 1: decrypt-all (idempotente: presença de .aes decide) ---
     record_vault_state("password_switch", stage="decrypt")
+    from pwm import maintenance as _maintenance
+
+    _maintenance.touch_marker(phase="decrypt")
     stage_decrypt = _switch_decrypt(old_key)
     if stage_decrypt["failed"] or stage_decrypt["skipped"]:
         return {
@@ -614,6 +1166,8 @@ def run_password_switch(old_key: bytes, new_key: bytes) -> dict:
             "complete": False,
             **stage_decrypt,
         }
+    if sentinel_was_present:
+        invalidate_sentinel()
 
     # --- fase 2: rekey do SQLCipher (P4: a db_key deriva da senha — sem
     # esta fase o próximo unlock não abre o DB). ANTES do reconfirm de
@@ -621,6 +1175,10 @@ def run_password_switch(old_key: bytes, new_key: bytes) -> dict:
     # que precisa abrir o DB para o export; depois do reconfirm a senha
     # velha não existe mais (retomada só teria a nova). ---
     record_vault_state("password_switch", stage="rekey")
+    if lock is not None:
+        lock.update(phase="rekey")
+        # Ainda é seguro cancelar até aqui: o DB não foi re-chaveado.
+        lock.check("decrypt")
     try:
         from pwm import db as _db
 
@@ -635,6 +1193,10 @@ def run_password_switch(old_key: bytes, new_key: bytes) -> dict:
 
     # --- fase 3: reconfirm — sentinela nova (0 `.aes` no meio) ---
     record_vault_state("password_switch", stage="reconfirm")
+    _maintenance.touch_marker(phase="reconfirm", rekey_done=True)
+    if lock is not None:
+        lock.update(phase="reconfirm", rekey_done=True)
+        lock.check("reconfirm")
     stage_reconfirm = _switch_reconfirm(new_key)
 
     clear_vault_state()

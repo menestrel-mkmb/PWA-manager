@@ -1,0 +1,226 @@
+"""v4: lock de manutenção, snapshot de backup, latest e restore.
+
+Cobre o contrato de docs/plans/vault-n-backup-v4.md sem depender do browser.
+"""
+import base64
+
+import bcrypt
+import pytest
+from db_helpers import add_persona, add_site, assign, init_db
+
+from pwm import config, maintenance, profiles_io, scripts, vault
+
+MASTER = b"mestra-v4"
+
+
+@pytest.fixture
+def v4_env(api_env, monkeypatch):
+    init_db()
+    vault.load_or_create_vault()
+    key = vault.derive_vault_key(MASTER)
+    vault.create_sentinel(key)
+    monkeypatch.setattr(profiles_io, "running_profile_dirs", lambda: frozenset())
+    return key
+
+
+def _b64(key: bytes) -> str:
+    return base64.b64encode(key).decode()
+
+
+async def _auth(client, key: bytes) -> None:
+    await client.post("/api/auth/login", json={"password": "testpw"})
+    r = await client.post(
+        "/api/auth/unlock",
+        json={"aes_key_b64": _b64(key), "confirmed": True},
+    )
+    assert r.status_code == 204
+
+
+def _seed_content() -> None:
+    add_persona("p1", "Pessoal")
+    add_site("s1", "Site 1")
+    assign("p1", "s1")
+    add_site("unlinked", "Sem persona")
+    scripts.create_script("Script 1", "", [{"key": "a", "value": 1}])
+
+
+def test_lock_marker_guard_and_startup_reconcile(app_env):
+    assert not maintenance.lock_is_held()
+    lock = maintenance.acquire(
+        operation_id="op-1", backup_id="pre-switch-x", timeout=0.2
+    )
+    try:
+        assert maintenance.lock_is_held()
+        with pytest.raises(maintenance.MaintenanceLocked):
+            maintenance.acquire(operation_id="op-2", timeout=0.05)
+        with pytest.raises(
+            (maintenance.MaintenanceBlocked, maintenance.MaintenanceLocked)
+        ):
+            maintenance.guard_mutation()
+        with maintenance.internal():
+            maintenance.guard_mutation()  # holder não é bloqueado
+        maintenance.write_marker(
+            "active", operation_id="op-1", backup_id="pre-switch-x"
+        )
+        with pytest.raises(maintenance.MaintenanceBlocked):
+            maintenance.guard_mutation()
+    finally:
+        lock.release()
+    assert not maintenance.lock_is_held()
+    maintenance.reconcile_startup()
+    assert (maintenance.read_marker() or {})["state"] == "interrupted"
+    with pytest.raises(maintenance.MaintenanceBlocked):
+        maintenance.guard_mutation()
+    maintenance.clear_marker()
+
+
+async def test_auth_renew_opens_new_15min_window(client, v4_env):
+    await _auth(client, v4_env)
+    before = (await client.get("/api/auth/session")).json()["expires_in"]
+    assert before > 0
+    r = await client.post("/api/auth/renew", json={"min_remaining_seconds": 600})
+    assert r.status_code == 200
+    assert r.json()["expires_in"] == config.get_settings().session_ttl_seconds
+    after = (await client.get("/api/auth/session")).json()["expires_in"]
+    assert after >= 890
+
+
+def test_backup_snapshot_compare_latest_and_restore(v4_env):
+    _seed_content()
+    before_scripts = scripts.list_scripts()
+    script = next(s for s in before_scripts if s["title"] == "Script 1")
+    backup = vault.backup_personas_scripts(operation_id="op-1")
+    assert backup["operation_id"] == "op-1"
+    assert backup["personas"] == 1
+    assert backup["sites"] == 1
+    assert backup["scripts"] == len(before_scripts)
+    assert [s["app_id"] for s in backup["unlinked_sites"]] == ["unlinked"]
+    assert vault.latest_backup()["backup_id"] == backup["backup_id"]
+
+    report = vault.compare_backup_to_current(backup["backup_id"])
+    assert report["ok"] is True
+    assert report["backup_counts"]["sites"] == 1
+
+    scripts.update_script(
+        script["id"], "Script 1", "mudou", [{"key": "a", "value": 2}]
+    )
+    stale = vault.compare_backup_to_current(backup["backup_id"])
+    assert stale["ok"] is False
+    assert stale["reason"] == "backup_stale"
+    assert script["id"] in stale["differences"]["scripts_changed"]
+
+    # Um novo backup passa a ser o latest; o antigo deixa de ser aceito.
+    newer = vault.backup_personas_scripts(operation_id="op-2")
+    old = vault.compare_backup_to_current(backup["backup_id"])
+    assert old["reason"] == "backup_not_current"
+    assert vault.compare_backup_to_current(newer["backup_id"])["ok"] is True
+
+    result = vault.restore_pre_switch_backup(backup["backup_id"])
+    assert result["scripts"]["removed"] == 0
+    restored = next(s for s in scripts.list_scripts() if s["title"] == "Script 1")
+    assert restored["prefs"] == [{"key": "a", "value": 1}]
+
+
+def test_backup_env_bak_restores_previous_admin(v4_env):
+    _seed_content()
+    old_hash = config.get_settings().admin_password_hash
+    assert old_hash
+    backup = vault.backup_personas_scripts(operation_id="op-admin")
+    assert (config.BACKUP_DIR / backup["backup_id"] / "env.bak").is_file()
+
+    config.overwrite_admin_hash("outra-admin-2026")
+    assert config.get_settings().admin_password_hash != old_hash
+    vault.restore_pre_switch_backup(backup["backup_id"])
+    restored = config.get_settings().admin_password_hash
+    assert restored == old_hash
+    assert bcrypt.checkpw(b"testpw", restored.encode())
+
+
+async def test_backup_api_content_latest_and_unlinked(client, v4_env):
+    await _auth(client, v4_env)
+    _seed_content()
+
+    # Sem acknowledge, o site só em all bloqueia a criação do backup.
+    r = await client.post("/api/vault/password-switch/backup", json={})
+    assert r.status_code == 409
+    assert r.json()["detail"]["reason"] == "unlinked_sites_required"
+
+    r = await client.post(
+        "/api/vault/password-switch/backup",
+        json={"acknowledge_unlinked": True},
+    )
+    assert r.status_code == 200
+    backup = r.json()
+    assert backup["operation_id"]
+    r = await client.post(
+        "/api/vault/password-switch/verify-backup",
+        json={"backup_id": backup["backup_id"]},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] is True
+
+    script = scripts.list_scripts()[0]
+    scripts.update_script(
+        script["id"], "Script 1", "", [{"key": "a", "value": 3}]
+    )
+    r = await client.post(
+        "/api/vault/password-switch/verify-backup",
+        json={"backup_id": backup["backup_id"]},
+    )
+    assert r.status_code == 409
+    assert r.json()["detail"]["reason"] == "backup_stale"
+
+    r = await client.post(
+        "/api/vault/password-switch/backup",
+        json={"acknowledge_unlinked": True},
+    )
+    newer = r.json()
+    r = await client.post(
+        "/api/vault/password-switch/verify-backup",
+        json={"backup_id": backup["backup_id"]},
+    )
+    assert r.status_code == 409
+    assert r.json()["detail"]["reason"] == "backup_not_current"
+    r = await client.post(
+        "/api/vault/password-switch/verify-backup",
+        json={"backup_id": newer["backup_id"]},
+    )
+    assert r.status_code == 200
+
+
+async def test_maintenance_guard_blocks_http_mutations(client, v4_env):
+    await _auth(client, v4_env)
+    maintenance.write_marker("failed", operation_id="op-guard")
+    try:
+        r = await client.post("/api/personas", json={"name": "x"})
+        assert r.status_code == 409
+        assert r.json()["detail"]["reason"] == "maintenance_blocked"
+        # Leitura continua liberada.
+        assert (await client.get("/api/personas")).status_code == 200
+        # O próprio backup é bloqueado pelo marker failed.
+        r = await client.post("/api/vault/password-switch/backup", json={})
+        assert r.status_code == 409
+    finally:
+        maintenance.clear_marker()
+
+
+def test_switch_removes_sentinel_before_reconfirm(app_env, monkeypatch):
+    init_db()
+    old_key = vault.derive_vault_key(b"velha")
+    new_key = vault.derive_vault_key(b"nova")
+    vault.load_or_create_vault()
+    vault.create_sentinel(old_key)
+
+    def _boom(_key):
+        raise RuntimeError("crash entre rekey e reconfirm")
+
+    monkeypatch.setattr(vault, "_switch_reconfirm", _boom)
+    with pytest.raises(RuntimeError):
+        vault.run_password_switch(old_key, new_key)
+
+    assert not vault.sentinel_exists(), (
+        "sentinel antigo não pode sobreviver ao rekey"
+    )
+    # O DB antigo ainda é a fonte de verdade; a chave antiga recria o sentinel.
+    vault.create_sentinel(old_key)
+    assert vault.verify_sentinel(old_key)

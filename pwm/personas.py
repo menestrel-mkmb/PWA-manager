@@ -208,14 +208,19 @@ def _link_profile(app_id: str, profile_id: str, key: bytes | None) -> bool:
 
 
 def import_personas(
-    payload: Any, *, replace: bool = False, key: bytes | None = None
+    payload: Any,
+    *,
+    replace: bool = False,
+    key: bytes | None = None,
+    protected_ids: set[str] | None = None,
 ) -> dict:
     """Merge (upsert por id) ou replace do manifesto de personas.
 
     - merge (default): personas existentes são sobrescritas pelo id, as
       demais permanecem intactas;
     - `replace=True`: personas não listadas são removidas (o balde `all`
-      é protegido; sites nunca são removidos);
+      é protegido; `protected_ids` permite preservar `temp-new` no restore
+      pré-troca; sites nunca são removidos);
     - id duplicado NO arquivo → `PersonaError` (export nunca gera; arquivo
       editado à mão é erro do usuário, último não deve "vencer" em
       silêncio);
@@ -357,7 +362,7 @@ def import_personas(
         # sites nunca saem). `persona_sites` manual porque o FK cascade
         # não está ligado (mesma lição de delete_persona).
         if replace:
-            keep = sorted(seen | {"all"})
+            keep = sorted(seen | {"all"} | set(protected_ids or ()))
             placeholders = ",".join("?" * len(keep))
             cur = conn.execute(
                 f"DELETE FROM personas WHERE id NOT IN ({placeholders})", keep

@@ -450,6 +450,49 @@ async def test_saga_backup_verify_switch(client, vault_env, api_env):
     await other.aclose()
 
 
+async def test_switch_combined_admin_inside_lock(client, vault_env, api_env):
+    """v4: admin e mestra no mesmo POST/lock; admin antiga restaurada em falha."""
+    import bcrypt
+
+    from pwm.config import get_settings
+
+    new_key = vault.derive_vault_key(NEW_MASTER.encode())
+    await _auth(client, vault_env)
+    backup = (
+        await client.post(
+            "/api/vault/password-switch/backup",
+            json={"acknowledge_unlinked": True},
+        )
+    ).json()
+    r = await client.post(
+        "/api/vault/password-switch",
+        json={
+            "old_aes_key_b64": _b64(vault_env),
+            "new_aes_key_b64": _b64(new_key),
+            "backup_id": backup["backup_id"],
+            "operation_id": backup["operation_id"],
+            "include_admin": True,
+            "current_admin_password": "testpw",
+            "new_admin_password": "nova-admin-2026",
+        },
+    )
+    assert r.status_code == 200, r.text
+    events = _sse_events(r.text)
+    assert events["complete"]["complete"] is True
+    assert vault.verify_sentinel(new_key)
+    assert bcrypt.checkpw(
+        b"nova-admin-2026", get_settings().admin_password_hash.encode()
+    )
+    assert (
+        await client.post(
+            "/api/auth/login", json={"password": "nova-admin-2026"}
+        )
+    ).status_code == 200
+    assert (
+        await client.post("/api/auth/login", json={"password": "testpw"})
+    ).status_code == 401
+
+
 async def test_switch_resume_post_reconfirm(client, vault_env):
     """Retomada pós-reconfirm: old == new (a ATUAL prova o sentinel já
     reescrito); o guard 400 impede trocar de novo com senha diferente."""
