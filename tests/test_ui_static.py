@@ -1213,6 +1213,30 @@ def test_password_switch_derives_from_new_and_proves_replicated_admin() -> None:
     )
 
 
+def test_password_switch_backup_refs_are_exposed_and_reset() -> None:
+    """P0 do passo de backup (2026-12-11): `backup`/`verified` são usados no
+    template, mas ficavam fora do return do setup() — o passo "verificar"
+    estourava em `backup.dir` e a tela ficava vazia. O novo backup também
+    precisa invalidar a verificação anterior."""
+    wizard = (UI / "components" / "ChangePasswordWizard.js").read_text(
+        encoding="utf-8",
+    )
+    return_block = wizard.split("return {", 1)[1].split("\n        };", 1)[0]
+
+    assert "backup, verified" in return_block, (
+        "refs do passo de backup fora do return do setup()"
+    )
+    assert "backup?.dir" in wizard, (
+        "template do passo 'verificar' ainda acessa backup.dir sem guarda"
+    )
+    assert "verified.value = null" in wizard, (
+        "novo backup não invalida a verificação anterior"
+    )
+    assert "backup.value = null" in wizard, (
+        "reset do wizard não limpa o backup anterior"
+    )
+
+
 def test_password_form_shared_by_setup_and_switch() -> None:
     """§4.1/2.5: setup e troca usam a MESMA fonte de formulário (1 ou 2
     pares, medidor e checklist); só o wizard prova as senhas atuais antes."""

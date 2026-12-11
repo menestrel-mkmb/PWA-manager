@@ -307,8 +307,12 @@ export default {
         async function createBackup() {
             busy.value = true;
             errorMsg.value = "";
+            verified.value = null; // novo backup invalida a verificação anterior
             try {
                 backup.value = await Api.post("/vault/password-switch/backup");
+                if (!backup.value?.backup_id) {
+                    throw new Error("O servidor não devolveu um backup válido.");
+                }
                 currentPhase.value = "verificar";
             } catch (e) {
                 errorMsg.value = hintOf(e);
@@ -318,6 +322,11 @@ export default {
 
         // Saga step 2: verificação do backup (sha256 + contagens)
         async function verifyBackup() {
+            if (!backup.value?.backup_id) {
+                errorMsg.value = "Backup ausente — crie o backup novamente.";
+                currentPhase.value = "backup";
+                return;
+            }
             busy.value = true;
             errorMsg.value = "";
             try {
@@ -351,6 +360,8 @@ export default {
             curMaster.value = "";
             curAdmin.value = "";
             oldKeyB64 = "";
+            backup.value = null;
+            verified.value = null;
             currentPhase.value = "senhas";
             confirmed.value = false;
             adminChanged.value = false;
@@ -468,7 +479,8 @@ export default {
             adminOnly, samePassword, masterIncluded, adminIncluded, unify,
             sameAsCurrent, newM, newM2, newA, newA2, badgeClass, loadStatus,
             verifyMaster, verifyAdmin, continueFlow, startAdminOnly,
-            createBackup, verifyBackup, startConfirm, submit, backToLogin,
+            createBackup, verifyBackup, backup, verified,
+            startConfirm, submit, backToLogin,
             rem, remedyBusy, decryptAll, restoreLegacy,
         };
     },
@@ -673,7 +685,7 @@ export default {
               <!-- Passo: verificação do backup -->
               <template v-else-if="currentPhase === 'verificar'">
                 <p class="text-secondary small">
-                  Backup criado em <code>{{ backup.dir }}</code>.
+                  Backup criado em <code>{{ backup?.dir || '—' }}</code>.
                   Agora o servidor <strong>relê os arquivos do disco</strong>
                   (sha256 + contagens) para provar que o backup está íntegro.
                 </p>
