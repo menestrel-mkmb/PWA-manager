@@ -18,6 +18,7 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useAuthStore } from "../stores/auth.js";
 import { useDashboardStore } from "../stores/dashboard.js";
+import { useDialogStore } from "../stores/dialog.js";
 import { Api } from "../lib/api.js";
 import { CryptoUtil, trimPasswordEdges } from "../lib/crypto.js";
 import { passwordRequirements, scorePassword } from "../lib/strength.js";
@@ -37,8 +38,18 @@ export default {
     setup() {
         const auth = useAuthStore();
         const store = useDashboardStore();
+        const dialog = useDialogStore();
 
         const status = ref(null);
+        const maintenanceState = ref(null);
+        const unlinkedSites = ref([]);
+        const acknowledgeUnlinked = ref(false);
+        const acknowledgedUnlinkedIds = ref([]);
+        const operationId = ref("");
+        const renewalRequired = ref(false);
+        const renewalRemainingMin = ref(0);
+        const recoveryBusy = ref(false);
+        const restorePreview = ref(null);
         const loading = ref(true);
         const busy = ref(false);
         const phase = ref("");
@@ -150,6 +161,8 @@ export default {
         async function loadStatus() {
             try {
                 status.value = await Api.get("/vault/password-switch/status");
+                maintenanceState.value = status.value?.maintenance || null;
+                unlinkedSites.value = status.value?.unlinked_sites || [];
             } catch (e) {
                 errorMsg.value = e.message;
             } finally {
@@ -286,10 +299,29 @@ export default {
         }
 
         // Caminho principal: sempre o PAR novo (as duas atuais já provadas).
-        function continueFlow() {
+        // v4: o gate de 10 min é só atenção no início; se a sessão estiver
+        // curta, o usuário renova (re-login) antes de criar o backup.
+        async function continueFlow() {
             if (!adminOk.value && !noAdmin.value) return;
+            if (!auth.expiresAt) await auth.checkSession();
+            if (auth.remainingSeconds() < 600) {
+                renewalRemainingMin.value = Math.max(
+                    0, Math.ceil(auth.remainingSeconds() / 60),
+                );
+                renewalRequired.value = true;
+                return;
+            }
             adminOnly.value = false;
             advanceAfterCurrent();
+        }
+
+        function renewForMaintenance() {
+            auth.returnToSecurity = true;
+            auth.backToLogin();
+        }
+
+        function cancelRenewal() {
+            renewalRequired.value = false;
         }
 
         // Atalho separado: grava só o hash do admin (D-c). Em divergente as
@@ -308,16 +340,40 @@ export default {
             busy.value = true;
             errorMsg.value = "";
             verified.value = null; // novo backup invalida a verificação anterior
+            restorePreview.value = null;
             try {
-                backup.value = await Api.post("/vault/password-switch/backup");
+                const ackIds = acknowledgeUnlinked.value
+                    ? unlinkedSites.value.map(s => s.app_id)
+                    : [];
+                backup.value = await Api.post("/vault/password-switch/backup", {
+                    acknowledge_unlinked: acknowledgeUnlinked.value,
+                    acknowledged_unlinked_ids: ackIds,
+                });
                 if (!backup.value?.backup_id) {
                     throw new Error("O servidor não devolveu um backup válido.");
                 }
+                operationId.value = backup.value.operation_id || "";
+                unlinkedSites.value = backup.value.unlinked_sites || [];
+                acknowledgedUnlinkedIds.value = ackIds;
                 currentPhase.value = "verificar";
             } catch (e) {
+                const detail = e.detail || {};
+                if (detail.unlinked_sites) {
+                    unlinkedSites.value = detail.unlinked_sites;
+                    acknowledgeUnlinked.value = false;
+                    acknowledgedUnlinkedIds.value = [];
+                }
                 errorMsg.value = hintOf(e);
             }
             busy.value = false;
+        }
+
+        function backToBackup() {
+            currentPhase.value = "backup";
+            backup.value = null;
+            verified.value = null;
+            operationId.value = "";
+            errorMsg.value = "";
         }
 
         // Saga step 2: verificação do backup (sha256 + contagens)
@@ -334,8 +390,17 @@ export default {
                     "/vault/password-switch/verify-backup",
                     { backup_id: backup.value.backup_id },
                 );
+                if (verified.value?.unlinked_sites) {
+                    unlinkedSites.value = verified.value.unlinked_sites;
+                }
                 currentPhase.value = "nova";
             } catch (e) {
+                const detail = e.detail || {};
+                if (detail.unlinked_sites) {
+                    unlinkedSites.value = detail.unlinked_sites;
+                    acknowledgeUnlinked.value = false;
+                    acknowledgedUnlinkedIds.value = [];
+                }
                 errorMsg.value = hintOf(e);
             }
             busy.value = false;
@@ -369,97 +434,108 @@ export default {
 
         async function submit() {
             if (!confirmed.value || busy.value || !formOk.value) return;
-            busy.value = true;
             errorMsg.value = "";
             result.value = null;
             liveStage.value = "";
             try {
-                // Ordem do plano §4.5: admin PRIMEIRO — a troca da mestra
-                // invalida a sessão; admin trocado antes fica consistente.
-                if (adminIncluded.value) {
+                // v4: no caminho principal, a admin e a mestra vão no MESMO
+                // POST/lock. "Só admin" continua instantâneo e separado.
+                if (!masterIncluded.value) {
+                    busy.value = true;
                     phase.value = "Trocando a senha de administrador…";
                     await Api.post("/vault/admin-password", {
-                        // Replicada: curAdmin nunca foi preenchido — a prova
-                        // do admin é o MESMO string da mestra (D-b).
                         current_admin_password: trimPasswordEdges(
                             replicated.value ? curMaster.value : curAdmin.value,
                         ),
-                        new_admin_password: trimPasswordEdges(
-                            unify.value ? newM.value : newA.value,
-                        ),
+                        new_admin_password: trimPasswordEdges(newA.value),
                     });
-                    adminChanged.value = true;
-                }
-                if (masterIncluded.value) {
-                    if (!backup.value?.backup_id) {
-                        errorMsg.value = "Backup pré-troca ausente — recomece no passo do backup.";
-                        currentPhase.value = "backup";
-                        confirmed.value = false;
-                        busy.value = false;
-                        return;
-                    }
-                    const params = await Api.get("/config/crypto-params");
-                    phase.value = "Derivando a nova chave (neste navegador)…";
-                    // Retomada: a senha informada é a ATUAL (= a nova já
-                    // aplicada) — old == new é o contrato da retomada.
-                    const newKey = await CryptoUtil.deriveKey(
-                        // §2.1: fora da retomada a chave vem da senha NOVA
-                        // (curMaster é a ATUAL, provada no sentinel).
-                        trimPasswordEdges(
-                            resumeMode.value ? curMaster.value : newM.value,
-                        ),
-                        params.salt_b64, params.iterations,
-                    );
-                    phase.value = "Trocando senha mestra (fases ao vivo)…";
-                    await Api.streamSSE(
-                        "/vault/password-switch",
-                        {
-                            old_aes_key_b64: oldKeyB64,
-                            new_aes_key_b64: CryptoUtil.toBase64(newKey),
-                            backup_id: backup.value.backup_id,
-                        },
-                        {
-                            stage: (data) => {
-                                liveStage.value = data.stage;
-                                phase.value = STAGE_LABELS[data.stage]
-                                    || "Trocando senha mestra…";
-                            },
-                            complete: (data) => {
-                                result.value = data;
-                                phase.value = "";
-                                liveStage.value = "";
-                                if (data.reauth_required) {
-                                    // Sessão invalidada de propósito: limpa o erro
-                                    // para o próximo login não herdar a mensagem.
-                                    auth.errorMessage = "";
-                                }
-                            },
-                            error: (data) => {
-                                const msg = data?.error || "Falha na troca.";
-                                const partial = adminChanged.value;
-                                errorMsg.value = msg
-                                    + " — o cofre fica na senha ANTIGA; o backup "
-                                    + "pré-troca permite restaurar personas/scripts."
-                                    + (partial
-                                        ? " (A senha de administrador JÁ foi "
-                                          + "trocada — recomece com a senha NOVA.)"
-                                        : "");
-                                phase.value = "";
-                                if (partial) resetCurrentProof();
-                            },
-                        },
-                    );
-                } else {
                     adminDone.value = true;
+                    busy.value = false;
+                    confirmed.value = false;
+                    newA.value = newA2.value = "";
+                    loadStatus();
+                    return;
                 }
+
+                if (!backup.value?.backup_id) {
+                    errorMsg.value = "Backup pré-troca ausente — recomece no passo do backup.";
+                    currentPhase.value = "backup";
+                    confirmed.value = false;
+                    return;
+                }
+
+                busy.value = true;
+
+                // Renovação silenciosa no POST: o gate de 10 min do
+                // "Continuar" é atenção; aqui já estamos no fluxo.
+                if (auth.remainingSeconds() < 600) {
+                    phase.value = "Renovando a sessão para a manutenção…";
+                    await auth.renewSession();
+                }
+
+                const params = await Api.get("/config/crypto-params");
+                phase.value = "Derivando a nova chave (neste navegador)…";
+                const newKey = await CryptoUtil.deriveKey(
+                    trimPasswordEdges(
+                        resumeMode.value ? curMaster.value : newM.value,
+                    ),
+                    params.salt_b64, params.iterations,
+                );
+
+                const body = {
+                    old_aes_key_b64: oldKeyB64,
+                    new_aes_key_b64: CryptoUtil.toBase64(newKey),
+                    backup_id: backup.value.backup_id,
+                    operation_id: operationId.value || backup.value.operation_id,
+                    acknowledge_unlinked: acknowledgeUnlinked.value,
+                    acknowledged_unlinked_ids: acknowledgedUnlinkedIds.value,
+                    include_admin: adminIncluded.value,
+                    resume: resumeMode.value,
+                };
+                if (adminIncluded.value) {
+                    body.current_admin_password = trimPasswordEdges(
+                        replicated.value ? curMaster.value : curAdmin.value,
+                    );
+                    body.new_admin_password = trimPasswordEdges(
+                        unify.value ? newM.value : newA.value,
+                    );
+                }
+
+                phase.value = "Trocando senha mestra (fases ao vivo)…";
+                await Api.streamSSE(
+                    "/vault/password-switch",
+                    body,
+                    {
+                        stage: (data) => {
+                            liveStage.value = data.stage;
+                            phase.value = STAGE_LABELS[data.stage]
+                                || "Trocando senha mestra…";
+                        },
+                        complete: (data) => {
+                            result.value = data;
+                            adminChanged.value = adminIncluded.value;
+                            phase.value = "";
+                            liveStage.value = "";
+                            if (data.reauth_required) {
+                                auth.errorMessage = "";
+                            }
+                        },
+                        error: (data) => {
+                            const msg = data?.error || "Falha na troca.";
+                            errorMsg.value = msg;
+                            phase.value = "";
+                        },
+                    },
+                );
             } catch (e) {
-                const partial = adminChanged.value;
-                errorMsg.value = hintOf(e) + (partial
-                    ? " — a senha de administrador JÁ foi trocada; recomece "
-                      + "informando a senha de administrador NOVA."
-                    : "");
+                const detail = e.detail || {};
+                if (detail.unlinked_sites) {
+                    unlinkedSites.value = detail.unlinked_sites;
+                    acknowledgeUnlinked.value = false;
+                    acknowledgedUnlinkedIds.value = [];
+                }
+                errorMsg.value = hintOf(e);
                 phase.value = "";
-                if (partial) resetCurrentProof();
             }
             busy.value = false;
             confirmed.value = false;
@@ -471,6 +547,142 @@ export default {
             auth.backToLogin();
         }
 
+        // ---------------------------------------------------- recuperação v4
+        async function previewRestore() {
+            recoveryBusy.value = true;
+            errorMsg.value = "";
+            try {
+                restorePreview.value = await Api.get(
+                    "/vault/password-switch/restore/preview",
+                );
+            } catch (e) {
+                errorMsg.value = hintOf(e);
+            } finally {
+                recoveryBusy.value = false;
+            }
+        }
+
+        function restoreSummary() {
+            const p = restorePreview.value;
+            if (!p) return "";
+            const b = p.backup_counts || {};
+            const c = p.current_counts || {};
+            const diffs = p.differences || {};
+            const lines = [
+                `Backup: ${b.personas || 0} persona(s), ${b.sites || 0} site(s), `
+                + `${b.scripts || 0} script(s).`,
+                `Atual: ${c.personas || 0} persona(s), ${c.sites || 0} site(s), `
+                + `${c.scripts || 0} script(s).`,
+            ];
+            const changes = [];
+            for (const [k, v] of Object.entries(diffs)) {
+                if (Array.isArray(v) && v.length) changes.push(`${k}: ${v.join(", ")}`);
+                else if (v === true) changes.push(k);
+            }
+            if (changes.length) lines.push("Diferenças: " + changes.join("; "));
+            lines.push("A admin anterior será restaurada; o banco permanece na mestra atual.");
+            return lines.join("\n");
+        }
+
+        async function restoreMaintenance() {
+            if (!restorePreview.value) await previewRestore();
+            if (!restorePreview.value) return;
+            const typed = await dialog.prompt(
+                restoreSummary() + "\n\nDigite RESTAURAR para confirmar.",
+                {
+                    title: "Restaurar backup pré-troca",
+                    label: "Restaurar",
+                    danger: true,
+                    placeholder: "RESTAURAR",
+                },
+            );
+            if (typed !== "RESTAURAR") return;
+            recoveryBusy.value = true;
+            errorMsg.value = "";
+            try {
+                await Api.post("/vault/password-switch/restore", {
+                    operation_id: maintenanceState.value?.operation_id,
+                    backup_id: restorePreview.value.backup_id,
+                    confirm: "RESTAURAR",
+                });
+                restorePreview.value = null;
+                await loadStatus();
+                await store.load();
+            } catch (e) {
+                errorMsg.value = hintOf(e);
+            } finally {
+                recoveryBusy.value = false;
+            }
+        }
+
+        async function discardMaintenance() {
+            const failed = maintenanceState.value?.state === "failed";
+            const typed = await dialog.prompt(
+                (failed
+                    ? "Descartar a falha remove o vínculo guiado; o backup C e o "
+                      + "env.bak permanecem no disco. Uma nova troca será liberada."
+                    : "Cancelar a manutenção remove o vínculo guiado; o backup "
+                      + "C e o env.bak permanecem no disco. Uma nova troca será "
+                      + "liberada.")
+                + "\n\nDigite DESCARTAR para confirmar.",
+                {
+                    title: failed ? "Descartar manutenção" : "Cancelar manutenção",
+                    label: failed ? "Descartar" : "Cancelar manutenção",
+                    danger: true,
+                    placeholder: "DESCARTAR",
+                },
+            );
+            if (typed !== "DESCARTAR") return;
+            recoveryBusy.value = true;
+            errorMsg.value = "";
+            try {
+                await Api.post("/vault/password-switch/discard", {
+                    operation_id: maintenanceState.value?.operation_id,
+                    confirm: "DESCARTAR",
+                });
+                await loadStatus();
+            } catch (e) {
+                errorMsg.value = hintOf(e);
+            } finally {
+                recoveryBusy.value = false;
+            }
+        }
+
+        async function resumeMaintenance() {
+            recoveryBusy.value = true;
+            errorMsg.value = "";
+            try {
+                await Api.post("/vault/password-switch/resume", {
+                    operation_id: maintenanceState.value?.operation_id,
+                });
+                await loadStatus();
+            } catch (e) {
+                errorMsg.value = hintOf(e);
+            } finally {
+                recoveryBusy.value = false;
+            }
+        }
+
+        async function cancelActiveMaintenance() {
+            const ok = await dialog.confirm(
+                "Cancelar a manutenção antes do rekey? O DB e o sentinel "
+                + "continuam consistentes; a troca não será aplicada.",
+                { title: "Cancelar manutenção", label: "Cancelar manutenção", danger: true },
+            );
+            if (!ok) return;
+            recoveryBusy.value = true;
+            try {
+                await Api.post("/vault/password-switch/cancel", {
+                    operation_id: maintenanceState.value?.operation_id,
+                });
+                await loadStatus();
+            } catch (e) {
+                errorMsg.value = hintOf(e);
+            } finally {
+                recoveryBusy.value = false;
+            }
+        }
+
         return {
             auth, status, loading, busy, phase, liveStage, errorMsg, result,
             adminDone, adminChanged, confirmed, pre, stage, resumeMode, running,
@@ -479,7 +691,12 @@ export default {
             adminOnly, samePassword, masterIncluded, adminIncluded, unify,
             sameAsCurrent, newM, newM2, newA, newA2, badgeClass, loadStatus,
             verifyMaster, verifyAdmin, continueFlow, startAdminOnly,
-            createBackup, verifyBackup, backup, verified,
+            createBackup, verifyBackup, backToBackup, backup, verified,
+            operationId, maintenanceState, unlinkedSites, acknowledgeUnlinked,
+            renewalRequired, renewalRemainingMin, renewForMaintenance,
+            cancelRenewal, recoveryBusy, restorePreview,
+            previewRestore, restoreSummary, restoreMaintenance,
+            discardMaintenance, resumeMaintenance, cancelActiveMaintenance,
             startConfirm, submit, backToLogin,
             rem, remedyBusy, decryptAll, restoreLegacy,
         };
@@ -493,6 +710,59 @@ export default {
             </h5>
 
             <div v-if="loading" class="text-secondary">Verificando pré-condições…</div>
+
+            <!-- v4: recuperação de manutenção (interrupted/failed/active) -->
+            <template v-else-if="maintenanceState && ['failed', 'interrupted', 'active'].includes(maintenanceState.state)">
+              <div class="alert"
+                   :class="maintenanceState.state === 'failed' ? 'alert-danger' : 'alert-warning'">
+                <strong v-if="maintenanceState.state === 'failed'">Manutenção falhou.</strong>
+                <strong v-else-if="maintenanceState.state === 'interrupted'">Manutenção interrompida.</strong>
+                <strong v-else>Manutenção em andamento.</strong>
+                <div class="small mt-1">{{ maintenanceState.hint || 'Resolva a manutenção antes de qualquer mutação.' }}</div>
+                <div class="small mt-1" v-if="maintenanceState.operation_id">
+                  Operação: <code>{{ maintenanceState.operation_id }}</code>
+                  <span v-if="maintenanceState.phase"> · fase: <code>{{ maintenanceState.phase }}</code></span>
+                </div>
+              </div>
+
+              <template v-if="maintenanceState.state === 'failed'">
+                <div v-if="restorePreview" class="alert alert-light border py-2 small">
+                  <pre class="mb-0" style="white-space:pre-wrap">{{ restoreSummary() }}</pre>
+                </div>
+                <button class="btn btn-primary w-100 mb-2"
+                        :disabled="recoveryBusy" @click="previewRestore">
+                  <span v-if="recoveryBusy" class="spinner-border spinner-border-sm me-1"></span>
+                  <i v-else class="bi bi-eye me-1"></i>Ver prévia do restore
+                </button>
+                <button class="btn btn-danger w-100 mb-2"
+                        :disabled="recoveryBusy" @click="restoreMaintenance">
+                  <i class="bi bi-arrow-counterclockwise me-1"></i>Restaurar backup pré-troca
+                </button>
+                <button class="btn btn-outline-secondary w-100"
+                        :disabled="recoveryBusy" @click="discardMaintenance">
+                  Descartar falha e continuar
+                </button>
+              </template>
+
+              <template v-else-if="maintenanceState.state === 'interrupted'">
+                <button class="btn btn-primary w-100 mb-2"
+                        :disabled="recoveryBusy" @click="resumeMaintenance">
+                  <span v-if="recoveryBusy" class="spinner-border spinner-border-sm me-1"></span>
+                  <i v-else class="bi bi-play-fill me-1"></i>Retomar manutenção
+                </button>
+                <button class="btn btn-outline-secondary w-100"
+                        :disabled="recoveryBusy" @click="discardMaintenance">
+                  Cancelar manutenção
+                </button>
+              </template>
+
+              <template v-else>
+                <button class="btn btn-outline-danger w-100"
+                        :disabled="recoveryBusy" @click="cancelActiveMaintenance">
+                  Cancelar manutenção (antes do rekey)
+                </button>
+              </template>
+            </template>
 
             <!-- Sucesso da mestra: sessão antiga invalidada (reauth_required) -->
             <template v-else-if="result && result.reauth_required">
@@ -530,13 +800,15 @@ export default {
               </div>
             </template>
 
-            <!-- Falha parcial do run: guia "senha antiga ainda vale" -->
+            <!-- Falha do run: estado depende da fase (não afirmar "senha antiga") -->
             <template v-else-if="result && !result.complete">
               <div class="alert alert-danger">
-                A troca <strong>não concluiu</strong>. O cofre continua na
-                senha ANTIGA (outra fase pode ser retomada). Não apague nada —
-                restaure personas e scripts do backup pré-troca
-                ({{ result.backup?.dir || 'data/backups/' }}) se preciso.
+                A troca <strong>não concluiu</strong>. Se a falha foi antes do
+                rekey, as senhas continuam as anteriores; se o rekey já
+                concluiu, o banco está na <strong>nova mestra</strong> e a
+                admin foi restaurada. Use a recuperação da aba Segurança;
+                não apague nada. Backup pré-troca:
+                <code>{{ result.backup?.dir || 'data/backups/' }}</code>.
               </div>
               <pre class="small bg-dark text-light p-2 rounded">{{ JSON.stringify(result, null, 1) }}</pre>
               <button class="btn btn-outline-secondary w-100" @click="result = null; loadStatus()">
@@ -666,19 +938,44 @@ export default {
               <!-- Passo: backup forçado de personas+scripts -->
               <template v-else-if="currentPhase === 'backup'">
                 <p class="text-secondary small">
-                  Antes de re-chavear, um backup de <strong>personas e
+                  Antes de re-chavear, um backup de <strong>personas, sites e
                   scripts</strong> é gravado em <code>data/backups/</code>.
                   Ele é a rede de segurança: se a troca falhar no meio,
                   é dele que se restauram personas e scripts.
                 </p>
-                <button class="btn btn-primary w-100" :disabled="busy"
+
+                <div v-if="unlinkedSites.length" class="alert alert-warning py-2 small">
+                  <strong>Sites sem persona não entram no backup.</strong>
+                  <ul class="mb-1 mt-1">
+                    <li v-for="s in unlinkedSites" :key="s.app_id">
+                      {{ s.name || s.app_id }} <span class="text-secondary">({{ s.url }})</span>
+                    </li>
+                  </ul>
+                  Eles não são criptografados, mas não serão restaurados a partir
+                  deste backup. Vincule-os em Personas ou continue ciente.
+                  <div class="form-check mt-2">
+                    <input class="form-check-input" type="checkbox" id="ack-unlinked"
+                           v-model="acknowledgeUnlinked">
+                    <label class="form-check-label" for="ack-unlinked">
+                      Continuar sem vincular esses sites
+                    </label>
+                  </div>
+                  <button class="btn btn-sm btn-outline-secondary mt-2"
+                          :disabled="busy" @click="loadStatus">
+                    <i class="bi bi-arrow-clockwise me-1"></i>Atualizar lista
+                  </button>
+                </div>
+
+                <button class="btn btn-primary w-100"
+                        :disabled="busy || (unlinkedSites.length > 0 && !acknowledgeUnlinked)"
                         @click="createBackup">
                   <i class="bi bi-download me-1"></i>
-                  {{ busy ? 'Criando backup…' : 'Criar backup de personas e scripts' }}
+                  {{ busy ? 'Criando backup…' : 'Criar backup de personas, sites e scripts' }}
                 </button>
                 <div v-if="backup" class="alert alert-light border py-2 small mt-3">
                   <code>{{ backup.dir }}</code>
-                  ({{ backup.personas }} persona(s), {{ backup.scripts }} script(s))
+                  ({{ backup.personas }} persona(s), {{ backup.sites }} site(s),
+                  {{ backup.profiles }} perfil(is), {{ backup.scripts }} script(s))
                 </div>
               </template>
 
@@ -686,16 +983,31 @@ export default {
               <template v-else-if="currentPhase === 'verificar'">
                 <p class="text-secondary small">
                   Backup criado em <code>{{ backup?.dir || '—' }}</code>.
-                  Agora o servidor <strong>relê os arquivos do disco</strong>
-                  (sha256 + contagens) para provar que o backup está íntegro.
+                  O servidor relê os arquivos (sha256), confere o
+                  <strong>latest da operação</strong> e compara personas,
+                  sites e scripts com o estado atual.
                 </p>
                 <button class="btn btn-primary w-100" :disabled="busy"
                         @click="verifyBackup">
                   <i class="bi bi-check2-square me-1"></i>
                   {{ busy ? 'Verificando…' : 'Verificar backup' }}
                 </button>
+                <button v-if="errorMsg" class="btn btn-outline-secondary w-100 mt-2"
+                        :disabled="busy" @click="backToBackup">
+                  <i class="bi bi-arrow-left me-1"></i>Criar novo backup
+                </button>
+                <div v-if="unlinkedSites.length" class="alert alert-warning py-2 small mt-2">
+                  Ainda há sites sem persona que não entram neste backup:
+                  {{ unlinkedSites.map(s => s.name || s.app_id).join(', ') }}.
+                  Se a lista mudou depois do backup, crie um novo.
+                </div>
                 <div v-if="verified" class="alert alert-success py-2 small mt-3">
                   Backup verificado — pronto para trocar.
+                  <div v-if="verified.backup_counts" class="mt-1">
+                    {{ verified.backup_counts.personas }} persona(s),
+                    {{ verified.backup_counts.sites }} site(s),
+                    {{ verified.backup_counts.scripts }} script(s).
+                  </div>
                 </div>
               </template>
 
@@ -802,6 +1114,36 @@ export default {
               {{ errorMsg }}
             </div>
 
+          </div>
+        </div>
+
+        <!-- v4: gate de atenção da sessão (10 min) -->
+        <div v-if="renewalRequired" class="pwm-modal-backdrop">
+          <div class="pwm-modal" style="width: min(460px, 94vw)" role="alertdialog"
+               aria-modal="true" aria-labelledby="pwm-renew-title">
+            <div class="pwm-modal-header">
+              <span id="pwm-renew-title">
+                <i class="bi bi-clock-history me-2"></i>Renove a sessão para continuar a troca
+              </span>
+            </div>
+            <div class="pwm-modal-body" style="padding: 1.25rem 1rem">
+              <p class="mb-2">
+                Para garantir o ciclo de verificação e manutenção, pedimos que
+                você renove a sessão do PWA Manager. Feche todos os PWAs e dê
+                atenção à troca de senha para evitar perda de dados sensíveis
+                ou relevantes.
+              </p>
+              <p class="mb-0 text-secondary small">
+                A sessão atual tem {{ renewalRemainingMin }} min restantes; o
+                mínimo para iniciar a manutenção é 10 min.
+              </p>
+            </div>
+            <div class="pwm-modal-footer">
+              <button type="button" class="btn btn-outline-secondary"
+                      @click="cancelRenewal">Cancelar</button>
+              <button type="button" class="btn btn-primary" autofocus
+                      @click="renewForMaintenance">Entrar de novo e renovar</button>
+            </div>
           </div>
         </div>
       </div>

@@ -1205,11 +1205,15 @@ def test_password_switch_derives_from_new_and_proves_replicated_admin() -> None:
     assert "replicated.value ? curMaster.value : curAdmin.value" in wizard, (
         "admin replicado ainda envia current_admin_password vazio"
     )
-    assert "adminChanged" in wizard and "JÁ foi trocada" in wizard, (
-        "falha parcial sem aviso honesto"
+    assert "adminChanged" in wizard, "sucesso não sinaliza admin trocada"
+    assert "JÁ foi trocada" not in wizard, (
+        "copy antiga de falha parcial ainda afirma admin trocada"
+    )
+    assert "admin foi restaurada" in wizard, (
+        "falha v4 não informa que a admin foi restaurada"
     )
     assert "resetCurrentProof" in wizard, (
-        "recomeço pós-falha não guia a senha admin NOVA"
+        "reset do wizard ausente"
     )
 
 
@@ -1235,6 +1239,33 @@ def test_password_switch_backup_refs_are_exposed_and_reset() -> None:
     assert "backup.value = null" in wizard, (
         "reset do wizard não limpa o backup anterior"
     )
+
+
+def test_v4_maintenance_session_backup_and_recovery_ui() -> None:
+    """v4: gate de sessão, aviso de sites, latest/stale e recuperação."""
+    wizard = (UI / "components" / "ChangePasswordWizard.js").read_text(
+        encoding="utf-8",
+    )
+    auth = (UI / "stores" / "auth.js").read_text(encoding="utf-8")
+
+    for token in ("renewSession", "/auth/renew", "remainingSeconds"):
+        assert token in auth, f"renovação de sessão ausente: {token}"
+    for token in (
+        "renewalRequired",
+        "Renove a sessão para continuar a troca",
+        "10 min",
+        "unlinkedSites",
+        "acknowledgeUnlinked",
+        "acknowledged_unlinked_ids",
+        "/vault/password-switch/restore/preview",
+        "/vault/password-switch/restore",
+        "/vault/password-switch/discard",
+        "/vault/password-switch/resume",
+        "RESTAURAR",
+        "DESCARTAR",
+        "maintenanceState",
+    ):
+        assert token in wizard, f"contrato v4 ausente no wizard: {token}"
 
 
 def test_password_form_shared_by_setup_and_switch() -> None:

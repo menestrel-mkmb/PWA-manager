@@ -18,6 +18,8 @@ export const useAuthStore = defineStore("auth", () => {
     const setupState = ref(null);
     // Detalhe estruturado do último erro de unlock (ex.: {replacable: true})
     const unlockDetail = ref(null);
+    // v4: re-login pedido pelo gate de manutenção deve voltar à Segurança.
+    const returnToSecurity = ref(false);
 
     // 'locking' mantém o Dashboard montado: o SecureLockBtn conduz o fluxo
     const currentView = computed(() => {
@@ -104,6 +106,12 @@ export const useAuthStore = defineStore("auth", () => {
             state.value = "recovery";
         } else {
             state.value = "dashboard";
+            // v4: o modal de renovação pediu re-login; o usuário volta para
+            // a aba Segurança e recomeça a troca com um backup fresco.
+            if (returnToSecurity.value) {
+                useDashboardStore().mainTab = "seguranca";
+                returnToSecurity.value = false;
+            }
         }
         // F3: o relógio da sessão começa com a aba pronta para uso.
         checkSession();
@@ -176,6 +184,21 @@ export const useAuthStore = defineStore("auth", () => {
         scheduleExpiry(body?.expires_in);
     }
 
+    // v4: nova janela de 15 min sem trocar a chave. Chamado em silêncio no
+    // POST da troca; o gate de 10 min no "Continuar" é só atenção.
+    async function renewSession() {
+        const body = await Api.post("/auth/renew", {
+            min_remaining_seconds: 600,
+        });
+        scheduleExpiry(body?.expires_in);
+        return body;
+    }
+
+    function remainingSeconds() {
+        if (!expiresAt.value) return 0;
+        return Math.max(0, Math.floor((expiresAt.value - Date.now()) / 1000));
+    }
+
     // ES-D2: limpa as stores e desmonta o Dashboard — nada resta no DOM.
     function hardExpire() {
         if (sessionExpired.value) return;      // idempotente (N pedidos paralelos)
@@ -227,8 +250,9 @@ export const useAuthStore = defineStore("auth", () => {
 
     return {
         state, errorMessage, currentView, sessionExpired, setupState,
-        unlockDetail, expiresAt, bootstrap, login, unlock, enterLockingMode,
-        onLockComplete, backToLogin, ackSessionExpired,
-        postDerivedKey, finishUnlock, checkSession,
+        unlockDetail, expiresAt, returnToSecurity, bootstrap, login, unlock,
+        enterLockingMode, onLockComplete, backToLogin, ackSessionExpired,
+        postDerivedKey, finishUnlock, checkSession, renewSession,
+        remainingSeconds,
     };
 });
