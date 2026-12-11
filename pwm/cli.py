@@ -1,4 +1,5 @@
 import atexit
+import functools
 import os
 import sys
 from pathlib import Path
@@ -15,6 +16,26 @@ from pwm.recovery import run_full_scan
 
 app = typer.Typer(help="PWA Manager v2 CLI", no_args_is_help=True)
 console = Console()
+
+
+def _guard_mutation(fn):
+    """Bloqueia comandos mutantes durante lock/marker de manutenção (v4)."""
+
+    @functools.wraps(fn)
+    def _wrapped(*args, **kwargs):
+        from pwm import maintenance
+
+        try:
+            maintenance.guard_mutation()
+        except maintenance.MaintenanceBlocked as e:
+            console.print(f"[red]⛔ {e.hint}[/]")
+            raise typer.Exit(1) from e
+        except maintenance.MaintenanceLocked as e:
+            console.print(f"[red]⛔ {e}[/]")
+            raise typer.Exit(1) from e
+        return fn(*args, **kwargs)
+
+    return _wrapped
 
 # Contorno documentado para caixas sem o runtime. VIVE só no ambiente do
 # processo (Environment= da unit) — NUNCA no .env: Settings é extra="forbid"
@@ -157,6 +178,7 @@ def _cli_main(
 
 
 @app.command()
+@_guard_mutation
 def init():
     """Inicializa estrutura, DB e gera hash admin se não existir.
 
@@ -403,6 +425,7 @@ def service_enable():
 
 
 @app.command()
+@_guard_mutation
 def recovery(
     full_scan: bool = typer.Option(False, "--full-scan"),
     strict: bool = typer.Option(
@@ -482,6 +505,7 @@ def db_backup(
 
 
 @db_app.command("rebuild-from-snapshot")
+@_guard_mutation
 def db_rebuild_from_snapshot(snapshot: Path = typer.Argument(...)):
     """Recria personas/sites/vínculos a partir de um config JSON salvo."""
     _ensure_db_key()
@@ -544,6 +568,7 @@ def catalog_restore():
 
 
 @app.command()
+@_guard_mutation
 def merge(
     output: Path | None = typer.Option(None, "--output", "-o"),
     backup: bool = typer.Option(True, "--backup/--no-backup"),
@@ -579,6 +604,7 @@ def sync():
 
 
 @app.command()
+@_guard_mutation
 def lock(
     force: bool = typer.Option(False, "--force", help="Ignora .lock files"),
     timeout: float = typer.Option(
@@ -719,6 +745,7 @@ def script_show(script_id: str):
 
 
 @script_app.command("create")
+@_guard_mutation
 def script_create(
     title: str,
     description: str = typer.Option("", "--description"),
@@ -743,6 +770,7 @@ def script_create(
 
 
 @script_app.command("delete")
+@_guard_mutation
 def script_delete(script_id: str):
     """Remove um script do catálogo (não mexe nos user.js)."""
     _ensure_db_key()
@@ -765,6 +793,7 @@ def _batch_targets(site: list[str] | None, all_sites: bool) -> list[str]:
 
 
 @script_app.command("apply")
+@_guard_mutation
 def script_apply(
     script_id: str,
     site: list[str] = typer.Option(None, "--site", help="app_id (repetível)"),
@@ -792,6 +821,7 @@ def script_apply(
 
 
 @script_app.command("remove")
+@_guard_mutation
 def script_remove(
     script_id: str,
     site: list[str] = typer.Option(None, "--site", help="app_id (repetível)"),
@@ -838,6 +868,7 @@ def script_export(
 
 
 @script_app.command("import")
+@_guard_mutation
 def script_import(
     src: str = typer.Argument(..., help="Arquivo JSON exportado ('-' = stdin)"),
     replace: bool = typer.Option(
@@ -940,6 +971,7 @@ def persona_export(
 
 
 @persona_app.command("import")
+@_guard_mutation
 def persona_import(
     src: str = typer.Argument(..., help="Arquivo JSON exportado ('-' = stdin)"),
     replace: bool = typer.Option(
@@ -1037,6 +1069,7 @@ def addon_export(
 
 
 @addon_app.command("import")
+@_guard_mutation
 def addon_import(
     src: str = typer.Argument(..., help="Envelope JSON exportado ('-' = stdin)"),
     profile: str = typer.Option(..., "--profile", help="Perfil alvo (ULID)"),
@@ -1077,6 +1110,7 @@ def addon_import(
 
 
 @addon_app.command("rollback")
+@_guard_mutation
 def addon_rollback(
     profile: str = typer.Option(..., "--profile", help="Perfil alvo (ULID)"),
     addon_id: str = typer.Argument(ADDON_UBLOCK, help="ID do addon"),
@@ -1261,6 +1295,7 @@ def desktop_fix_kde(
 
 
 @app.command()
+@_guard_mutation
 def resolve(
     anomaly_type: str = typer.Option(..., "--type", help="ex.: orphan_archive"),
     entity_id: str = typer.Option(..., "--id"),
@@ -1348,6 +1383,7 @@ app.add_typer(vault_app, name="vault")
 
 
 @app.command()
+@_guard_mutation
 def restore(
     profile_id: str = typer.Argument(None, help="ID do perfil (.aes) a restaurar"),
     restore_all_flag: bool = typer.Option(
@@ -1436,6 +1472,7 @@ def vault_export(
 
 
 @vault_app.command("import")
+@_guard_mutation
 def vault_import(
     src: Path = typer.Argument(..., help="Bundle .tar.gz a restaurar"),
     assume_yes: bool = typer.Option(
@@ -1524,17 +1561,29 @@ def vault_change_master_password():
 
     import bcrypt
 
-    from pwm import strength
+    from pwm import maintenance, strength
     from pwm.config import get_settings, overwrite_admin_hash
     from pwm.vault import (
         backup_personas_scripts,
+        compare_backup_to_current,
         derive_vault_key,
         read_vault_state,
+        restore_admin_from_backup,
         run_password_switch,
         switch_precondition,
         verify_pre_switch_backup,
         verify_sentinel,
     )
+
+    try:
+        maintenance.ensure_no_pending_marker()
+    except maintenance.MaintenanceBlocked as e:
+        console.print(f"[red]⛔ {e.hint}[/]")
+        console.print(
+            "[yellow]Use `pwm vault resume-pre-switch`, "
+            "`restore-pre-switch` ou `discard-pre-switch`.[/]"
+        )
+        raise typer.Exit(1) from e
 
     # Gate puro (v3/F6.5: o comando TOCA o DB — runtime_state/precondições;
     # sem gate ele crashava em DatabaseLockedError contra o DB cifrado).
@@ -1543,28 +1592,36 @@ def vault_change_master_password():
     # com a chave antiga pós-reconfirm seria perda de dados.
     _ensure_db_key(seal=False)
 
-    # Precondições rígidas (rígidas: a troca mexe em todos os perfis).
-    reason, hint = switch_precondition()
-    if reason:
-        console.print(f"[red]⛔ Troca bloqueada ({reason}) — {hint}[/]")
-        raise typer.Exit(1)
-
     state = read_vault_state() or {}
     stage = state.get("stage") if state.get("mode") == "password_switch" else None
     resume = bool(stage)
+
+    # Precondições rígidas (rígidas: a troca mexe em todos os perfis).
+    # v4: retomada com sentinel ausente é permitida; uma troca nova não.
+    reason, hint = switch_precondition(allow_resume=resume)
+    if reason:
+        console.print(f"[red]⛔ Troca bloqueada ({reason}) — {hint}[/]")
+        raise typer.Exit(1)
     if stage:
         console.print(f"[yellow]⏳ Retomando troca de senha na fase '{stage}'[/]")
 
-    # v3 §5.1: prova da mestra ATUAL (boa prática, sempre — sentinel arbira).
+    # v3 §5.1/v4: prova da mestra ATUAL. Com sentinel, ele arbitra; sem
+    # sentinel (crash após a remoção), o DB é a fonte de verdade.
+    from pwm import db as _db_mod
+    from pwm.vault import sentinel_exists
+
     while True:
         master_pwd = typer.prompt(
             "Senha mestra (atual)", hide_input=True
         ).encode()
         old_key = derive_vault_key(master_pwd)
-        if verify_sentinel(old_key):
+        if sentinel_exists():
+            if verify_sentinel(old_key):
+                break
+        elif _db_mod.key_opens_database(_db_mod.derive_db_key(old_key)):
             break
         console.print(
-            f"[red]Senha mestra não confere com o sentinel atual "
+            f"[red]Senha mestra não confere com o cofre "
             f"(fase '{stage or 'decrypt'}').[/]"
         )
 
@@ -1612,6 +1669,7 @@ def vault_change_master_password():
         change_master = choice in ("1", "3")
         change_admin = choice in ("2", "3")
 
+    backup_info: dict | None = None
     if change_master and not resume:
         # Saga step 1: início sinalizado + backup (metade A sai aqui).
         auth_code = secrets.token_hex(28)
@@ -1624,13 +1682,33 @@ def vault_change_master_password():
             raise typer.Exit(1)
         console.print(
             f"[green]✅ Backup: {backup['personas']} persona(s), "
-            f"{backup['scripts']} script(s)[/] -> {backup['dir']}"
+            f"{backup['sites']} site(s), {backup['scripts']} script(s)[/] "
+            f"-> {backup['dir']}"
         )
+        unlinked = backup.get("unlinked_sites") or []
+        if unlinked:
+            console.print(
+                "[yellow]⚠️  Sites sem persona não entram no backup: "
+                + ", ".join(s.get("name") or s["app_id"] for s in unlinked)
+                + "[/]"
+            )
+            if not typer.confirm(
+                "Continuar sem vincular esses sites?", default=False
+            ):
+                raise typer.Exit(1)
+        comparison = compare_backup_to_current(backup["backup_id"])
+        if not comparison.get("ok"):
+            console.print(
+                f"[red]⛔ Backup não confere com o estado atual "
+                f"({comparison.get('reason')}): {comparison.get('hint')}[/]"
+            )
+            raise typer.Exit(1)
+        backup_info = backup
         console.print(f"  metade A do código de autorização: {auth_code[:28]}")
 
         # Saga step 2: verificação do backup (metade B sai aqui).
         verify_pre_switch_backup(backup["backup_id"])
-        console.print("[green]✅ Backup verificado (sha256 ok)[/]")
+        console.print("[green]✅ Backup verificado (sha256 + conteúdo ok)[/]")
         console.print(f"  metade B do código de autorização: {auth_code[28:]}")
 
         # Saga step 3: A+B digitado unido autoriza o pedido da senha nova.
@@ -1684,20 +1762,86 @@ def vault_change_master_password():
             # Replicada: a MESMA senha nova vira o hash do admin também.
             new_admin_pwd = new_master_pwd
 
-    # Execução: admin PRIMEIRO (a troca da mestra invalida a sessão/chave).
-    if change_admin and new_admin_pwd is not None:
-        overwrite_admin_hash(new_admin_pwd.decode())
-        console.print("[green]✅ Senha de administrador trocada (re-hash, 0600).[/]")
-
+    # Execução: admin e mestra dentro do MESMO lock/marker (v4).
     result = None
+    lock = None
+    admin_changed = False
     if change_master:
-        # Retomada pós-reconfirm: a chave digitada é a NOVA (sentinela já
-        # reescrita); decrypt-stage é no-op aqui (0 `.aes` — guard do
-        # chamador) e o rekey é idempotente.
-        result = (
-            run_password_switch(old_key, old_key) if resume
-            else run_password_switch(old_key, new_key)
+        marker = maintenance.read_marker() or {}
+        operation_id = (
+            (backup_info or {}).get("operation_id")
+            or marker.get("operation_id")
+            or secrets.token_hex(16)
         )
+        backup_id = (
+            (backup_info or {}).get("backup_id") or marker.get("backup_id")
+        )
+        try:
+            lock = maintenance.acquire(
+                operation_id=operation_id,
+                backup_id=backup_id,
+                owner="cli",
+            )
+            maintenance.write_marker(
+                "active",
+                operation_id=operation_id,
+                backup_id=backup_id,
+                phase="prepared",
+            )
+            with maintenance.internal():
+                if change_admin and new_admin_pwd is not None:
+                    overwrite_admin_hash(new_admin_pwd.decode())
+                    admin_changed = True
+                    console.print(
+                        "[green]✅ Senha de administrador trocada "
+                        "(re-hash, 0600).[/]"
+                    )
+                # Retomada pós-reconfirm: a chave digitada é a NOVA
+                # (sentinela já reescrita); decrypt-stage é no-op e o rekey
+                # é idempotente.
+                result = (
+                    run_password_switch(old_key, old_key, lock=lock)
+                    if resume
+                    else run_password_switch(old_key, new_key, lock=lock)
+                )
+            if result.get("complete"):
+                maintenance.clear_marker()
+            else:
+                maintenance.write_marker(
+                    "failed",
+                    operation_id=operation_id,
+                    backup_id=backup_id,
+                    phase=lock.metadata.get("phase") or "unknown",
+                    rekey_done=bool(lock.metadata.get("rekey_done")),
+                    admin_changed=admin_changed,
+                    failure={"phase": lock.metadata.get("phase"), "error": "incomplete"},
+                )
+                if admin_changed and backup_id:
+                    restore_admin_from_backup(backup_id)
+        except Exception as e:
+            maintenance.write_marker(
+                "failed",
+                operation_id=operation_id,
+                backup_id=backup_id,
+                phase=(lock.metadata.get("phase") if lock else "prepared"),
+                rekey_done=bool(lock.metadata.get("rekey_done")) if lock else False,
+                admin_changed=admin_changed,
+                failure={"phase": lock.metadata.get("phase") if lock else "prepared",
+                         "error": str(e)},
+            )
+            if admin_changed and backup_id:
+                try:
+                    restore_admin_from_backup(backup_id)
+                except Exception as rollback_error:  # noqa: BLE001
+                    console.print(
+                        f"[yellow]⚠️  rollback da admin falhou: "
+                        f"{rollback_error}[/]"
+                    )
+            console.print(f"[red]⛔ Troca falhou: {e}[/]")
+            raise typer.Exit(1) from e
+        finally:
+            if lock is not None:
+                lock.release()
 
     if change_master:
         _print_switch_report(result)
@@ -1713,10 +1857,152 @@ def vault_change_master_password():
             "systemctl --user restart pwa-manager[/]"
         )
     else:
+        if change_admin and new_admin_pwd is not None:
+            overwrite_admin_hash(new_admin_pwd.decode())
+            console.print(
+                "[green]✅ Senha de administrador trocada (re-hash, 0600).[/]"
+            )
         console.print(
             "[green]✅ Troca concluída: só a senha de administrador mudou "
             "(sessões existentes seguem válidas).[/]"
         )
+
+
+@vault_app.command("resume-pre-switch")
+def vault_resume_pre_switch():
+    """Recria o sentinel com a mestra que abre o DB (marker interrupted)."""
+    from pwm import db, maintenance
+    from pwm.vault import (
+        clear_vault_state,
+        create_sentinel,
+        derive_vault_key,
+        restore_admin_from_backup,
+        sentinel_exists,
+        verify_sentinel,
+    )
+
+    marker = maintenance.read_marker() or {}
+    if marker.get("state") != "interrupted":
+        console.print("[red]⛔ Não há manutenção interrompida para retomar.[/]")
+        raise typer.Exit(1)
+    pwd = typer.prompt(
+        "Master password (a que abre o banco)", hide_input=True
+    ).encode()
+    key = derive_vault_key(pwd)
+    if not db.key_opens_database(db.derive_db_key(key)):
+        console.print("[red]Senha mestra não abre o banco.[/]")
+        raise typer.Exit(1)
+    lock = maintenance.acquire(
+        operation_id=marker.get("operation_id") or "resume",
+        backup_id=marker.get("backup_id"),
+        owner="cli",
+    )
+    try:
+        with maintenance.internal():
+            if marker.get("admin_changed") and marker.get("backup_id"):
+                restore_admin_from_backup(marker["backup_id"])
+            if not sentinel_exists() or not verify_sentinel(key):
+                create_sentinel(key)
+            clear_vault_state()
+        maintenance.clear_marker()
+    finally:
+        lock.release()
+    console.print("[green]✅ Manutenção retomada; sentinel recriado.[/]")
+
+
+@vault_app.command("restore-pre-switch")
+def vault_restore_pre_switch():
+    """Restore one-click do backup da operação failed (replace + env.bak)."""
+    import json
+
+    from pwm import db, maintenance
+    from pwm.vault import (
+        clear_vault_state,
+        compare_backup_to_current,
+        create_sentinel,
+        derive_vault_key,
+        restore_pre_switch_backup,
+    )
+
+    marker = maintenance.read_marker() or {}
+    if marker.get("state") != "failed":
+        console.print("[red]⛔ Não há falha de manutenção para restaurar.[/]")
+        raise typer.Exit(1)
+    backup_id = marker.get("backup_id")
+    if not backup_id:
+        console.print("[red]⛔ Marker sem backup.[/]")
+        raise typer.Exit(1)
+    _ensure_db_key(seal=False)
+    preview = compare_backup_to_current(backup_id, require_latest=False)
+    console.print_json(json.dumps({
+        "backup_id": backup_id,
+        "ok": preview.get("ok"),
+        "backup_counts": preview.get("backup_counts"),
+        "current_counts": preview.get("current_counts"),
+        "differences": preview.get("differences"),
+    }, default=str))
+    typed = typer.prompt("Digite RESTAURAR para confirmar")
+    if typed != "RESTAURAR":
+        console.print("[yellow]Restore cancelado.[/]")
+        raise typer.Exit(1)
+    lock = maintenance.acquire(
+        operation_id=marker.get("operation_id") or "restore",
+        backup_id=backup_id,
+        owner="cli",
+    )
+    try:
+        with maintenance.internal():
+            pwd = typer.prompt(
+                "Master password (a que abre o banco)", hide_input=True
+            ).encode()
+            vault_key = derive_vault_key(pwd)
+            if not db.key_opens_database(db.derive_db_key(vault_key)):
+                console.print("[red]Senha mestra não abre o banco.[/]")
+                raise typer.Exit(1)
+            report = restore_pre_switch_backup(backup_id, key=vault_key)
+            create_sentinel(vault_key)
+            clear_vault_state()
+        maintenance.clear_marker()
+    finally:
+        lock.release()
+    console.print(
+        f"[green]✅ Restore concluído: {report['personas']['removed']} persona(s) "
+        f"removida(s), {report['scripts']['removed']} script(s) removido(s); "
+        f"admin restaurada={report['admin_restored']}.[/]"
+    )
+
+
+@vault_app.command("discard-pre-switch")
+def vault_discard_pre_switch():
+    """Descarta só o vínculo guiado; backup/env.bak permanecem no disco."""
+    from pwm import maintenance
+    from pwm.vault import clear_vault_state
+
+    marker = maintenance.read_marker() or {}
+    if marker.get("state") not in ("failed", "interrupted"):
+        console.print("[red]⛔ Não há manutenção pendente para descartar.[/]")
+        raise typer.Exit(1)
+    typed = typer.prompt("Digite DESCARTAR para confirmar")
+    if typed != "DESCARTAR":
+        console.print("[yellow]Descarte cancelado.[/]")
+        raise typer.Exit(1)
+    lock = maintenance.acquire(
+        operation_id=marker.get("operation_id") or "discard",
+        backup_id=marker.get("backup_id"),
+        owner="cli",
+    )
+    try:
+        with maintenance.internal():
+            try:
+                clear_vault_state()
+            except Exception:  # noqa: BLE001, S110 — DB locked/ausente
+                pass
+            maintenance.clear_marker()
+    finally:
+        lock.release()
+    console.print(
+        "[green]✅ Manutenção descartada; backup e env.bak permanecem.[/]"
+    )
 
 
 def _print_switch_report(result: dict) -> None:
@@ -1758,6 +2044,7 @@ def pending():
 
 
 @app.command()
+@_guard_mutation
 def retry(
     force: bool = typer.Option(False, "--force", help="Criptografa mesmo se em uso"),
 ):
@@ -1788,6 +2075,7 @@ def retry(
 
 
 @app.command()
+@_guard_mutation
 def kill(
     target: str = typer.Argument(..., help="app_id ou profile_id"),
     force: bool = typer.Option(False, "--force", help="SIGKILL se não fechar"),
