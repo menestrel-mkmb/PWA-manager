@@ -456,10 +456,10 @@ def test_scripts_view_wired_to_store() -> None:
         assert fn in store, f"{fn} ausente na store"
     assert 'Api.get("/scripts")' in store
     # D1: linha fixa do template fora do checkbox em lote
-    assert "Template — perfis novos" in view
-    assert "Adicionar ao template" in view
-    assert "Adicionar aos selecionados" in view
-    assert "Remover dos selecionados" in view
+    assert 't("scripts.templateTitle")' in view
+    assert 't("scripts.templateAdd")' in view
+    assert 't("scripts.addSelected"' in view
+    assert 't("scripts.removeSelected"' in view
     # modal próprio, sem diálogo nativo
     assert "pwm-modal" in view
     assert not NATIVE_DIALOG.search(view), "diálogo nativo em ScriptsView.js"
@@ -472,8 +472,8 @@ def test_scripts_view_orients_unavailable_targets() -> None:
     de que o efeito chega no reinício (docs/refactor-async-life-cycles.md, §2.3)."""
     view = SCRIPTS_VIEW.read_text(encoding="utf-8")
 
-    assert "em uso" in view
-    assert "ao reiniciar o app" in view
+    assert 't("scripts.inUse")' in view
+    assert 't("scripts.inUseWarning"' in view
     assert "serão pulados" not in view, "em uso voltou a ser skip"
     # guarda anti-reentrada: botões travam com activity em andamento
     assert ':disabled="running' in view
@@ -488,11 +488,11 @@ def test_scripts_v11_cards_and_portability_ui() -> None:
     # grid de cards (E6): sem seleção = catálogo, clique = detalhe
     assert "script-card" in view, "card de script ausente"
     assert "row-cols" in view, "grid responsivo ausente"
-    assert "Voltar" in view, "volta do detalhe ausente"
+    assert 't("common.back")' in view, "volta do detalhe ausente"
     assert "closeScriptDetail" in view and "function closeScriptDetail" in store
 
     # export/import JSON (E4/E5)
-    assert "Exportar" in view and "Importar" in view
+    assert 't("scripts.export")' in view and 't("scripts.import")' in view
     assert 'type="file"' in view, "input de arquivo do import ausente"
     for fn in ("function exportScripts", "function importScripts"):
         assert fn in store, f"{fn} ausente na store"
@@ -513,8 +513,8 @@ def test_scripts_v2_conflict_indication() -> None:
     """v2/B: badge 'conflito' por site + 'conflito detectado' no aplicar."""
     view = SCRIPTS_VIEW.read_text(encoding="utf-8")
 
-    assert "conflito detectado" in view, "aviso junto do aplicar ausente"
-    assert 'divergent: "conflito"' in view, "label do badge por site ausente"
+    assert 't("scripts.conflictDetected")' in view, "aviso junto do aplicar ausente"
+    assert 'divergent: "scripts.status.divergent"' in view, "label do badge por site ausente"
     assert "conflictSelected" in view, "computed conflictSelected ausente"
     # seleção em lote (marcar todos) passa pelo mesmo computed
     assert "conflictSelected" in view.split("Adicionar aos selecionados")[0]
@@ -1057,8 +1057,8 @@ def test_scripts_and_addons_share_catalog_view() -> None:
     assert "const sortedAddons = computed(" in store
     # ações continuam no header (slot actions) — D5
     assert 'name="actions"' in CATALOG_VIEW.read_text(encoding="utf-8")
-    for action in ("Exportar", "Importar", "Novo"):
-        assert action in scripts, f"ação '{action}' sumiu do catálogo de scripts"
+    for key in ("scripts.export", "scripts.import", "scripts.new"):
+        assert key in scripts, f"ação '{key}' sumiu do catálogo de scripts"
 
 
 def test_persona_toggles_toolbar_only_in_edit_mode() -> None:

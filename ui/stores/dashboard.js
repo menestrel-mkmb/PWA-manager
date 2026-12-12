@@ -626,7 +626,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
             }
             await loadScriptStatus(selectedScriptId.value);
         } catch (e) {
-            addLog(`Falha ao carregar scripts: ${e.message}`, false);
+            addLog(t("scripts.log.loadFailed", { error: e.message }), false);
         }
     }
 
@@ -635,7 +635,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
         try {
             scriptStatus.value = await Api.get(`/scripts/${id}/status`);
         } catch (e) {
-            addLog(`Falha ao ler o status do script: ${e.message}`, false);
+            addLog(t("scripts.log.statusFailed", { error: e.message }), false);
         }
     }
 
@@ -660,10 +660,11 @@ export const useDashboardStore = defineStore("dashboard", () => {
     async function runScriptBatch(action, targets, includeTemplate) {
         const id = selectedScriptId.value;
         if (!id || activity.value.running) return null;
-        const verb = action === "apply" ? "Aplicando" : "Removendo";
         setActivity({
             running: true, phase: "scripts", current: 0, total: targets.length,
-            message: `${verb} script nos alvos...`,
+            message: t(action === "apply"
+                ? "scripts.log.batchApplying"
+                : "scripts.log.batchRemoving"),
         });
         try {
             const r = await Api.request(`/scripts/${id}/${action}`, {
@@ -671,20 +672,29 @@ export const useDashboardStore = defineStore("dashboard", () => {
                 body: JSON.stringify({ targets, include_template: includeTemplate }),
             });
             scriptRun.value = { action, ...r };
-            const bits = [`${r.applied.length} aplicado(s)`];
-            if (r.skipped.length) bits.push(`${r.skipped.length} pulado(s)`);
-            if (r.failed.length) bits.push(`${r.failed.length} falha(s)`);
-            addLog(`Script '${_scriptTitle(id)}': ${bits.join("; ")}.`);
-            r.failed.forEach(f => addLog(`Falha em '${f.id}': ${f.error}`, false));
+            const bits = [t("scripts.summary.applied", { count: r.applied.length })];
+            if (r.skipped.length) {
+                bits.push(t("scripts.summary.skipped", { count: r.skipped.length }));
+            }
+            if (r.failed.length) {
+                bits.push(t("scripts.summary.failed", { count: r.failed.length }));
+            }
+            const summary = t("scripts.log.batchResult", {
+                title: _scriptTitle(id), summary: bits.join("; "),
+            });
+            addLog(summary);
+            r.failed.forEach(f => addLog(
+                t("scripts.log.batchFailedItem", { id: f.id, error: f.error }), false,
+            ));
             pushToast(
-                `Script '${_scriptTitle(id)}': ${bits.join("; ")}.`,
+                summary,
                 r.failed.length ? "warning" : r.skipped.length ? "info" : "success",
             );
             await loadScriptStatus(id);
             return r;
         } catch (e) {
-            addLog(`Falha no lote do script: ${e.message}`, false);
-            pushToast(`Falha no lote do script: ${e.message}`, "danger");
+            addLog(t("scripts.log.batchFailed", { error: e.message }), false);
+            pushToast(t("scripts.toast.batchFailed", { error: e.message }), "danger");
             return null;
         } finally {
             setActivity({ running: false, phase: "", current: 0, total: 0, message: "" });
@@ -705,11 +715,11 @@ export const useDashboardStore = defineStore("dashboard", () => {
             scripts.value.push(s);
             selectedScriptId.value = s.id;
             await loadScriptStatus(s.id);
-            addLog(`Script '${s.title}' criado.`);
+            addLog(t("scripts.log.created", { title: s.title }));
             return s;
         } catch (e) {
-            addLog(`Falha ao criar script: ${e.message}`, false);
-            pushToast(`Falha ao criar script: ${e.message}`, "danger");
+            addLog(t("scripts.log.createFailed", { error: e.message }), false);
+            pushToast(t("scripts.toast.createFailed", { error: e.message }), "danger");
             return null;
         }
     }
@@ -723,11 +733,11 @@ export const useDashboardStore = defineStore("dashboard", () => {
             const i = scripts.value.findIndex(x => x.id === id);
             if (i !== -1) scripts.value[i] = s;
             await loadScriptStatus(id);
-            addLog(`Script '${s.title}' atualizado.`);
+            addLog(t("scripts.log.updated", { title: s.title }));
             return s;
         } catch (e) {
-            addLog(`Falha ao atualizar script: ${e.message}`, false);
-            pushToast(`Falha ao atualizar script: ${e.message}`, "danger");
+            addLog(t("scripts.log.updateFailed", { error: e.message }), false);
+            pushToast(t("scripts.toast.updateFailed", { error: e.message }), "danger");
             return null;
         }
     }
@@ -735,19 +745,19 @@ export const useDashboardStore = defineStore("dashboard", () => {
     async function deleteScript(id) {
         const title = _scriptTitle(id);
         const ok = await useDialogStore().confirm(
-            `Excluir o script '${title}'? Os user.js já alterados permanecem como estão.`,
-            { danger: true, label: "Excluir" },
+            t("scripts.confirmDelete", { title }),
+            { danger: true, label: t("common.delete") },
         );
         if (!ok) return false;
         try {
             await Api.request(`/scripts/${id}`, { method: "DELETE" });
             scripts.value = scripts.value.filter(s => s.id !== id);
             if (selectedScriptId.value === id) closeScriptDetail();
-            addLog(`Script '${title}' excluído.`);
+            addLog(t("scripts.log.deleted", { title }));
             return true;
         } catch (e) {
-            addLog(`Falha ao excluir script: ${e.message}`, false);
-            pushToast(`Falha ao excluir script: ${e.message}`, "danger");
+            addLog(t("scripts.log.deleteFailed", { error: e.message }), false);
+            pushToast(t("scripts.toast.deleteFailed", { error: e.message }), "danger");
             return false;
         }
     }
@@ -777,12 +787,14 @@ export const useDashboardStore = defineStore("dashboard", () => {
             a.remove();
             URL.revokeObjectURL(url);
             const n = Array.isArray(payload.scripts) ? payload.scripts.length : 0;
-            addLog(`${n} script(s) exportado(s) (pwm-scripts-${stamp}.json).`);
-            pushToast(`${n} script(s) exportado(s).`, "success");
+            addLog(t("scripts.log.exported", {
+                count: n, file: `pwm-scripts-${stamp}.json`,
+            }));
+            pushToast(t("scripts.toast.exported", { count: n }), "success");
             return true;
         } catch (e) {
-            addLog(`Falha ao exportar scripts: ${e.message}`, false);
-            pushToast(`Falha ao exportar scripts: ${e.message}`, "danger");
+            addLog(t("scripts.log.exportFailed", { error: e.message }), false);
+            pushToast(t("scripts.toast.exportFailed", { error: e.message }), "danger");
             return false;
         }
     }
@@ -791,7 +803,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
         if (activity.value.running) return null;
         setActivity({
             running: true, phase: "scripts", current: 0, total: 0,
-            message: "Importando scripts...",
+            message: t("scripts.log.importing"),
         });
         try {
             const r = await Api.post("/scripts/import", {
@@ -799,16 +811,16 @@ export const useDashboardStore = defineStore("dashboard", () => {
                 replace: false,
             });
             const bits = [];
-            if (r.created) bits.push(`${r.created} criado(s)`);
-            if (r.updated) bits.push(`${r.updated} atualizado(s)`);
-            const summary = bits.join(", ") || "sem mudanças";
-            addLog(`Import de scripts: ${summary}.`);
-            pushToast(`Import concluído: ${summary}.`, "success");
+            if (r.created) bits.push(t("scripts.summary.created", { count: r.created }));
+            if (r.updated) bits.push(t("scripts.summary.updated", { count: r.updated }));
+            const summary = bits.join(", ") || t("scripts.summary.noChanges");
+            addLog(t("scripts.log.imported", { summary }));
+            pushToast(t("scripts.toast.imported", { summary }), "success");
             await loadScripts();
             return r;
         } catch (e) {
-            addLog(`Falha ao importar scripts: ${e.message}`, false);
-            pushToast(`Falha ao importar scripts: ${e.message}`, "danger");
+            addLog(t("scripts.log.importFailed", { error: e.message }), false);
+            pushToast(t("scripts.toast.importFailed", { error: e.message }), "danger");
             return null;
         } finally {
             setActivity({
