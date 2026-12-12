@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Self
 
 from pwm import config
+from pwm.errors import PwmError
 from pwm.logging_config import get_logger
 
 log = get_logger("maintenance")
@@ -56,12 +57,16 @@ RUNTIME_ID = uuid.uuid4().hex
 _INTERNAL = threading.local()
 
 
-class MaintenanceError(RuntimeError):
+class MaintenanceError(PwmError):
     """Falha genérica do lock/marker."""
+
+    code = "maintenance.error"
 
 
 class MaintenanceLocked(MaintenanceError):
     """Outro processo/thread está com o lock de manutenção."""
+
+    code = "maintenance.locked"
 
     def __init__(self, metadata: dict | None = None) -> None:
         self.metadata = metadata or {}
@@ -69,26 +74,38 @@ class MaintenanceLocked(MaintenanceError):
         phase = self.metadata.get("phase") or "?"
         super().__init__(
             f"Manutenção em andamento ({state}, fase {phase}); "
-            "aguarde ou reinicie o serviço."
+            "aguarde ou reinicie o serviço.",
+            code=type(self).code,
+            params={"state": state, "phase": phase},
         )
 
 
 class MaintenanceBlocked(MaintenanceError):
     """Uma mutação foi recusada pelo marker/lock de manutenção."""
 
+    code = "maintenance.blocked"
+
     def __init__(self, state: str, hint: str, metadata: dict | None = None) -> None:
         self.state = state
         self.hint = hint
         self.metadata = metadata or {}
-        super().__init__(hint)
+        super().__init__(
+            hint,
+            code=type(self).code,
+            params={"state": state},
+        )
 
 
 class MaintenanceLost(MaintenanceError):
     """O lock foi perdido/excedeu o tempo máximo; a operação deve abortar."""
 
+    code = "maintenance.lost"
+
 
 class MaintenanceCancelled(MaintenanceError):
     """Cancelamento cooperativo pedido antes do rekey."""
+
+    code = "maintenance.cancelled"
 
 
 def _now() -> str:

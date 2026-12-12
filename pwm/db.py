@@ -22,6 +22,7 @@ from typing import Any
 from sqlcipher3 import dbapi2 as cipher3
 
 from pwm.config import DB_PATH, ensure_directories
+from pwm.errors import PwmError
 from pwm.logging_config import get_logger
 
 log = get_logger("db")
@@ -59,17 +60,18 @@ _database_key: bytes | None = None
 _db_key_lock = threading.RLock()
 
 
-class DatabaseLockedError(PermissionError):
+class DatabaseLockedError(PwmError, PermissionError):
     """DB cifrado em repouso e sem chave na RAM (pré-unlock).
 
     Herda de `PermissionError`. Superfície HTTP: 403 "unlock required"
     (contrato do FS-mode, mestre §4).
     """
 
+    code = "vault.db_locked"
+    default_message = "Banco em repouso cifrado: unlock necessário antes de usar."
+
     def __init__(self, message: str | None = None) -> None:
-        super().__init__(
-            message or "Banco em repouso cifrado: unlock necessário antes de usar."
-        )
+        super().__init__(message, code=type(self).code)
 
 
 def derive_db_key(vault_key: bytes) -> bytes:

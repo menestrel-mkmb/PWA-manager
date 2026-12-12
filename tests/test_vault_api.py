@@ -294,7 +294,7 @@ async def test_admin_password_change_rejects_over_72_bytes(client, vault_env):
     )
 
     assert r.status_code == 400
-    assert "72 bytes" in r.json()["detail"]
+    assert "72 bytes" in r.json()["detail"]["message"]
     assert get_settings().admin_password_hash == before
 
 

@@ -19,6 +19,7 @@ from typing import Any
 
 from pwm import config
 from pwm.crypto import decrypt_check, decrypt_profile, derive_key, encrypt_profile
+from pwm.errors import PwmError
 from pwm.logging_config import get_logger
 
 log = get_logger("vault")
@@ -252,12 +253,15 @@ SENTINEL_MISMATCH = (
 )
 
 
-class VaultKeyMismatch(PermissionError):
+class VaultKeyMismatch(PwmError, PermissionError):
     """A chave não corresponde ao cofre existente.
 
     Herda de PermissionError: `adapter/routes/recovery.py:136` já converte
     essa exceção em 409 na rota de resolução de anomalias.
     """
+
+    code = "vault.key_mismatch"
+    default_message = "A chave não corresponde ao cofre existente."
 
 
 # Mensagem genérica do guard de vault ausente (plano v1 §4.2, decisão #3 do
@@ -266,13 +270,16 @@ class VaultKeyMismatch(PermissionError):
 VAULT_MISSING = "salt ou senha mestra incorreta ou ausente"
 
 
-class VaultMissingError(PermissionError):
+class VaultMissingError(PwmError, PermissionError):
     """Cofre ausente/ilegível com `.aes` já existentes (plano v1 §4.2).
 
     Nunca há geração de salt novo sob `.aes` órfãos: o salt antigo é a única
     coisa que abre eles — criar cofre novo não é recuperação, é perda. Herda
     de PermissionError para herdar o mapeamento 409 das superfícies HTTP.
     """
+
+    code = "vault.missing"
+    default_message = "salt ou senha mestra incorreta ou ausente"
 
 
 def archived_profiles() -> list[Path]:
@@ -325,10 +332,14 @@ def assert_key_matches_archives(vault_key: bytes) -> None:
     archives = archived_profiles()
     if archives:
         if not key_opens_any_archive(vault_key, archives):
-            raise VaultKeyMismatch(ARCHIVE_KEY_MISMATCH)
+            raise VaultKeyMismatch(
+                ARCHIVE_KEY_MISMATCH, code="vault.archive_key_mismatch"
+            )
         return
     if sentinel_exists() and not verify_sentinel(vault_key):
-        raise VaultKeyMismatch(SENTINEL_MISMATCH)
+        raise VaultKeyMismatch(
+            SENTINEL_MISMATCH, code="vault.sentinel_mismatch"
+        )
 
 
 def key_opens_all_archives(vault_key: bytes, paths: list[Path]) -> bool:
@@ -1149,7 +1160,9 @@ def run_password_switch(
             invalidate_sentinel()
             sentinel_was_present = False
         else:
-            raise VaultKeyMismatch(SENTINEL_MISMATCH)
+            raise VaultKeyMismatch(
+                SENTINEL_MISMATCH, code="vault.sentinel_mismatch"
+            )
     if lock is not None:
         lock.update(phase="decrypt")
         lock.check("decrypt")
@@ -1264,7 +1277,9 @@ def _switch_reconfirm(new_key: bytes) -> dict:
     if archives:
         raise VaultKeyMismatch(
             "A troca de senha precisa de todos os perfis descriptografados "
-            f"antes da confirmação (restam {len(archives)} `.aes`)."
+            f"antes da confirmação (restam {len(archives)} `.aes`).",
+            code="vault.reconfirm_needs_decrypted_profiles",
+            params={"count": len(archives)},
         )
     invalidate_sentinel()
     create_sentinel(new_key)
@@ -1284,8 +1299,11 @@ BUNDLE_VERSION = 1
 SALT_FP_SIZE = 8
 
 
-class BundleEncryptedState(ValueError):
+class BundleEncryptedState(PwmError, ValueError):
     """Export otimista (`--plaintext`) recusado: existem `.aes` no bundle source."""
+
+    code = "vault.bundle_encrypted"
+    default_message = "Existem arquivos .aes no bundle de origem."
 
 
 def bundle_archive_counts(
@@ -1498,8 +1516,11 @@ def read_bundle_manifest(src: Path) -> dict:
         return manifest
 
 
-class BundleSaltMismatch(ValueError):
+class BundleSaltMismatch(PwmError, ValueError):
     """`salt_fp` do manifest diverge do vault em disco e `confirm` não veio."""
+
+    code = "vault.bundle_salt_mismatch"
+    default_message = "Salt do bundle diverge do vault em disco."
 
 
 def _envelope_members(tar: tarfile.TarFile) -> dict[str, str]:
