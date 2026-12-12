@@ -1,7 +1,8 @@
 # i18n da UI — pt-BR + en-US
 
-> **Status: PLANEJADO (2026-12-12)** — decisões fechadas; nenhuma alteração
-> de código foi feita.
+> **Status: IMPLEMENTADO (2026-12-12)** — F0–F7 aplicados no branch
+> `feat/i18n-front`; pendente apenas a revisão final do usuário nos dois
+> idiomas.
 > Origem: pedido do usuário — a UI mistura pt-BR e inglês de forma não
 > intencional; o objetivo é desacoplar o texto das telas e disponibilizar
 > `pt-BR` e `en-US` em arquivos JSON declarativos.
@@ -488,7 +489,22 @@ podem ser feitas em sequência para evitar conflitos em
 
 ## 12 · Próximo passo
 
-1. Revisar este documento e confirmar que o escopo está fechado.
-2. Executar F0 em um agente de implementação (fora deste plano).
-3. Criar `GLOSSARY.md` em F0 com os termos de §2.5.
-4. Só então iniciar F1–F7, mantendo backend/API e CLI fora desta execução.
+1. Revisar a UI nos dois idiomas e ajustar os textos dos dois JSONs.
+2. Confirmar o aceite final deste corte (backend/API e CLI continuam em
+   pt-BR e fora desta execução).
+
+---
+
+## 13 · Deltas de execução (2026-12-12)
+
+- A camada `ui/lib/i18n.js` carrega os JSONs com `fetch()` antes do mount;
+  o app usa top-level `await initI18n()` em `ui/app.js`.
+- `ui/lib/strength.js` passou a importar `t()` para labels/requisitos; os
+  consumidores são `computed` reativos.
+- `LocaleSwitch` usa SVGs inline das bandeiras e código curto, como acordado.
+- `GLOSSARY.md` foi criado na raiz com os termos de domínio.
+- `tests/test_ui_static.py` ganhou os guards de paridade, chaves usadas,
+  fallback `en-US`, persistência, seletor e texto hardcoded.
+- A suíte completa, `ruff check` e o gate ESM (`node --check`) passaram.
+- Textos do backend/CLI permanecem em pt-BR neste corte; a UI mistura apenas
+  essas mensagens servidas pela API/SSE, como previsto em §7/§8.

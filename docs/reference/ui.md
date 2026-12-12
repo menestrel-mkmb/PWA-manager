@@ -1,6 +1,14 @@
 # UI — contratos
 
-Vue 3 + Pinia (ESM vendorizado em `ui/vendor/`, sem build e sem CDN); carregada por `<script type="module">` em `ui/index.html`. Sem vue-router: navegação por estado (`auth.currentView`) e tabs do store Components em `ui/components/`, stores em `ui/stores/`, utilitários em `ui/lib/`. Todo texto é pt-BR.
+Vue 3 + Pinia (ESM vendorizado em `ui/vendor/`, sem build e sem CDN); carregada por `<script type="module">` em `ui/index.html`. Sem vue-router: navegação por estado (`auth.currentView`) e tabs do store Components em `ui/components/`, stores em `ui/stores/`, utilitários em `ui/lib/`. Os textos visíveis são traduzidos em runtime (`pt-BR`/`en-US`).
+
+## i18n (`ui/lib/i18n.js`, `ui/locales/*.json`, `ui/components/LocaleSwitch.js`)
+
+- Catálogos declarativos `ui/locales/pt-br.json` e `ui/locales/en-us.json`, com chaves flat e namespaced; carregados por `fetch()` antes do mount (`initI18n()` em `ui/app.js`).
+- `t(chave, params)` interpola `{param}`; fallback para `en-US` e, sem chave, devolve a própria chave. `setLocale()` valida, persiste em `localStorage["pwm.locale"]` e sincroniza `<html lang>`.
+- Seletor `LocaleSwitch` (bandeira SVG + `PT`/`EN`) aparece nas telas de auth/onboarding e no header do Dashboard.
+- O bloco `terms` guarda substantivos canônicos (`terms.persona`, `terms.script`, `terms.addon`, `terms.pwaManager`); labels de UI flexionados usam chaves próprias.
+- Mensagens do backend/CLI ainda chegam em pt-BR; a tradução dessas mensagens está fora deste contrato (ver `docs/plans/i18n-front.md` §7/§8).
 
 ## Transporte (`ui/lib/pwa-manager.js` + transports, casca `ui/lib/api.js`, `ui/lib/crypto.js`)
 
