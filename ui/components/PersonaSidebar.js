@@ -4,6 +4,7 @@
 // vive no catálogo e na página interna da persona.
 import { computed } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
+import { t } from "../lib/i18n.js";
 import EntitySidebar from "./EntitySidebar.js";
 
 export default {
@@ -25,14 +26,14 @@ export default {
             () => store.sortedPersonas.filter(p => p.id !== "all")
         );
 
-        return { store, pendingCount, all, items };
+        return { store, pendingCount, all, items, t };
     },
     template: `
       <EntitySidebar>
         <template #header>
           <h6 class="text-uppercase text-secondary mb-0"
               style="font-size:0.75rem; letter-spacing:0.05em;">
-            <i class="bi bi-people-fill me-1"></i> Personas
+            <i class="bi bi-people-fill me-1"></i> {{ t("nav.personas") }}
             ({{ store.personas.length }})
           </h6>
         </template>
@@ -42,14 +43,14 @@ export default {
                :class="{ active: store.personaPage === 'catalogo' }"
                @click="store.selectPersonaCatalog()">
             <i class="bi bi-grid"></i>
-            <span class="persona-name">Catálogo</span>
+            <span class="persona-name">{{ t("nav.catalog") }}</span>
           </div>
 
           <div class="persona-item"
                :class="{ active: store.personaPage === 'estado' }"
                @click="store.selectEstadoAtual()">
             <i class="bi bi-speedometer2"></i>
-            <span class="persona-name">Estado atual</span>
+            <span class="persona-name">{{ t("nav.currentState") }}</span>
             <span v-if="pendingCount" class="badge bg-warning text-dark">
               {{ pendingCount }}
             </span>
@@ -78,7 +79,7 @@ export default {
         </div>
 
         <div v-if="!items.length" class="text-center text-secondary py-4">
-          <small>Nenhuma persona — crie no catálogo.</small>
+          <small>{{ t("sidebar.nonePersonas") }}</small>
         </div>
       </EntitySidebar>
     `,

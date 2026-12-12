@@ -2,6 +2,8 @@
 // [header: título + contador + tools + ações] → separador → zona dinâmica
 // (slot default — os itens vêm do pai, sempre ordenados A→Z; controles
 // futuros de busca/filtro também entram aqui, abaixo do separador).
+import { t } from "../lib/i18n.js";
+
 export default {
     name: "CatalogView",
     props: {
@@ -10,7 +12,10 @@ export default {
         count: { type: [Number, String], default: null },
         empty: { type: Boolean, default: false },
         emptyIcon: { type: String, default: "bi-info-circle" },
-        emptyText: { type: String, default: "Nenhum item." },
+        emptyText: { type: String, default: "" },
+    },
+    setup() {
+        return { t };
     },
     template: `
       <div class="d-flex flex-column h-100">
@@ -33,7 +38,7 @@ export default {
         <div class="flex-grow-1 overflow-auto p-3" style="min-height:0;">
           <div v-if="empty" class="text-center text-secondary py-5">
             <i class="bi display-4 d-block mb-3" :class="emptyIcon"></i>
-            <div>{{ emptyText }}</div>
+            <div>{{ emptyText || t("catalog.empty") }}</div>
             <div class="mt-2 d-flex gap-2 justify-content-center">
               <slot name="empty"></slot>
             </div>

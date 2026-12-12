@@ -297,7 +297,7 @@ def test_dashboard_has_personas_resultante_tabs() -> None:
     side = (UI / "components" / "PersonaSidebar.js").read_text(encoding="utf-8")
 
     assert "ResultanteView" in src, "página Resultante não montada"
-    assert ">Personas</button>" in src, "aba Personas ausente"
+    assert 't("nav.personas")' in src, "aba Personas ausente"
     assert ">Estado Atual</button>" not in src, (
         "a aba Estado Atual deveria virar página de Personas"
     )
@@ -313,7 +313,7 @@ def test_dashboard_has_personas_resultante_tabs() -> None:
     )
     # entrada fixa "Estado atual" no menu lateral de personas
     assert "selectEstadoAtual" in side, "entrada 'Estado atual' ausente na sidebar"
-    assert "Estado atual" in side
+    assert 't("nav.currentState")' in side
 
 
 def test_store_polls_status_and_loads_effective_state() -> None:
@@ -430,7 +430,7 @@ def test_dashboard_has_scripts_tab() -> None:
     src = DASHBOARD_JS.read_text(encoding="utf-8")
 
     assert "ScriptsView" in src, "aba Scripts não montada"
-    assert ">Scripts</button>" in src, "aba Scripts ausente no nav-tabs"
+    assert 't("nav.scripts")' in src, "aba Scripts ausente no nav-tabs"
     assert "selectTab('scripts')" in src
     assert "store.loadScripts()" in src, "refresh ao abrir a aba ausente"
     # guarda de modo edição preservada
@@ -531,7 +531,7 @@ def test_dashboard_has_addons_tab() -> None:
     src = DASHBOARD_JS.read_text(encoding="utf-8")
 
     assert "AddonsView" in src, "aba Add-ons não montada"
-    assert ">Add-ons</button>" in src, "aba Add-ons ausente no nav-tabs"
+    assert 't("nav.addons")' in src, "aba Add-ons ausente no nav-tabs"
     assert "selectTab('addons')" in src
     assert "store.loadAddons()" in src, "refresh ao abrir a aba ausente"
     html = (UI / "index.html").read_text(encoding="utf-8")

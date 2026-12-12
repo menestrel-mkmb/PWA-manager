@@ -4,6 +4,7 @@
 // PendingActions (compartilhado com a aba Resultante — §3.2 do plano de UX).
 import { computed, ref } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
+import { t } from "../lib/i18n.js";
 import PendingActions from "./PendingActions.js";
 
 export default {
@@ -27,7 +28,7 @@ export default {
         }
 
         function status(item) {
-            return item.in_use ? "em uso" : "obsoleto";
+            return item.in_use ? t("pending.inUse") : t("pending.stale");
         }
 
         // "Ver todas": mantém o modal E leva à página Estado Atual da
@@ -41,7 +42,7 @@ export default {
 
         return {
             store, showModal, hasPending, count, preview,
-            label, apps, status, showAll,
+            label, apps, status, showAll, t,
         };
     },
     template: `
@@ -50,8 +51,8 @@ export default {
              role="alert">
           <i class="bi bi-exclamation-triangle-fill fs-5 align-self-center"></i>
           <div class="flex-grow-1">
-            <strong>{{ count }} pendência(s) de lock.</strong>
-            Feche o(s) app(s) ou use "Fechar" na lista.
+            <strong>{{ t("pending.count", { count }) }}</strong>
+            {{ t("pending.closeHint") }}
             <ul class="mb-0 ps-3 mt-1">
               <li v-for="it in preview" :key="it.id">
                 <span class="badge text-bg-dark">{{ label(it) }}</span>
@@ -64,10 +65,10 @@ export default {
           </div>
           <div class="d-flex align-items-center gap-2">
             <button class="btn btn-sm btn-outline-dark" @click="showAll">
-              <i class="bi bi-list-ul me-1"></i> Ver todas
+              <i class="bi bi-list-ul me-1"></i> {{ t("pending.showAll") }}
             </button>
             <button class="btn btn-sm btn-dark" @click="store.retryPending()">
-              <i class="bi bi-arrow-clockwise me-1"></i> Tentar novamente
+              <i class="bi bi-arrow-clockwise me-1"></i> {{ t("common.retry") }}
             </button>
           </div>
         </div>
@@ -77,7 +78,7 @@ export default {
             <div class="pwm-modal-header">
               <span>
                 <i class="bi bi-exclamation-triangle-fill me-2"></i>
-                Pendências de lock ({{ count }})
+                {{ t("pending.title", { count }) }}
               </span>
               <button class="btn btn-sm btn-outline-secondary" @click="showModal = false">
                 <i class="bi bi-x-lg"></i>
@@ -92,7 +93,7 @@ export default {
                     {{ status(it) }}
                   </span>
                   <div v-if="apps(it).length" class="text-muted small">
-                    abertos: {{ apps(it).join(", ") }}
+                    {{ t("pending.openApps", { apps: apps(it).join(", ") }) }}
                   </div>
                 </div>
                 <PendingActions :item="it" />
@@ -100,7 +101,7 @@ export default {
             </div>
             <div class="pwm-modal-footer">
               <button class="btn btn-sm btn-outline-secondary" @click="store.retryPending()">
-                <i class="bi bi-arrow-clockwise me-1"></i> Tentar novamente
+                <i class="bi bi-arrow-clockwise me-1"></i> {{ t("common.retry") }}
               </button>
             </div>
           </div>

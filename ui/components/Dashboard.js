@@ -2,6 +2,7 @@
 import { onMounted, ref, watch } from "vue";
 import { useAuthStore } from "../stores/auth.js";
 import { useDashboardStore } from "../stores/dashboard.js";
+import { t } from "../lib/i18n.js";
 import PersonaSidebar from "./PersonaSidebar.js";
 import ScriptsSidebar from "./ScriptsSidebar.js";
 import AddonsSidebar from "./AddonsSidebar.js";
@@ -69,7 +70,7 @@ export default {
             }
         }
 
-        return { auth, store, sidebarOpen, syncing, syncSites, selectTab };
+        return { auth, store, sidebarOpen, syncing, syncSites, selectTab, t };
     },
     template: `
       <div class="d-flex flex-column" style="height:100vh;">
@@ -81,19 +82,19 @@ export default {
               <i class="bi" :class="sidebarOpen ? 'bi-layout-sidebar' : 'bi-list'"></i>
             </button>
             <span class="navbar-brand mb-0 h6">
-              <i class="bi bi-grid-fill me-2"></i>PWA Manager
+              <i class="bi bi-grid-fill me-2"></i>{{ t("app.title") }}
             </span>
-            <span v-if="store.currentMode === 'edit'" class="badge bg-warning text-dark">EDITANDO</span>
-            <span v-if="store.currentMode === 'install'" class="badge bg-info">MODO INSTALAÇÃO</span>
+            <span v-if="store.currentMode === 'edit'" class="badge bg-warning text-dark">{{ t("dashboard.editBadge") }}</span>
+            <span v-if="store.currentMode === 'install'" class="badge bg-info">{{ t("dashboard.installBadge") }}</span>
           </div>
           <div class="d-flex align-items-center gap-3">
             <button v-if="store.currentMode === 'edit'"
                     class="btn btn-sm btn-outline-warning" @click="store.exitEditMode">
-              <i class="bi bi-x-lg me-1"></i> Cancelar Edição
+              <i class="bi bi-x-lg me-1"></i> {{ t("dashboard.cancelEdit") }}
             </button>
             <button class="btn btn-sm btn-outline-secondary" @click="syncSites" :disabled="syncing">
               <i class="bi me-1" :class="syncing ? 'bi-arrow-clockwise spin' : 'bi-arrow-repeat'"></i>
-              {{ syncing ? 'Sincronizando...' : 'Sync Sites' }}
+              {{ syncing ? t("dashboard.syncing") : t("dashboard.sync") }}
             </button>
             <LocaleSwitch />
             <SecureLockBtn />
@@ -105,13 +106,12 @@ export default {
              class="alert alert-danger rounded-0 mb-0 py-2 px-3 d-flex align-items-center gap-2">
           <i class="bi bi-exclamation-triangle-fill"></i>
           <span class="flex-grow-1">
-            Runtime do Firefox PWA (<code>firefoxpwa</code>) não encontrado —
-            Sync e Apply não funcionam.
+            {{ t("dashboard.firefoxpwaMissingPrefix") }}<code>firefoxpwa</code>{{ t("dashboard.firefoxpwaMissingSuffix") }}
           </span>
           <a class="btn btn-sm btn-outline-danger"
              href="https://pwasforfirefox.filips.si/installation"
              target="_blank" rel="noopener">
-            Instalar PWAsForFirefox
+            {{ t("dashboard.installPwas") }}
           </a>
         </div>
 
@@ -122,8 +122,8 @@ export default {
         <div v-if="store.reconcilePending && !store.activity.running"
              class="alert alert-info rounded-0 mb-0 py-2 px-3 d-flex align-items-center gap-2">
           <i class="bi bi-shield-lock-fill"></i>
-          <span class="flex-grow-1">Sessão bloqueada — há perfis criptografados para reconciliar.</span>
-          <button class="btn btn-sm btn-info" @click="store.runApply()">Reconciliar agora</button>
+          <span class="flex-grow-1">{{ t("dashboard.reconcileBanner") }}</span>
+          <button class="btn btn-sm btn-info" @click="store.runApply()">{{ t("dashboard.reconcileNow") }}</button>
         </div>
 
         <!-- Abas de seção: englobam menu lateral + contêiner
@@ -133,22 +133,22 @@ export default {
           <li class="nav-item">
             <button class="nav-link py-1"
                     :class="{ active: store.mainTab === 'personas' }"
-                    @click="selectTab('personas')">Personas</button>
+                    @click="selectTab('personas')">{{ t("nav.personas") }}</button>
           </li>
           <li class="nav-item">
             <button class="nav-link py-1"
                     :class="{ active: store.mainTab === 'scripts' }"
-                    @click="selectTab('scripts')">Scripts</button>
+                    @click="selectTab('scripts')">{{ t("nav.scripts") }}</button>
           </li>
           <li class="nav-item">
             <button class="nav-link py-1"
                     :class="{ active: store.mainTab === 'addons' }"
-                    @click="selectTab('addons')">Add-ons</button>
+                    @click="selectTab('addons')">{{ t("nav.addons") }}</button>
           </li>
           <li class="nav-item">
             <button class="nav-link py-1"
                     :class="{ active: store.mainTab === 'seguranca' }"
-                    @click="selectTab('seguranca')">Segurança</button>
+                    @click="selectTab('seguranca')">{{ t("nav.security") }}</button>
           </li>
         </ul>
 

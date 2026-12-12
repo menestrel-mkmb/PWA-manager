@@ -1,5 +1,6 @@
 // Fase 11 (F11-E1): opcional "criptografar tudo ao encerrar sessão"
 import { useDashboardStore } from "../stores/dashboard.js";
+import { t } from "../lib/i18n.js";
 
 export default {
     name: "LockOnLogoutToggle",
@@ -10,21 +11,23 @@ export default {
             try {
                 await store.setLockOnLogout(ev.target.checked);
             } catch (e) {
-                store.pushToast(`Falha ao alternar lock no logout: ${e.message}`, "danger");
+                store.pushToast(
+                    t("lockOnLogout.error", { error: e.message }), "danger",
+                );
                 ev.target.checked = !ev.target.checked;
             }
         }
 
-        return { store, onChange };
+        return { store, onChange, t };
     },
     template: `
       <div class="form-check form-switch text-white mb-0"
-           title="Cifra todos os perfis quando a sessão é encerrada/PC desliga.">
+           :title="t('lockOnLogout.title')">
         <input class="form-check-input" type="checkbox" role="switch"
                :checked="store.lockOnLogout"
                @change="onChange" id="lockLogoutSwitch">
         <label class="form-check-label small" for="lockLogoutSwitch">
-          <i class="bi bi-shield-lock me-1"></i>{{ store.lockOnLogout ? 'Cifra ao sair' : 'Sem cifra ao sair' }}
+          <i class="bi bi-shield-lock me-1"></i>{{ store.lockOnLogout ? t("lockOnLogout.on") : t("lockOnLogout.off") }}
         </label>
       </div>
     `,
