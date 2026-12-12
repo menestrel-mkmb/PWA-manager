@@ -242,48 +242,34 @@ def init():
         if not crypto_ok or not sys.stdin.isatty():
             # Abort: report the status of ALL THREE restore pieces at once
             # and the solution for each missing one (zero knowledge).
+            console.print(f"[red]{cli_tr('cli.init.locked', count=len(aes))}[/]")
             console.print(
-                f"[red]Locked: {len(aes)} encrypted profile(s) (.aes) found "
-                "but the restore state is incomplete[/]"
-            )
-            console.print(
-                f"  vault.json        : {'present' if vault_ok else 'missing'}\n"
-                f"  key-sentinel.aes  : {'present' if sentinel_ok else 'missing'}\n"
-                "  .env              : "
-                + (
-                    "present (ADMIN_PASSWORD_HASH)"
-                    if env_ok
-                    else "missing (ADMIN_PASSWORD_HASH)"
+                cli_tr(
+                    "cli.init.restore_state",
+                    vault=cli_tr(
+                        "cli.init.present" if vault_ok else "cli.init.missing"
+                    ),
+                    sentinel=cli_tr(
+                        "cli.init.present" if sentinel_ok else "cli.init.missing"
+                    ),
+                    env=cli_tr(
+                        "cli.init.present_admin"
+                        if env_ok
+                        else "cli.init.missing_admin"
+                    ),
                 )
             )
-            console.print("[red]Solution:[/]")
+            console.print(f"[red]{cli_tr('cli.init.solution')}[/]")
             if not crypto_ok:
-                console.print(
-                    "[red]  - Restore `vault.json` + `key-sentinel.aes` from the\n"
-                    "    backup of the previous installation — zero knowledge:\n"
-                    "    without them the `.aes` files are unrecoverable, by\n"
-                    "    anyone, ever.[/]"
-                )
+                console.print(f"[red]{cli_tr('cli.init.solution.crypto')}[/]")
             if not env_ok:
-                console.print(
-                    "[red]  - Restore `.env` from the backup (it only holds the\n"
-                    "    admin password hash), or run `pwm init` in a terminal\n"
-                    "    to set a new admin password.[/]"
-                )
-            console.print(
-                "[red]  - To start over instead (discarding the `.aes`): stop\n"
-                "    the service, remove the data directory and run `pwm init`\n"
-                "    again.[/]"
-            )
+                console.print(f"[red]{cli_tr('cli.init.solution.env')}[/]")
+            console.print(f"[red]{cli_tr('cli.init.solution.restart')}[/]")
             raise typer.Exit(1)
         # Interactive + crypto intact: the missing .env is bootstrapped below.
 
     if aes:
-        console.print(
-            "[yellow]Encrypted files found: you must use the same master "
-            "password as the previous installation; with zero knowledge, "
-            "recovery without it is impossible.[/]"
-        )
+        console.print(f"[yellow]{cli_tr('cli.init.encrypted_warning')}[/]")
 
     # Web-first-run (plano web-first-run, Fase A2): o instalador fresh roda
     # com PWM_INIT_STRUCTURE_ONLY=1 — só a estrutura base, sem senha nenhuma
@@ -294,12 +280,9 @@ def init():
     if os.environ.get("PWM_INIT_STRUCTURE_ONLY") == "1":
         ensure_directories()
         if env_ok:
-            console.print("[ok]    structure only (config untouched)")
+            console.print(cli_tr("cli.init.structure_only"))
         else:
-            console.print(
-                "[ok]    structure only (first-run: create your passwords "
-                "in the web UI)"
-            )
+            console.print(cli_tr("cli.init.structure_only_first_run"))
         return
 
     ensure_directories()
@@ -318,8 +301,7 @@ def init():
             master = master_env.encode()
         else:
             master = typer.prompt(
-                "Master password (creates the vault: it cannot be recovered "
-                "without it)",
+                cli_tr("cli.init.prompt.master_password"),
                 hide_input=True,
                 confirmation_prompt=True,
             ).encode()
@@ -329,7 +311,7 @@ def init():
             initialize_db()
         finally:
             db.clear_database_key()
-        console.print("[green]Vault created, database encrypted at rest[/]")
+        console.print(f"[green]{cli_tr('cli.init.vault_created')}[/]")
     else:
         try:
             initialize_db()
@@ -337,20 +319,22 @@ def init():
             pass
 
     if not settings.admin_password_hash:
-        console.print("[yellow]ADMIN_PASSWORD_HASH not found in .env[/]")
+        console.print(f"[yellow]{cli_tr('cli.init.admin_hash_missing')}[/]")
         pwd = typer.prompt(
-            "Set the admin password", hide_input=True, confirmation_prompt=True
+            cli_tr("cli.init.prompt.admin_password"),
+            hide_input=True,
+            confirmation_prompt=True,
         )
         from pwm.config import overwrite_admin_hash
 
         try:
             overwrite_admin_hash(pwd)
         except ValueError as e:
-            console.print(f"[red]{e}[/]")
+            console.print(f"[red]{cli_tr('cli.init.password_too_long')}[/]")
             raise typer.Exit(1) from e
-        console.print("[green]Hash saved to .env[/]")
+        console.print(f"[green]{cli_tr('cli.init.hash_saved')}[/]")
     else:
-        console.print("[green].env found[/]")
+        console.print(f"[green]{cli_tr('cli.init.env_found')}[/]")
 
     # Hash bcrypt é alvo de brute-force offline: restrito ao dono,
     # inclusive em .env pré-existentes com permissão frouxa
@@ -368,9 +352,9 @@ def crypto_test():
         encrypt_profile(test_data, test_pass, test_file)
         decrypted = decrypt_profile(test_file, test_pass)
         assert decrypted == test_data
-        console.print("[green]Crypto round-trip OK[/]")
+        console.print(f"[green]{cli_tr('cli.crypto.ok')}[/]")
     except Exception as e:  # noqa: BLE001 — comando de diagnóstico deve reportar qualquer falha
-        console.print(f"[red]Crypto FAILED: {e}[/]")
+        console.print(f"[red]{cli_tr('cli.crypto.failed', error=e)}[/]")
         raise typer.Exit(1)
     finally:
         if test_file.exists():
@@ -394,36 +378,44 @@ def deps_check():
     st = external.status()
     for name, info in st["stores"].items():
         mark = "✓" if info["writable"] else "✗"
-        console.print(f"  {mark} {name}: {info['path']}")
-    if not st["authorized"]:
-        console.print("[red]✗ host external stores not authorized[/]")
         console.print(
-            f"  option A: {external.EXTERNAL_HOME_ENV}=$HOME  (single root for the 4 stores)"
+            cli_tr("cli.deps.store", mark=mark, name=name, path=info["path"])
+        )
+    if not st["authorized"]:
+        console.print(f"[red]{cli_tr('cli.deps.not_authorized')}[/]")
+        console.print(
+            cli_tr(
+                "cli.deps.option_a",
+                env=external.EXTERNAL_HOME_ENV,
+            )
         )
         console.print(
-            f"  option B: {external.HOST_STORES_ENV}=1"
-            " in the Environment= of the systemd unit"
+            cli_tr(
+                "cli.deps.option_b",
+                env=external.HOST_STORES_ENV,
+            )
         )
         raise typer.Exit(1)
-    console.print("[green]✓ host external stores authorized[/]")
+    console.print(f"[green]{cli_tr('cli.deps.authorized')}[/]")
 
     if os.environ.get(SKIP_DEP_ENV) == "1":
-        console.print(f"[yellow]deps-check skipped ({SKIP_DEP_ENV}=1)[/]")
+        console.print(
+            f"[yellow]{cli_tr('cli.deps.skipped', env=SKIP_DEP_ENV)}[/]"
+        )
         return
 
     if firefoxpwa.cli_path() is None:
-        console.print("[red]✗ firefoxpwa not found in PATH[/]")
-        console.print(f"  Install PWAsForFirefox: {FIREFOXPWA_INSTALL_URL}")
-        console.print(f"  Workaround: {SKIP_DEP_ENV}=1 in the systemd unit")
+        console.print(f"[red]{cli_tr('cli.deps.firefoxpwa_missing')}[/]")
+        console.print(
+            cli_tr("cli.deps.install", url=FIREFOXPWA_INSTALL_URL)
+        )
+        console.print(cli_tr("cli.deps.workaround", env=SKIP_DEP_ENV))
         raise typer.Exit(1)
 
     # config.json ausente NÃO bloqueia: é criado no 1º uso do firefoxpwa
     if firefoxpwa.find_config_path() is None:
-        console.print(
-            "[yellow]firefoxpwa config.json does not exist yet "
-            "(expected on 1st run)[/]"
-        )
-    console.print("[green]✓ firefoxpwa ok[/]")
+        console.print(f"[yellow]{cli_tr('cli.deps.config_missing')}[/]")
+    console.print(f"[green]{cli_tr('cli.deps.firefoxpwa_ok')}[/]")
 
 
 # ----------------------------------------------------------- systemd service ---
@@ -449,15 +441,13 @@ def service_enable():
         raise typer.Exit(1)
 
     console.print(
-        f"[green]enabled[/]: {result.enabled}"
-        + (" (now)" if result.enabled_now else "")
+        f"[green]{cli_tr('cli.service.enabled', value=result.enabled, now=cli_tr('cli.service.now') if result.enabled_now else '')}[/]"
     )
     console.print(
-        f"[green]active[/]: {result.active}"
-        + (" (started now)" if result.started_now else "")
+        f"[green]{cli_tr('cli.service.active', value=result.active, now=cli_tr('cli.service.started_now') if result.started_now else '')}[/]"
     )
-    console.print(f"wanted-by: {result.wanted_by}")
-    console.print(f"linger: {result.linger}")
+    console.print(cli_tr("cli.service.wanted_by", value=result.wanted_by))
+    console.print(cli_tr("cli.service.linger", value=result.linger))
     log_to_journal(
         f"pwa-manager: enabled={result.enabled} active={result.active} "
         f"wanted_by={result.wanted_by} linger={result.linger}"
@@ -471,7 +461,7 @@ def recovery(
     strict: bool = typer.Option(
         False,
         "--strict",
-        help="Exit 1 se a integridade do DB falhar (anomalias normais só warnam)",
+        help=cli_tr("cli.option.recovery.strict.help"),
     ),
 ):
     """Executa verificação de integridade e reconciliação.
@@ -484,7 +474,7 @@ def recovery(
         manifest = run_full_scan(strict=strict)
         console.print_json(data=manifest)
     else:
-        console.print("Use --full-scan for a full run.")
+        console.print(cli_tr("cli.recovery.use_full_scan"))
 
 
 # ------------------------------------------------------------------
@@ -511,10 +501,7 @@ def db_verify_integrity():
         from pwm.vault import load_vault
 
         if load_vault() is None:
-            console.print(
-                "[yellow]First-run pending: no database yet "
-                "(created on first unlock)[/]"
-            )
+            console.print(f"[yellow]{cli_tr('cli.db.first_run_pending')}[/]")
             return  # exit 0 — ExecStartPre não barra o boot virgem (onboarding)
         # DB ausente COM cofre = estado suspeito: cai no quick_check (exit 1)
 
@@ -522,7 +509,7 @@ def db_verify_integrity():
         from pwm.vault import load_vault
 
         if load_vault() is not None:
-            console.print("[yellow]Encrypted at rest: verification deferred until unlock[/]")
+            console.print(f"[yellow]{cli_tr('cli.db.encrypted_deferred')}[/]")
             return  # exit 0 — ExecStartPre não deve travar o boot em FS-mode
         # DB "cifrado" SEM cofre = corrupção: cai no quick_check real (exit 1)
 
@@ -534,14 +521,16 @@ def db_verify_integrity():
 
 @db_app.command("backup")
 def db_backup(
-    dest: Path | None = typer.Option(None, "--dest", help="Default: data/backups/"),
+    dest: Path | None = typer.Option(
+        None, "--dest", help=cli_tr("cli.option.db.backup.dest.help")
+    ),
 ):
     """Cópia consistente do DB (sqlite backup API)."""
     _ensure_db_key()
     from pwm.db import backup_db
 
     path = backup_db(dest)
-    console.print(f"[green]✅ Backup criado:[/] {path}")
+    console.print(f"[green]✅ {cli_tr('cli.db.backup.created')}[/] {path}")
 
 
 @db_app.command("rebuild-from-snapshot")
@@ -554,9 +543,13 @@ def db_rebuild_from_snapshot(snapshot: Path = typer.Argument(...)):
     try:
         n = rebuild_db_from_snapshot(snapshot)
     except FileNotFoundError as e:
-        console.print(f"[red]{e}[/]")
-        raise typer.Exit(1)
-    console.print(f"[green]✅ {n} personas importadas de {snapshot}[/]")
+        console.print(
+            f"[red]{cli_tr('cli.db.rebuild.not_found', path=snapshot)}[/]"
+        )
+        raise typer.Exit(1) from e
+    console.print(
+        f"[green]✅ {cli_tr('cli.db.rebuild.imported', count=n, snapshot=snapshot)}[/]"
+    )
 
 
 # ------------------------------------------------------------------
@@ -602,9 +595,9 @@ def catalog_restore():
     from pwm import catalog
 
     if catalog.restore_catalog():
-        console.print("[green]✅ Catálogo restaurado do backup.[/]")
+        console.print(f"[green]✅ {cli_tr('cli.catalog.restored')}[/]")
     else:
-        console.print("[yellow]Nada a restaurar (sem backup).[/]")
+        console.print(f"[yellow]{cli_tr('cli.catalog.nothing')}[/]")
 
 
 @app.command()
@@ -622,7 +615,9 @@ def merge(
     bak_path = DATA_DIR / "config.last_valid.json" if backup else None
 
     write_config(out_path, bak_path)
-    console.print(f"[green]✅ Config gerado: {out_path}[/]")
+    console.print(
+        f"[green]✅ {cli_tr('cli.merge.generated', path=out_path)}[/]"
+    )
 
 
 @app.command()
@@ -634,23 +629,25 @@ def sync():
     report = run_sync()
 
     if report.requires_resolution:
-        console.print("[yellow]⚠️  Anomalias detectadas:[/]")
+        console.print(f"[yellow]{cli_tr('cli.sync.anomalies')}[/]")
         for a in report.anomalies:
             # \[ escapado: tipo de anomalia não pode ser confundido com markup
             console.print(f"  • \\[{a['type']}] {a['entity_id']}: {a['details']}")
-        console.print("\nResolução guiada chega na Fase 3 (adapter/UI).")
+        console.print(f"\n{cli_tr('cli.sync.resolution_phase')}")
     else:
-        console.print("[green]✅ Sistema consistente[/]")
+        console.print(f"[green]✅ {cli_tr('cli.sync.consistent')}[/]")
 
 
 @app.command()
 @_guard_mutation
 def lock(
-    force: bool = typer.Option(False, "--force", help="Ignora .lock files"),
+    force: bool = typer.Option(
+        False, "--force", help=cli_tr("cli.option.lock.force.help")
+    ),
     timeout: float = typer.Option(
         None,
         "--timeout",
-        help="Deadline global em segundos (perfis restantes = skipped)",
+        help=cli_tr("cli.option.lock.timeout.help"),
     ),
 ):
     """Encerra sessão segura: criptografa profiles reais e limpa estado."""
@@ -664,7 +661,9 @@ def lock(
     if _gate_vault_key is not None:
         key = _gate_vault_key
     else:
-        pwd = typer.prompt("Master Password", hide_input=True).encode()
+        pwd = typer.prompt(
+            cli_tr("cli.prompt.master_password"), hide_input=True
+        ).encode()
         key = derive_vault_key(pwd)
 
     def progress(current: int, total: int, msg: str) -> None:
@@ -678,23 +677,27 @@ def lock(
 
     seal = meta.seal_all(key)
     console.print(
-        f"🔐 Selo de metadados: {len(seal['sealed'])} selado(s), "
-        f"{len(seal['skipped'])} conflito(s), {len(seal['failed'])} falha(s)"
+        cli_tr(
+            "cli.lock.seal",
+            sealed=len(seal["sealed"]),
+            skipped=len(seal["skipped"]),
+            failed=len(seal["failed"]),
+        )
     )
 
     if results["failed"]:
-        console.print(f"[red]❌ {len(results['failed'])} perfis falharam[/]")
+        console.print(
+            f"[red]{cli_tr('cli.lock.failed', count=len(results['failed']))}[/]"
+        )
         for f in results["failed"]:
             console.print(f"  • {f['id']}: {f['error']}")
         raise typer.Exit(1)
     console.print(
-        f"[green]✅ {len(results['encrypted'])} perfis criptografados. "
-        f"Sessão encerrada.[/]"
+        f"[green]{cli_tr('cli.lock.done', count=len(results['encrypted']))}[/]"
     )
     if results["skipped"]:
         console.print(
-            f"[yellow]⏸️  {len(results['skipped'])} pendente(s) (em uso/deadline). "
-            "Rode 'pwm retry' após fechar os apps.[/]"
+            f"[yellow]{cli_tr('cli.lock.pending', count=len(results['skipped']))}[/]"
         )
 
 

@@ -34,7 +34,7 @@ def test_db_verify_virgin_is_first_run_exit_0(app_env):
     assert not (app_env / "persona_manager.db").exists()
     result = runner.invoke(app, ["db", "verify-integrity"])
     assert result.exit_code == 0, result.output
-    assert "First-run pending" in result.output
+    assert "Primeiro uso pendente" in result.output
 
 
 def test_db_verify_missing_db_with_vault_fails(app_env):
