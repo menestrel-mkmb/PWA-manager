@@ -223,6 +223,10 @@ def test_strength_codes_and_progress_keys() -> None:
     assert check_master_strength(b"password1!") == "strength.common"
     assert check_master_strength(b"Str0ng!Pass") is None
 
+    for code in ("too_short", "too_simple", "common", "invalid"):
+        assert f"cli.strength.{code}" in catalog("en-US")
+        assert f"cli.strength.{code}" in catalog("pt-BR")
+
     set_cli_lang("en-US")
     assert (
         _translate_progress("Criptografando LABEL...")

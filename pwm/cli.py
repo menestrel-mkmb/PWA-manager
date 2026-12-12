@@ -52,8 +52,7 @@ def _translate_progress(msg: str) -> str:
     return msg
 
 
-def _print_error(exc: Exception, *, prefix_key: str | None = None) -> None:
-    prefix = f"{cli_tr(prefix_key)}: " if prefix_key else ""
+def _print_error(exc: Exception) -> None:
     if isinstance(exc, PwmError):
         if exc.code == "maintenance.blocked":
             state = getattr(exc, "state", "")
@@ -66,7 +65,7 @@ def _print_error(exc: Exception, *, prefix_key: str | None = None) -> None:
     else:
         get_logger("cli").exception("untranslated CLI error", exc_info=exc)
         message = cli_tr("cli.error.unexpected")
-    console.print(f"[red]⛔ {prefix}{message}[/]")
+    console.print(f"[red]⛔ {message}[/]")
 
 
 def _guard_mutation(fn):
@@ -2354,7 +2353,7 @@ def _localize_helps(typer_app, prefix: str = "") -> None:
         group.typer_instance.info.help = cli_tr(f"cli.group.{prefix}{name}.help")
         _localize_helps(group.typer_instance, f"{prefix}{name}.")
     for command in typer_app.registered_commands:
-        name = command.name or command.callback.__name__
+        name = (command.name or command.callback.__name__).replace("_", "-")
         command.help = cli_tr(f"cli.command.{prefix}{name}.help")
 
 
