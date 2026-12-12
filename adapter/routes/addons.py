@@ -7,11 +7,12 @@ Espelho de `routes/scripts.py`: `Depends(get_aes_key)` (401),
 import asyncio
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from adapter.dependencies import get_aes_key
+from adapter.errors import ApiError
 from pwm.addons import (
     AddonError,
     ensure_xpi_cache,
@@ -75,9 +76,9 @@ def _wrap_addon_error(fn, *args, **kwargs):
     try:
         return fn(*args, **kwargs)
     except AddonError as e:
-        raise HTTPException(400, str(e)) from e
+        raise ApiError(400, e.code, params=e.params) from e
     except LookupError as e:
-        raise HTTPException(404, str(e)) from e
+        raise ApiError(404, "addons.not_found") from e
 
 
 def _validate_body_envelope(envelope: dict | None) -> dict | None:
@@ -88,25 +89,27 @@ def _validate_body_envelope(envelope: dict | None) -> dict | None:
     try:
         return _validate_envelope(envelope)
     except AddonError as e:
-        raise HTTPException(400, str(e)) from e
+        raise ApiError(400, e.code, params=e.params) from e
 
 
 def _apply_batch(body: ApplyIn) -> dict:
     envelope = _validate_body_envelope(body.envelope)
     if envelope is not None and envelope.get("addon_id") != body.addon_id:
         # docs/addons-ui-v2.md F1/D12: a UI nunca injeta o add-on errado
-        raise HTTPException(
+        raise ApiError(
             400,
-            f"Envelope é de '{envelope.get('addon_id')}' (esperado '{body.addon_id}')",
+            "addons.envelope.addon_mismatch",
+            params={
+                "found": envelope.get("addon_id"),
+                "expected": body.addon_id,
+            },
         )
     if envelope is None:
         if not body.source_profile:
-            raise HTTPException(
-                400, "Informe source_profile ou envelope (JSON carregado)"
-            )
+            raise ApiError(400, "addons.apply.source_required")
         envelope = _wrap_addon_error(export_addon, body.addon_id, body.source_profile)
     if not body.targets:
-        raise HTTPException(400, "Informe ao menos um alvo (perfil fechado)")
+        raise ApiError(400, "addons.apply.target_required")
 
     result: dict = {"applied": [], "skipped": [], "failed": []}
     for pid in body.targets:
@@ -215,9 +218,7 @@ async def addons_install_route(body: InstallIn, _: bytes = Depends(get_aes_key))
     legado CLI (docs/addons-ui-v2.md §4.1)."""
     if body.mode == "dialog":
         if len(body.targets) != 1:
-            raise HTTPException(
-                400, "Modo diálogo é 1 perfil por vez (fila 1-a-1, D14/Q3)"
-            )
+            raise ApiError(400, "addons.install.dialog_one_target")
         return await asyncio.to_thread(
             _wrap_addon_error, launch_dialog_install, body.targets[0], body.addon_id
         )
@@ -227,7 +228,9 @@ async def addons_install_route(body: InstallIn, _: bytes = Depends(get_aes_key))
         )
     if body.mode == "seed":
         return await asyncio.to_thread(_install_batch, body)
-    raise HTTPException(400, f"Modo desconhecido: '{body.mode}'")
+    raise ApiError(
+        400, "addons.install.mode_unknown", params={"mode": body.mode}
+    )
 
 
 class InstallStatusIn(BaseModel):
@@ -281,7 +284,7 @@ async def addons_xpi_route(addon_id: str):
     try:
         path = await asyncio.to_thread(ensure_xpi_cache, addon_id)
     except AddonError as e:
-        raise HTTPException(404, str(e)) from e
+        raise ApiError(404, e.code, params=e.params) from e
     return FileResponse(
         path, media_type="application/x-xpinstall"
     )

@@ -103,7 +103,7 @@ async def test_create_validation_errors(client):
     for payload, expected in cases:
         resp = await client.post("/api/scripts", json=payload)
         assert resp.status_code == 400, payload
-        assert expected in resp.json()["detail"]
+        assert expected in resp.json()["detail"]["message"]
 
 
 async def test_create_update_delete_roundtrip(client):

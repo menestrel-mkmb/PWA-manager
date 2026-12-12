@@ -5,7 +5,7 @@ from typing import Any
 
 from fastapi.responses import JSONResponse
 
-from pwm.i18n import resolve_lang, tr
+from pwm.i18n import resolve_lang, tr_map
 
 
 class ApiError(Exception):
@@ -48,11 +48,11 @@ def error_detail(
     values = params or {}
     detail: dict[str, Any] = {
         "code": code,
-        "message": tr(code, lang, **values),
+        "message": tr_map(code, lang, values),
         "params": values,
     }
     if hint_code:
-        detail["hint"] = tr(hint_code, lang, **(hint_params or {}))
+        detail["hint"] = tr_map(hint_code, lang, hint_params or {})
     detail.update(extra)
     return detail
 

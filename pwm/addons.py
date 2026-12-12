@@ -38,6 +38,7 @@ from typing import Any
 from uuid import uuid4
 
 from pwm import config, external, policy, profiles_io
+from pwm.errors import PwmError
 from pwm.logging_config import get_logger
 from pwm.oplock import profile_ops
 
@@ -106,8 +107,11 @@ class _SCError(Exception):
     pass
 
 
-class AddonError(ValueError):
+class AddonError(PwmError, ValueError):
     """Envelope/store inválido — mesmo espelho de ScriptError (400 na API)."""
+
+    code = "addons.invalid_request"
+    default_message = "Dados de add-on inválidos."
 
 
 def _pair(data: int, tag: int) -> bytes:
@@ -442,7 +446,7 @@ def resolve_store(profile_dir: Path, addon_id: str) -> tuple[Path, int]:
     uuid = _uuid_for_addon(profile_dir, addon_id)
     if uuid is None:
         raise AddonError(
-            f"Addon '{addon_id}' sem UUID em prefs.js do perfil (não instalado?)"
+            code="addons.store.uuid_missing", params={"addon": addon_id}
         )
     idb_dirs = []
     for d in _storage_dirs(profile_dir, uuid):
@@ -451,7 +455,8 @@ def resolve_store(profile_dir: Path, addon_id: str) -> tuple[Path, int]:
             idb_dirs.append(idb)
     if not idb_dirs:
         raise AddonError(
-            f"Addon '{addon_id}': sem idb/ em {profile_dir}/storage/default/"
+            code="addons.store.idb_missing",
+            params={"addon": addon_id, "profile": profile_dir},
         )
     for idb in idb_dirs:
         for db_path in sorted(idb.glob("*.sqlite")):
@@ -463,7 +468,10 @@ def resolve_store(profile_dir: Path, addon_id: str) -> tuple[Path, int]:
             for sid, name in stores.items():
                 if name == STORE_NAME:
                     return db_path, sid
-    raise AddonError(f"Addon '{addon_id}': store '{STORE_NAME}' não encontrado")
+    raise AddonError(
+        code="addons.store.not_found",
+        params={"addon": addon_id, "store": STORE_NAME},
+    )
 
 
 def _open_ro(db_path: Path) -> sqlite3.Connection:
@@ -498,7 +506,9 @@ def read_records(db_path: Path, store_id: int) -> Iterator[tuple[str, Any, str |
         try:
             val = decode_clone(snappy_decompress(data))
         except _SCError as e:
-            raise AddonError(f"Chave '{key}': clone ilegível ({e})") from e
+            raise AddonError(
+                code="addons.store.clone_unreadable", params={"key": key}
+            ) from e
         yield key, val, file_ids
 
 
@@ -628,14 +638,19 @@ def restore_backup(
     """
     mpath = backup_dir / "manifest.json"
     if not mpath.is_file():
-        raise AddonError(f"Manifest ausente no backup: {backup_dir}")
+        raise AddonError(
+            code="addons.backup.manifest_missing", params={"dir": backup_dir}
+        )
     manifest = json.loads(mpath.read_text(encoding="utf-8"))
     files = manifest.get("files", [])
     if verify_hash:
         for meta in files:
             p = backup_dir / meta["path"]
             if not p.is_file() or _sha256(p) != meta["sha256"]:
-                raise AddonError(f"Hash divergente no backup: {meta['path']}")
+                raise AddonError(
+                    code="addons.backup.hash_mismatch",
+                    params={"path": meta["path"]},
+                )
     kept = {meta["path"] for meta in files}
     roots: set[Path] = set()
     for meta in files:
@@ -765,11 +780,15 @@ def guard_profile(profile_id: str) -> Path:
     d = profiles_io.profile_path(profile_id)
     if not d.is_dir():
         if profiles_io.archive_path(profile_id).exists():
-            raise AddonError(f"Perfil '{profile_id}' criptografado")
-        raise AddonError(f"Perfil '{profile_id}' ausente")
+            raise AddonError(
+                code="addons.profile.encrypted", params={"profile": profile_id}
+            )
+        raise AddonError(
+            code="addons.profile.missing", params={"profile": profile_id}
+        )
     if profiles_io.is_profile_in_use(profile_id):
         raise AddonError(
-            f"Perfil '{profile_id}' está em uso — feche o PWA e tente novamente"
+            code="addons.profile.in_use", params={"profile": profile_id}
         )
     return d
 
@@ -779,11 +798,18 @@ def export_addon(addon_id: str, profile_id: str | None = None) -> dict:
     if profile_id is None:
         found = _profiles_with_addon(addon_id)
         if not found:
-            raise AddonError(f"Addon '{addon_id}' não encontrado em nenhum perfil")
+            raise AddonError(
+                code="addons.addon.not_found_any_profile",
+                params={"addon": addon_id},
+            )
         if len(found) > 1:
             raise AddonError(
-                f"Addon '{addon_id}' está em {len(found)} perfis:"
-                f" indique --profile ({', '.join(found)})"
+                code="addons.addon.multiple_profiles",
+                params={
+                    "addon": addon_id,
+                    "count": len(found),
+                    "profiles": ", ".join(found),
+                },
             )
         profile_id = found[0]
     profile_dir = guard_profile(profile_id)
@@ -861,15 +887,21 @@ def resolve_persisted_envelope(addon_id: str) -> Path | None:
 
 def _validate_envelope(payload: Any) -> dict:
     if not isinstance(payload, dict):
-        raise AddonError("Envelope inválido: esperado objeto {format, version, keys}")
+        raise AddonError(code="addons.envelope.invalid")
     if payload.get("format") != FORMAT:
-        raise AddonError(f"Formato desconhecido: {payload.get('format')!r}")
+        raise AddonError(
+            code="addons.envelope.format_unknown",
+            params={"format": payload.get("format")},
+        )
     if payload.get("version") != FORMAT_VERSION:
-        raise AddonError(f"Versão não suportada: {payload.get('version')!r}")
+        raise AddonError(
+            code="addons.envelope.version_unsupported",
+            params={"version": payload.get("version")},
+        )
     if not isinstance(payload.get("addon_id"), str) or not payload["addon_id"]:
-        raise AddonError("Envelope sem addon_id")
+        raise AddonError(code="addons.envelope.addon_id_missing")
     if not isinstance(payload.get("keys"), dict):
-        raise AddonError("Envelope sem objeto 'keys'")
+        raise AddonError(code="addons.envelope.keys_missing")
     return payload
 
 
@@ -962,7 +994,9 @@ def import_addon(
         try:
             _encode(value)
         except _SCError as e:
-            raise AddonError(f"Chave '{key}': valor fora do subconjunto ({e})") from e
+            raise AddonError(
+                code="addons.envelope.value_invalid", params={"key": key}
+            ) from e
 
     with profile_ops():
         external.assert_writable(profiles_io.REAL_PROFILES_DIR)
@@ -1026,17 +1060,20 @@ def _load_envelope_file(path: str | None, addon_id: str) -> dict:
     try:
         raw = Path(path).read_text(encoding="utf-8") if path else None
     except OSError as e:
-        raise AddonError(f"Envelope ilegível: {path} ({e})") from e
-    if raw is None:
         raise AddonError(
-            "Sem envelope para verificar: passe o arquivo ou capture/importe antes"
-        )
+            code="addons.envelope.unreadable", params={"path": path}
+        ) from e
+    if raw is None:
+        raise AddonError(code="addons.envelope.required")
     try:
         env = _validate_envelope(json.loads(raw))
     except ValueError as e:
-        raise AddonError(f"Envelope inválido: {e}") from e
+        raise AddonError(code="addons.envelope.parse_invalid") from e
     if env["addon_id"] != addon_id:
-        raise AddonError(f"Envelope é de '{env['addon_id']}' (esperado '{addon_id}')")
+        raise AddonError(
+            code="addons.envelope.addon_mismatch",
+            params={"found": env["addon_id"], "expected": addon_id},
+        )
     return env
 
 
@@ -1074,8 +1111,8 @@ def verify_addon(
             envelope_path=path,
         )
         raise AddonError(
-            f"Verificação de '{addon_id}' falhou ({', '.join(bad)}) —"
-            " rode `pwm addon rollback` para restaurar o backup"
+            code="addons.verify.failed",
+            params={"addon": addon_id, "keys": ", ".join(bad)},
         )
     record_state(profile_id, addon_id, "verified", envelope_path=path)
     return {"state": "verified", "keys": len(env["keys"])}
@@ -1090,13 +1127,19 @@ def rollback_addon(
     profile_dir = guard_profile(profile_id)
     root = config.BACKUP_DIR / "addon-store" / profile_id / addon_id.replace("/", "_")
     if not root.is_dir():
-        raise AddonError(f"Sem backups de addon para '{addon_id}' em '{profile_id}'")
+        raise AddonError(
+            code="addons.rollback.no_backups",
+            params={"addon": addon_id, "profile": profile_id},
+        )
     candidates = sorted(d for d in root.iterdir() if d.is_dir())
     if to:
         chosen = root / to
         if not chosen.is_dir():
             names = ", ".join(d.name for d in candidates)
-            raise AddonError(f"Backup '{to}' não existe (disponíveis: {names})")
+            raise AddonError(
+                code="addons.rollback.backup_missing",
+                params={"to": to, "available": names},
+            )
     else:
         chosen = candidates[-1]
     with profile_ops():
@@ -1317,8 +1360,7 @@ def resolve_xpi_source(addon_id: str) -> Path:
         if c.is_file():
             return c
     raise AddonError(
-        f"XPI indisponível para '{addon_id}' — não está no template do"
-        " firefoxpwa nem em nenhum perfil conhecido"
+        code="addons.xpi.unavailable", params={"addon": addon_id}
     )
 
 
@@ -1336,7 +1378,9 @@ def ensure_xpi_cache(addon_id: str) -> Path:
         dest = cache / f"{addon_id}.xpi"
         shutil.copy2(src, dest)
     except OSError as e:
-        raise AddonError(f"Cache de XPI de '{addon_id}' falhou: {e}") from e
+        raise AddonError(
+            code="addons.xpi.cache_failed", params={"addon": addon_id}
+        ) from e
     return dest
 
 
@@ -1455,10 +1499,7 @@ def _launch_site(site_id: str, url: str) -> str:
         return "launch"
     if swapped:
         return "start-url"
-    raise AddonError(
-        "não abri o PWA nem consegui trocar o start_url — instale o add-on "
-        "manualmente (about:addons) ou tente de novo"
-    )
+    raise AddonError(code="addons.launch.failed")
 
 
 def _site_of_profile(profile_id: str) -> tuple[str, dict] | None:
@@ -1478,7 +1519,7 @@ def _swap_start_url(site_id: str, url: str) -> str:
 
     exe = shutil.which("firefoxpwa")
     if not exe:
-        raise AddonError("firefoxpwa não encontrado para o launch da instalação")
+        raise AddonError(code="addons.firefoxpwa.missing")
     p = subprocess.run(
         [exe, "site", "update", site_id, "--start-url", url],
         capture_output=True, text=True, timeout=60,
@@ -1486,8 +1527,8 @@ def _swap_start_url(site_id: str, url: str) -> str:
     )
     if p.returncode != 0:
         raise AddonError(
-            f"site update --start-url falhou ({p.returncode}):"
-            f" {p.stderr.strip() or p.stdout.strip()}"
+            code="addons.start_url.update_failed",
+            params={"code": p.returncode},
         )
     return "start-url"
 
@@ -1516,14 +1557,17 @@ def launch_dialog_install(profile_id: str, addon_id: str) -> dict:
     (extensions.json + prefs + store criados pelo próprio Firefox)."""
     profile_dir = guard_profile(profile_id)
     if _uuid_for_addon(profile_dir, addon_id):
-        raise AddonError(f"Addon '{addon_id}' já instalado em '{profile_id}'")
+        raise AddonError(
+            code="addons.install.already_installed",
+            params={"addon": addon_id, "profile": profile_id},
+        )
     external.assert_writable(profiles_io.REAL_PROFILES_DIR)
     cache_xpi = ensure_xpi_cache(addon_id)  # AddonError honesto se falha
     found = _site_of_profile(profile_id)
     if not found:
         raise AddonError(
-            f"Perfil '{profile_id}' não tem site no catálogo — não dá para"
-            " abrir o PWA para confirmar a instalação"
+            code="addons.install.profile_without_site",
+            params={"profile": profile_id},
         )
     site_id, site = found
     url = cache_xpi.as_uri()
@@ -1566,7 +1610,7 @@ def install_silent(addon_id: str, targets: list[str]) -> dict:
     enquanto a entrada existir) instala o add-on ao abrir. Entrada é
     removida quando todos os alvos forem detectados instalados."""
     if not targets:
-        raise AddonError("Informe ao menos um alvo")
+        raise AddonError(code="addons.install.target_required")
     ensure_xpi_cache(addon_id)
     url = _xpi_install_url(addon_id)
     policy_state = policy.add_extension_setting(addon_id, install_url=url)
@@ -1858,7 +1902,10 @@ def seed_install(profile_id: str, addon_id: str) -> dict:
     """
     profile_dir = guard_profile(profile_id)
     if _uuid_for_addon(profile_dir, addon_id):
-        raise AddonError(f"Addon '{addon_id}' já instalado em '{profile_id}'")
+        raise AddonError(
+            code="addons.install.already_installed",
+            params={"addon": addon_id, "profile": profile_id},
+        )
     uuid = str(uuid4())
     created: dict[str, bool] = {
         "copied_xpi": False,
@@ -1876,7 +1923,8 @@ def seed_install(profile_id: str, addon_id: str) -> dict:
             _cleanup_seed(profile_dir, addon_id, uuid, created)
             _unregister_storage_origins(profile_dir, uuid)
             raise AddonError(
-                f"Seed de '{addon_id}' em '{profile_id}' falhou: {e}"
+                code="addons.seed.failed",
+                params={"addon": addon_id, "profile": profile_id},
             ) from e
     return record_state(
         profile_id,
@@ -1916,8 +1964,8 @@ def uninstall_seed(profile_id: str, addon_id: str) -> dict:
     seeded = entry.get("seeded")
     if not isinstance(seeded, dict) or "uuid" not in seeded:
         raise AddonError(
-            f"Instalação de '{addon_id}' em '{profile_id}' não foi feita"
-            " por este gerenciador"
+            code="addons.uninstall.not_managed",
+            params={"addon": addon_id, "profile": profile_id},
         )
     uuid = seeded["uuid"]
     with profile_ops():

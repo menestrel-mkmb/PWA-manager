@@ -107,18 +107,23 @@ def _interpolate(message: str, params: dict[str, Any]) -> str:
     return _PARAM.sub(replace, message)
 
 
-def tr(code: str, lang: str | None = None, **params: Any) -> str:
-    """Traduz `code` para `lang`; cai silenciosamente para `en-US`."""
+def tr_map(key: str, lang: str | None, params: dict[str, Any] | None) -> str:
+    """Variante de `tr` que recebe os parâmetros como dicionário."""
     active = normalize_lang(lang) or DEFAULT_LANG
-    message = catalog(active).get(code)
+    message = catalog(active).get(key)
     if message is None and active != DEFAULT_LANG:
-        message = catalog(DEFAULT_LANG).get(code)
+        message = catalog(DEFAULT_LANG).get(key)
     if message is None:
-        return code
-    return _interpolate(message, params)
+        return key
+    return _interpolate(message, params or {})
 
 
-def tr_for_request(request, code: str, **params: Any) -> str:
+def tr(key: str, lang: str | None = None, **params: Any) -> str:
+    """Traduz `key` para `lang`; cai silenciosamente para `en-US`."""
+    return tr_map(key, lang, params)
+
+
+def tr_for_request(request, code: str, params: dict[str, Any] | None = None) -> str:
     """Traduz usando o `Accept-Language` de uma `Request` do FastAPI."""
     header = request.headers.get("accept-language") if request is not None else None
-    return tr(code, resolve_lang(header), **params)
+    return tr_map(code, resolve_lang(header), params)

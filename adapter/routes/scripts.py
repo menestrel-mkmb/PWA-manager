@@ -1,15 +1,17 @@
 """Rotas da aba Scripts (docs/scripts-tab.md): CRUD + status + lote em user.js."""
 import asyncio
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from adapter.dependencies import get_aes_key
+from adapter.errors import ApiError
 from pwm.scripts import (
     EXPORT_FORMAT,
     EXPORT_VERSION,
     ScriptError,
+    ScriptNotFound,
     apply_script,
     create_script,
     delete_script,
@@ -44,7 +46,7 @@ class ScriptsImportIn(BaseModel):
 def _get_or_404(script_id: str) -> dict:
     script = get_script(script_id)
     if script is None:
-        raise HTTPException(404, f"Script '{script_id}' não encontrado")
+        raise ApiError(404, "scripts.not_found", params={"id": script_id})
     return script
 
 
@@ -52,9 +54,11 @@ def _wrap_script_error(fn, *args, **kwargs):
     try:
         return fn(*args, **kwargs)
     except ScriptError as e:
-        raise HTTPException(400, str(e)) from e
+        raise ApiError(400, e.code, params=e.params) from e
+    except ScriptNotFound as e:
+        raise ApiError(404, e.code, params=e.params) from e
     except LookupError as e:
-        raise HTTPException(404, str(e)) from e
+        raise ApiError(404, "scripts.not_found") from e
 
 
 @router.get("")
@@ -120,7 +124,7 @@ async def apply_script_route(
 ):
     script = _get_or_404(script_id)
     if not body.targets and not body.include_template:
-        raise HTTPException(400, "Selecione sites ou o template")
+        raise ApiError(400, "scripts.targets_required")
     return await asyncio.to_thread(
         apply_script, script, body.targets, body.include_template
     )
@@ -132,7 +136,7 @@ async def remove_script_route(
 ):
     script = _get_or_404(script_id)
     if not body.targets and not body.include_template:
-        raise HTTPException(400, "Selecione sites ou o template")
+        raise ApiError(400, "scripts.targets_required")
     return await asyncio.to_thread(
         remove_from_script, script, body.targets, body.include_template
     )

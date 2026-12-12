@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from pwm.i18n import tr_map
+
 
 class PwmError(Exception):
     """Erro de domínio com `code` estável e `params` de interpolação.
@@ -25,4 +27,7 @@ class PwmError(Exception):
         self.code = code or type(self).code
         self.params = params or {}
         self.extra = extra
-        super().__init__(message or type(self).default_message)
+        resolved = message or tr_map(self.code, "pt-BR", self.params)
+        if resolved == self.code:
+            resolved = type(self).default_message
+        super().__init__(resolved)

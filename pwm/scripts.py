@@ -20,6 +20,7 @@ from typing import Any
 
 from pwm import external, profiles_io
 from pwm.db import get_connection
+from pwm.errors import PwmError
 from pwm.logging_config import get_logger
 from pwm.oplock import profile_ops
 from pwm.userjs import (
@@ -38,8 +39,18 @@ log = get_logger("scripts")
 TEMPLATE_TARGET = "__template__"
 
 
-class ScriptError(ValueError):
+class ScriptError(PwmError, ValueError):
     """Dados de script inválidos — o adapter converte em 400."""
+
+    code = "scripts.invalid_request"
+    default_message = "Dados de script inválidos."
+
+
+class ScriptNotFound(PwmError, LookupError):
+    """Script inexistente — o adapter converte em 404."""
+
+    code = "scripts.not_found"
+    default_message = "Script não encontrado."
 
 
 # ------------------------------------------------------------------ CRUD
@@ -48,28 +59,36 @@ class ScriptError(ValueError):
 def normalize_prefs(prefs: Any) -> list[dict]:
     """Valida/normaliza a lista de prefs de um script (bool | int | str)."""
     if not isinstance(prefs, list) or not prefs:
-        raise ScriptError("Informe ao menos uma pref")
+        raise ScriptError(code="scripts.prefs.required")
     out: list[dict] = []
     seen: set[str] = set()
     for i, item in enumerate(prefs, start=1):
         if not isinstance(item, dict):
-            raise ScriptError(f"Pref #{i}: esperado objeto {{key, value}}")
+            raise ScriptError(
+                code="scripts.pref.invalid_object", params={"index": i}
+            )
         key = item.get("key")
         value = item.get("value")
         if not isinstance(key, str) or not key.strip():
-            raise ScriptError(f"Pref #{i}: chave vazia")
+            raise ScriptError(
+                code="scripts.pref.empty_key", params={"index": i}
+            )
         key = key.strip()
         if key in seen:
-            raise ScriptError(f"Chave duplicada: {key}")
+            raise ScriptError(
+                code="scripts.pref.duplicate_key", params={"key": key}
+            )
         seen.add(key)
         if not isinstance(value, (bool, int, str)):
             raise ScriptError(
-                f"Pref '{key}': valor deve ser texto, número inteiro ou booleano"
+                code="scripts.pref.invalid_value", params={"key": key}
             )
         try:
             render_pref_value(value)
         except TypeError as e:
-            raise ScriptError(f"Pref '{key}': {e}") from e
+            raise ScriptError(
+                code="scripts.pref.render_failed", params={"key": key}
+            ) from e
         out.append({"key": key, "value": value})
     return out
 
@@ -118,14 +137,14 @@ def all_site_ids() -> list[str]:
 def _require(script_id: str) -> dict:
     script = get_script(script_id)
     if script is None:
-        raise LookupError(f"Script '{script_id}' não encontrado")
+        raise ScriptNotFound(params={"id": script_id})
     return script
 
 
 def create_script(title: str, description: str, prefs: Any) -> dict:
     title = (title or "").strip()
     if not title:
-        raise ScriptError("Título é obrigatório")
+        raise ScriptError(code="scripts.title_required")
     clean = normalize_prefs(prefs)
     script_id = secrets.token_hex(6)
     with get_connection() as conn:
@@ -149,7 +168,7 @@ def update_script(
     _require(script_id)
     title = (title or "").strip()
     if not title:
-        raise ScriptError("Título é obrigatório")
+        raise ScriptError(code="scripts.title_required")
     clean = normalize_prefs(prefs)
     with get_connection() as conn:
         conn.execute(
@@ -191,22 +210,34 @@ def export_scripts() -> dict:
 def _validate_import_entry(entry: Any, index: int) -> dict:
     """Valida UMA entrada do payload; erros apontam o índice (`Entrada #N`)."""
     if not isinstance(entry, dict):
-        raise ScriptError(f"Entrada #{index}: esperado objeto de script")
+        raise ScriptError(
+            code="scripts.entry.invalid_object", params={"index": index}
+        )
     if not isinstance(entry.get("title"), str) or not entry["title"].strip():
-        raise ScriptError(f"Entrada #{index}: título é obrigatório")
+        raise ScriptError(
+            code="scripts.entry.title_required", params={"index": index}
+        )
     try:
         prefs = normalize_prefs(entry.get("prefs"))
     except ScriptError as e:
-        raise ScriptError(f"Entrada #{index}: {e}") from e
+        raise ScriptError(
+            code="scripts.entry.prefs_invalid", params={"index": index}
+        ) from e
     sid = entry.get("id")
     if sid is not None and not isinstance(sid, str):
-        raise ScriptError(f"Entrada #{index}: id deve ser texto")
+        raise ScriptError(
+            code="scripts.entry.id_text", params={"index": index}
+        )
     description = entry.get("description", "")
     if not isinstance(description, str):
-        raise ScriptError(f"Entrada #{index}: descrição deve ser texto")
+        raise ScriptError(
+            code="scripts.entry.description_text", params={"index": index}
+        )
     order = entry.get("sort_order")
     if order is not None and (isinstance(order, bool) or not isinstance(order, int)):
-        raise ScriptError(f"Entrada #{index}: sort_order deve ser inteiro")
+        raise ScriptError(
+            code="scripts.entry.sort_integer", params={"index": index}
+        )
     return {
         "id": (sid or "").strip(),
         "title": entry["title"].strip(),
@@ -229,16 +260,20 @@ def import_scripts(payload: Any, *, replace: bool = False) -> dict:
     Retorna `{created, updated, removed}`.
     """
     if not isinstance(payload, dict):
-        raise ScriptError(
-            "Payload inválido: esperado objeto {format, version, scripts}"
-        )
+        raise ScriptError(code="scripts.payload.invalid")
     if payload.get("format") != EXPORT_FORMAT:
-        raise ScriptError(f"Formato desconhecido: {payload.get('format')!r}")
+        raise ScriptError(
+            code="scripts.format_unknown",
+            params={"format": payload.get("format")},
+        )
     if payload.get("version") != EXPORT_VERSION:
-        raise ScriptError(f"Versão não suportada: {payload.get('version')!r}")
+        raise ScriptError(
+            code="scripts.version_unsupported",
+            params={"version": payload.get("version")},
+        )
     raw = payload.get("scripts")
     if not isinstance(raw, list):
-        raise ScriptError("Payload sem lista 'scripts'")
+        raise ScriptError(code="scripts.payload.scripts_missing")
 
     entries = [_validate_import_entry(e, i) for i, e in enumerate(raw, start=1)]
 
@@ -262,7 +297,9 @@ def import_scripts(payload: Any, *, replace: bool = False) -> dict:
                     if sid not in existing and sid not in seen:
                         break
             if sid in seen:
-                raise ScriptError(f"ID duplicado no arquivo: {sid}")
+                raise ScriptError(
+                    code="scripts.id.duplicate", params={"id": sid}
+                )
             seen.add(sid)
             order = entry["sort_order"]
             if order is None:

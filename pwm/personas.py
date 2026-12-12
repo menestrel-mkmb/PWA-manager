@@ -21,6 +21,7 @@ from typing import Any
 from pwm import profiles_io
 from pwm.crypto import decrypt_check
 from pwm.db import get_connection
+from pwm.errors import PwmError
 from pwm.logging_config import get_logger
 
 log = get_logger("personas")
@@ -29,8 +30,11 @@ EXPORT_FORMAT = "pwm-personas"
 EXPORT_VERSION = 1
 
 
-class PersonaError(ValueError):
+class PersonaError(PwmError, ValueError):
     """Envelope de persona inválido — o adapter converte em 400."""
+
+    code = "personas.invalid_request"
+    default_message = "Dados de persona inválidos."
 
 
 # --------------------------------------------------------------- export
@@ -122,15 +126,20 @@ def export_personas(*, include_profiles: bool = False) -> dict:
 def _validate_site_entry(entry: Any, index: int) -> dict:
     """Valida UMA entrada de site do payload; erros apontam o índice."""
     if not isinstance(entry, dict):
-        raise PersonaError(f"Site #{index}: esperado objeto de site")
+        raise PersonaError(code="personas.site.invalid_object", params={"index": index})
     app_id = entry.get("app_id")
     if not isinstance(app_id, str) or not app_id.strip():
-        raise PersonaError(f"Site #{index}: app_id é obrigatório")
+        raise PersonaError(
+            code="personas.site.app_id_required", params={"index": index}
+        )
     fields: dict[str, str] = {}
     for field in ("name", "url", "icon_url"):
         value = entry.get(field)
         if value is not None and not isinstance(value, str):
-            raise PersonaError(f"Site #{index}: {field} deve ser texto")
+            raise PersonaError(
+                code="personas.site.field_text",
+                params={"index": index, "field": field},
+            )
         fields[field] = (value or "").strip()
     return {"app_id": app_id.strip(), **fields}
 
@@ -138,27 +147,39 @@ def _validate_site_entry(entry: Any, index: int) -> dict:
 def _validate_persona_entry(entry: Any, index: int) -> dict:
     """Valida UMA entrada de persona do payload."""
     if not isinstance(entry, dict):
-        raise PersonaError(f"Entrada #{index}: esperado objeto de persona")
+        raise PersonaError(
+            code="personas.persona.invalid_object", params={"index": index}
+        )
     pid = entry.get("id")
     if pid is not None and not isinstance(pid, str):
-        raise PersonaError(f"Entrada #{index}: id deve ser texto")
+        raise PersonaError(
+            code="personas.persona.id_text", params={"index": index}
+        )
     pid = (pid or "").strip()
     if pid == "all":
         raise PersonaError(
-            f"Entrada #{index}: a persona 'all' é sintética e não pode ser importada"
+            code="personas.persona.synthetic_all", params={"index": index}
         )
     name = entry.get("name")
     if not isinstance(name, str) or not name.strip():
-        raise PersonaError(f"Entrada #{index}: nome é obrigatório")
+        raise PersonaError(
+            code="personas.persona.name_required", params={"index": index}
+        )
     enabled = entry.get("enabled")
     if enabled is not None and not isinstance(enabled, bool):
-        raise PersonaError(f"Entrada #{index}: enabled deve ser booleano")
+        raise PersonaError(
+            code="personas.persona.enabled_boolean", params={"index": index}
+        )
     order = entry.get("sort_order")
     if order is not None and (isinstance(order, bool) or not isinstance(order, int)):
-        raise PersonaError(f"Entrada #{index}: sort_order deve ser inteiro")
+        raise PersonaError(
+            code="personas.persona.sort_integer", params={"index": index}
+        )
     site_ids = entry.get("site_ids") or []
     if not isinstance(site_ids, list) or not all(isinstance(s, str) for s in site_ids):
-        raise PersonaError(f"Entrada #{index}: site_ids deve ser lista de textos")
+        raise PersonaError(
+            code="personas.persona.site_ids_list", params={"index": index}
+        )
     return {
         "id": pid,
         "name": name.strip(),
@@ -171,13 +192,19 @@ def _validate_persona_entry(entry: Any, index: int) -> dict:
 def _validate_profile_entry(entry: Any, index: int) -> dict:
     """Valida UMA entrada de vínculo site→perfil."""
     if not isinstance(entry, dict):
-        raise PersonaError(f"Perfil #{index}: esperado objeto {{app_id, profile_id}}")
+        raise PersonaError(
+            code="personas.profile.invalid_object", params={"index": index}
+        )
     app_id = entry.get("app_id")
     profile_id = entry.get("profile_id")
     if not isinstance(app_id, str) or not app_id.strip():
-        raise PersonaError(f"Perfil #{index}: app_id é obrigatório")
+        raise PersonaError(
+            code="personas.profile.app_id_required", params={"index": index}
+        )
     if not isinstance(profile_id, str) or not profile_id.strip():
-        raise PersonaError(f"Perfil #{index}: profile_id é obrigatório")
+        raise PersonaError(
+            code="personas.profile.profile_id_required", params={"index": index}
+        )
     return {"app_id": app_id.strip(), "profile_id": profile_id.strip()}
 
 
@@ -231,22 +258,26 @@ def import_personas(
     linked, unlinked}`.
     """
     if not isinstance(payload, dict):
-        raise PersonaError(
-            "Payload inválido: esperado objeto {format, version, personas, sites}"
-        )
+        raise PersonaError(code="personas.payload.invalid")
     if payload.get("format") != EXPORT_FORMAT:
-        raise PersonaError(f"Formato desconhecido: {payload.get('format')!r}")
+        raise PersonaError(
+            code="personas.format_unknown",
+            params={"format": payload.get("format")},
+        )
     if payload.get("version") != EXPORT_VERSION:
-        raise PersonaError(f"Versão não suportada: {payload.get('version')!r}")
+        raise PersonaError(
+            code="personas.version_unsupported",
+            params={"version": payload.get("version")},
+        )
     raw_personas = payload.get("personas")
     if not isinstance(raw_personas, list):
-        raise PersonaError("Payload sem lista 'personas'")
+        raise PersonaError(code="personas.payload.personas_missing")
     raw_sites = payload.get("sites")
     if not isinstance(raw_sites, list):
-        raise PersonaError("Payload sem lista 'sites'")
+        raise PersonaError(code="personas.payload.sites_missing")
     raw_profiles = payload.get("profiles") or []
     if not isinstance(raw_profiles, list):
-        raise PersonaError("Payload sem lista 'profiles' válida")
+        raise PersonaError(code="personas.payload.profiles_invalid")
 
     personas = [
         _validate_persona_entry(e, i) for i, e in enumerate(raw_personas, start=1)
@@ -259,7 +290,10 @@ def import_personas(
     site_map: dict[str, dict] = {}
     for s in sites:
         if s["app_id"] in site_map:
-            raise PersonaError(f"Site duplicado no arquivo: {s['app_id']}")
+            raise PersonaError(
+                code="personas.site.duplicate",
+                params={"app_id": s["app_id"]},
+            )
         site_map[s["app_id"]] = s
 
     created = updated = removed = 0
@@ -289,7 +323,9 @@ def import_personas(
                     if pid not in existing_personas and pid not in seen:
                         break
             if pid in seen:
-                raise PersonaError(f"ID duplicado no arquivo: {pid}")
+                raise PersonaError(
+                    code="personas.id.duplicate", params={"id": pid}
+                )
             seen.add(pid)
             order = entry["sort_order"]
             if order is None:
@@ -298,14 +334,15 @@ def import_personas(
             for app_id in entry["site_ids"]:
                 if app_id not in site_map and app_id not in existing_sites:
                     raise PersonaError(
-                        f"Persona '{entry['name']}': site {app_id} não definido"
-                        " no arquivo nem no DB"
+                        code="personas.persona.unknown_site",
+                        params={"name": entry["name"], "app_id": app_id},
                     )
             plan.append((pid, entry, order))
         for p in profiles:
             if p["app_id"] not in site_map and p["app_id"] not in existing_sites:
                 raise PersonaError(
-                    f"Vínculo: site {p['app_id']} não definido no arquivo nem no DB"
+                    code="personas.profile.unknown_site",
+                    params={"app_id": p["app_id"]},
                 )
 
         # Passo 2: sites — upsert; em conflito só metadados descritivos
