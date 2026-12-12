@@ -4,10 +4,11 @@ import base64
 import json
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
 from adapter.dependencies import get_aes_key, get_session_id
+from adapter.errors import ApiError
 from pwm.config import get_settings
 from pwm.db import get_connection, get_runtime_state, set_runtime_state
 from pwm.logging_config import get_logger
@@ -49,7 +50,7 @@ async def crypto_params(_: str = Depends(get_session_id)):
         salt = get_session_salt()
         iterations = get_vault_iterations()
     except VaultMissingError as e:
-        raise HTTPException(409, str(e)) from e
+        raise ApiError(409, e.code, params=e.params) from e
     return {
         "iterations": iterations,
         "hash": "SHA-256",

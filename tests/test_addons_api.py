@@ -152,9 +152,10 @@ async def test_addons_install_uninstall_cycle(api_env, client):
         json={"addon_id": ADDON, "targets": [SEED_TARGET]},
     )
     assert resp.status_code == 200
-    assert resp.json()["skipped"] == [
-        {"profile_id": SEED_TARGET, "reason": "já instalado"}
-    ]
+    skipped = resp.json()["skipped"]
+    assert len(skipped) == 1
+    assert skipped[0]["profile_id"] == SEED_TARGET
+    assert "já instalado" in skipped[0]["reason"]
 
     # uninstall desfaz o seed (stage 0)
     resp = await client.post(

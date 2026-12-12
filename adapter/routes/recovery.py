@@ -2,10 +2,11 @@
 
 import asyncio
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
 from adapter.dependencies import get_aes_key
+from adapter.errors import ApiError
 from pwm import oplock
 from pwm.oplock import OpLockTimeout
 from pwm.session import archive_profile
@@ -74,7 +75,7 @@ def _resolve(body: ResolveRequest, aes_key: bytes) -> dict:
             return {"status": "forgotten", "id": body.entity_id}
         if body.action == "relink":
             if not body.target:
-                raise HTTPException(400, "relink exige --target (nome do dir)")
+                raise ApiError(400, "recovery.relink_target_required")
             path = resolve_missing_relink(body.entity_id, body.target)
             return {"status": "relinked", "path": str(path)}
         if body.action == "restore_archive":
@@ -136,9 +137,10 @@ def _resolve(body: ResolveRequest, aes_key: bytes) -> dict:
 
         return {"status": "reapplied", "catalog": resolve_catalog_reapply()}
 
-    raise HTTPException(
+    raise ApiError(
         400,
-        f"Resolução não suportada nesta fase: {body.type}/{body.action}",
+        "recovery.unsupported",
+        params={"type": body.type, "action": body.action},
     )
 
 
@@ -152,11 +154,11 @@ async def resolve_anomaly(
     try:
         return await asyncio.to_thread(_resolve, body, aes_key)
     except FileNotFoundError as e:
-        raise HTTPException(404, str(e)) from e
+        raise ApiError(404, "recovery.not_found") from e
     except OpLockTimeout as e:
-        raise HTTPException(409, str(e)) from e
+        raise ApiError(409, "recovery.oplock_timeout") from e
     except PermissionError as e:
-        raise HTTPException(409, str(e)) from e
+        raise ApiError(409, "recovery.permission_denied") from e
 
 
 @router.post("/finalize")

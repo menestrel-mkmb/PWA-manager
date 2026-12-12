@@ -254,7 +254,7 @@ async def test_interactive_resolve_returns_409_on_lock_timeout(
         t.join(timeout=5)
 
     assert resp.status_code == 409
-    assert "tente novamente" in resp.json()["detail"].lower()
+    assert "tente novamente" in resp.json()["detail"]["message"].lower()
 
 
 async def test_interactive_restore_returns_409_on_lock_timeout(
@@ -294,7 +294,7 @@ async def test_interactive_restore_returns_409_on_lock_timeout(
         t.join(timeout=5)
 
     assert resp.status_code == 409
-    assert "tente novamente" in resp.json()["detail"].lower()
+    assert "tente novamente" in resp.json()["detail"]["message"].lower()
 
 
 def test_wait_warnings_are_logged(app_env, monkeypatch, caplog):
