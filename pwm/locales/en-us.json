@@ -508,5 +508,9 @@
   "cli.kill.terminated": "Terminated",
   "cli.kill.result": "{action}: pids {pids}",
   "cli.kill.encrypted": "✅ {count} encrypted.",
-  "cli.prompt.master_db": "Master password (encrypted database)"
+  "cli.prompt.master_db": "Master password (encrypted database)",
+  "maintenance.error": "Maintenance failure.",
+  "maintenance.lost": "Maintenance lock lost; try again.",
+  "maintenance.cancelled": "Maintenance cancelled.",
+  "cli.service.failed": "Service failure: {error}"
 }

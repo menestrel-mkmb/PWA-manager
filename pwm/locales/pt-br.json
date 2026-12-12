@@ -508,5 +508,9 @@
   "cli.kill.terminated": "Encerrado",
   "cli.kill.result": "{action}: pids {pids}",
   "cli.kill.encrypted": "✅ {count} criptografado(s).",
-  "cli.prompt.master_db": "Senha mestra (banco criptografado)"
+  "cli.prompt.master_db": "Senha mestra (banco criptografado)",
+  "maintenance.error": "Falha na manutenção.",
+  "maintenance.lost": "Lock de manutenção perdido; tente de novo.",
+  "maintenance.cancelled": "Manutenção cancelada.",
+  "cli.service.failed": "Falha no serviço: {error}"
 }

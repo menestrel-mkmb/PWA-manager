@@ -1,6 +1,7 @@
 import atexit
 import functools
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -32,6 +33,23 @@ _MAINTENANCE_HINT_KEYS = {
     "interrupted": "cli.maintenance.interrupted",
     "failed": "cli.maintenance.failed",
 }
+
+_LOCK_PROGRESS_KEYS = (
+    (re.compile(r"^Criptografando (.+)\.\.\.$"), "progress.encrypting"),
+    (re.compile(r"^Descriptografando (.+)\.\.\.$"), "progress.decrypting"),
+    (
+        re.compile(r"^Deadline atingido — pulando (.+)$"),
+        "progress.deadline_skipped",
+    ),
+)
+
+
+def _translate_progress(msg: str) -> str:
+    for pattern, key in _LOCK_PROGRESS_KEYS:
+        match = pattern.match(msg)
+        if match:
+            return cli_tr(key, label=match.group(1))
+    return msg
 
 
 def _print_error(exc: Exception, *, prefix_key: str | None = None) -> None:
@@ -439,8 +457,10 @@ def service_enable():
     try:
         result = ensure()
     except ServiceError as exc:
-        console.print(f"[red]✗ {exc}[/]")
-        raise typer.Exit(1)
+        console.print(
+            f"[red]✗ {cli_tr('cli.service.failed', error=exc)}[/]"
+        )
+        raise typer.Exit(1) from exc
 
     console.print(
         f"[green]{cli_tr('cli.service.enabled', value=result.enabled, now=cli_tr('cli.service.now') if result.enabled_now else '')}[/]"
@@ -669,7 +689,7 @@ def lock(
         key = derive_vault_key(pwd)
 
     def progress(current: int, total: int, msg: str) -> None:
-        console.print(f"[{current + 1}/{total}] {msg}")
+        console.print(f"[{current + 1}/{total}] {_translate_progress(msg)}")
 
     results = lock_all(key, progress_cb=progress, force=force, deadline_seconds=timeout)
 
