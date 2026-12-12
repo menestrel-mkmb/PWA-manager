@@ -569,7 +569,7 @@ async def test_setup_restore_backup_wrong_key_409_generic(client, api_env, tmp_p
         data={"aes_key_b64": base64.b64encode(b"\x09" * 32).decode()},
     )
     assert resp.status_code == 409
-    assert resp.json()["detail"] == "salt ou senha mestra incorreta ou ausente"
+    assert resp.json()["detail"]["message"] == "salt ou senha mestra incorreta ou ausente"
 
 
 async def test_restore_refuses_bundle_that_does_not_open_local_db(
@@ -634,7 +634,9 @@ async def fresh_client(app_env):
     from adapter.main import app
 
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Accept-Language": "pt-BR"},
     ) as ac:
         yield ac
 
@@ -768,7 +770,7 @@ async def test_initialize_rejects_password_over_72_bytes(fresh_client, app_env):
     )
 
     assert resp.status_code == 400
-    assert "72 bytes" in resp.json()["detail"]
+    assert "72 bytes" in resp.json()["detail"]["message"]
     assert not (app_env / "vault.json").exists()
 
 

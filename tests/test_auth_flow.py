@@ -39,11 +39,15 @@ async def test_login_unconfigured_hash_returns_500(app_env):
     from adapter.main import app
 
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as c:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"Accept-Language": "pt-BR"},
+    ) as c:
         resp = await c.post("/api/auth/login", json={"password": "qualquer"})
 
     assert resp.status_code == 500
-    assert "pwm init" in resp.json()["detail"]
+    assert "pwm init" in resp.json()["detail"]["message"]
 
 
 # ------------------------------------------------------- sessão expirada ---
@@ -85,14 +89,14 @@ async def test_expired_jwt_returns_401_session_expired(client, api_env):
     r = await client.get("/api/personas")
 
     assert r.status_code == 401
-    assert r.json()["detail"] == "Sessão expirada"
+    assert r.json()["detail"]["message"] == "Sessão expirada"
 
 
 async def test_missing_cookie_returns_401_not_authenticated(client):
     r = await client.get("/api/personas")
 
     assert r.status_code == 401
-    assert r.json()["detail"] == "Não autenticado"
+    assert r.json()["detail"]["message"] == "Não autenticado"
 
 
 # ------------------------------------------------------------------ unlock
@@ -135,7 +139,7 @@ async def test_personas_without_unlock_403(client):
     resp = await client.get("/api/personas")
 
     assert resp.status_code == 403
-    assert "unlock" in resp.json()["detail"].lower()
+    assert "unlock" in resp.json()["detail"]["message"].lower()
 
 
 async def test_personas_after_unlock_200_empty(client):
@@ -278,7 +282,7 @@ async def test_auto_unlock_without_sentinel_409_key_not_stored(client):
     )
 
     assert resp.status_code == 409
-    assert "só será requisitada nessa primeira execução" in resp.json()["detail"]
+    assert "só será requisitada nessa primeira execução" in resp.json()["detail"]["message"]
     assert (await client.get("/api/personas")).status_code == 403
 
 
@@ -361,7 +365,7 @@ async def test_unlock_wrong_key_sentinel_pins_db_401(client):
         "/api/auth/unlock", json={"aes_key_b64": wrong, "confirmed": True}
     )
     assert r.status_code == 401
-    assert "incorreta" in r.json()["detail"]
+    assert "incorreta" in r.json()["detail"]["message"]
     assert sentinel_exists()  # sentinel continua o original
 
 
@@ -388,7 +392,7 @@ async def test_unlock_wrong_key_with_archives_401_kept(client):
         "/api/auth/unlock", json={"aes_key_b64": wrong, "confirmed": True}
     )
     assert r.status_code == 401
-    assert "incorreta" in r.json()["detail"]
+    assert "incorreta" in r.json()["detail"]["message"]
     assert sentinel_exists()  # sentinel continua o original
     assert (await client.get("/api/personas")).status_code == 403
 
@@ -449,7 +453,7 @@ async def test_confirmed_unlock_rejected_when_key_opens_no_archive(client):
     )
 
     assert resp.status_code == 409
-    assert "não abre os perfis já criptografados" in resp.json()["detail"]
+    assert "não abre os perfis já criptografados" in resp.json()["detail"]["message"]
     assert not sentinel_exists()
     assert (await client.get("/api/personas")).status_code == 403
 
@@ -619,4 +623,4 @@ async def test_pre_restart_dedicated_token_rejected_when_locked(client):
     r = await client.get("/api/personas")
 
     assert r.status_code == 401
-    assert r.json()["detail"] == "Token inválido"
+    assert r.json()["detail"]["message"] == "Token inválido"

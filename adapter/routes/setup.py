@@ -11,10 +11,11 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, Form, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from adapter.dependencies import get_session_id
+from adapter.errors import ApiError
 from adapter.routes.auth import issue_session
 from pwm.logging_config import get_logger
 
@@ -72,10 +73,10 @@ def _peek_bundle(src: Path) -> dict:
         try:
             member = tar.getmember("vault.json")
         except KeyError as e:
-            raise ValueError("Bundle sem vault.json — salt não acompanhável") from e
+            raise ValueError("bundle has no vault.json") from e
         fh = tar.extractfile(member)
         if fh is None:
-            raise ValueError("vault.json ilegível no bundle")
+            raise ValueError("vault.json is unreadable in the bundle")
         vault = json.loads(fh.read().decode("utf-8"))
     return {
         "salt_b64": vault["salt_b64"],
@@ -107,7 +108,9 @@ async def setup_inspect(
             payload = await asyncio.to_thread(_peek_bundle, src)
         except (tarfile.TarError, ValueError, KeyError, OSError) as e:
             log.warning("setup/inspect recusado: %s", e)
-            raise HTTPException(400, f"Bundle inválido: {e}")
+            raise ApiError(
+                400, "setup.bundle_invalid", params={"error": str(e)}
+            ) from e
     return payload
 
 
@@ -163,7 +166,7 @@ async def setup_restore(
         if len(aes_key) != 32:
             raise ValueError
     except Exception as e:
-        raise HTTPException(400, "Chave AES inválida: deve ser base64 de 32 bytes") from e
+        raise ApiError(400, "setup.aes_key_invalid") from e
 
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / "bundle.tar.gz"
@@ -171,10 +174,12 @@ async def setup_restore(
         try:
             summary = await asyncio.to_thread(_restore_bundle, src, aes_key)
         except PermissionError as e:
-            raise HTTPException(409, str(e))
+            raise ApiError(409, "setup.vault_mismatch") from e
         except (tarfile.TarError, ValueError, OSError) as e:
             log.warning("setup/restore-backup recusado: %s", e)
-            raise HTTPException(400, f"Falha na restauração: {e}")
+            raise ApiError(
+                400, "setup.restore_failed", params={"error": str(e)}
+            ) from e
     log.info(
         "Backup restaurado via setup: aes_manager=%s aes_real=%s",
         summary.get("aes_manager"), summary.get("aes_real"),
@@ -200,7 +205,7 @@ def _validate_password(password: str) -> None:
     try:
         validate_admin_password(password)
     except ValueError as e:
-        raise HTTPException(400, str(e)) from e
+        raise ApiError(400, "setup.password_too_long") from e
 
 
 def _write_admin_hash(password: str) -> None:
@@ -208,21 +213,23 @@ def _write_admin_hash(password: str) -> None:
     from pwm.config import get_settings
 
     if get_settings().admin_password_hash:
-        raise HTTPException(409, "admin password already set")
+        raise ApiError(409, "setup.admin_already_set")
     _validate_password(password)
     try:
         from pwm.config import overwrite_admin_hash
 
         overwrite_admin_hash(password)
     except ValueError as e:
-        raise HTTPException(400, str(e)) from e
+        raise ApiError(
+            400, "setup.password_invalid", params={"error": str(e)}
+        ) from e
 
 
 def _classify_bootstrap(state: dict) -> str:
     """Matriz §2 do plano: onboarding | admin_reset | blocked (ou 401)."""
     if state["admin_hash_present"]:
         # S2/S7/S8: config existe (ou é só o hash) — login normal, stateless.
-        raise HTTPException(401, "Password already set — log in normally.")
+        raise ApiError(401, "setup.password_already_set")
     aes = _aes_total(state)
     if state["vault_present"]:
         # S3 (sentinela = cripto íntegra) ou S4 (0 `.aes`, sentinela nasce
@@ -265,12 +272,12 @@ async def setup_initialize(
     """
     state = await asyncio.to_thread(_setup_state)
     if state["admin_hash_present"]:
-        raise HTTPException(409, "already initialized — log in normally")
+        raise ApiError(409, "setup.already_initialized")
     if state["vault_present"]:
-        raise HTTPException(409, "vault already exists — use admin-password")
+        raise ApiError(409, "setup.vault_already_exists")
     if _aes_total(state) > 0:
         # Nunca gerar salt novo sob `.aes` (invariante v1 F1/F2).
-        raise HTTPException(409, VAULT_MISMATCH)
+        raise ApiError(409, "setup.vault_mismatch")
 
     # Antes de criar o cofre: senha inválida não pode deixar estado parcial.
     _validate_password(body.admin_password)
@@ -281,7 +288,7 @@ async def setup_initialize(
     try:
         created = await asyncio.to_thread(load_or_create_vault)
     except VaultMissingError as e:
-        raise HTTPException(409, VAULT_MISMATCH) from e
+        raise ApiError(409, "setup.vault_mismatch") from e
     _write_admin_hash(body.admin_password)
     issue_session(response)
     log.info("first-run initialize: vault + admin hash criados")
@@ -307,12 +314,12 @@ async def setup_admin_password(
     """
     state = await asyncio.to_thread(_setup_state)
     if state["admin_hash_present"]:
-        raise HTTPException(409, "admin password already set")
+        raise ApiError(409, "setup.admin_already_set")
     if not state["vault_present"]:
-        raise HTTPException(409, "no vault — run first-run initialization")
+        raise ApiError(409, "setup.no_vault")
     if not state["sentinel_present"] and _aes_total(state) > 0:
         # S5: `.aes` sem sentinela = estado de restore incompleto.
-        raise HTTPException(409, VAULT_MISMATCH)
+        raise ApiError(409, "setup.vault_mismatch")
     _write_admin_hash(body.admin_password)
     log.info("admin password bootstrap (vault já existente)")
     return {"status": "ok"}

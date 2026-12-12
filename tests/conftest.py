@@ -129,5 +129,9 @@ async def client(api_env):
     from adapter.main import app
 
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"Accept-Language": "pt-BR"},
+    ) as ac:
         yield ac

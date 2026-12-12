@@ -400,7 +400,11 @@ async def test_saga_backup_verify_switch(client, vault_env, api_env):
 
     from adapter.main import app
 
-    other = AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+    other = AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Accept-Language": "pt-BR"},
+    )
     await _auth(other, vault_env)
 
     # step 1: backup de personas+scripts
