@@ -8,14 +8,46 @@ import typer
 from rich.console import Console
 
 from pwm import firefoxpwa
+from pwm.cli_i18n import (
+    bootstrap_argv_lang,
+    cli_tr,
+    cli_tr_map,
+    set_cli_lang,
+)
 from pwm.config import ENV_FILE, ensure_directories, get_settings
 from pwm.crypto import decrypt_profile, encrypt_profile
 from pwm.db import initialize_db
-from pwm.logging_config import setup_logging
+from pwm.errors import PwmError
+from pwm.logging_config import get_logger, setup_logging
 from pwm.recovery import run_full_scan
 
-app = typer.Typer(help="PWA Manager v2 CLI", no_args_is_help=True)
+bootstrap_argv_lang()
+app = typer.Typer(help=cli_tr("cli.app.help"), no_args_is_help=True)
 console = Console()
+
+
+_MAINTENANCE_HINT_KEYS = {
+    "active": "cli.maintenance.active",
+    "interrupted": "cli.maintenance.interrupted",
+    "failed": "cli.maintenance.failed",
+}
+
+
+def _print_error(exc: Exception, *, prefix_key: str | None = None) -> None:
+    prefix = f"{cli_tr(prefix_key)}: " if prefix_key else ""
+    if isinstance(exc, PwmError):
+        if exc.code == "maintenance.blocked":
+            state = getattr(exc, "state", "")
+            key = _MAINTENANCE_HINT_KEYS.get(state, "cli.maintenance.pending")
+            message = cli_tr(key)
+        elif exc.code == "maintenance.locked":
+            message = cli_tr_map("cli.maintenance.locked", exc.params)
+        else:
+            message = cli_tr_map(exc.code, exc.params)
+    else:
+        get_logger("cli").exception("untranslated CLI error", exc_info=exc)
+        message = cli_tr("cli.error.unexpected")
+    console.print(f"[red]⛔ {prefix}{message}[/]")
 
 
 def _guard_mutation(fn):
@@ -27,11 +59,8 @@ def _guard_mutation(fn):
 
         try:
             maintenance.guard_mutation()
-        except maintenance.MaintenanceBlocked as e:
-            console.print(f"[red]⛔ {e.hint}[/]")
-            raise typer.Exit(1) from e
-        except maintenance.MaintenanceLocked as e:
-            console.print(f"[red]⛔ {e}[/]")
+        except (maintenance.MaintenanceBlocked, maintenance.MaintenanceLocked) as e:
+            _print_error(e)
             raise typer.Exit(1) from e
         return fn(*args, **kwargs)
 
@@ -106,7 +135,7 @@ def _ensure_db_key(*, seal: bool = True) -> None:
 
             get_logger("cli").warning("env master password does not open the DB: %s", e)
             return
-        console.print(f"[red]Denied: {e}[/]")
+        _print_error(e)
         raise typer.Exit(1) from e
     # NOTA: sem print no stdout — comandos JSON-providers (recovery/sync)
     # não podem ter linhas antes do JSON; sinal vai ao log rotativo.
@@ -170,10 +199,19 @@ def _gate_seal_exit() -> None:
 @app.callback()
 def _cli_main(
     log_level: str = typer.Option(
-        None, "--log-level", envvar="PWM_LOG_LEVEL", help="DEBUG/INFO/WARNING"
+        None,
+        "--log-level",
+        envvar="PWM_LOG_LEVEL",
+        help=cli_tr("cli.option.log_level.help"),
+    ),
+    lang: str = typer.Option(
+        None,
+        "--lang",
+        help=cli_tr("cli.option.lang.help"),
     ),
 ):
     """PWA Manager v2."""
+    set_cli_lang(lang)
     setup_logging(log_level)
 
 
@@ -2112,5 +2150,37 @@ def kill(
             console.print(f"[green]✅ {len(report.locked)} criptografado(s).[/]")
 
 
+def _localize_helps(typer_app, prefix: str = "") -> None:
+    for group in typer_app.registered_groups:
+        name = group.name
+        group.typer_instance.info.help = cli_tr(f"cli.group.{prefix}{name}.help")
+        _localize_helps(group.typer_instance, f"{prefix}{name}.")
+    for command in typer_app.registered_commands:
+        name = command.name or command.callback.__name__
+        command.help = cli_tr(f"cli.command.{prefix}{name}.help")
+
+
+_localize_helps(app)
+
+
+def main() -> None:
+    """Entrypoint do console script: prefixa erros de uso do Click/Typer."""
+    try:
+        exit_code = app(standalone_mode=False)
+    except typer.Abort as e:
+        typer.echo("[DEPS] CLICK ERROR: Aborted.", err=True)
+        raise SystemExit(1) from e
+    except Exception as e:
+        if type(e).__name__ == "NoArgsIsHelpError" and hasattr(e, "ctx"):
+            typer.echo(e.ctx.get_help())
+            raise SystemExit(0) from e
+        code = getattr(e, "exit_code", None)
+        if isinstance(code, int) and hasattr(e, "format_message"):
+            typer.echo(f"[DEPS] CLICK ERROR: {e.format_message()}", err=True)
+            raise SystemExit(code) from e
+        raise
+    raise SystemExit(exit_code or 0)
+
+
 if __name__ == "__main__":
-    app()
+    main()
