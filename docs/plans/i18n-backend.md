@@ -1,6 +1,7 @@
 # i18n do backend — API HTTP (en-US + pt-BR)
 
-> **Status: PLANEJADO (2026-12-12)** — nenhuma alteração de código foi feita.
+> **Status: IMPLEMENTADO (2026-12-12)** — B0–B6 aplicados no branch
+> `feat/i18n-backend`; pendente revisão final de textos e smoke em navegador.
 > Origem: continuação do plano `docs/plans/i18n-front.md`; o frontend já está
 > traduzido e a API é a próxima superfície.
 >
@@ -391,6 +392,29 @@ evitar `str(e)` em pt-BR chegando à borda.
 
 ## 13 · Próximo passo
 
-1. Revisar este documento e confirmar o escopo.
-2. Executar B0 em um agente de implementação.
-3. Só depois seguir B1–B6; o CLI continua como plano separado.
+1. Revisar os textos `en-US`/`pt-BR` e validar o smoke em navegador.
+2. Confirmar o aceite final da API.
+3. CLI continua como plano separado.
+
+---
+
+## 14 · Deltas de execução (2026-12-12)
+
+- `pwm/i18n.py` + `pwm/locales/*.json` implementam resolução de
+  `Accept-Language`, fallback silencioso para `en-US` e interpolação
+  `{param}`.
+- `adapter/errors.py` padronizou `detail` como objeto e adicionou handlers
+  globais para `ApiError`, `RequestValidationError`, 404/405 e 500.
+- Rotas, dependências e erros de domínio de auth/setup/vault/personas/
+  scripts/add-ons/actions/recovery/system usam `code`/`params`.
+- O SSE entrega `message_key`/`params` + `message` localizada; a chave é
+  derivada no adapter para preservar a assinatura de progresso do CLI atual.
+- O frontend envia `Accept-Language` em requests e SSE (`ui/lib/api.js` e
+  `ui/lib/pwa-manager.js`).
+- Testes de API usam `Accept-Language: pt-BR` por padrão; há cobertura para
+  `en-US` default, `pt-BR`, idioma desconhecido, 422, 404 e SSE.
+- `docs/reference/api.md` documenta o novo envelope.
+- Mensagens de diagnóstico/per-item (ex.: `failed[].error` de operações em
+  lote) continuam detalhes técnicos; a mensagem principal do erro é
+  localizada no envelope.
+- Wheel inclui `pwm/locales/*.json` (verificado com `uv build --wheel`).

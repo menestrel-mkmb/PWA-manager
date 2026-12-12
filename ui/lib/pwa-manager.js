@@ -91,10 +91,13 @@ export function createPwmClient({ transport, isLoginPath } = {}) {
      *
      * @returns {Promise<void>} resolve quando o stream termina
      */
-    async function streamSSE(path, body, handlers) {
+    async function streamSSE(path, body, handlers, options = {}) {
         const resp = await transport.fetch(transport.resolve(path), {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+                "Content-Type": "application/json",
+                ...(options.headers || {}),
+            },
             body: JSON.stringify(body ?? {}),
         });
 

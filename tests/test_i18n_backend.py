@@ -1,10 +1,14 @@
 """Contratos básicos da i18n do backend."""
 import json
+import re
 from importlib import resources
+from pathlib import Path
 
+from httpx import ASGITransport, AsyncClient
 from starlette.requests import Request
 
 from adapter.errors import error_detail
+from adapter.routes.actions import _progress_payload
 from pwm.i18n import available_languages, catalog, resolve_lang, tr
 
 
@@ -70,3 +74,92 @@ def test_locale_files_are_package_data() -> None:
     for name in ("en-us.json", "pt-br.json"):
         assert files.joinpath(name).is_file()
         json.loads(files.joinpath(name).read_text(encoding="utf-8"))
+
+
+def _client(api_env, accept_language: str | None = None):
+    from adapter.main import app
+
+    headers = {}
+    if accept_language:
+        headers["Accept-Language"] = accept_language
+    return AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers=headers,
+    )
+
+
+async def test_api_default_is_en_us(api_env):
+    async with _client(api_env) as c:
+        r = await c.post("/api/auth/login", json={"password": "wrong"})
+    assert r.status_code == 401
+    assert r.json()["detail"]["code"] == "auth.invalid_password"
+    assert r.json()["detail"]["message"] == "Incorrect password"
+
+
+async def test_api_explicit_pt_br(client):
+    r = await client.post("/api/auth/login", json={"password": "wrong"})
+    assert r.status_code == 401
+    assert r.json()["detail"]["code"] == "auth.invalid_password"
+    assert r.json()["detail"]["message"] == "Senha incorreta"
+
+
+async def test_api_explicit_en_us(api_env):
+    async with _client(api_env, "en-US") as c:
+        r = await c.get("/api/nope")
+    assert r.status_code == 404
+    assert r.json()["detail"]["code"] == "request.not_found"
+    assert r.json()["detail"]["message"] == "Resource not found."
+
+
+async def test_api_validation_error_is_localized(api_env):
+    async with _client(api_env) as c:
+        r = await c.post("/api/auth/login", json={})
+    assert r.status_code == 422
+    assert r.json()["detail"]["code"] == "request.validation_error"
+    assert r.json()["detail"]["message"] == "Invalid request."
+    assert r.json()["detail"]["errors"]
+
+
+def test_progress_payload_is_structured() -> None:
+    en = _progress_payload(1, 2, "Criptografando Trabalho...", None, "en-US")
+    assert en["message_key"] == "progress.encrypting"
+    assert en["params"] == {"label": "Trabalho"}
+    assert en["message"] == "Encrypting Trabalho..."
+
+    pt = _progress_payload(1, 2, "Descriptografando Trabalho...", None, "pt-BR")
+    assert pt["message_key"] == "progress.decrypting"
+    assert pt["message"] == "Descriptografando Trabalho..."
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_frontend_sends_accept_language() -> None:
+    api = (ROOT / "ui" / "lib" / "api.js").read_text(encoding="utf-8")
+    core = (ROOT / "ui" / "lib" / "pwa-manager.js").read_text(encoding="utf-8")
+    assert "Accept-Language" in api
+    assert "locale.value" in api
+    assert "options.headers" in core, "streamSSE não aceita headers adicionais"
+
+
+def test_routes_do_not_raise_raw_http_exception() -> None:
+    offenders = []
+    for path in sorted((ROOT / "adapter" / "routes").glob("*.py")):
+        src = path.read_text(encoding="utf-8")
+        if "HTTPException" in src:
+            offenders.append(path.name)
+    assert not offenders, f"rotas ainda usam HTTPException: {offenders}"
+
+
+def test_api_error_codes_exist_in_catalogs() -> None:
+    codes = set()
+    for path in sorted((ROOT / "adapter").rglob("*.py")):
+        src = path.read_text(encoding="utf-8")
+        codes.update(re.findall(
+            r'ApiError\(\s*\d+\s*,\s*["\']([^"\']+)["\']', src, re.DOTALL
+        ))
+    for catalog_name in ("en-US", "pt-BR"):
+        catalog_keys = set(catalog(catalog_name))
+        missing = sorted(code for code in codes if code not in catalog_keys)
+        assert not missing, f"códigos sem catálogo em {catalog_name}: {missing}"
