@@ -1,6 +1,6 @@
 # i18n do CLI — `pwm` (en-US + pt-BR)
 
-> **Status: PLANEJADO (2026-12-12)** — nenhuma alteração de código foi feita.
+> **Status: IMPLEMENTADO (2026-12-12)** — C0–C5 no branch `feat/i18n-cli`.
 > Origem: continuação de `docs/plans/i18n-front.md` e
 > `docs/plans/i18n-backend.md`; a UI e a API já estão traduzidas.
 >
@@ -341,8 +341,29 @@ Adicionar ao `pwm/locales/en-us.json` e `pt-br.json`:
 
 ---
 
-## 10 · Próximo passo
+## 10 · Deltas de implementação
 
-1. Revisar este documento e confirmar o escopo.
-2. Executar C0.
-3. Seguir C1–C5; CLI e API compartilham `pwm/i18n.py` e os mesmos catálogos.
+- `pwm = "pwm.cli:main"`: o wrapper captura erros de uso do Click/Typer
+  (inclusive `typer.Exit` em `standalone_mode=False`) e prefixa
+  `[DEPS] CLICK ERROR:` no stderr; `pwm` sem argumentos continua mostrando o
+  help e saindo com 0.
+- A cadeia de idioma é reavaliada no callback de cada invocação
+  (`refresh_lang`), então `CliRunner` e chamadas embutidas também respeitam o
+  ambiente; o estado de import continua servindo ao help.
+- `pwm/strength.py` passou a devolver códigos estáveis
+  (`strength.too_short`, `strength.too_simple`, `strength.common`,
+  `strength.invalid`) traduzidos como `cli.strength.*`.
+- Erros de domínio já codificados (`ScriptError`, `PersonaError`,
+  `AddonError`, `Bundle*`, `Maintenance*`) passam por `_print_error`; detalhes
+  crus por item (ids, `reason`, `error`, anomalias) permanecem técnicos.
+- Progresso do `lock` (`Criptografando ...`/`Deadline atingido ...`) é
+  traduzido no callback do CLI via `progress.*`.
+- Testes de CLI usam fixture autouse `PWM_LANG=pt-BR` + `LANG=C.UTF-8`; os
+  casos de `en-US`, cadeia de ambiente, JSON idêntico e guardas estáticos
+  ficam em `tests/test_cli_i18n.py`.
+
+## 11 · Próximo passo
+
+1. Revisar os commits locais de `feat/i18n-cli`.
+2. Rodar a suíte completa e o build do wheel antes de mergear.
+3. CLI, API e UI compartilham `pwm/i18n.py` e os mesmos catálogos.

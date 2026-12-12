@@ -1,6 +1,6 @@
 # CLI — `pwm`
 
-Entrada: `pwm = "pwm.cli:app"` (Typer, `pyproject.toml`). Convenções: saída rica via `rich`; mutação de perfil sob `profile_ops()`; erros de domínio → exit 1.
+Entrada: `pwm = "pwm.cli:main"` (Typer, `pyproject.toml`). Convenções: saída rica via `rich`; mutação de perfil sob `profile_ops()`; erros de domínio → exit 1.
 
 **Gate do banco cifrado (Fase 2/v2 + selo v3/D10)**: `pwm init` (instalação nova) pede a **senha mestra** e o DB nasce CIPHER; os 29 comandos DB-dependent passam pelo `_ensure_db_key()` — fontes da chave: `PWM_INIT_MASTER_PASSWORD` (não interativo, autoload silencioso), prompt (TTY) ou queda honesta sem chave (boot/FS-mode; o comando decide o comportamento). O gate deriva em modo **somente-leitura do vault** (nunca recria `vault.json`). Com a chave carregada e provada, o gate **desela o inventário de metadados** (`meta.unseal_all`) e registra `atexit` o **re-selo do conjunto que deselou** (I7: o CLI devolve o disco ao estado de selo encontrado; plaintext na entrada = sessão ativa do adapter = o CLI não toca no selo). `change-master-password` chama o gate com `seal=False` (D9: quem desela/re-sela é o próprio `run_password_switch`, com as chaves antiga e nova).
 
@@ -98,3 +98,38 @@ Entrada: `pwm = "pwm.cli:app"` (Typer, `pyproject.toml`). Convenções: saída r
 |---|---|
 | 0 | sucesso |
 | 1 | falha de domínio: `deps-check` bloqueado, `verify-integrity` negativo, `failed` não vazio (lock/apply/import), script/addon ausente, recovery `--strict`, resolução inválida |
+| 2 | erro de uso do Click/Typer (opção/argumento inválido) |
+
+## Idioma (i18n)
+
+O CLI fala `en-US` e `pt-BR` reutilizando `pwm/i18n.py` e os catálogos
+`pwm/locales/*.json` (namespace `cli.*`). Help, opções, prompts, mensagens de
+execução e erros de domínio (`PwmError.code`) são traduzidos.
+
+Ordem de resolução:
+
+1. `--lang <tag>` (opção global, antes do subcomando);
+2. `PWM_LANG`;
+3. `LANGUAGE`;
+4. `LC_ALL`;
+5. `LC_MESSAGES`;
+6. `LANG`;
+7. `en-US`.
+
+Tags inválidas são ignoradas e a resolução continua na próxima fonte. `pt`,
+`pt-BR` e variantes `pt_*` caem em `pt-BR`; `en*` cai em `en-US`.
+
+`--lang` é pré-lido de `sys.argv` antes do Typer montar o help, então
+`pwm --lang pt-BR --help` sai em português. Sem `--lang`, o help segue
+`PWM_LANG`/`LANGUAGE`/`LC_*`/`LANG`. A opção não é aceita depois do
+subcomando (`pwm sync --lang pt-BR` é erro de uso).
+
+**Contratos de máquina não são traduzidos**: `console.print_json` e exports
+(`script`, `persona`, `addon`, `catalog`, `recovery --full-scan`,
+`db verify-integrity`, `desktop doctor --json`, retomadas do vault) mantêm
+chaves, status, `reason`, `error` e `details` idênticos nos dois idiomas.
+Diagnósticos crus (ids, detalhes de anomalia, erros por item) permanecem como
+detalhe técnico. Confirmações continuam exigindo `RESTAURAR`/`DESCARTAR`.
+
+Erros de uso gerados pelo Click/Typer permanecem em inglês e saem no stderr
+com o prefixo `[DEPS] CLICK ERROR:`. Logs internos não são traduzidos.
