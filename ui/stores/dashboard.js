@@ -55,14 +55,27 @@ export const useDashboardStore = defineStore("dashboard", () => {
     function applySummary(data, prefix) {
         const bits = [];
         const enc = data.encrypted || data.locked;
-        if (enc?.length) bits.push(`${enc.length} criptografado(s)`);
-        if (data.unlocked?.length) bits.push(`${data.unlocked.length} restaurado(s)`);
-        if (data.hidden?.length) bits.push(`${data.hidden.length} oculto(s) do menu`);
-        if (data.shown?.length) bits.push(`${data.shown.length} exibido(s)`);
+        if (enc?.length) bits.push(t("dashboard.summary.encrypted", { count: enc.length }));
+        if (data.unlocked?.length) {
+            bits.push(t("dashboard.summary.restored", { count: data.unlocked.length }));
+        }
+        if (data.hidden?.length) {
+            bits.push(t("dashboard.summary.hidden", { count: data.hidden.length }));
+        }
+        if (data.shown?.length) {
+            bits.push(t("dashboard.summary.shown", { count: data.shown.length }));
+        }
         const pend = data.pending || data.skipped;
-        if (pend?.length) bits.push(`${pend.length} pendente(s)`);
-        if (data.failed?.length) bits.push(`${data.failed.length} falha(s)`);
-        return `${prefix}: ${bits.length ? bits.join("; ") : "nada a fazer"}`;
+        if (pend?.length) {
+            bits.push(t("dashboard.summary.pending", { count: pend.length }));
+        }
+        if (data.failed?.length) {
+            bits.push(t("dashboard.summary.failed", { count: data.failed.length }));
+        }
+        return t("dashboard.summary.result", {
+            prefix,
+            summary: bits.length ? bits.join("; ") : t("dashboard.summary.nothing"),
+        });
     }
 
     // 3-mode state machine: runtime | edit | install
@@ -120,11 +133,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
         // dashboard (login/unlock/expiração de sessão — Dashboard remonta).
         const sync = syncAddonInstallMode();
         if (sync.corrected) {
-            addLog(
-                "Modo 'Silenciosa' sem consentimento registrado (dados locais" +
-                " limpos) — voltando para o modo Diálogo.",
-                false,
-            );
+            addLog(t("dashboard.log.addonModeReset"), false);
         }
         error.value = "";
         try {
@@ -416,24 +425,24 @@ export const useDashboardStore = defineStore("dashboard", () => {
 
     async function setInstallMode(enabled) {
         if (activity.value.running) return; // reentrada (toggle ficava clicável)
-        addLog("Alternando modo instalação...");
+        addLog(t("dashboard.install.toggling"));
         try {
             // POST rápido: flag + marcador, sem apply inline (era o bug do
             // POST que "sumia" por minutos sem indicador nenhum)
             const resp = await Api.post("/settings/install-mode", { enabled });
             installMode.value = resp.enabled;
             currentMode.value = resp.enabled ? "install" : "runtime";
-            addLog(resp.enabled
-                ? "Modo instalação ATIVADO. Todas as personas habilitadas temporariamente."
-                : "Modo instalação DESATIVADO. Estado anterior restaurado.");
+            addLog(t(resp.enabled
+                ? "dashboard.install.enabled"
+                : "dashboard.install.disabled"));
             await runApply({
-                title: resp.enabled
-                    ? "Modo instalação ATIVADO — descriptografando perfis..."
-                    : "Modo instalação DESATIVADO — criptografando perfis inativos...",
+                title: t(resp.enabled
+                    ? "dashboard.install.applyEnabled"
+                    : "dashboard.install.applyDisabled"),
             });
         } catch (e) {
-            addLog(`Falha ao alternar modo instalação: ${e.message}`, false);
-            pushToast(`Falha ao alternar modo instalação: ${e.message}`, "danger");
+            addLog(t("dashboard.install.failed", { error: e.message }), false);
+            pushToast(t("dashboard.install.failed", { error: e.message }), "danger");
         } finally {
             await load();
         }
@@ -458,9 +467,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
     async function setLockOnLogout(enabled) {
         const resp = await Api.post("/settings/lock-on-logout", { enabled });
         lockOnLogout.value = resp.enabled;
-        addLog(resp.enabled
-            ? "Lock no logout ATIVADO: perfis cifrados ao encerrar sessão."
-            : "Lock no logout DESLIGADO: perfis permanecem em claro ao encerrar sessão.");
+        addLog(t(resp.enabled ? "dashboard.lock.on" : "dashboard.lock.off"));
     }
 
     async function retryPending() {
@@ -468,12 +475,12 @@ export const useDashboardStore = defineStore("dashboard", () => {
             const r = await Api.post("/actions/retry");
             const n = (r.locked?.length || 0) + (r.hidden?.length || 0);
             addLog(n
-                ? `Retry: ${n} ação(ões) aplicada(s).`
-                : "Retry: nada a fazer (ainda em uso?).");
+                ? t("dashboard.retry.applied", { count: n })
+                : t("dashboard.retry.nothing"));
             await load();
             await loadResultante();
         } catch (e) {
-            addLog(`Falha no retry: ${e.message}`, false);
+            addLog(t("dashboard.retry.failed", { error: e.message }), false);
         }
     }
 
@@ -487,16 +494,21 @@ export const useDashboardStore = defineStore("dashboard", () => {
                 force,
             });
             const n = (r.locked?.length || 0) + (r.hidden?.length || 0);
-            const estado = r.closed ? "encerrado" : "ainda aberto";
-            addLog(
-                `${force ? "Forçar fechar" : "Fechar"} '${nome}': ${estado}` +
-                (n ? `, ${n} ação(ões) aplicada(s).` : ".")
-            );
+            addLog(t("dashboard.pending.log", {
+                action: t(force ? "dashboard.pending.forceClose" : "dashboard.pending.close"),
+                name: nome,
+                state: t(r.closed ? "dashboard.pending.closed" : "dashboard.pending.stillOpen"),
+                suffix: n
+                    ? t("dashboard.pending.suffixActions", { count: n })
+                    : t("dashboard.pending.suffixNone"),
+            }));
             pending.value = r.pending || [];
             loadResultante();
             return r;
         } catch (e) {
-            addLog(`Falha ao fechar '${nome}': ${e.message}`, false);
+            addLog(t("dashboard.pending.closeFailed", {
+                name: nome, error: e.message,
+            }), false);
             return null;
         }
     }
@@ -506,12 +518,12 @@ export const useDashboardStore = defineStore("dashboard", () => {
     // UX); guarda anti duplo-clique mantida.
     async function runApply(opts = {}) {
         if (activity.value.running) return;
-        const title = opts.title || "Reconciliando estado...";
+        const title = opts.title || t("dashboard.apply.defaultTitle");
         setActivity({
             running: true, phase: opts.phase || "apply", current: 0, total: 0,
             message: title,
         });
-        addLog("Reconciliação iniciada...");
+        addLog(t("dashboard.apply.started"));
         let ok = true;
         try {
             await Api.streamSSE("/actions/apply", {}, {
@@ -521,10 +533,12 @@ export const useDashboardStore = defineStore("dashboard", () => {
                     if (resultante.value) loadResultante();
                 },
                 complete: data => {
-                    (data.failed || []).forEach(f =>
-                        addLog(`Falha ao aplicar '${f.label || f.id}': ${f.error}`, false)
-                    );
-                    const msg = applySummary(data, "Reconciliação");
+                    (data.failed || []).forEach(f => addLog(
+                        t("dashboard.apply.failedItem", {
+                            item: f.label || f.id, error: f.error,
+                        }), false,
+                    ));
+                    const msg = applySummary(data, t("dashboard.apply.summaryPrefix"));
                     addLog(msg);
                     pushToast(msg, data.failed?.length ? "warning" : "success");
                     if (data.pending) pending.value = data.pending;
@@ -532,14 +546,14 @@ export const useDashboardStore = defineStore("dashboard", () => {
                 },
                 error: data => {
                     ok = false;
-                    addLog(`Falha na reconciliação: ${data.error}`, false);
-                    pushToast(`Falha na reconciliação: ${data.error}`, "danger");
+                    addLog(t("dashboard.apply.failed", { error: data.error }), false);
+                    pushToast(t("dashboard.apply.failed", { error: data.error }), "danger");
                 },
             });
         } catch (e) {
             ok = false;
-            addLog(`Falha na reconciliação: ${e.message}`, false);
-            pushToast(`Falha na reconciliação: ${e.message}`, "danger");
+            addLog(t("dashboard.apply.failed", { error: e.message }), false);
+            pushToast(t("dashboard.apply.failed", { error: e.message }), "danger");
         } finally {
             setActivity({ running: false, current: 0, total: 0, message: "" });
             if (ok) reconcilePending.value = false;
@@ -553,11 +567,13 @@ export const useDashboardStore = defineStore("dashboard", () => {
         const vaiCifrar = lockOnLogout.value;
         setActivity({
             running: true, phase: "lock", current: 0, total: 0,
-            message: vaiCifrar ? "Iniciando criptografia..." : "Encerrando sessão...",
+            message: t(vaiCifrar
+                ? "dashboard.lock.starting"
+                : "dashboard.lock.ending"),
         });
-        addLog(vaiCifrar
-            ? "Encerrando sessão: criptografando perfis..."
-            : "Encerrando sessão: cifra no logout desligada, perfis intactos.");
+        addLog(t(vaiCifrar
+            ? "dashboard.lock.startEncrypt"
+            : "dashboard.lock.startNoEncrypt"));
         let result = null;
         try {
             await Api.streamSSE("/actions/lock", {}, {
@@ -565,20 +581,20 @@ export const useDashboardStore = defineStore("dashboard", () => {
                 complete: data => {
                     result = data;
                     const msg = data.disabled
-                        ? "Sessão encerrada sem cifrar perfis (lock no logout desligado)."
-                        : applySummary(data, "Sessão encerrada");
+                        ? t("dashboard.lock.doneDisabled")
+                        : applySummary(data, t("dashboard.lock.donePrefix"));
                     addLog(msg);
                     pushToast(msg, data.failed?.length ? "warning" : "success");
                 },
                 error: data => {
-                    addLog(`Erro no lock: ${data.error}`, false);
-                    pushToast(`Erro no lock: ${data.error}`, "danger");
+                    addLog(t("dashboard.lock.failed", { error: data.error }), false);
+                    pushToast(t("dashboard.lock.failed", { error: data.error }), "danger");
                 },
-                wiped: () => addLog("Chave removida da RAM."),
+                wiped: () => addLog(t("dashboard.lock.wiped")),
             });
         } catch (e) {
-            addLog(`Erro no lock: ${e.message}`, false);
-            pushToast(`Erro no lock: ${e.message}`, "danger");
+            addLog(t("dashboard.lock.failed", { error: e.message }), false);
+            pushToast(t("dashboard.lock.failed", { error: e.message }), "danger");
         } finally {
             setActivity({ running: false, current: 0, total: 0, message: "" });
         }
@@ -589,13 +605,14 @@ export const useDashboardStore = defineStore("dashboard", () => {
     async function syncSites() {
         try {
             const result = await Api.post("/sites/sync?reconcile=false");
-            addLog(
-                `Sync: ${result.imported} novos, ${result.updated} atualizados, ` +
-                `${result.total_in_config ?? 0} total`
-            );
+            addLog(t("dashboard.sync.result", {
+                imported: result.imported,
+                updated: result.updated,
+                total: result.total_in_config ?? 0,
+            }));
         } catch (e) {
-            addLog(`Sync falhou: ${e.message}`, false);
-            pushToast(`Sync falhou: ${e.message}`, "danger");
+            addLog(t("dashboard.sync.failed", { error: e.message }), false);
+            pushToast(t("dashboard.sync.failed", { error: e.message }), "danger");
             return;
         }
         await runApply();

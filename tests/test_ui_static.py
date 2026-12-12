@@ -328,7 +328,7 @@ def test_store_polls_status_and_loads_effective_state() -> None:
     # POST rápido + runApply com título customizado (toggle/persona/sites)
     assert "function runApply(opts = {})" in store
     assert "await runApply({" in store
-    assert "Modo instalação ATIVADO — descriptografando perfis" in store
+    assert "dashboard.install.applyEnabled" in store
     # marcador lido no load()
     assert "st.apply" in store
 
@@ -1468,3 +1468,34 @@ def test_i18n_no_html_values() -> None:
     for name in ("pt-br.json", "en-us.json"):
         for key, value in _locale(name).items():
             assert not tag.search(value), f"HTML no catálogo em {name}: {key}"
+
+
+def test_no_hardcoded_ui_text() -> None:
+    """Guard focado: texto visível em templates fora do catálogo.
+
+    Allowlist: nomes próprios/códigos técnicos que não são tradução de IU.
+    """
+    text_node = re.compile(r">\s*([A-Za-zÀ-ÿ][^<>{}\n]*?)\s*<")
+    allowed = {
+        "PWA Manager", "PT", "EN", "true", "false", "firefoxpwa",
+    }
+    offenders = []
+    for path in sorted((UI / "components").glob("*.js")):
+        src = path.read_text(encoding="utf-8")
+        if "template: `" not in src:
+            continue
+        template = src.split("template: `", 1)[1]
+        template = re.sub(r"<!--.*?-->", "", template, flags=re.DOTALL)
+        for match in text_node.finditer(template):
+            text = match.group(1).strip()
+            if text and text not in allowed and "{{" not in text:
+                offenders.append(f"{path.name}: {text!r}")
+    assert not offenders, "texto sem tradução no template:\n" + "\n".join(offenders)
+
+    for path in sorted((UI / "stores").glob("*.js")):
+        src = path.read_text(encoding="utf-8")
+        for match in re.finditer(r"(?:addLog|pushToast)\(\s*[\"']([^\"']+)", src):
+            text = match.group(1)
+            if re.search(r"[A-Za-zÀ-ÿ]{3,}", text):
+                offenders.append(f"{path.name}: {text!r}")
+    assert not offenders, "mensagem sem tradução na store:\n" + "\n".join(offenders)
