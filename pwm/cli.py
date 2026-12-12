@@ -738,8 +738,10 @@ def _coerce_pref_value(raw: str):
         return raw
 
 
-def _print_batch(result: dict, verb: str) -> None:
-    console.print(f"[green]✅ {verb}: {len(result['applied'])} site(s)[/]")
+def _print_batch(result: dict, verb_key: str) -> None:
+    console.print(
+        f"[green]✅ {cli_tr(f'cli.script.batch.{verb_key}', count=len(result['applied']))}[/]"
+    )
     for s in result["skipped"]:
         console.print(f"[yellow]⏸️  {s['id']}: {s['reason']}[/]")
     for f in result["failed"]:
@@ -747,9 +749,13 @@ def _print_batch(result: dict, verb: str) -> None:
     t = result.get("template")
     if t is not None:
         if t.get("status") == "ok":
-            console.print("[green]✅ template[/]")
+            console.print(
+                f"[green]✅ {cli_tr('cli.script.batch.template_ok')}[/]"
+            )
         else:
-            console.print(f"[yellow]template: {t.get('reason') or t.get('status')}[/]")
+            console.print(
+                f"[yellow]{cli_tr('cli.script.batch.template', reason=t.get('reason') or t.get('status'))}[/]"
+            )
     if result["failed"]:
         raise typer.Exit(1)
 
@@ -762,10 +768,13 @@ def script_list():
 
     rows = list_scripts()
     if not rows:
-        console.print("[yellow]Nenhum script cadastrado[/]")
+        console.print(f"[yellow]{cli_tr('cli.script.none')}[/]")
         return
     for s in rows:
-        console.print(f"[cyan]{s['id']}[/] {s['title']} — {len(s['prefs'])} pref(s)")
+        console.print(
+            f"[cyan]{s['id']}[/] "
+            f"{cli_tr('cli.script.row', title=s['title'], count=len(s['prefs']))}"
+        )
 
 
 @script_app.command("show")
@@ -778,13 +787,17 @@ def script_show(script_id: str):
 
     script = get_script(script_id)
     if script is None:
-        console.print(f"[red]Script '{script_id}' não encontrado[/]")
+        console.print(
+            f"[red]{cli_tr('cli.script.not_found', id=script_id)}[/]"
+        )
         raise typer.Exit(1)
     console.print_json(data=script)
     status = script_status(script)
     counts = Counter(i["status"] for i in status["items"])
     console.print(dict(counts))
-    console.print(f"template: {status['template']}")
+    console.print(
+        cli_tr("cli.script.template", value=status["template"])
+    )
 
 
 @script_app.command("create")
@@ -793,7 +806,7 @@ def script_create(
     title: str,
     description: str = typer.Option("", "--description"),
     pref: list[str] = typer.Option(
-        None, "--pref", help="Pref no formato key=value (repetível)"
+        None, "--pref", help=cli_tr("cli.option.script.pref.help")
     ),
 ):
     """Cria um script (prefs aceitam bool/int/texto)."""
@@ -807,9 +820,11 @@ def script_create(
     try:
         script = create_script(title, description, prefs)
     except ScriptError as e:
-        console.print(f"[red]{e}[/]")
-        raise typer.Exit(1)
-    console.print(f"[green]✅ Script criado:[/] {script['id']}")
+        _print_error(e)
+        raise typer.Exit(1) from e
+    console.print(
+        f"[green]✅ {cli_tr('cli.script.created')}[/] {script['id']}"
+    )
 
 
 @script_app.command("delete")
@@ -822,9 +837,13 @@ def script_delete(script_id: str):
     try:
         delete_script(script_id)
     except LookupError as e:
-        console.print(f"[red]{e}[/]")
-        raise typer.Exit(1)
-    console.print(f"[green]✅ Script {script_id} removido[/]")
+        console.print(
+            f"[red]{cli_tr('cli.script.not_found', id=script_id)}[/]"
+        )
+        raise typer.Exit(1) from e
+    console.print(
+        f"[green]✅ {cli_tr('cli.script.deleted', id=script_id)}[/]"
+    )
 
 
 def _batch_targets(site: list[str] | None, all_sites: bool) -> list[str]:
@@ -839,9 +858,15 @@ def _batch_targets(site: list[str] | None, all_sites: bool) -> list[str]:
 @_guard_mutation
 def script_apply(
     script_id: str,
-    site: list[str] = typer.Option(None, "--site", help="app_id (repetível)"),
-    all_sites: bool = typer.Option(False, "--all", help="Todos os sites"),
-    template: bool = typer.Option(False, "--template", help="Inclui o template"),
+    site: list[str] = typer.Option(
+        None, "--site", help=cli_tr("cli.option.script.site.help")
+    ),
+    all_sites: bool = typer.Option(
+        False, "--all", help=cli_tr("cli.option.script.all.help")
+    ),
+    template: bool = typer.Option(
+        False, "--template", help=cli_tr("cli.option.script.template.help")
+    ),
 ):
     """Aplica as prefs do script nos sites/template selecionados."""
     _ensure_db_key()
@@ -849,27 +874,37 @@ def script_apply(
 
     script = get_script(script_id)
     if script is None:
-        console.print(f"[red]Script '{script_id}' não encontrado[/]")
+        console.print(
+            f"[red]{cli_tr('cli.script.not_found', id=script_id)}[/]"
+        )
         raise typer.Exit(1)
     targets = _batch_targets(site, all_sites)
     if not targets and not template:
-        console.print("[red]Informe --site/--all e/ou --template[/]")
+        console.print(
+            f"[red]{cli_tr('cli.script.targets_required')}[/]"
+        )
         raise typer.Exit(1)
     try:
         result = apply_script(script, targets, template)
     except ScriptError as e:
-        console.print(f"[red]{e}[/]")
-        raise typer.Exit(1)
-    _print_batch(result, "Aplicado")
+        _print_error(e)
+        raise typer.Exit(1) from e
+    _print_batch(result, "applied")
 
 
 @script_app.command("remove")
 @_guard_mutation
 def script_remove(
     script_id: str,
-    site: list[str] = typer.Option(None, "--site", help="app_id (repetível)"),
-    all_sites: bool = typer.Option(False, "--all", help="Todos os sites"),
-    template: bool = typer.Option(False, "--template", help="Inclui o template"),
+    site: list[str] = typer.Option(
+        None, "--site", help=cli_tr("cli.option.script.site.help")
+    ),
+    all_sites: bool = typer.Option(
+        False, "--all", help=cli_tr("cli.option.script.all.help")
+    ),
+    template: bool = typer.Option(
+        False, "--template", help=cli_tr("cli.option.script.template.help")
+    ),
 ):
     """Remove as prefs do script dos sites/template selecionados."""
     _ensure_db_key()
@@ -877,19 +912,23 @@ def script_remove(
 
     script = get_script(script_id)
     if script is None:
-        console.print(f"[red]Script '{script_id}' não encontrado[/]")
+        console.print(
+            f"[red]{cli_tr('cli.script.not_found', id=script_id)}[/]"
+        )
         raise typer.Exit(1)
     targets = _batch_targets(site, all_sites)
     if not targets and not template:
-        console.print("[red]Informe --site/--all e/ou --template[/]")
+        console.print(
+            f"[red]{cli_tr('cli.script.targets_required')}[/]"
+        )
         raise typer.Exit(1)
-    _print_batch(remove_from_script(script, targets, template), "Removido")
+    _print_batch(remove_from_script(script, targets, template), "removed")
 
 
 @script_app.command("export")
 def script_export(
     dest: str = typer.Argument(
-        "scripts.json", help="Arquivo de destino ('-' = stdout)"
+        "scripts.json", help=cli_tr("cli.option.export.dest.help")
     ),
 ):
     """Exporta a lista de scripts como JSON (conteúdo não sensível)."""
@@ -906,18 +945,18 @@ def script_export(
     path = Path(dest)
     path.write_text(text + "\n", encoding="utf-8")
     console.print(
-        f"[green]✅ {len(payload['scripts'])} script(s) exportados[/] -> {path}"
+        f"[green]✅ {cli_tr('cli.script.exported', count=len(payload['scripts']))}[/] -> {path}"
     )
 
 
 @script_app.command("import")
 @_guard_mutation
 def script_import(
-    src: str = typer.Argument(..., help="Arquivo JSON exportado ('-' = stdin)"),
+    src: str = typer.Argument(..., help=cli_tr("cli.option.import.src.help")),
     replace: bool = typer.Option(
         False,
         "--replace/--merge",
-        help="replace: remove os scripts não listados no arquivo (default: merge)",
+        help=cli_tr("cli.option.script.replace.help"),
     ),
 ):
     """Importa scripts de um JSON (merge por id; --replace remove os demais)."""
@@ -932,29 +971,30 @@ def script_import(
     else:
         path = Path(src)
         if not path.exists():
-            console.print(f"[red]Arquivo não encontrado: {src}[/]")
+            console.print(
+                f"[red]{cli_tr('cli.error.file_not_found', path=src)}[/]"
+            )
             raise typer.Exit(1)
         raw = path.read_text(encoding="utf-8")
     try:
         payload = json.loads(raw)
     except ValueError as e:
-        console.print(f"[red]JSON inválido: {e}[/]")
-        raise typer.Exit(1)
+        console.print(f"[red]{cli_tr('cli.error.invalid_json', error=e)}[/]")
+        raise typer.Exit(1) from e
     try:
         result = import_scripts(payload, replace=replace)
     except ScriptError as e:
-        console.print(f"[red]{e}[/]")
-        raise typer.Exit(1)
+        _print_error(e)
+        raise typer.Exit(1) from e
     console.print(
-        f"[green]✅ import[/] criados={result['created']}"
-        f" atualizados={result['updated']} removidos={result['removed']}"
+        f"[green]✅ {cli_tr('cli.script.imported', created=result['created'], updated=result['updated'], removed=result['removed'])}[/]"
     )
 
 
 @script_app.command("doctor")
 def script_doctor(
     profile: str | None = typer.Option(
-        None, "--profile", help="Só este perfil (ULID; template fica de fora)"
+        None, "--profile", help=cli_tr("cli.option.script.profile.help")
     ),
 ):
     """Varre todas as chaves de user.js (perfis + template) por conflitos."""
@@ -963,17 +1003,21 @@ def script_doctor(
 
     report = doctor(profile)
     if not report:
-        console.print("[green]✅ Nenhum conflito de user.js[/]")
+        console.print(f"[green]✅ {cli_tr('cli.script.doctor.ok')}[/]")
         return
     for entry in report:
         console.print(f"[red bold]✗ {entry['where']}[/]")
         for conflict in entry["conflicts"]:
             console.print(f"  [red]{conflict['key']}[/]")
             for oc in conflict["occurrences"]:
-                console.print(f"    linha {oc['line']}: {oc['raw']}")
+                console.print(
+                    cli_tr(
+                        "cli.script.doctor.line", line=oc["line"], raw=oc["raw"]
+                    )
+                )
     keys = sum(len(e["conflicts"]) for e in report)
     console.print(
-        f"[red]✗ {keys} chave(s) conflituosa(s) em {len(report)} perfil(s)[/]"
+        f"[red]{cli_tr('cli.script.doctor.conflicts', keys=keys, profiles=len(report))}[/]"
     )
     raise typer.Exit(1)
 
@@ -986,12 +1030,12 @@ def script_doctor(
 @persona_app.command("export")
 def persona_export(
     dest: str = typer.Argument(
-        "personas.json", help="Arquivo de destino ('-' = stdout)"
+        "personas.json", help=cli_tr("cli.option.export.dest.help")
     ),
     with_profiles: bool = typer.Option(
         False,
         "--with-profiles",
-        help="Inclui vínculos site→perfil (backup recuperável)",
+        help=cli_tr("cli.option.persona.with_profiles.help"),
     ),
 ):
     """Exporta personas + sites como JSON portátil (conteúdo não sensível)."""
@@ -1008,19 +1052,18 @@ def persona_export(
     path = Path(dest)
     path.write_text(text + "\n", encoding="utf-8")
     console.print(
-        f"[green]✅ {len(payload['personas'])} persona(s), "
-        f"{len(payload['sites'])} site(s) exportados[/] -> {path}"
+        f"[green]✅ {cli_tr('cli.persona.exported', personas=len(payload['personas']), sites=len(payload['sites']))}[/] -> {path}"
     )
 
 
 @persona_app.command("import")
 @_guard_mutation
 def persona_import(
-    src: str = typer.Argument(..., help="Arquivo JSON exportado ('-' = stdin)"),
+    src: str = typer.Argument(..., help=cli_tr("cli.option.import.src.help")),
     replace: bool = typer.Option(
         False,
         "--replace/--merge",
-        help="replace: remove as personas não listadas no arquivo (default: merge)",
+        help=cli_tr("cli.option.persona.replace.help"),
     ),
 ):
     """Importa personas de um JSON (merge por id; --replace remove as demais)."""
@@ -1037,32 +1080,30 @@ def persona_import(
     else:
         path = Path(src)
         if not path.exists():
-            console.print(f"[red]Arquivo não encontrado: {src}[/]")
+            console.print(
+                f"[red]{cli_tr('cli.error.file_not_found', path=src)}[/]"
+            )
             raise typer.Exit(1)
         raw = path.read_text(encoding="utf-8")
     try:
         payload = json.loads(raw)
     except ValueError as e:
-        console.print(f"[red]JSON inválido: {e}[/]")
-        raise typer.Exit(1)
+        console.print(f"[red]{cli_tr('cli.error.invalid_json', error=e)}[/]")
+        raise typer.Exit(1) from e
     key = _gate_vault_key  # None em FS-mode/DB plaintext: .aes pulado c/ aviso
     if key is None and isinstance(payload, dict) and payload.get("profiles"):
         console.print(
-            "[yellow]⚠️  Chave da sessão indisponível:"
-            " vínculos a .aes serão pulados[/]"
+            f"[yellow]{cli_tr('cli.persona.session_key_missing')}[/]"
         )
     try:
         result = import_personas(payload, replace=replace, key=key)
     except PersonaError as e:
-        console.print(f"[red]{e}[/]")
-        raise typer.Exit(1)
+        _print_error(e)
+        raise typer.Exit(1) from e
     publish_config()
     set_reconcile_pending(True)
     console.print(
-        f"[green]✅ import[/] criados={result['created']}"
-        f" atualizados={result['updated']} removidos={result['removed']}"
-        f" sites={result['sites_created']} vinculados={result['linked']}"
-        f" ignorados={result['unlinked']}"
+        f"[green]✅ {cli_tr('cli.persona.imported', created=result['created'], updated=result['updated'], removed=result['removed'], sites=result['sites_created'], linked=result['linked'], unlinked=result['unlinked'])}[/]"
     )
 
 
@@ -1075,15 +1116,17 @@ ADDON_UBLOCK = "uBlock0@raymondhill.net"
 
 @addon_app.command("export")
 def addon_export(
-    addon_id: str = typer.Argument(ADDON_UBLOCK, help="ID do addon"),
+    addon_id: str = typer.Argument(
+        ADDON_UBLOCK, help=cli_tr("cli.option.addon.id.help")
+    ),
     profile: str | None = typer.Option(
-        None, "--profile", help="Perfil de referência (ULID)"
+        None, "--profile", help=cli_tr("cli.option.addon.profile_ref.help")
     ),
     output: str | None = typer.Option(
         None,
         "-o",
         "--output",
-        help="Arquivo destino ('-' = stdout); default ./<addon-id>.json",
+        help=cli_tr("cli.option.addon.output.help"),
     ),
 ):
     """Exporta a config do addon (storage.local) como envelope JSON."""
@@ -1095,8 +1138,8 @@ def addon_export(
     try:
         envelope = export_addon(addon_id, profile)
     except AddonError as e:
-        console.print(f"[red]{e}[/]")
-        raise typer.Exit(1)
+        _print_error(e)
+        raise typer.Exit(1) from e
     text = json.dumps(envelope, ensure_ascii=False, indent=2)
     dest = output or f"{addon_id}.json"
     if dest == "-":
@@ -1106,16 +1149,19 @@ def addon_export(
     path.write_text(text + "\n", encoding="utf-8")
     skipped = envelope["skipped"]
     console.print(
-        f"[green]✅ {len(envelope['keys'])} chave(s) exportada(s)[/]"
-        f" (cache ignorada: {len(skipped)}) -> {path}"
+        f"[green]✅ {cli_tr('cli.addon.exported', keys=len(envelope['keys']), skipped=len(skipped))}[/] -> {path}"
     )
 
 
 @addon_app.command("import")
 @_guard_mutation
 def addon_import(
-    src: str = typer.Argument(..., help="Envelope JSON exportado ('-' = stdin)"),
-    profile: str = typer.Option(..., "--profile", help="Perfil alvo (ULID)"),
+    src: str = typer.Argument(
+        ..., help=cli_tr("cli.option.addon.import.src.help")
+    ),
+    profile: str = typer.Option(
+        ..., "--profile", help=cli_tr("cli.option.addon.profile.help")
+    ),
 ):
     """Importa config no storage do addon (backup raw + verify + rollback)."""
     _ensure_db_key()
@@ -1129,14 +1175,16 @@ def addon_import(
     else:
         path = Path(src)
         if not path.exists():
-            console.print(f"[red]Arquivo não encontrado: {src}[/]")
+            console.print(
+                f"[red]{cli_tr('cli.error.file_not_found', path=src)}[/]"
+            )
             raise typer.Exit(1)
         raw = path.read_text(encoding="utf-8")
     try:
         envelope = json.loads(raw)
     except ValueError as e:
-        console.print(f"[red]JSON inválido: {e}[/]")
-        raise typer.Exit(1)
+        console.print(f"[red]{cli_tr('cli.error.invalid_json', error=e)}[/]")
+        raise typer.Exit(1) from e
     try:
         entry = import_addon(
             envelope,
@@ -1144,21 +1192,24 @@ def addon_import(
             envelope_path=None if src == "-" else os.path.abspath(src),
         )
     except AddonError as e:
-        console.print(f"[red]{e}[/]")
-        raise typer.Exit(1)
+        _print_error(e)
+        raise typer.Exit(1) from e
     console.print(
-        f"[green]✅ import[/] {entry['state']}"
-        f" escritas={entry.get('written', 0)} intocadas={entry.get('kept', 0)}"
+        f"[green]✅ {cli_tr('cli.addon.imported', state=entry['state'], written=entry.get('written', 0), kept=entry.get('kept', 0))}[/]"
     )
 
 
 @addon_app.command("rollback")
 @_guard_mutation
 def addon_rollback(
-    profile: str = typer.Option(..., "--profile", help="Perfil alvo (ULID)"),
-    addon_id: str = typer.Argument(ADDON_UBLOCK, help="ID do addon"),
+    profile: str = typer.Option(
+        ..., "--profile", help=cli_tr("cli.option.addon.profile.help")
+    ),
+    addon_id: str = typer.Argument(
+        ADDON_UBLOCK, help=cli_tr("cli.option.addon.id.help")
+    ),
     to: str | None = typer.Option(
-        None, "--to", help="Timestamp do backup (default: último)"
+        None, "--to", help=cli_tr("cli.option.addon.to.help")
     ),
 ):
     """Restaura o backup raw do store do addon (bytes exatos)."""
@@ -1168,20 +1219,23 @@ def addon_rollback(
     try:
         entry = rollback_addon(profile, addon_id, to=to)
     except AddonError as e:
-        console.print(f"[red]{e}[/]")
-        raise typer.Exit(1)
+        _print_error(e)
+        raise typer.Exit(1) from e
     console.print(
-        f"[green]✅ rollback[/] {entry['state']} ({entry.get('restored_files', 0)}"
-        f" arquivo(s)) -> {entry.get('backup')}"
+        f"[green]✅ {cli_tr('cli.addon.rolled_back', state=entry['state'], files=entry.get('restored_files', 0), backup=entry.get('backup'))}[/]"
     )
 
 
 @addon_app.command("verify")
 def addon_verify(
-    profile: str = typer.Option(..., "--profile", help="Perfil alvo (ULID)"),
-    addon_id: str = typer.Argument(ADDON_UBLOCK, help="ID do addon"),
+    profile: str = typer.Option(
+        ..., "--profile", help=cli_tr("cli.option.addon.profile.help")
+    ),
+    addon_id: str = typer.Argument(
+        ADDON_UBLOCK, help=cli_tr("cli.option.addon.id.help")
+    ),
     envelope: str | None = typer.Option(
-        None, "--envelope", help="Envelope JSON (default: o do último import)"
+        None, "--envelope", help=cli_tr("cli.option.addon.envelope.help")
     ),
 ):
     """Re-lê o store e compara canonicamente contra o envelope."""
@@ -1191,9 +1245,11 @@ def addon_verify(
     try:
         result = verify_addon(profile, addon_id, envelope_path=envelope)
     except AddonError as e:
-        console.print(f"[red]{e}[/]")
-        raise typer.Exit(1)
-    console.print(f"[green]✅ verify[/] {result['state']} ({result['keys']} chave(s))")
+        _print_error(e)
+        raise typer.Exit(1) from e
+    console.print(
+        f"[green]✅ {cli_tr('cli.addon.verified', state=result['state'], keys=result['keys'])}[/]"
+    )
 
 
 @addon_app.command("status")
@@ -1204,9 +1260,7 @@ def addon_status():
 
     rows = status_rows()
     if not rows:
-        console.print(
-            "[yellow]Nenhum estado registrado (export/import ainda não rodou)[/]"
-        )
+        console.print(f"[yellow]{cli_tr('cli.addon.status.none')}[/]")
         return
     for e in rows:
         extra = f" — {e['reason']}" if e.get("reason") else ""
