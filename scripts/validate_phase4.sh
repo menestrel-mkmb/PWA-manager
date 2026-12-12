@@ -32,11 +32,16 @@ else
 fi
 
 # 2b. Fechamento de dependências: todo bare specifier — nos nossos módulos
-#     E dentro dos próprios alvos do importmap (ex.: pinia -> 'vue-demi',
-#     com aspas simples!) — precisa de entrada no mapa. Sem isso:
-#     página em branco ("Failed to resolve module specifier").
-MAP_URLS=$(sed -n '/type="importmap"/,/<\/script>/p' ui/index.html \
-           | grep -oE '"[^"]+":\s*"https://[^"]+"')
+#     E dentro dos próprios alvos do importmap (ex.: pinia -> 'vue-demi') —
+#     precisa de entrada no mapa. Sem isso: página em branco
+#     ("Failed to resolve module specifier"). Tudo é local: sem rede.
+MAP_ENTRIES=$(sed -n '/type="importmap"/,/<\/script>/p' ui/index.html \
+              | grep -oE '"[^"]+": *"[^"]+"')
+
+map_target() { # $1=spec -> target do importmap
+  echo "${MAP_ENTRIES}" | grep -F "\"$1\":" | head -1 \
+    | sed -E 's/.*": *"([^"]+)"/\1/'
+}
 
 # só aceita especificadores estilo npm: @scope/name ou name[.sub]
 # (descarta ruído de template strings tipo 'Importar', ',', etc.)
@@ -52,59 +57,29 @@ valid_spec() {
 BARE_LOCAL=$(grep -rhoE "(from|import)[[:space:]]*[\"'][^./][^\"']*[\"']" ui \
   --include="*.js" | grep -oE "[\"'][^./][^\"']*[\"']" | tr -d "\"'" | sort -u)
 
-check_closure() { # $1=url $2=profundidade
-  local url="$1" depth="$2"
-  [ "${depth}" -gt 2 ] && return 0
-  local f="/tmp/pwm-dep-${depth}-$(echo "$url" | md5sum | cut -c1-8).js"
-  curl -sL "$url" -o "$f" || true
-  [ -s "$f" ] || fail "alvo vazio/404: ${url}"
-  grep -q "^Not found" "$f" && fail "404 na CDN: ${url}"
-  # specs com aspas duplas OU simples, sem ./ ../ / nem template ${...}
-  local specs
-  specs=$(grep -oE "(from|import)[[:space:]]*[\"'][^./$][^\"']*[\"']" "$f" 2>/dev/null \
-    | grep -oE "[\"'][^./$][^\"']*[\"']" | tr -d "\"'" | sort -u)
-  for spec in ${specs}; do
-    valid_spec "${spec}" || continue
-    echo "${MAP_URLS}" | grep -q "\"${spec}\"" \
-      || fail "'${spec}' (dep de ${url}) sem entrada no importmap"
-    ok "fechamento OK: '${spec}' mapeado"
-    check_closure "$(echo "${MAP_URLS}" | grep "\"${spec}\":" \
-      | grep -oE 'https://[^"]+')" $((depth + 1))
-  done
-}
-
 for spec in ${BARE_LOCAL}; do
   valid_spec "${spec}" || continue
-  echo "${MAP_URLS}" | grep -q "\"${spec}\"" \
-    && ok "importmap resolve '${spec}' (local)" \
-    || fail "'${spec}' sem entrada no importmap"
+  target="$(map_target "${spec}")"
+  [ -n "${target}" ] || fail "'${spec}' sem entrada no importmap"
+  case "${target}" in
+    ./*) path="ui/${target#./}" ;;
+    /*)  path="ui${target}" ;;
+    *)   fail "'${spec}' aponta para alvo não-local: ${target}" ;;
+  esac
+  [ -f "${path}" ] || fail "importmap '${spec}' → arquivo ausente: ${path}"
+  ok "importmap resolve '${spec}' → ${path#ui/}"
 done
 
-# 2c. Alvos existem na CDN (tamanho real, não-404) + fechamento recursivo
-echo "🌐 Verificando alvos do importmap e dependências transitivas..."
-for url in $(echo "${MAP_URLS}" | grep -oE 'https://[^"]+'); do
-  INFO=$(curl -sL "$url" -o /tmp/pwm-cdn-check -w "%{size_download}" || echo 0)
-  # barris de re-export são pequenos mas legítimos: só 404/vazio falham
-  if [ "${INFO}" = "0" ] \
-     || grep -q "^Not found" /tmp/pwm-cdn-check 2>/dev/null; then
-    fail "alvo CDN inválido (${INFO} bytes): ${url}"
-  else
-    ok "CDN OK (${INFO} bytes): $(basename "$url")"
-  fi
-
-  # spot-check: primeiro import relativo de um barrel precisa resolver
-  REL=$(grep -oE "from[[:space:]]*'\./[^']+'" /tmp/pwm-cdn-check 2>/dev/null \
-        | head -1 | sed "s/from *'//; s/'//")
-  if [ -n "${REL}" ]; then
-    RCODE=$(curl -sL -o /dev/null -w "%{http_code}" "${url%/*}/${REL#./}")
-    [ "${RCODE}" = "200" ] && ok "relativo OK: ${REL}" \
-      || fail "relativo ${REL} → HTTP ${RCODE}"
-  fi
-done
-rm -f /tmp/pwm-cdn-check
-
-check_closure "$(echo "${MAP_URLS}" | grep '"pinia"' | grep -oE 'https://[^"]+')" 1
-check_closure "$(echo "${MAP_URLS}" | grep '"vue"' | grep -oE 'https://[^"]+')" 1
+# 2c. Imports relativos dos arquivos locais (vendor incluso) existem no disco.
+while IFS= read -r f; do
+  dir="$(dirname "$f")"
+  while IFS= read -r rel; do
+    [ -z "${rel}" ] && continue
+    [ -f "${dir}/${rel}" ] || fail "import relativo ausente: ${f} -> ${rel}"
+  done < <(grep -oE "from[[:space:]]*['\"]\./[^'\"]+['\"]" "$f" 2>/dev/null \
+           | sed -E "s/^from[[:space:]]*['\"]//; s/['\"]$//")
+done < <(find ui -name "*.js")
+ok "imports relativos resolvem no disco (sem rede)"
 
 # 3. Server: reusa instância viva ou sobe uma
 if curl -s -o /dev/null --max-time 1 "${BASE}/"; then
@@ -122,8 +97,8 @@ STATUS=$(curl -s -o /dev/null -w "%{http_code}" "${BASE}/")
 [ "${STATUS}" = "200" ] && ok "index.html servido na raiz" || fail "raiz veio ${STATUS}"
 
 # 4. Marcadores essenciais no HTML e nos módulos
-curl -s "${BASE}/" | grep -q "vue.esm-browser.prod.js" && ok "importmap aponta p/ Vue ESM" \
-  || fail "index sem Vue ESM no importmap"
+curl -s "${BASE}/" | grep -q "vendor/vue.esm-browser.prod.js" && ok "importmap aponta p/ Vue ESM local" \
+  || fail "index sem Vue ESM local no importmap"
 curl -s "${BASE}/lib/api.js" | grep -q "streamSSE" && ok "SSE-over-fetch presente" \
   || fail "api.js sem streamSSE"
 curl -s "${BASE}/stores/auth.js" | grep -q "crypto-params" \

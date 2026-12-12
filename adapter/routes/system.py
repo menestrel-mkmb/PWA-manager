@@ -4,7 +4,7 @@ import base64
 import json
 from pathlib import Path
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from adapter.dependencies import get_aes_key, get_session_id
@@ -22,7 +22,8 @@ router = APIRouter(prefix="/api", tags=["system"])
 @router.get("/sync")
 async def sync_report(_: bytes = Depends(get_aes_key)):
     """Relatório tripartite read-only (DB <-> config <-> filesystem)."""
-    report = run_sync()
+    # Fase 2 do plano fix-abba: varredura de FS nunca no event loop.
+    report = await asyncio.to_thread(run_sync)
     return {
         "anomalies": report.anomalies,
         "db_consistent": report.db_consistent,
@@ -41,12 +42,16 @@ async def crypto_params(_: str = Depends(get_session_id)):
     Salt e iterações vêm do `vault.json` (Fase 7): garante que a chave do
     browser seja idêntica à de `derive_vault_key` (mesmo após rescue).
     """
-    from pwm.vault import get_vault_iterations
+    from pwm.vault import VaultMissingError, get_vault_iterations
 
     settings = get_settings()
-    salt = get_session_salt()
+    try:
+        salt = get_session_salt()
+        iterations = get_vault_iterations()
+    except VaultMissingError as e:
+        raise HTTPException(409, str(e)) from e
     return {
-        "iterations": get_vault_iterations(),
+        "iterations": iterations,
         "hash": "SHA-256",
         "key_size": settings.aes_key_size,
         "salt_b64": base64.b64encode(salt).decode(),
@@ -117,22 +122,24 @@ def _stop_watcher():
 
 
 def _sync_live_config():
-    """Sincroniza config vivo (LIVE_CONFIG_PATH) com o DB."""
+    """Sincroniza config vivo (LIVE_CONFIG_PATH) com o DB.
+
+    Delega a escrita para `publish_config` (atômica + `profile_ops`); um
+    config vivo truncado é tratado como drift, nunca como 500.
+    """
     from pwm.config import LIVE_CONFIG_PATH
-    from pwm.merge import generate_config
+    from pwm.merge import generate_config, publish_config
+
     expected = generate_config()
-    if LIVE_CONFIG_PATH.exists():
-        current = json.loads(LIVE_CONFIG_PATH.read_text())
-    else:
+    try:
+        current = (
+            json.loads(LIVE_CONFIG_PATH.read_text()) if LIVE_CONFIG_PATH.exists()
+            else {}
+        )
+    except (OSError, ValueError):
         current = {}
     if current != expected:
-        from pwm import external
-
-        external.assert_writable(LIVE_CONFIG_PATH)  # ES-6
-        LIVE_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        LIVE_CONFIG_PATH.write_text(
-            json.dumps(expected, indent=2, ensure_ascii=False) + "\n"
-        )
+        publish_config()
 
 
 @router.get("/settings/install-mode")
@@ -377,7 +384,8 @@ async def sync_sites(
     """
     result = await asyncio.to_thread(_import_sites_from_config)
     try:
-        _sync_live_config()
+        # Fase 2 do plano fix-abba: FS/DB síncronos fora do event loop.
+        await asyncio.to_thread(_sync_live_config)
         result["config_synced"] = True
     except Exception:  # noqa: BLE001, S110
         # falha na sincronização de config não deve afetar o resultado do import

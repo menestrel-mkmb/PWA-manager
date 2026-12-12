@@ -90,6 +90,7 @@ def test_export_import_roundtrip(app_env, tmp_path):
 def test_export_includes_real_profiles(app_env, tmp_path):
     """Fase 7/F2: os .aes dos profiles reais entram no bundle de rescue."""
     init_db()
+    vault.get_vault_salt()  # vault nasce ANTES dos `.aes` (guard v1 D2)
     real = app_env / "real-profiles"
     real.mkdir(parents=True, exist_ok=True)
     (real / "REAL1.aes").write_bytes(b"PWM2\x01" + b"\x00" * 48)

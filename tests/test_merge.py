@@ -1,8 +1,10 @@
 import json
+import stat
 
+import pytest
 from db_helpers import add_persona, add_site, assign, init_db
 
-from pwm import config
+from pwm import config, merge
 from pwm.merge import generate_config, publish_config, write_config
 
 
@@ -142,3 +144,76 @@ def test_publish_config_overwrites_stale_live(app_env):
 
     assert json.loads(config.LIVE_CONFIG_PATH.read_text()) == generate_config()
     assert "stale" not in config.LIVE_CONFIG_PATH.read_text()
+
+
+# ------------------------------------------------- PA-10: escrita do live
+
+
+def test_publish_config_is_atomic_on_copy_failure(app_env, monkeypatch):
+    init_db()
+    add_persona("p", "P", enabled=True)
+    add_site("s", name="S")
+    assign("p", "s")
+    config.LIVE_CONFIG_PATH.write_text('{"old": true}\n')
+
+    def boom(_src, _dest):
+        raise OSError("disco cheio")
+
+    monkeypatch.setattr(merge, "_atomic_copy", boom)
+    with pytest.raises(OSError):
+        publish_config()
+
+    assert config.LIVE_CONFIG_PATH.read_text() == '{"old": true}\n'
+    assert not config.LIVE_CONFIG_PATH.with_name(
+        config.LIVE_CONFIG_PATH.name + ".tmp"
+    ).exists()
+
+
+def test_publish_config_runs_under_profile_ops(app_env, monkeypatch):
+    from contextlib import contextmanager
+
+    entered = []
+
+    @contextmanager
+    def recorder():
+        entered.append(True)
+        yield
+
+    init_db()
+    monkeypatch.setattr(merge, "profile_ops", recorder)
+
+    publish_config()
+
+    assert entered == [True]
+
+
+def test_publish_config_sets_0600(app_env):
+    init_db()
+    publish_config()
+
+    for path in (app_env / "config.complete.json", config.LIVE_CONFIG_PATH):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_sync_live_config_delegates_to_publish(app_env, monkeypatch):
+    from adapter.routes import system
+
+    init_db()
+    config.LIVE_CONFIG_PATH.write_text('{"stale": true}\n')
+    called = []
+    monkeypatch.setattr(merge, "publish_config", lambda: called.append(True))
+
+    system._sync_live_config()
+
+    assert called == [True]
+
+
+def test_sync_live_config_tolerates_corrupt_live(app_env):
+    from adapter.routes import system
+
+    init_db()
+    config.LIVE_CONFIG_PATH.write_text("{")
+
+    system._sync_live_config()
+
+    assert json.loads(config.LIVE_CONFIG_PATH.read_text()) == generate_config()

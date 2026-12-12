@@ -204,3 +204,58 @@ def decrypt_profile_to_file(file_path: Path, password: bytes, dest_path: Path) -
             dest_path.unlink(missing_ok=True)
             raise
 
+
+def decrypt_check(file_path: Path, password: bytes) -> None:
+    """Valida autenticidade do `.aes` SEM materializar plaintext em disco.
+
+    Mesmo ciclo de `decrypt_profile_to_file`, mas o plaintext vai para
+    `/dev/null`: só a tag GCM importa. Uso: prova de chave em lote sobre
+    arquivos grandes (`key_opens_all_archives`), onde decodificar em RAM
+    (`decrypt_profile`) estouraria o limite de memória.
+    """
+    size = file_path.stat().st_size
+    if size < MIN_FILE_SIZE:
+        raise ValueError("Arquivo .aes corrompido: tamanho insuficiente")
+
+    with file_path.open('rb') as fin, open(os.devnull, 'wb') as sink:
+        _stream_decrypt(fin, password, sink, file_path.name)
+
+
+def decrypt_check_stream(fin, password: bytes, label: str) -> None:
+    """Mesma validação de `decrypt_check` sobre um file-like qualquer.
+
+    Uso: membros `.aes` DENTRO de um tar (bundle de resgate) — o fluxo de
+    leitura não sai do tar, sem extração prévia para o disco. Erros idênticos
+    aos das outras funções de decrypt.
+    """
+    with open(os.devnull, 'wb') as sink:
+        _stream_decrypt(fin, password, sink, label)
+
+
+def _stream_decrypt(fin, password: bytes, sink, label: str) -> None:
+    """Núcleo do streaming de decrypt compartilhado pelas três variações."""
+    header = fin.read(HEADER_SIZE)
+    if len(header) < HEADER_SIZE:
+        raise ValueError(f"Arquivo .aes corrompido: tamanho insuficiente ({label})")
+
+    salt, nonce = _parse_header(header)
+    key = derive_key(password, salt)
+    decryptor = Cipher(algorithms.AES(key), modes.GCM(nonce)).decryptor()
+
+    try:
+        tail = b""  # mantém os últimos 16 bytes (a tag) até o EOF
+        while chunk := fin.read(CHUNK_SIZE):
+            buf = tail + chunk
+            cut = len(buf) - GCM_TAG_SIZE
+            if cut > 0:
+                sink.write(decryptor.update(buf[:cut]))
+                tail = buf[cut:]
+            else:
+                tail = buf
+        if len(tail) != GCM_TAG_SIZE:
+            raise ValueError(f"Arquivo .aes corrompido: tag ausente ({label})")
+        sink.write(decryptor.finalize_with_tag(tail))
+    except InvalidTag as e:
+        log.warning("Decrypt failed para %s: senha incorreta ou corrompido", label)
+        raise PermissionError("Senha incorreta ou arquivo corrompido") from e
+

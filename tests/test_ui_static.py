@@ -8,7 +8,21 @@ usuário na 8765.
 import re
 from pathlib import Path
 
+import pytest
+
 API_JS = Path(__file__).resolve().parents[1] / "ui" / "lib" / "api.js"
+PWA_MANAGER_JS = API_JS.parent / "pwa-manager.js"
+
+
+def _client_sources() -> str:
+    """api.js (casca, guarda de origem) + núcleo transportável (Fase F).
+
+    O contrato de fluxo (401/expiração/err.status) migrou para o núcleo
+    `ui/lib/pwa-manager.js`; os guards valem sobre a união dos dois.
+    """
+    return API_JS.read_text(encoding="utf-8") + PWA_MANAGER_JS.read_text(
+        encoding="utf-8"
+    )
 
 
 def test_api_js_runtime_is_same_origin() -> None:
@@ -41,9 +55,10 @@ DASHBOARD_STORE = UI / "stores" / "dashboard.js"
 def test_api_js_emits_session_expired_signal() -> None:
     """401 tem que ser detectável e anunciável ANTES do throw, tanto no
     request() quanto no streamSSE (o caminho que nem passa pelo emitLog)."""
-    src = API_JS.read_text(encoding="utf-8")
+    api_src = API_JS.read_text(encoding="utf-8")
+    assert "export function onSessionExpired" in api_src, "barramento ausente"
 
-    assert "export function onSessionExpired" in src, "barramento ausente"
+    src = _client_sources()
     assert "maybeSessionExpired" in src, "helper ausente"
     # status preservado no erro lançado (401 vs 500 no catch do chamador)
     assert "err.status = status" in src
@@ -51,6 +66,52 @@ def test_api_js_emits_session_expired_signal() -> None:
     assert 'path.startsWith("/auth/login")' in src
     # streamSSE é um caminho paralelo: precisa do mesmo gatilho
     assert src.count("maybeSessionExpired(") >= 3
+
+
+def test_password_proof_401_is_not_session_expiry() -> None:
+    """Rev. 2026-11-03 (§2.5): 401 das provas de senha é ramo do wizard.
+
+    Match exato: /status, /backup e /verify-backup NÃO entram na isenção —
+    sessão morta neles continua abrindo o modal de expiração.
+    """
+    src = API_JS.read_text(encoding="utf-8")
+
+    assert "PASSWORD_PROOF_PATHS" in src, "isenção das provas de senha ausente"
+    for path in (
+        "/vault/password-switch/verify-master",
+        "/vault/password-switch/verify-admin",
+        "/vault/admin-password",
+        "/vault/password-switch",
+    ):
+        assert f'"{path}"' in src, f"prova {path} fora da isenção"
+    assert "isLoginPath: isProofPath" in src, "filtro não chega ao cliente"
+
+    proof_block = src[src.index("PASSWORD_PROOF_PATHS"):src.index("const client")]
+    for path in (
+        "/vault/password-switch/status",
+        "/vault/password-switch/backup",
+        "/vault/password-switch/verify-backup",
+    ):
+        assert path not in proof_block, f"{path} não pode ser isento"
+    assert ".has(path)" in src, "isenção por prefixo expiraria /status"
+
+
+def test_pwa_manager_core_has_no_spa_assumptions() -> None:
+    """Fase F (D-i): o núcleo é puro — sem window/DOM/baseUrl; todo IO passa
+    pelo contrato { resolve, fetch } do transport."""
+    src = PWA_MANAGER_JS.read_text(encoding="utf-8")
+
+    assert "createPwmClient" in src, "fábrica do cliente ausente"
+    assert "transport.resolve" in src and "transport.fetch" in src, (
+        "IO fora do contrato de transport"
+    )
+    for spa in ("window.", "document.", "localStorage", "new EventSource"):
+        assert spa not in src, f"suposição de SPA no núcleo: {spa}"
+    # transports existem e cumprem o contrato
+    for name in ("transport-browser.js", "transport-node.js"):
+        t = (API_JS.parent / name).read_text(encoding="utf-8")
+        assert "resolve:" in t or "resolve(" in t, f"{name} sem resolve"
+        assert "fetch" in t, f"{name} sem fetch"
 
 
 def test_auth_store_handles_session_expiry() -> None:
@@ -61,6 +122,25 @@ def test_auth_store_handles_session_expiry() -> None:
     assert "ackSessionExpired" in src, "handler do OK ausente"
     # o estado só vira login no OK, não na hora do 401
     assert "state.value = \"login\"" in src
+
+
+def test_auth_store_schedules_proactive_expiry() -> None:
+    """ES-D3/D2 (docs/plans/expire-session.md): timer no browser, Dashboard
+    desmontado e stores limpas — o aviso não pode depender de uma requisição."""
+    src = AUTH_JS.read_text(encoding="utf-8")
+
+    assert "scheduleExpiry" in src, "nenhum timer de expiração agendado"
+    assert "checkSession" in src, "checagem com o servidor ausente"
+    assert "visibilitychange" in src, "retorno à aba não revalida"
+    assert "useDashboardStore().reset()" in src, "store não é limpa ao expirar"
+    assert 'case "expired": return null' in src, "Dashboard continuaria montado"
+
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+    assert "function reset()" in store, "reset() ausente na store"
+    assert "reset," in store, "reset() não exportado"
+
+    core = PWA_MANAGER_JS.read_text(encoding="utf-8")
+    assert "status === 403" in core, "403 de chave ausente não expira a sessão"
 
 
 def test_session_expired_modal_is_mounted_at_root() -> None:
@@ -122,7 +202,7 @@ def test_login_view_focuses_input_on_mount() -> None:
     assert '@submit.prevent="submit"' in src
     assert 'type="submit"' in src
     # o ref precisa ser exposto pelo setup para o binding do template funcionar
-    assert "return { auth, password, busy, submit, field };" in src
+    assert "return { auth, password, busy, submit, field, attemptedLen };" in src
 
 
 def test_unlock_view_focuses_input_on_mount() -> None:
@@ -133,7 +213,8 @@ def test_unlock_view_focuses_input_on_mount() -> None:
     assert "autofocus" in src, "atributo autofocus ausente"
     assert '@submit.prevent="submit"' in src
     assert 'type="submit"' in src
-    assert "return { auth, masterPassword, busy, phase, submit, field };" in src
+    # o ref precisa ser exposto pelo setup para o binding do template funcionar
+    assert "return { auth, masterPassword, busy, phase, submit, field" in src
 
 
 # ------------- indicadores de reconciliação + aba Resultante (plano UX) ------
@@ -259,7 +340,7 @@ def test_auth_store_auto_unlock_one_password() -> None:
     # login tenta o unlock automático com a MESMA senha (confirmed=false)
     assert "postDerivedKey(password, false)" in src, "auto-unlock ausente"
     # confirmação explícita da tela de unlock (única capaz de criar o sentinel)
-    assert "postDerivedKey(masterPassword, true)" in src, "unlock explícito ausente"
+    assert "postDerivedKey(masterPassword, true" in src, "unlock explícito ausente"
     assert "confirmed," in src, "campo confirmed não vai no payload"
     # sem sentinel / senha divergente → estado "unlock" com a msg do servidor
     assert 'state.value = "unlock"' in src
@@ -614,9 +695,10 @@ def test_smart_sidebar_switches_by_section() -> None:
 
     # modelo de estado: seção + página dentro de Personas (D2/D3)
     assert 'const mainTab = ref("personas")' in store, "mainTab não virou seção"
-    assert 'const personaPage = ref("estado")' in store, "personaPage ausente"
-    for fn in ("function selectEstadoAtual", "function selectScript",
-               "function selectAddon"):
+    # normalize-ui (D9): home da seção Personas = catálogo
+    assert 'const personaPage = ref("catalogo")' in store, "personaPage ausente"
+    for fn in ("function selectEstadoAtual", "function selectPersonaCatalog",
+               "function selectScript", "function selectAddon"):
         assert fn in store, f"{fn} ausente na store"
 
     # entrada fixa "Catálogo" = página inicial das seções Scripts/Add-ons
@@ -627,8 +709,16 @@ def test_smart_sidebar_switches_by_section() -> None:
     # lista = mesmos itens do catálogo, apontando para a MESMA ref da store
     assert "store.selectScript(" in scripts_side
     assert "store.selectAddon(" in addons_side
-    assert "ActivityIndicator" in scripts_side
-    assert "ActivityIndicator" in addons_side
+    # normalize-ui: os 3 wrappers montam a EntitySidebar (índice A→z)
+    entity_side = (UI / "components" / "EntitySidebar.js").read_text(encoding="utf-8")
+    for side in (scripts_side, addons_side):
+        assert "EntitySidebar" in side, "wrapper não usa a sidebar genérica"
+        assert "sortedScripts" in side or "sortedAddons" in side, (
+            "lista dinâmica fora de ordem A→z"
+        )
+    assert "ActivityIndicator" in entity_side, (
+        "ActivityIndicator saiu das sidebars sem ir para a EntitySidebar"
+    )
 
 
 def test_persona_toggles_move_to_section_toolbar() -> None:
@@ -788,3 +878,503 @@ def test_remove_policy_button_and_action() -> None:
     assert "async function removeAddonPolicy(" in store
     assert '"/addons/policy-remove"' in store
     assert "permanecem" in store  # toast honesto: não desinstala
+
+
+# ------------- normalização de UI entre entidades (normalize-ui) --------------
+
+CATALOG_VIEW = UI / "components" / "CatalogView.js"
+ENTITY_SIDEBAR = UI / "components" / "EntitySidebar.js"
+PERSONAS_VIEW = UI / "components" / "PersonasView.js"
+APP_CHECKLIST = UI / "components" / "AppChecklist.js"
+DIALOG_STORE_SRC = UI / "stores" / "dialog.js"
+
+
+def test_catalog_view_chrome_and_slots() -> None:
+    """D5: componente genérico = [header: título + contador + tools + ações]
+    → separador → zona dinâmica (slot default) + estado vazio com CTA."""
+    src = CATALOG_VIEW.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    for prop in ("title", "count", "empty", "icon", "emptyText"):
+        assert prop in src, f"prop '{prop}' ausente no CatalogView"
+    for slot in ("tools", "actions", "empty"):
+        assert f'<slot name="{slot}">' in src, f"slot '{slot}' ausente"
+    assert "<slot v-else></slot>" in src, "zona dinâmica (slot default) ausente"
+    assert "catalog-separator" in src, "separador do catálogo ausente"
+    assert ".catalog-separator" in html, "CSS do separador ausente"
+    # precedência: header → separador → zona dinâmica
+    assert src.index("catalog-header") < src.index("catalog-separator") < src.index(
+        "<slot v-else></slot>"
+    ), "ordem chrome → separador → lista violada"
+
+
+def test_entity_sidebar_shared_by_all_sidebars() -> None:
+    """Sidebar genérica: header → entradas fixas → separador → zona dinâmica
+    + ActivityIndicator; os 3 wrappers montam o mesmo componente."""
+    src = ENTITY_SIDEBAR.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    for slot in ('<slot name="header">', '<slot name="fixed">', "<slot></slot>"):
+        assert slot in src, f"slot ausente: {slot}"
+    assert "entity-separator" in src, "separador da sidebar ausente"
+    assert ".entity-separator" in html, "CSS do separador da sidebar ausente"
+    assert "ActivityIndicator" in src, "indicador de atividade saiu da sidebar"
+
+    for comp in ("PersonaSidebar", "ScriptsSidebar", "AddonsSidebar"):
+        side = (UI / "components" / f"{comp}.js").read_text(encoding="utf-8")
+        assert "<EntitySidebar>" in side, f"{comp} não usa a sidebar genérica"
+
+
+def test_personas_catalog_view() -> None:
+    """D3/D4/D9: página de catálogo de personas com toggles no header,
+    botão Novo (dialog.prompt), balde All destacado e cards com checkbox de
+    ativar/desativar (D1) — clique entra na página interna."""
+    src = PERSONAS_VIEW.read_text(encoding="utf-8")
+    dash = DASHBOARD_JS.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    # montagem: catálogo é a home da seção (D9)
+    assert "<PersonasView" in dash, "PersonasView não montada no Dashboard"
+    assert "personaPage === 'catalogo'" in dash, "rota do catálogo ausente"
+    assert "./components/PersonasView.js" in html, "PersonasView fora do index.html"
+
+    # chrome: CatalogView com toggles (D3), Novo (D4) e backup (D4
+    # superseded por docs/plans/personas-backup.md — export/import reais)
+    assert "<CatalogView" in src, "não usa o catálogo genérico"
+    assert "<LockOnLogoutToggle />" in src, "toggle cifra ao sair fora do catálogo"
+    assert "<InstallModeToggle />" in src, "toggle Normal/Instalação fora do catálogo"
+    assert "Novo" in src, "botão Novo ausente"
+    assert "Exportar" in src and "Importar" in src, (
+        "ações de backup portátil ausentes (personas-backup.md)"
+    )
+    assert "dialog.prompt(" in src, "criação de persona não passa pelo prompt"
+
+    # zona dinâmica: All destacado + personas A→z com checkbox (D1)
+    assert ".persona-card" in html, "CSS do card de persona ausente"
+    assert "sortedPersonas" in src, "lista fora de ordem A→z"
+    assert 'p.id !== "all"' in src, "balde All não destacado do CRUD"
+    assert "togglePersona" in src, "checkbox de ativar/desativar no card ausente"
+    assert "store.selectPersona(" in src, "clique não entra na página interna"
+    assert not NATIVE_DIALOG.search(src), "diálogo nativo em PersonasView.js"
+
+
+def test_personas_backup_actions() -> None:
+    """Backup portátil de personas (docs/plans/personas-backup.md): store
+    exportPersonas/importPersonas + catálogo com dropdown Vue puro (o
+    bootstrap.bundle JS não está carregado — só CSS) e file input escondido."""
+    src = PERSONAS_VIEW.read_text(encoding="utf-8")
+    dash = DASHBOARD_STORE.read_text(encoding="utf-8")
+
+    # store: export baixa o envelope; import faz merge e recarrega
+    assert "async function exportPersonas(includeProfiles)" in dash
+    assert "`/personas/export${qs}`" in dash, "export não bate na rota certa"
+    assert "async function importPersonas(payload)" in dash
+    assert 'Api.post("/personas/import", payload)' in dash
+    assert "exportPersonas, importPersonas," in dash, "funções não expostas no store"
+    assert "_downloadJson" in dash, "helper de download ausente"
+
+    # view: dropdown custom (sem data-bs-toggle: bootstrap JS não carrega)
+    assert "data-bs-toggle" not in src, "dropdown depende do bootstrap JS ausente"
+    assert "showExportMenu" in src, "estado do dropdown ausente"
+    assert 'exportPersonas(false)' in src, "opção Somente personas ausente"
+    assert 'exportPersonas(true)' in src, "opção Completo (com perfis) ausente"
+    assert 'type="file"' in src, "file input escondido de import ausente"
+    assert "onImportFile" in src, "handler de leitura do arquivo ausente"
+    assert "pickImportFile" in src, "gatilho do file input ausente"
+    assert "store.exportPersonas(" in src and "store.importPersonas(" in src
+
+
+def test_persona_sidebar_lost_crud_actions() -> None:
+    """D6: sidebar só com Catálogo · Estado atual · All → separador →
+    personas (checkbox de toggle). CRUD migrou para a página interna."""
+    src = (UI / "components" / "PersonaSidebar.js").read_text(encoding="utf-8")
+
+    for entry in ("selectPersonaCatalog", "selectEstadoAtual"):
+        assert entry in src, f"entrada fixa ausente: {entry}"
+    assert "Catálogo" in src and "Estado atual" in src
+    assert "selectPersona(" in src, "clique na persona abre a página interna"
+    assert "togglePersona" in src, "checkbox de ativar/desativar removida (D1)"
+    # ações removidas (D6/D7): ficam na página interna
+    assert "Nova persona" not in src, "input de criação ainda na sidebar"
+    assert "startRename" not in src, "rename inline ainda na sidebar"
+    assert "enterEditMode" not in src, "ícone de edição ainda na sidebar"
+    assert "deletePersona" not in src, "ícone de excluir ainda na sidebar"
+
+
+def test_persona_detail_page_actions() -> None:
+    """D7/D8: página interna tem ativar/desativar + renomear/editar/excluir;
+    edição usa seções com botões adicionar/remover sobre o buffer local."""
+    src = APP_CHECKLIST.read_text(encoding="utf-8")
+    store = _dashboard_store_src()
+
+    # D7: ações no header da página
+    assert "togglePersona" in src, "switch ativar/desativar ausente"
+    assert "renameCurrent" in src, "ação renomear ausente"
+    assert "dialog.prompt(" in src, "renomear não passa pelo prompt"
+    assert "enterEditMode" in src, "ação editar ausente"
+    assert "deletePersona" in src, "ação excluir ausente"
+    assert "Salvar e Sair" in src and "Cancelar" in src, "fluxo de edição incompleto"
+
+    # D8: seções explícitas com botões, em vez de checkboxes
+    assert "Na persona" in src and "Fora da persona" in src, "seções da edição ausentes"
+    assert "Adicionar à persona" in src, "botão adicionar ausente"
+    assert "Remover da persona" in src, "botão remover ausente"
+    assert "inPersona" in src and "outPersona" in src, "computeds das seções ausentes"
+
+    # D2: persistência só no salvar (buffer local)
+    assert "localSiteIds" in src
+    assert "store.savePersonaSites(" in src
+    assert 'v-model="localSiteIds"' not in src, "checkbox voltou para a edição"
+
+    assert not NATIVE_DIALOG.search(src), "diálogo nativo em AppChecklist.js"
+
+    # navegação do CRUD (Fase 2 da store)
+    assert 'personaPage.value = "lista"' in store, "criar não navega ao detalhe"
+    assert 'personaPage.value = "catalogo"' in store, (
+        "excluir não volta ao catálogo"
+    )
+
+
+def test_scripts_and_addons_share_catalog_view() -> None:
+    """D5: Scripts e Add-ons montam o mesmo catálogo genérico e listam em
+    ordem A→z (sortedScripts / sortedAddons na store)."""
+    scripts = SCRIPTS_VIEW.read_text(encoding="utf-8")
+    addons = ADDONS_VIEW.read_text(encoding="utf-8")
+    store = _dashboard_store_src()
+
+    for view, label in ((scripts, "Scripts"), (addons, "Add-ons")):
+        assert "<CatalogView" in view, f"{label} fora do catálogo genérico"
+        assert "catalog-header" not in view, f"{label} reimplementou o chrome"
+    assert "sortedScripts" in scripts, "scripts fora de ordem A→z"
+    assert "sortedAddons" in addons, "add-ons fora de ordem A→z"
+    assert "const sortedScripts = computed(" in store
+    assert "const sortedAddons = computed(" in store
+    # ações continuam no header (slot actions) — D5
+    assert 'name="actions"' in CATALOG_VIEW.read_text(encoding="utf-8")
+    for action in ("Exportar", "Importar", "Novo"):
+        assert action in scripts, f"ação '{action}' sumiu do catálogo de scripts"
+
+
+def test_persona_toggles_toolbar_only_in_edit_mode() -> None:
+    """D3: as toggles vivem no catálogo de personas; a toolbar do Dashboard
+    só existe como exceção em modo edição (a única página da seção)."""
+    src = DASHBOARD_JS.read_text(encoding="utf-8")
+
+    toolbar = src.split("InstallModeToggle />")[0].rsplit("<div", 1)[-1]
+    assert "store.currentMode === 'edit'" in toolbar, (
+        "toolbar sem o v-if de modo edição"
+    )
+    assert "store.mainTab === 'personas'" in toolbar
+
+
+# ----------------------------- web-first-run: onboarding + segurança UI ----
+
+def test_onboarding_wired_in_app_and_auth() -> None:
+    """Fase C: SetupView registrada, bootstrap disparado no mount e a FSM
+    expõe os estados bootstrap/setup (matriz S1–S9)."""
+    app = APP_JS.read_text(encoding="utf-8")
+    assert "SetupView" in app, "SetupView fora do app.js"
+    assert "auth.bootstrap()" in app, "bootstrap não disparado no mount"
+
+    auth = AUTH_JS.read_text(encoding="utf-8")
+    for state in ("bootstrap", "setup"):
+        assert f'"{state}"' in auth, f"estado {state} ausente na FSM"
+    assert "POST /setup/bootstrap".replace("POST ", "") in auth or \
+        "/setup/bootstrap" in auth, "rota de bootstrap ausente"
+
+
+def test_setup_view_contract() -> None:
+    """SetupView: senha única pré-marcada, medidor de força, restore com
+    cara-crachá de salt, guias bloqueadas sem 'continuar' e o aviso/bloqueio
+    de perfis criptografados (§4.4 do cycle-v3)."""
+    setup = (UI / "components" / "SetupView.js").read_text(encoding="utf-8")
+    strength = (UI / "lib" / "strength.js").read_text(encoding="utf-8")
+
+    assert "scorePassword" in setup, "medidor fora da SetupView"
+    assert "scorePassword" in strength, "módulo de força ausente"
+    assert "samePassword = ref(true)" in setup, "checkbox não pré-marcado"
+    assert "PasswordPairFields" in setup, "formulário compartilhado ausente"
+    assert "/setup/initialize" in setup and "/setup/admin-password" in setup
+    assert "/setup/inspect" in setup and "/setup/restore-backup" in setup
+    # salt_fp = 8 primeiros bytes em hex (pwm/vault.py) — "cara-crachá"
+    assert "slice(0, 8)" in setup, "cara-crachá de salt ausente"
+    # bloqueio S5/S6 nunca oferece continuação
+    assert "Bloqueio" in setup and "guide" in setup
+
+    # §4.4: qualquer .aes bloqueia a criação da mestra; admin_reset só avisa.
+    copy = (
+        "Perfis criptografados detectados — a migração de chaves "
+        "anteriores deve ser feita."
+    )
+    assert copy in setup, "copy de perfis criptografados ausente"
+    assert "encryptedProfiles" in setup and "aesTotal" in setup, (
+        "detecção de .aes fora da SetupView"
+    )
+    assert "tab === 'password' && !encryptedProfiles" in setup, (
+        "formulário de criação não é bloqueado pelos .aes"
+    )
+    assert "mode === 'admin_reset'" in setup, "reset de admin sumiu"
+    assert "O reset grava só o hash" in setup, (
+        "admin_reset não avisa que só mexe no hash"
+    )
+
+
+def test_security_tab_hosts_password_switch_wizard() -> None:
+    """D-4/D-8: aba Segurança no Dashboard monta o wizard que fala com
+    /vault/password-switch (SSE) e deriva a chave nova no browser.
+    Saga (change-master-password-cycle): backup forçado + verificação
+    antes do POST, com backup_id obrigatório no corpo."""
+    dash = DASHBOARD_JS.read_text(encoding="utf-8")
+    wizard = (UI / "components" / "ChangePasswordWizard.js").read_text(encoding="utf-8")
+
+    assert "ChangePasswordWizard" in dash, "wizard fora do Dashboard"
+    assert "'seguranca'" in dash, "aba Segurança ausente"
+    assert "/vault/password-switch" in wizard, "rota SSE ausente"
+    assert "/vault/password-switch/backup" in wizard, "saga step 1 ausente"
+    assert "/vault/password-switch/verify-backup" in wizard, "saga step 2 ausente"
+    assert "backup_id" in wizard, "backup_id não vai no POST do switch"
+    assert "reauth_required" in wizard, "fluxo de re-login pós-troca ausente"
+    assert "deriveKey" in wizard, "chave nova não vem do browser"
+    assert "preconditions" in wizard, "pré-condições (409) ignoradas"
+    assert "PasswordPairFields" in wizard, (
+        "formulário compartilhado com o setup ausente"
+    )
+    strength = (UI / "lib" / "strength.js").read_text(encoding="utf-8")
+    assert "passwordRequirements" in strength, "checklist fora do módulo de força"
+
+    # ciclo v3 (§4): provas reais, formulário único e atalho só-admin.
+    assert "/vault/password-switch/verify-master" in wizard, (
+        "prova da mestra ATUAL (sentinel) ausente"
+    )
+    assert "/vault/password-switch/verify-admin" in wizard, (
+        "prova do admin ATUAL (bcrypt) ausente"
+    )
+    assert "/vault/admin-password" in wizard, "troca do admin ausente"
+    assert "old_aes_key_b64" in wizard, "prompt da mestra antiga não vai no POST"
+    assert "senha única detectada" in wizard.lower(), (
+        "banner de senha única ausente"
+    )
+    assert "DIFERENTE" in wizard, "aviso de divergência ausente"
+    assert "obrigatórias nesta troca" in wizard, (
+        "estado divergente não exige as duas atuais"
+    )
+    assert "decision" not in wizard and "chooseScope" not in wizard, (
+        "radio mestra/admin/ambas ainda no caminho principal"
+    )
+    assert 'value="both"' not in wizard, "decisão três-vias ainda no template"
+    assert "continueFlow" in wizard and "startAdminOnly" in wizard, (
+        "caminho principal/atalho só-admin ausentes"
+    )
+    assert "Trocar só a senha de administrador" in wizard, (
+        "atalho só-admin ausente"
+    )
+    assert "samePassword" in wizard and "sameAsCurrent" in wizard, (
+        "checkbox/estado atual do par novo ausentes"
+    )
+    assert "Usar a mesma senha para administrador e mestre" in wizard, (
+        "checkbox fora do formulário da troca"
+    )
+    assert "trimPasswordEdges" in wizard, "trim de \\r\\n ausente (F2)"
+
+    # §11 (plano change-master-password-cycle-v2): remediação NO painel de
+    # bloqueio — 2 botões com gating do status, sem CLI nem console.
+    assert "encrypted_profiles" in wizard, "âncora do bloco de remediação ausente"
+    assert "Descriptografar tudo" in wizard, "botão A ausente"
+    assert "Restaurar AES legados" in wizard, "botão B ausente"
+    assert "/personas/enable-all" in wizard, "enable-all (backend do A) ausente"
+    assert "/actions/restore" in wizard, "restore-all (backend do B) ausente"
+    assert "rem?.can_decrypt_all" in wizard, "gating do botão A ausente"
+    assert "rem?.can_restore_legacy" in wizard, "gating do botão B ausente"
+    assert "decryptAll" in wizard and "restoreLegacy" in wizard, (
+        "ações dos botões ausentes"
+    )
+    assert "useDashboardStore" in wizard, "store do dashboard (runApply) não importado"
+
+
+def test_password_switch_derives_from_new_and_proves_replicated_admin() -> None:
+    """§2.1/§2.2/§2.3 (rev. 2026-11-03): a chave nova não pode sair da
+    mestra ATUAL; o admin replicado é provado pelo mesmo string da mestra;
+    falha parcial avisa que o admin já mudou."""
+    wizard = (UI / "components" / "ChangePasswordWizard.js").read_text(
+        encoding="utf-8",
+    )
+
+    assert "resumeMode.value ? curMaster.value : newM.value" in wizard, (
+        "chave nova ainda derivada da senha ATUAL"
+    )
+    assert "replicated.value ? curMaster.value : curAdmin.value" in wizard, (
+        "admin replicado ainda envia current_admin_password vazio"
+    )
+    assert "adminChanged" in wizard, "sucesso não sinaliza admin trocada"
+    assert "JÁ foi trocada" not in wizard, (
+        "copy antiga de falha parcial ainda afirma admin trocada"
+    )
+    assert "admin foi restaurada" in wizard, (
+        "falha v4 não informa que a admin foi restaurada"
+    )
+    assert "resetCurrentProof" in wizard, (
+        "reset do wizard ausente"
+    )
+
+
+def test_password_switch_backup_refs_are_exposed_and_reset() -> None:
+    """P0 do passo de backup (2026-12-11): `backup`/`verified` são usados no
+    template, mas ficavam fora do return do setup() — o passo "verificar"
+    estourava em `backup.dir` e a tela ficava vazia. O novo backup também
+    precisa invalidar a verificação anterior."""
+    wizard = (UI / "components" / "ChangePasswordWizard.js").read_text(
+        encoding="utf-8",
+    )
+    return_block = wizard.split("return {", 1)[1].split("\n        };", 1)[0]
+
+    assert "backup, verified" in return_block, (
+        "refs do passo de backup fora do return do setup()"
+    )
+    assert "backup?.dir" in wizard, (
+        "template do passo 'verificar' ainda acessa backup.dir sem guarda"
+    )
+    assert "verified.value = null" in wizard, (
+        "novo backup não invalida a verificação anterior"
+    )
+    assert "backup.value = null" in wizard, (
+        "reset do wizard não limpa o backup anterior"
+    )
+
+
+def test_v4_maintenance_session_backup_and_recovery_ui() -> None:
+    """v4: gate de sessão, aviso de sites, latest/stale e recuperação."""
+    wizard = (UI / "components" / "ChangePasswordWizard.js").read_text(
+        encoding="utf-8",
+    )
+    auth = (UI / "stores" / "auth.js").read_text(encoding="utf-8")
+
+    for token in ("renewSession", "/auth/renew", "remainingSeconds"):
+        assert token in auth, f"renovação de sessão ausente: {token}"
+    for token in (
+        "renewalRequired",
+        "Renove a sessão para continuar a troca",
+        "10 min",
+        "unlinkedSites",
+        "acknowledgeUnlinked",
+        "acknowledged_unlinked_ids",
+        "/vault/password-switch/restore/preview",
+        "/vault/password-switch/restore",
+        "/vault/password-switch/discard",
+        "/vault/password-switch/resume",
+        "RESTAURAR",
+        "DESCARTAR",
+        "maintenanceState",
+    ):
+        assert token in wizard, f"contrato v4 ausente no wizard: {token}"
+
+
+def test_password_form_shared_by_setup_and_switch() -> None:
+    """§4.1/2.5: setup e troca usam a MESMA fonte de formulário (1 ou 2
+    pares, medidor e checklist); só o wizard prova as senhas atuais antes."""
+    setup = (UI / "components" / "SetupView.js").read_text(encoding="utf-8")
+    wizard = (UI / "components" / "ChangePasswordWizard.js").read_text(
+        encoding="utf-8",
+    )
+    pair = (UI / "components" / "PasswordPairFields.js").read_text(
+        encoding="utf-8",
+    )
+    strength = (UI / "lib" / "strength.js").read_text(encoding="utf-8")
+
+    assert "PasswordPairFields" in setup and "PasswordPairFields" in wizard, (
+        "formulário de criação não é compartilhado"
+    )
+    for token in ("passwordRequirements", "scorePassword", "PasswordRequirements"):
+        assert token in pair, f"regra {token} fora da fonte única"
+    assert "passwordRequirements" in strength, "checklist fora do módulo de força"
+
+    # 1 par unificado × 2 pares independentes nos dois fluxos.
+    assert 'v-if="samePassword"' in setup and "v-else" in setup
+    assert 'v-if="unify"' in wizard and "v-else" in wizard
+    assert 'v-model="adminPwd"' in setup and 'v-model:second="adminPwd2"' in setup
+    assert 'v-model="masterPwd"' in setup and 'v-model:second="masterPwd2"' in setup
+    assert 'v-model="newA"' in wizard and 'v-model:second="newA2"' in wizard
+    assert 'v-model="newM"' in wizard and 'v-model:second="newM2"' in wizard
+    label = "Usar a mesma senha para administrador e mestre"
+    assert label in setup and label in wizard, "checkbox divergente entre os fluxos"
+
+
+def test_auth_honest_login_and_trim() -> None:
+    """F1/F2/F3 (plano change-master-password-cycle-v2 §6): login honesto no
+    duplo gate (admin ok, mestra divergente), trim de \\r\\n nas pontas e
+    diagnóstico de contagem no 401."""
+    crypto = (UI / "lib" / "crypto.js").read_text(encoding="utf-8")
+    auth = (UI / "stores" / "auth.js").read_text(encoding="utf-8")
+    login = (UI / "components" / "LoginView.js").read_text(encoding="utf-8")
+    unlock = (UI / "components" / "UnlockView.js").read_text(encoding="utf-8")
+    setup = (UI / "components" / "SetupView.js").read_text(encoding="utf-8")
+
+    assert "trimPasswordEdges" in crypto, "helper de trim ausente"
+    assert "/^[\\r\\n]+|[\\r\\n]+$/" in crypto, (
+        "trim só de quebras de linha — NUNCA espaços"
+    )
+    assert "trimPasswordEdges(password.value)" in login, "login sem trim (F2)"
+    assert "trimPasswordEdges(masterPassword.value)" in unlock, "unlock sem trim (F2)"
+    assert "trimPasswordEdges" in setup, "setup sem trim (F2)"
+
+    assert "senha mestre é " in auth and "informe-a" in auth, (
+        "login honesto (F1): admin ok + mestra divergente tem que dizer"
+    )
+    assert "e.status === 401" in auth, "F1 deve distinguir 401 de outras falhas"
+
+    assert "attemptedLen" in login and "attemptedLen" in unlock, (
+        "diagnóstico de contagem no 401 ausente (F3)"
+    )
+
+
+def test_ui_index_has_no_remote_assets() -> None:
+    """A UI abre offline e não executa código de CDN (senha mestra)."""
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    assert not re.search(r'(src|href)="https?://', html)
+    assert "unpkg.com" not in html and "jsdelivr.net" not in html
+
+
+def test_ui_vendor_closure() -> None:
+    html = (UI / "index.html").read_text(encoding="utf-8")
+    block = re.search(r'<script type="importmap">(.*?)</script>', html, re.DOTALL)
+    assert block, "importmap ausente"
+
+    entries = re.findall(r'"([^"]+)":\s*"([^"]+)"', block.group(1))
+    assert {spec for spec, _ in entries} == {
+        "vue", "pinia", "vue-demi", "@vue/devtools-api"
+    }
+    for spec, target in entries:
+        assert target.startswith("./"), f"{spec} não é local: {target}"
+        assert (UI / target[2:]).is_file(), f"{spec} → arquivo ausente: {target}"
+
+    for js in (UI / "vendor").rglob("*.js"):
+        for rel in re.findall(
+            r"""from\s+['"](\./[^'"]+)['"]""", js.read_text(encoding="utf-8")
+        ):
+            assert (js.parent / rel).is_file(), f"{js.name} → {rel} ausente"
+
+
+def test_all_ui_js_parse_as_esm(tmp_path) -> None:
+    """Gate ESM de verdade: `node --check` sobre cópia `.mjs` de cada ui/*.js.
+
+    Como `.js` o node parseia como script e NÃO pega template literal
+    quebrado (crase crua fechando a string — incidente 2026-10-18: página
+    inteira em branco com gate verde)."""
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node indisponível")
+    broken: list[str] = []
+    for src in sorted(UI.rglob("*.js")):
+        probe = tmp_path / (src.stem + ".mjs")
+        probe.write_bytes(src.read_bytes())
+        proc = subprocess.run(
+            [node, "--check", str(probe)], capture_output=True, text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            first_err = proc.stderr.strip().splitlines()[-1]
+            broken.append(f"{src.relative_to(UI.parent)}: {first_err}")
+    assert not broken, "JS inválido como ESM:\n" + "\n".join(broken)

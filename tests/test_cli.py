@@ -5,7 +5,7 @@ import stat
 from db_helpers import add_persona, add_site, init_db, make_profile
 from typer.testing import CliRunner
 
-from pwm import config
+from pwm import config, external
 from pwm import desktop as desktop_mod
 from pwm.cli import app
 
@@ -13,16 +13,29 @@ runner = CliRunner()
 
 
 def test_init_fresh_bootstraps_everything(app_env):
-    result = runner.invoke(app, ["init"], input="admin-pass\nadmin-pass\n")
+    """Fase 2: instalação nova pede a senha mestra ANTES do admin e cria o
+    vault + DB já cifrado em repouso."""
+    result = runner.invoke(
+        app, ["init"],
+        input="master-pass\nmaster-pass\nadmin-pass\nadmin-pass\n",
+    )
     assert result.exit_code == 0, result.output
+    assert "Vault created, database encrypted at rest" in result.output
     env_file = app_env.parent / ".env"
     assert "ADMIN_PASSWORD_HASH=$2b$" in env_file.read_text()
     assert (app_env / "persona_manager.db").exists()
+    # DB em repouso é SQLCipher (header ≠ SQLite plaintext)
+    from pwm.db import db_file_encrypted
+
+    assert db_file_encrypted()
 
 
 def test_init_env_owner_only(app_env):
     """Hash bcrypt é alvo de brute-force offline: .env deve ficar 0600."""
-    runner.invoke(app, ["init"], input="admin-pass\nadmin-pass\n")
+    runner.invoke(
+        app, ["init"],
+        input="master-pass\nmaster-pass\nadmin-pass\nadmin-pass\n",
+    )
     env_file = app_env.parent / ".env"
     assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
 
@@ -34,8 +47,10 @@ def test_init_hardens_preexisting_loose_env(app_env):
     os.chmod(env_file, 0o664)
     config.get_settings.cache_clear()
 
-    result = runner.invoke(app, ["init"])  # NÃO deve perguntar senha de novo
+    # Senha mestra é novidade da Fase 2 (cofre novo) — a de admin NÃO é pedida
+    result = runner.invoke(app, ["init"], input="master-pass\nmaster-pass\n")
     assert result.exit_code == 0, result.output
+    assert "Set the admin password" not in result.output
     assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
     assert env_file.read_text() == "ADMIN_PASSWORD_HASH=$2b$12$fixedhash\n"
 
@@ -45,9 +60,9 @@ def test_init_second_run_preserves_hash(app_env):
     env_file.write_text("ADMIN_PASSWORD_HASH=$2b$12$fixedhash\n")
     config.get_settings.cache_clear()
 
-    result = runner.invoke(app, ["init"])  # NÃO deve perguntar senha de novo
+    result = runner.invoke(app, ["init"], input="master-pass\nmaster-pass\n")
     assert result.exit_code == 0, result.output
-    assert "Defina a senha" not in result.output
+    assert "Set the admin password" not in result.output
     assert env_file.read_text() == "ADMIN_PASSWORD_HASH=$2b$12$fixedhash\n"
 
 
@@ -351,3 +366,217 @@ def test_script_doctor_cli_exit_codes(app_env):
     # filtro: perfil que não existe = limpo (template fora com --profile)
     result = runner.invoke(app, ["script", "doctor", "--profile", "NAOEXISTE"])
     assert result.exit_code == 0, result.output
+
+
+# ------------------------------------------- backup portátil de personas
+
+
+def test_persona_export_import_cli_roundtrip(app_env, tmp_path):
+    init_db()
+    add_persona("trab", "Trabalho", enabled=True, sort=1)
+    add_persona("pessoal", "Pessoal", enabled=False, sort=2)
+    add_persona("all", "Todos os sites", enabled=True, sort=0)
+    add_site("site-a", "Site A")
+    from pwm.db import get_connection
+
+    with get_connection() as conn:
+        conn.execute(
+            "INSERT INTO persona_sites (persona_id, app_id) VALUES ('trab','site-a')"
+        )
+    out = tmp_path / "pwm-personas.json"
+
+    result = runner.invoke(app, ["persona", "export", str(out)])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["format"] == "pwm-personas" and payload["version"] == 1
+    assert {p["id"] for p in payload["personas"]} == {"trab", "pessoal"}
+    assert "all" not in {p["id"] for p in payload["personas"]}
+    assert payload["all_enabled"] is True
+    assert {s["app_id"] for s in payload["sites"]} == {"site-a"}
+
+    with get_connection() as conn:
+        conn.execute("DELETE FROM persona_sites")
+        conn.execute("DELETE FROM personas WHERE id != 'all'")
+        conn.execute("DELETE FROM sites")
+    result = runner.invoke(app, ["persona", "import", str(out)])
+    assert result.exit_code == 0, result.output
+    assert "criados=2" in result.output
+
+    # merge idempotente: segunda importação só atualiza
+    result = runner.invoke(app, ["persona", "import", str(out)])
+    assert result.exit_code == 0, result.output
+    assert "criados=0" in result.output and "atualizados=2" in result.output
+
+
+def test_persona_export_stdout_cli(app_env):
+    init_db()
+    add_persona("trab", "Trabalho")
+
+    result = runner.invoke(app, ["persona", "export", "-"])
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["format"] == "pwm-personas"
+    assert [p["id"] for p in payload["personas"]] == ["trab"]
+
+
+def test_persona_export_with_profiles_cli(app_env, tmp_path):
+    from pwm import profiles_io
+    from pwm.db import get_connection
+
+    init_db()
+    add_persona("trab", "Trabalho")
+    add_site("site-a", "Site A")
+    make_profile(profiles_io.REAL_PROFILES_DIR, "p1")
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE sites SET profile_id='p1' WHERE app_id='site-a'"
+        )
+        conn.execute(
+            "INSERT INTO persona_sites (persona_id, app_id) VALUES ('trab','site-a')"
+        )
+    out = tmp_path / "full.json"
+
+    result = runner.invoke(
+        app, ["persona", "export", str(out), "--with-profiles"]
+    )
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["profiles"] == [
+        {"app_id": "site-a", "profile_id": "p1", "state": "decrypted"}
+    ]
+
+
+def test_persona_import_links_plaintext_profile_cli(app_env, tmp_path):
+    from pwm import profiles_io
+    from pwm.db import get_connection
+
+    init_db()
+    make_profile(profiles_io.REAL_PROFILES_DIR, "p1")
+    src = tmp_path / "backup.json"
+    src.write_text(
+        json.dumps(
+            {
+                "format": "pwm-personas",
+                "version": 1,
+                "personas": [
+                    {"id": "trab", "name": "Trabalho", "site_ids": ["site-a"]}
+                ],
+                "sites": [
+                    {"app_id": "site-a", "name": "A", "url": "https://a"}
+                ],
+                "profiles": [
+                    {"app_id": "site-a", "profile_id": "p1"}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = runner.invoke(app, ["persona", "import", str(src)])
+
+    assert result.exit_code == 0, result.output
+    assert "vinculados=1" in result.output
+    with get_connection() as conn:
+        pid = conn.execute(
+            "SELECT profile_id FROM sites WHERE app_id='site-a'"
+        ).fetchone()["profile_id"]
+    assert pid == "p1"
+
+
+def test_persona_import_replace_cli(app_env, tmp_path):
+    from pwm.db import get_connection
+
+    init_db()
+    add_persona("trab", "Trabalho")
+    add_persona("pessoal", "Pessoal")
+    add_persona("all", "Todos os sites", enabled=True)
+    out = tmp_path / "pwm-personas.json"
+    runner.invoke(app, ["persona", "export", str(out)])
+    add_persona("extra", "Extra")
+
+    result = runner.invoke(app, ["persona", "import", str(out), "--replace"])
+
+    assert result.exit_code == 0, result.output
+    assert "removidos=1" in result.output  # extra some; all protegida
+    with get_connection() as conn:
+        ids = {x["id"] for x in conn.execute("SELECT id FROM personas").fetchall()}
+    assert ids == {"trab", "pessoal", "all"}
+
+
+def test_persona_import_errors_cli(app_env, tmp_path):
+    init_db()
+
+    missing = runner.invoke(app, ["persona", "import", "nao-existe.json"])
+    assert missing.exit_code == 1
+    assert "Arquivo não encontrado" in missing.output
+
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{nao é json", encoding="utf-8")
+    result = runner.invoke(app, ["persona", "import", str(bad_json)])
+    assert result.exit_code == 1
+    assert "JSON inválido" in result.output
+
+    invalid = tmp_path / "invalid.json"
+    invalid.write_text(
+        json.dumps(
+            {
+                "format": "pwm-personas",
+                "version": 99,
+                "personas": [],
+                "sites": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = runner.invoke(app, ["persona", "import", str(invalid)])
+    assert result.exit_code == 1
+    assert "Versão não suportada" in result.output
+
+
+# ---------------------------------------------------- KDE Plasma 6.8: grouping
+
+
+def _prepare_kde_collision(app_env):
+    runtime = external.runtime_dir()
+    runtime.mkdir(parents=True, exist_ok=True)
+    (runtime / "application.ini").write_text(
+        "[App]\nName=LibreWolf\nRemotingName=librewolf\n"
+    )
+    system_apps = app_env.parent / "system-share" / "applications"
+    system_apps.mkdir(parents=True, exist_ok=True)
+    system_apps.joinpath("librewolf.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=LibreWolf\n"
+        "Exec=/usr/lib/librewolf/librewolf %u\n"
+        "StartupWMClass=librewolf\n"
+    )
+    return system_apps
+
+
+def test_desktop_doctor_json_reports_collision(app_env):
+    _prepare_kde_collision(app_env)
+
+    result = runner.invoke(app, ["desktop", "doctor", "--json"])
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["runtime_name"] == "librewolf"
+    assert payload["needs_fix"] is True
+    assert payload["collisions"][0]["desktop_id"] == "librewolf.desktop"
+
+
+def test_desktop_fix_kde_cli_is_reversible(app_env):
+    _prepare_kde_collision(app_env)
+
+    fixed = runner.invoke(app, ["desktop", "fix-kde", "--no-rebuild"])
+    assert fixed.exit_code == 0, fixed.output
+    target = desktop_mod.APPS_DIR / "librewolf.desktop"
+    assert target.exists()
+    assert desktop_mod.read_startup_wmclass(target) is None
+
+    restored = runner.invoke(
+        app, ["desktop", "fix-kde", "--restore", "--no-rebuild"]
+    )
+    assert restored.exit_code == 0, restored.output
+    assert not target.exists()

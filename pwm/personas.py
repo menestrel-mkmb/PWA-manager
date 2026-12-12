@@ -1,0 +1,398 @@
+"""Backup portátil de personas (docs/plans/personas-backup.md).
+
+Envelope `pwm-personas` v1: manifesto de CRUD (personas + sites) com
+vínculo opcional site→perfil para restore "recuperável". O namespace de
+perfis tratado aqui é o REAL do firefoxpwa (`sites.profile_id` →
+`data/real-profiles/<pid>.aes` + `~/.local/share/firefoxpwa/profiles/<pid>/`);
+o balde sintético `all` e os sites órfãos (só em `all`) ficam de fora —
+eles são domínio de sync/vault, não de backup de persona.
+
+O import religa um site a um perfil existente apenas quando o dado local
+está comprovado: dir plaintext → link direto; `.aes` → `decrypt_check`
+com a chave da sessão/gate (exige unlock); sem dados/chave → skip
+reportado, nunca sobrescrevendo vínculo local existente sem prova.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+from pwm import profiles_io
+from pwm.crypto import decrypt_check
+from pwm.db import get_connection
+from pwm.logging_config import get_logger
+
+log = get_logger("personas")
+
+EXPORT_FORMAT = "pwm-personas"
+EXPORT_VERSION = 1
+
+
+class PersonaError(ValueError):
+    """Envelope de persona inválido — o adapter converte em 400."""
+
+
+# --------------------------------------------------------------- export
+
+
+def _profile_state(profile_id: str) -> str:
+    """Estado do profile real no FS (dir+`.aes` coexistindo = decrypted)."""
+    if profiles_io.profile_path(profile_id).is_dir():
+        return "decrypted"
+    if profiles_io.archive_path(profile_id).exists():
+        return "locked"
+    return "missing"
+
+
+def export_personas(*, include_profiles: bool = False) -> dict:
+    """Payload portátil das personas (não sensível: JSON puro).
+
+    Conteúdo NÃO criptografado — serve para `pwm persona export`,
+    `GET /api/personas/export` e o fluxo de backup do catálogo.
+    `include_profiles` (backup completo) acrescenta os vínculos
+    site→perfil com o estado computado no FS.
+    """
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT id, name, enabled, sort_order FROM personas"
+            " WHERE id != 'all' ORDER BY sort_order, name"
+        ).fetchall()
+        all_row = conn.execute(
+            "SELECT enabled FROM personas WHERE id = 'all'"
+        ).fetchone()
+
+        personas: list[dict] = []
+        site_ids: set[str] = set()
+        for r in rows:
+            links = conn.execute(
+                "SELECT app_id FROM persona_sites WHERE persona_id = ?",
+                (r["id"],),
+            ).fetchall()
+            ids = [link["app_id"] for link in links]
+            personas.append({
+                "id": r["id"],
+                "name": r["name"],
+                "enabled": bool(r["enabled"]),
+                "sort_order": r["sort_order"],
+                "site_ids": ids,
+            })
+            site_ids.update(ids)
+
+        sites: list[dict] = []
+        profiles: list[dict] = []
+        for app_id in sorted(site_ids):
+            row = conn.execute(
+                "SELECT app_id, name, url, icon_url, profile_id FROM sites"
+                " WHERE app_id = ?",
+                (app_id,),
+            ).fetchone()
+            if row is None:
+                continue
+            sites.append({
+                "app_id": row["app_id"],
+                "name": row["name"],
+                "url": row["url"],
+                "icon_url": row["icon_url"],
+            })
+            if include_profiles and (row["profile_id"] or ""):
+                profiles.append({
+                    "app_id": row["app_id"],
+                    "profile_id": row["profile_id"],
+                    "state": _profile_state(row["profile_id"]),
+                })
+
+    payload: dict[str, Any] = {
+        "format": EXPORT_FORMAT,
+        "version": EXPORT_VERSION,
+        "exported_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "personas": personas,
+        "sites": sites,
+    }
+    if all_row is not None:
+        payload["all_enabled"] = bool(all_row["enabled"])
+    if include_profiles:
+        payload["profiles"] = profiles
+    return payload
+
+
+# -------------------------------------------------------------- import
+
+
+def _validate_site_entry(entry: Any, index: int) -> dict:
+    """Valida UMA entrada de site do payload; erros apontam o índice."""
+    if not isinstance(entry, dict):
+        raise PersonaError(f"Site #{index}: esperado objeto de site")
+    app_id = entry.get("app_id")
+    if not isinstance(app_id, str) or not app_id.strip():
+        raise PersonaError(f"Site #{index}: app_id é obrigatório")
+    fields: dict[str, str] = {}
+    for field in ("name", "url", "icon_url"):
+        value = entry.get(field)
+        if value is not None and not isinstance(value, str):
+            raise PersonaError(f"Site #{index}: {field} deve ser texto")
+        fields[field] = (value or "").strip()
+    return {"app_id": app_id.strip(), **fields}
+
+
+def _validate_persona_entry(entry: Any, index: int) -> dict:
+    """Valida UMA entrada de persona do payload."""
+    if not isinstance(entry, dict):
+        raise PersonaError(f"Entrada #{index}: esperado objeto de persona")
+    pid = entry.get("id")
+    if pid is not None and not isinstance(pid, str):
+        raise PersonaError(f"Entrada #{index}: id deve ser texto")
+    pid = (pid or "").strip()
+    if pid == "all":
+        raise PersonaError(
+            f"Entrada #{index}: a persona 'all' é sintética e não pode ser importada"
+        )
+    name = entry.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise PersonaError(f"Entrada #{index}: nome é obrigatório")
+    enabled = entry.get("enabled")
+    if enabled is not None and not isinstance(enabled, bool):
+        raise PersonaError(f"Entrada #{index}: enabled deve ser booleano")
+    order = entry.get("sort_order")
+    if order is not None and (isinstance(order, bool) or not isinstance(order, int)):
+        raise PersonaError(f"Entrada #{index}: sort_order deve ser inteiro")
+    site_ids = entry.get("site_ids") or []
+    if not isinstance(site_ids, list) or not all(isinstance(s, str) for s in site_ids):
+        raise PersonaError(f"Entrada #{index}: site_ids deve ser lista de textos")
+    return {
+        "id": pid,
+        "name": name.strip(),
+        "enabled": bool(enabled) if enabled is not None else False,
+        "sort_order": order,
+        "site_ids": [s.strip() for s in site_ids if s.strip()],
+    }
+
+
+def _validate_profile_entry(entry: Any, index: int) -> dict:
+    """Valida UMA entrada de vínculo site→perfil."""
+    if not isinstance(entry, dict):
+        raise PersonaError(f"Perfil #{index}: esperado objeto {{app_id, profile_id}}")
+    app_id = entry.get("app_id")
+    profile_id = entry.get("profile_id")
+    if not isinstance(app_id, str) or not app_id.strip():
+        raise PersonaError(f"Perfil #{index}: app_id é obrigatório")
+    if not isinstance(profile_id, str) or not profile_id.strip():
+        raise PersonaError(f"Perfil #{index}: profile_id é obrigatório")
+    return {"app_id": app_id.strip(), "profile_id": profile_id.strip()}
+
+
+def _link_profile(app_id: str, profile_id: str, key: bytes | None) -> bool:
+    """Tenta religar `app_id` ao profile real existente; True se religado."""
+    has_dir = profiles_io.profile_path(profile_id).is_dir()
+    has_aes = profiles_io.archive_path(profile_id).exists()
+    if not has_dir and not has_aes:
+        log.info("Vínculo pulado (sem dados locais): %s -> %s", app_id, profile_id)
+        return False
+    if has_aes and not has_dir:
+        if key is None:
+            log.warning(
+                "Vínculo pulado (sem chave da sessão): %s -> %s", app_id, profile_id
+            )
+            return False
+        try:
+            decrypt_check(profiles_io.archive_path(profile_id), key)
+        except Exception as e:  # noqa: BLE001 — prova binária: abre ou não
+            log.warning("Vínculo pulado (chave não abre %s): %s", profile_id, e)
+            return False
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE sites SET profile_id = ? WHERE app_id = ?",
+            (profile_id, app_id),
+        )
+    return True
+
+
+def import_personas(
+    payload: Any,
+    *,
+    replace: bool = False,
+    key: bytes | None = None,
+    protected_ids: set[str] | None = None,
+) -> dict:
+    """Merge (upsert por id) ou replace do manifesto de personas.
+
+    - merge (default): personas existentes são sobrescritas pelo id, as
+      demais permanecem intactas;
+    - `replace=True`: personas não listadas são removidas (o balde `all`
+      é protegido; `protected_ids` permite preservar `temp-new` no restore
+      pré-troca; sites nunca são removidos);
+    - id duplicado NO arquivo → `PersonaError` (export nunca gera; arquivo
+      editado à mão é erro do usuário, último não deve "vencer" em
+      silêncio);
+    - `key`: chave da sessão para verificar `.aes` dos vínculos; ausente,
+      vínculos a `.aes` são pulados (dir plaintext religa sem chave).
+
+    Retorna `{created, updated, removed, sites_created, sites_updated,
+    linked, unlinked}`.
+    """
+    if not isinstance(payload, dict):
+        raise PersonaError(
+            "Payload inválido: esperado objeto {format, version, personas, sites}"
+        )
+    if payload.get("format") != EXPORT_FORMAT:
+        raise PersonaError(f"Formato desconhecido: {payload.get('format')!r}")
+    if payload.get("version") != EXPORT_VERSION:
+        raise PersonaError(f"Versão não suportada: {payload.get('version')!r}")
+    raw_personas = payload.get("personas")
+    if not isinstance(raw_personas, list):
+        raise PersonaError("Payload sem lista 'personas'")
+    raw_sites = payload.get("sites")
+    if not isinstance(raw_sites, list):
+        raise PersonaError("Payload sem lista 'sites'")
+    raw_profiles = payload.get("profiles") or []
+    if not isinstance(raw_profiles, list):
+        raise PersonaError("Payload sem lista 'profiles' válida")
+
+    personas = [
+        _validate_persona_entry(e, i) for i, e in enumerate(raw_personas, start=1)
+    ]
+    sites = [_validate_site_entry(e, i) for i, e in enumerate(raw_sites, start=1)]
+    profiles = [
+        _validate_profile_entry(e, i) for i, e in enumerate(raw_profiles, start=1)
+    ]
+
+    site_map: dict[str, dict] = {}
+    for s in sites:
+        if s["app_id"] in site_map:
+            raise PersonaError(f"Site duplicado no arquivo: {s['app_id']}")
+        site_map[s["app_id"]] = s
+
+    created = updated = removed = 0
+    sites_created = sites_updated = 0
+
+    with get_connection() as conn:
+        existing_personas = {
+            r["id"] for r in conn.execute("SELECT id FROM personas").fetchall()
+        }
+        existing_sites = {
+            r["app_id"] for r in conn.execute("SELECT app_id FROM sites").fetchall()
+        }
+        next_order = conn.execute(
+            "SELECT COALESCE(MAX(sort_order) + 1, 1) FROM personas"
+        ).fetchone()[0]
+
+        # Passo 1 (só leitura): resolve ids, rejeita duplicatas e refs
+        # desconhecidas ANTES de qualquer escrita (get_connection autocomita
+        # por statement — mesmo plano de import_scripts).
+        seen: set[str] = set()
+        plan: list[tuple[str, dict, int]] = []
+        for entry in personas:
+            pid = entry["id"]
+            if not pid:
+                while True:
+                    pid = uuid.uuid4().hex[:8]
+                    if pid not in existing_personas and pid not in seen:
+                        break
+            if pid in seen:
+                raise PersonaError(f"ID duplicado no arquivo: {pid}")
+            seen.add(pid)
+            order = entry["sort_order"]
+            if order is None:
+                order = next_order
+                next_order += 1
+            for app_id in entry["site_ids"]:
+                if app_id not in site_map and app_id not in existing_sites:
+                    raise PersonaError(
+                        f"Persona '{entry['name']}': site {app_id} não definido"
+                        " no arquivo nem no DB"
+                    )
+            plan.append((pid, entry, order))
+        for p in profiles:
+            if p["app_id"] not in site_map and p["app_id"] not in existing_sites:
+                raise PersonaError(
+                    f"Vínculo: site {p['app_id']} não definido no arquivo nem no DB"
+                )
+
+        # Passo 2: sites — upsert; em conflito só metadados descritivos
+        # mudam (nunca profile_id/source: o vínculo local é sagrado até a
+        # Passo 6 comprovar o dado).
+        for s in sites:
+            if s["app_id"] in existing_sites:
+                conn.execute(
+                    "UPDATE sites SET name = ?, url = ?, icon_url = ?"
+                    " WHERE app_id = ?",
+                    (s["name"], s["url"], s["icon_url"], s["app_id"]),
+                )
+                sites_updated += 1
+            else:
+                conn.execute(
+                    "INSERT INTO sites (app_id, profile_id, name, url, icon_url,"
+                    " source) VALUES (?, '', ?, ?, ?, 'imported')",
+                    (s["app_id"], s["name"], s["url"], s["icon_url"]),
+                )
+                sites_created += 1
+
+        # Passo 3: personas — upsert por id + substituição dos vínculos
+        for pid, entry, order in plan:
+            conn.execute(
+                "INSERT INTO personas (id, name, enabled, sort_order)"
+                " VALUES (?, ?, ?, ?)"
+                " ON CONFLICT(id) DO UPDATE SET name = excluded.name,"
+                " enabled = excluded.enabled, sort_order = excluded.sort_order,"
+                " updated_at = CURRENT_TIMESTAMP",
+                (pid, entry["name"], int(entry["enabled"]), order),
+            )
+            if pid in existing_personas:
+                updated += 1
+            else:
+                created += 1
+            conn.execute("DELETE FROM persona_sites WHERE persona_id = ?", (pid,))
+            for app_id in entry["site_ids"]:
+                conn.execute(
+                    "INSERT OR IGNORE INTO persona_sites (persona_id, app_id)"
+                    " VALUES (?, ?)",
+                    (pid, app_id),
+                )
+
+        # Passo 4: all_enabled opcional (ausente = não mexe na `all`)
+        all_enabled = payload.get("all_enabled")
+        if isinstance(all_enabled, bool):
+            conn.execute(
+                "UPDATE personas SET enabled = ?, updated_at = CURRENT_TIMESTAMP"
+                " WHERE id = 'all'",
+                (int(all_enabled),),
+            )
+
+        # Passo 5: replace — remove personas não listadas (protege `all`;
+        # sites nunca saem). `persona_sites` manual porque o FK cascade
+        # não está ligado (mesma lição de delete_persona).
+        if replace:
+            keep = sorted(seen | {"all"} | set(protected_ids or ()))
+            placeholders = ",".join("?" * len(keep))
+            cur = conn.execute(
+                f"DELETE FROM personas WHERE id NOT IN ({placeholders})", keep
+            )
+            removed = cur.rowcount
+            conn.execute("DELETE FROM persona_sites WHERE persona_id NOT IN"
+                         " (SELECT id FROM personas)")
+
+    # Passo 6: vínculos de perfil (fora do bloco: envolve FS + decrypt_check
+    # em streaming — pode demorar e nunca deve segurar a conexão).
+    linked = 0
+    unlinked = 0
+    for p in profiles:
+        if _link_profile(p["app_id"], p["profile_id"], key):
+            linked += 1
+        else:
+            unlinked += 1
+
+    log.info(
+        "Import de personas (%s): %d criado(s), %d atualizado(s), %d removido(s),"
+        " %d site(s) novo(s), %d vínculo(s), %d sem vínculo",
+        "replace" if replace else "merge",
+        created, updated, removed, sites_created, linked, unlinked,
+    )
+    return {
+        "created": created,
+        "updated": updated,
+        "removed": removed,
+        "sites_created": sites_created,
+        "sites_updated": sites_updated,
+        "linked": linked,
+        "unlinked": unlinked,
+    }

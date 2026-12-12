@@ -7,7 +7,12 @@ from pydantic import BaseModel
 
 from adapter.dependencies import get_aes_key, get_current_session, get_session_store
 from adapter.session_store import SecureSessionStore
+from pwm import oplock
+from pwm.logging_config import get_logger
+from pwm.oplock import OpLockTimeout
 from pwm.session import restore_all, restore_many
+
+log = get_logger("actions")
 
 router = APIRouter(prefix="/api/actions", tags=["actions"])
 
@@ -24,16 +29,27 @@ async def restore_profiles_route(
     body: RestoreRequest,
     aes_key: bytes = Depends(get_aes_key),
 ):
-    """Descriptografa .aes -> diretório (Fase 6/7, restore unificado)."""
-    if body.all:
-        return await asyncio.to_thread(restore_all, aes_key)
+    """Descriptografa .aes -> diretório (Fase 6/7, restore unificado).
 
-    ids = body.profile_ids or []
-    if not ids:
-        raise HTTPException(400, "Informe profile_ids ou all=true")
+    Fase 3 do plano fix-abba: rota interativa — `profile_ops` com timeout
+    (409 + novo clique) em vez de espera infinita sob apply em curso.
+    """
+    try:
+        if body.all:
+            return await asyncio.to_thread(
+                restore_all, aes_key, ops_timeout=oplock.INTERACTIVE_OPS_TIMEOUT
+            )
 
-    # CPU/IO-bound: não bloquear o event loop
-    return await asyncio.to_thread(restore_many, ids, aes_key)
+        ids = body.profile_ids or []
+        if not ids:
+            raise HTTPException(400, "Informe profile_ids ou all=true")
+
+        # CPU/IO-bound: não bloquear o event loop
+        return await asyncio.to_thread(
+            restore_many, ids, aes_key, ops_timeout=oplock.INTERACTIVE_OPS_TIMEOUT
+        )
+    except OpLockTimeout as e:
+        raise HTTPException(409, str(e)) from e
 
 
 @router.get("/pending")
@@ -49,10 +65,19 @@ async def retry_locks(
     aes_key: bytes = Depends(get_aes_key),
     force: bool = False,
 ):
-    """Reaplica o estado efetivo nas pendências após fechar os apps."""
+    """Reaplica o estado efetivo nas pendências após fechar os apps.
+
+    Fase 3 do plano fix-abba: interativa — timeout no `profile_ops` → 409.
+    """
     from pwm.effective import retry_pending
 
-    report = await asyncio.to_thread(retry_pending, aes_key, force)
+    try:
+        report = await asyncio.to_thread(
+            retry_pending, aes_key, force,
+            ops_timeout=oplock.INTERACTIVE_OPS_TIMEOUT,
+        )
+    except OpLockTimeout as e:
+        raise HTTPException(409, str(e)) from e
     return {
         "locked": report.locked,
         "unlocked": report.unlocked,
@@ -90,7 +115,14 @@ async def close_pwa(body: CloseRequest, aes_key: bytes = Depends(get_aes_key)):
     result = await asyncio.to_thread(
         profiles_io.terminate_profile, profile_id, body.force
     )
-    report = await asyncio.to_thread(retry_pending, aes_key, body.force)
+    try:
+        # Fase 3 do plano fix-abba: interativa — timeout no `profile_ops` → 409.
+        report = await asyncio.to_thread(
+            retry_pending, aes_key, body.force,
+            ops_timeout=oplock.INTERACTIVE_OPS_TIMEOUT,
+        )
+    except OpLockTimeout as e:
+        raise HTTPException(409, str(e)) from e
     return {
         "profile_id": profile_id,
         "pids": result["pids"],
@@ -200,10 +232,12 @@ async def secure_lock_sse(
 
         # Callback síncrono -> bridge para async queue (thread-safe via loop)
         def sync_progress(current: int, total: int, msg: str) -> None:
-            queue.put_nowait((
-                "progress",
-                {"current": current, "total": total, "message": msg},
-            ))
+            queue.put_nowait(
+                (
+                    "progress",
+                    {"current": current, "total": total, "message": msg},
+                )
+            )
 
         # CPU-bound: executor para não bloquear o event loop.
         # Fase 7/F3: lock global cobre os profiles REAIS + oculta o menu.
@@ -216,6 +250,7 @@ async def secure_lock_sse(
                 lambda: lock_all(aes_key, progress_cb=sync_progress),
             )
         else:
+
             async def _logout_only() -> dict:
                 return {
                     "encrypted": [],
@@ -250,8 +285,22 @@ async def secure_lock_sse(
 
         yield f"event: complete\ndata: {json.dumps(result)}\n\n"
 
+        # v3/D5: selo dos metadados — incondicional (política separada da de
+        # perfis), com a chave ainda em RAM; conflito D4 recusa e segue
+        # honesto, nunca trava o logout.
+        try:
+            from pwm import meta
+
+            meta.seal_all(aes_key)
+        except Exception:
+            log.exception("seal dos metadados no lock falhou")
+
         # Wipe imediato após conclusão + invalidação do cookie de sessão
         store.wipe(session_id)
+        # F2.2: db_key também sai da RAM (arquivo fica seguro em repouso)
+        from adapter.warmup import post_lock_cleanup
+
+        post_lock_cleanup()
         yield "event: wiped\ndata: {}\n\n"
 
     return StreamingResponse(

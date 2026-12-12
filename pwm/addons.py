@@ -52,6 +52,10 @@ CACHE_REASON = "cache-blob"
 CACHE_PREFIXES = ("/cache/", "/filters/")
 DATE_KEY = "$date"
 HISTORY_LIMIT = 20
+# Retenção dos backups raw por (perfil, addon). O rollback só lista o que
+# existe; 5 cobre o uso normal e impede o crescimento sem fim.
+ADDON_BACKUP_KEEP = 5
+ADDON_TAR_AES_SUFFIX = ".tar.aes"
 
 # Seed de instalação (docs/addons-ui-v2.md, D6): o store `storage.local` da
 # Gecko vive em `storage/default/moz-extension+++<uuid>^userContextId=…/idb/`
@@ -507,6 +511,32 @@ def _backup_base(profile_id: str, addon_id: str, ts: str) -> Path:
     )
 
 
+def _prune_addon_backups(profile_id: str, addon_id: str) -> list[Path]:
+    """Mantém os últimos ADDON_BACKUP_KEEP grupos (`<ts>/` ou `<ts>.tar.aes`).
+
+    O selo dos metadados troca o diretório pelo `.tar.aes`; agrupar pelo nome
+    sem o sufixo garante que o par não fique órfão.
+    """
+    root = (
+        config.BACKUP_DIR / "addon-store" / profile_id / addon_id.replace("/", "_")
+    )
+    if not root.is_dir():
+        return []
+    groups: dict[str, list[Path]] = {}
+    for entry in root.iterdir():
+        key = entry.name.removesuffix(ADDON_TAR_AES_SUFFIX)
+        groups.setdefault(key, []).append(entry)
+    removed: list[Path] = []
+    for key in sorted(groups)[:-ADDON_BACKUP_KEEP]:
+        for path in groups[key]:
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
+            removed.append(path)
+    return removed
+
+
 def _firefox_version(profile_dir: Path) -> str | None:
     ini = profile_dir / "compatibility.ini"
     if not ini.is_file():
@@ -582,6 +612,7 @@ def backup_store(
     (base / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
     )
+    _prune_addon_backups(profile_id, addon_id)
     log.info("backup raw: %s (%d arquivo(s))", base, len(files_meta))
     return base
 
@@ -1375,7 +1406,7 @@ def _spawn_launch(site_id: str, url: str) -> bool:
             log.warning("systemd-run indisponível (%s) — Popen direto", e)
         else:
             if p.returncode == 0:
-                log.info("launch via systemd-run unit=%s url=%s", unit, url)
+                log.info("launch via systemd-run unit=%s (site %s)", unit, site_id)
                 return True
             log.warning(
                 "systemd-run falhou (%s): %s — Popen direto",

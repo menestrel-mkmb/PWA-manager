@@ -1,10 +1,11 @@
+import atexit
+import functools
 import os
+import sys
 from pathlib import Path
 
-import bcrypt
 import typer
 from rich.console import Console
-from rich.panel import Panel
 
 from pwm import firefoxpwa
 from pwm.config import ENV_FILE, ensure_directories, get_settings
@@ -16,11 +17,154 @@ from pwm.recovery import run_full_scan
 app = typer.Typer(help="PWA Manager v2 CLI", no_args_is_help=True)
 console = Console()
 
+
+def _guard_mutation(fn):
+    """Bloqueia comandos mutantes durante lock/marker de manutenção (v4)."""
+
+    @functools.wraps(fn)
+    def _wrapped(*args, **kwargs):
+        from pwm import maintenance
+
+        try:
+            maintenance.guard_mutation()
+        except maintenance.MaintenanceBlocked as e:
+            console.print(f"[red]⛔ {e.hint}[/]")
+            raise typer.Exit(1) from e
+        except maintenance.MaintenanceLocked as e:
+            console.print(f"[red]⛔ {e}[/]")
+            raise typer.Exit(1) from e
+        return fn(*args, **kwargs)
+
+    return _wrapped
+
 # Contorno documentado para caixas sem o runtime. VIVE só no ambiente do
 # processo (Environment= da unit) — NUNCA no .env: Settings é extra="forbid"
 # e qualquer chave desconhecida ali derruba o boot (RP-10 / docs).
 SKIP_DEP_ENV = "PWM_SKIP_DEP_FIREFOXPWA"
 FIREFOXPWA_INSTALL_URL = "https://pwasforfirefox.filips.si/installation"
+
+
+def _ensure_db_key(*, seal: bool = True) -> None:
+    """Gate do banco cifrado (Fase 2/mestre, §F2.3): comandos que tocam DB.
+
+    DB plaintext ou chave já na RAM: no-op. DB cipher sem chave, três fontes:
+    `PWM_INIT_MASTER_PASSWORD` (não interativo — installer/chaos), prompt
+    (TTY) ou, em boot sem TTY e sem env, NO-OP silencioso — os comandos
+    desenham a queda honesta (FS-mode) via `DatabaseLockedError`.
+
+    Selo dos metadados (v3/D10): com a chave carregada e confirmada, o gate
+    desela o inventário (`meta.unseal_all`) e registra `atexit` o RE-SELO
+    exatamente do conjunto deselado — o CLI devolve o disco ao estado de
+    selo encontrado na entrada (I7), janela plaintext = vida do processo.
+    Saída do selo só no log (stdout é contrato JSON de recovery/sync).
+    `seal=False` (`change-master-password`, D9): gate puro, sem efeitos de
+    selo — quem desela/re-sela é o próprio `run_password_switch`.
+    """
+    from pwm import db
+
+    if not db.db_file_encrypted() or db.get_database_key() is not None:
+        return
+    pwd = os.environ.get("PWM_INIT_MASTER_PASSWORD")
+    if pwd is None and sys.stdin.isatty():
+        pwd = typer.prompt("Master password (encrypted database)", hide_input=True)
+    if pwd is None:
+        return  # FS-mode: workflow do comando decide (ex.: ExecStartPre)
+
+    # DERIVAÇÃO SOMENTE-LEITURA: `derive_vault_key` criaria um vault novo
+    # aqui (0 `.aes` passa no guard D2) — reinstaurando salt sob DB câmara
+    # cifrada/junk = perda de dados silenciosa. Cofre ausente → queda honesta.
+    import base64
+
+    from pwm import vault as _vault_mod
+    from pwm.crypto import derive_key
+
+    vault = _vault_mod.load_vault()
+    if vault is None:
+        from pwm.logging_config import get_logger
+
+        get_logger("cli").warning("encrypted DB without vault.json — command continues in FS-mode/corruption")
+        return
+    key = derive_key(
+        pwd.encode(),
+        base64.b64decode(vault["salt_b64"]),
+        int(vault.get("iterations", 600_000)),
+    )
+    from pwm import db as _db_mod
+
+    db_key = _db_mod.derive_db_key(key)
+    try:
+        _db_mod.set_database_key(db_key)
+        with _db_mod.get_connection():
+            pass
+    except Exception as e:
+        _db_mod.clear_database_key()
+        if os.environ.get("PWM_INIT_MASTER_PASSWORD"):
+            # Fonte não interativa (installer/chaos/boot-like): NÃO mata o
+            # comando — a conexão real devolve o erro por cima, e comandos
+            # FS-mode detectam impossibilidade em vez de abortar às cegas.
+            from pwm.logging_config import get_logger
+
+            get_logger("cli").warning("env master password does not open the DB: %s", e)
+            return
+        console.print(f"[red]Denied: {e}[/]")
+        raise typer.Exit(1) from e
+    # NOTA: sem print no stdout — comandos JSON-providers (recovery/sync)
+    # não podem ter linhas antes do JSON; sinal vai ao log rotativo.
+    from pwm.logging_config import get_logger
+
+    get_logger("cli").info("db_key carregada na RAM da sessão do comando")
+
+    _gate_seal_start(key, seal=seal)
+
+
+# ---------------------------------------------------------------------------
+# Selo dos metadados no ciclo do processo CLI (v3/D10 + I7): a vault key
+# fica na RAM até a saída; o atexit re-sela só o conjunto que este processo
+# deselou — plaintext na entrada = sessão ativa do adapter = CLI não toca
+# no selo. `change-master-password` (D9/I7) NÃO registra re-selo: a fase
+# reencrypt do switch sela com a chave NOVA (re-selo com a antiga seria
+# inconsistente com o sentinel pós-reconfirm).
+# ---------------------------------------------------------------------------
+
+_gate_vault_key: bytes | None = None
+_gate_unsealed: set[Path] = set()
+
+
+def _gate_seal_start(key: bytes, *, seal: bool = True) -> None:
+    global _gate_vault_key, _gate_unsealed
+
+    from pwm.logging_config import get_logger
+
+    logger = get_logger("cli")
+    _gate_vault_key = key
+    _gate_unsealed = set()
+    if not seal:
+        return
+    try:
+        from pwm import meta
+
+        report = meta.unseal_all(key)
+    except Exception as e:  # noqa: BLE001 — falha de selo não derruba o comando
+        logger.warning("unseal dos metadados (v3) falhou: %s", e)
+        return
+    _gate_unsealed = {Path(p) for p in report["sealed"]}
+    for f in report["failed"]:
+        logger.warning("unseal de metadado falhou: %s: %s", f["id"], f["error"])
+    if _gate_unsealed:
+        atexit.register(_gate_seal_exit)
+
+
+def _gate_seal_exit() -> None:
+    if _gate_vault_key is None or not _gate_unsealed:
+        return
+    try:
+        from pwm import meta
+
+        meta.seal_all(_gate_vault_key, only=_gate_unsealed)
+    except Exception as e:  # noqa: BLE001 — saída do CLI não pode falhar feio
+        from pwm.logging_config import get_logger
+
+        get_logger("cli").warning("re-selo dos metadados na saída falhou: %s", e)
 
 
 @app.callback()
@@ -34,30 +178,143 @@ def _cli_main(
 
 
 @app.command()
+@_guard_mutation
 def init():
-    """Inicializa estrutura, DB e gera hash admin se não existir."""
-    ensure_directories()
-    initialize_db()
+    """Inicializa estrutura, DB e gera hash admin se não existir.
 
+    Guard do plano v1 (§4.1/D1): avalia o estado cripto do diretório de
+    dados ANTES de tocar qualquer coisa (dirs/DB/`.env`). Com `.aes` e
+    vault.json / key-sentinel.aes / .env ausentes, levanta bloqueio
+    absoluto listando TODAS as peças + solução — gerar salt novo sob
+    `.aes` órfãos = perda de dados irreversível. `.env` ausente em TTY
+    (cripto íntegra) é bootstrapped com prompt abaixo, não aborta.
+    """
+    from pwm.vault import archived_profiles, load_vault, sentinel_exists
+
+    aes = archived_profiles()
+    vault_ok = load_vault() is not None
+    sentinel_ok = sentinel_exists()
     settings = get_settings()
-    if not settings.admin_password_hash:
-        console.print("[yellow]⚠️  ADMIN_PASSWORD_HASH não encontrado no .env[/]")
-        pwd = typer.prompt(
-            "Defina a senha de admin", hide_input=True, confirmation_prompt=True
-        )
-        hashed = bcrypt.hashpw(pwd.encode(), bcrypt.gensalt()).decode()
+    env_ok = bool(settings.admin_password_hash)
 
-        with open(ENV_FILE, "w") as f:
-            f.write(f"ADMIN_PASSWORD_HASH={hashed}\n")
-        console.print("[green]✅ Hash gerado e salvo em .env[/]")
+    if aes and not (vault_ok and sentinel_ok and env_ok):
+        crypto_ok = vault_ok and sentinel_ok
+        if not crypto_ok or not sys.stdin.isatty():
+            # Abort: report the status of ALL THREE restore pieces at once
+            # and the solution for each missing one (zero knowledge).
+            console.print(
+                f"[red]Locked: {len(aes)} encrypted profile(s) (.aes) found "
+                "but the restore state is incomplete[/]"
+            )
+            console.print(
+                f"  vault.json        : {'present' if vault_ok else 'missing'}\n"
+                f"  key-sentinel.aes  : {'present' if sentinel_ok else 'missing'}\n"
+                "  .env              : "
+                + (
+                    "present (ADMIN_PASSWORD_HASH)"
+                    if env_ok
+                    else "missing (ADMIN_PASSWORD_HASH)"
+                )
+            )
+            console.print("[red]Solution:[/]")
+            if not crypto_ok:
+                console.print(
+                    "[red]  - Restore `vault.json` + `key-sentinel.aes` from the\n"
+                    "    backup of the previous installation — zero knowledge:\n"
+                    "    without them the `.aes` files are unrecoverable, by\n"
+                    "    anyone, ever.[/]"
+                )
+            if not env_ok:
+                console.print(
+                    "[red]  - Restore `.env` from the backup (it only holds the\n"
+                    "    admin password hash), or run `pwm init` in a terminal\n"
+                    "    to set a new admin password.[/]"
+                )
+            console.print(
+                "[red]  - To start over instead (discarding the `.aes`): stop\n"
+                "    the service, remove the data directory and run `pwm init`\n"
+                "    again.[/]"
+            )
+            raise typer.Exit(1)
+        # Interactive + crypto intact: the missing .env is bootstrapped below.
+
+    if aes:
+        console.print(
+            "[yellow]Encrypted files found: you must use the same master "
+            "password as the previous installation; with zero knowledge, "
+            "recovery without it is impossible.[/]"
+        )
+
+    # Web-first-run (plano web-first-run, Fase A2): o instalador fresh roda
+    # com PWM_INIT_STRUCTURE_ONLY=1 — só a estrutura base, sem senha nenhuma
+    # (zero prompts, sem vault, sem DB, sem hash). Os guards ACIMA continuam
+    # obrigatórios: `.aes` com estado incompleto aborta igual. O onboarding
+    # web cria cofre/hash/DB no primeiro acesso; em TTY sem a env, o
+    # comportamento humano explícito abaixo permanece.
+    if os.environ.get("PWM_INIT_STRUCTURE_ONLY") == "1":
+        ensure_directories()
+        if env_ok:
+            console.print("[ok]    structure only (config untouched)")
+        else:
+            console.print(
+                "[ok]    structure only (first-run: create your passwords "
+                "in the web UI)"
+            )
+        return
+
+    ensure_directories()
+
+    # Fase 2 (mestre): instalação NOVA pede senha mestra e cria o DB JÁ CIFRADO
+    # (vault.json + SQLCipher). Com vault/cofre restaurado: o DB existente
+    # (cifrado pelo backup ou plaintext legado) abre/migra pós-unlock.
+    # `PWM_INIT_MASTER_PASSWORD` é a fuga do modo não interativo (installer):
+    # usada UMA vez na criação do cofre e jamais logada.
+    if not vault_ok and not aes:
+        from pwm import db
+        from pwm.vault import derive_vault_key
+
+        master_env = os.environ.get("PWM_INIT_MASTER_PASSWORD")
+        if master_env:
+            master = master_env.encode()
+        else:
+            master = typer.prompt(
+                "Master password (creates the vault: it cannot be recovered "
+                "without it)",
+                hide_input=True,
+                confirmation_prompt=True,
+            ).encode()
+        vault_key = derive_vault_key(master)
+        db.set_database_key(db.derive_db_key(vault_key))
+        try:
+            initialize_db()
+        finally:
+            db.clear_database_key()
+        console.print("[green]Vault created, database encrypted at rest[/]")
     else:
-        console.print("[green]✅ .env já configurado[/]")
+        try:
+            initialize_db()
+        except Exception:  # noqa: BLE001, S110 — SQLCipher é sempre cifrada em repouso; o unlock abre depois (esperado, não loga)
+            pass
+
+    if not settings.admin_password_hash:
+        console.print("[yellow]ADMIN_PASSWORD_HASH not found in .env[/]")
+        pwd = typer.prompt(
+            "Set the admin password", hide_input=True, confirmation_prompt=True
+        )
+        from pwm.config import overwrite_admin_hash
+
+        try:
+            overwrite_admin_hash(pwd)
+        except ValueError as e:
+            console.print(f"[red]{e}[/]")
+            raise typer.Exit(1) from e
+        console.print("[green]Hash saved to .env[/]")
+    else:
+        console.print("[green].env found[/]")
 
     # Hash bcrypt é alvo de brute-force offline: restrito ao dono,
     # inclusive em .env pré-existentes com permissão frouxa
     os.chmod(ENV_FILE, 0o600)
-
-    console.print(Panel("🏗️  Foundation inicializada com sucesso!", border_style="blue"))
 
 
 @app.command(name="crypto-test")
@@ -71,9 +328,9 @@ def crypto_test():
         encrypt_profile(test_data, test_pass, test_file)
         decrypted = decrypt_profile(test_file, test_pass)
         assert decrypted == test_data
-        console.print("[green]✅ Crypto round-trip OK[/]")
+        console.print("[green]Crypto round-trip OK[/]")
     except Exception as e:  # noqa: BLE001 — comando de diagnóstico deve reportar qualquer falha
-        console.print(f"[red]❌ Crypto FAILED: {e}[/]")
+        console.print(f"[red]Crypto FAILED: {e}[/]")
         raise typer.Exit(1)
     finally:
         if test_file.exists():
@@ -99,37 +356,76 @@ def deps_check():
         mark = "✓" if info["writable"] else "✗"
         console.print(f"  {mark} {name}: {info['path']}")
     if not st["authorized"]:
-        console.print("[red]✗ stores externos do host sem autorização[/]")
+        console.print("[red]✗ host external stores not authorized[/]")
         console.print(
-            f"  opção A: {external.EXTERNAL_HOME_ENV}=$HOME  (raiz única dos 4 stores)"
+            f"  option A: {external.EXTERNAL_HOME_ENV}=$HOME  (single root for the 4 stores)"
         )
         console.print(
-            f"  opção B: {external.HOST_STORES_ENV}=1"
-            " na Environment= da unit do systemd"
+            f"  option B: {external.HOST_STORES_ENV}=1"
+            " in the Environment= of the systemd unit"
         )
         raise typer.Exit(1)
-    console.print("[green]✓ stores externos liberados[/]")
+    console.print("[green]✓ host external stores authorized[/]")
 
     if os.environ.get(SKIP_DEP_ENV) == "1":
-        console.print(f"[yellow]⚠️  deps-check pulado ({SKIP_DEP_ENV}=1)[/]")
+        console.print(f"[yellow]deps-check skipped ({SKIP_DEP_ENV}=1)[/]")
         return
 
     if firefoxpwa.cli_path() is None:
-        console.print("[red]✗ firefoxpwa não encontrado no PATH[/]")
-        console.print(f"  Instale o PWAsForFirefox: {FIREFOXPWA_INSTALL_URL}")
-        console.print(f"  Contorno: {SKIP_DEP_ENV}=1 na unit do systemd")
+        console.print("[red]✗ firefoxpwa not found in PATH[/]")
+        console.print(f"  Install PWAsForFirefox: {FIREFOXPWA_INSTALL_URL}")
+        console.print(f"  Workaround: {SKIP_DEP_ENV}=1 in the systemd unit")
         raise typer.Exit(1)
 
     # config.json ausente NÃO bloqueia: é criado no 1º uso do firefoxpwa
     if firefoxpwa.find_config_path() is None:
         console.print(
-            "[yellow]⚠️  config.json do firefoxpwa ainda não existe "
-            "(esperado na 1ª execução)[/]"
+            "[yellow]firefoxpwa config.json does not exist yet "
+            "(expected on 1st run)[/]"
         )
     console.print("[green]✓ firefoxpwa ok[/]")
 
 
+# ----------------------------------------------------------- systemd service ---
+
+service_app = typer.Typer(help="Serviço systemd --user")
+app.add_typer(service_app, name="service")
+
+
+@service_app.command("enable")
+def service_enable():
+    """Garante o serviço habilitado em default.target e ativo (idempotente).
+
+    Roda `daemon-reload` antes de checar: em home criptografado (ecryptfs) o
+    `systemd --user` pode iniciar antes do mount e só passa a enxergar
+    `~/.config/systemd/user` depois de um reload (docs/plans/enable-on-boot.md).
+    """
+    from pwm.service import ServiceError, ensure, log_to_journal
+
+    try:
+        result = ensure()
+    except ServiceError as exc:
+        console.print(f"[red]✗ {exc}[/]")
+        raise typer.Exit(1)
+
+    console.print(
+        f"[green]enabled[/]: {result.enabled}"
+        + (" (now)" if result.enabled_now else "")
+    )
+    console.print(
+        f"[green]active[/]: {result.active}"
+        + (" (started now)" if result.started_now else "")
+    )
+    console.print(f"wanted-by: {result.wanted_by}")
+    console.print(f"linger: {result.linger}")
+    log_to_journal(
+        f"pwa-manager: enabled={result.enabled} active={result.active} "
+        f"wanted_by={result.wanted_by} linger={result.linger}"
+    )
+
+
 @app.command()
+@_guard_mutation
 def recovery(
     full_scan: bool = typer.Option(False, "--full-scan"),
     strict: bool = typer.Option(
@@ -138,12 +434,17 @@ def recovery(
         help="Exit 1 se a integridade do DB falhar (anomalias normais só warnam)",
     ),
 ):
-    """Executa verificação de integridade e reconciliação."""
+    """Executa verificação de integridade e reconciliação.
+
+    Fase 2: gate com queda GRACIOSA — em TTY pede a senha; em boot (sem TTY,
+    sem env) segue silencioso e o manifesto sai FS-mode honesto.
+    """
+    _ensure_db_key()
     if full_scan:
         manifest = run_full_scan(strict=strict)
         console.print_json(data=manifest)
     else:
-        console.print("Use --full-scan para execução completa.")
+        console.print("Use --full-scan for a full run.")
 
 
 # ------------------------------------------------------------------
@@ -156,8 +457,34 @@ app.add_typer(db_app, name="db")
 
 @db_app.command("verify-integrity")
 def db_verify_integrity():
-    """PRAGMA quick_check + foreign_key_check + schema version."""
-    from pwm.db import verify_integrity
+    """PRAGMA quick_check + foreign_key_check + schema version.
+
+    Fase 2 (FS-mode): DB cifrado sem chave (ExecStartPre) NÃO é falha —
+    a verificação completa roda pós-unlock (adapter/warmup); exit 0 here.
+    First-run web (web-first-run-setup): DB inexistente SEM cofre = máquina
+    virgem (installer sem senha) — exit 0, o DB nasce no boot/unlock; com
+    cofre presente, DB ausente é suspeito (backup incompleto) → exit 1.
+    """
+    from pwm.db import DB_PATH, db_file_encrypted, get_database_key, verify_integrity
+
+    if not DB_PATH.exists() or DB_PATH.stat().st_size == 0:
+        from pwm.vault import load_vault
+
+        if load_vault() is None:
+            console.print(
+                "[yellow]First-run pending: no database yet "
+                "(created on first unlock)[/]"
+            )
+            return  # exit 0 — ExecStartPre não barra o boot virgem (onboarding)
+        # DB ausente COM cofre = estado suspeito: cai no quick_check (exit 1)
+
+    if db_file_encrypted() and get_database_key() is None:
+        from pwm.vault import load_vault
+
+        if load_vault() is not None:
+            console.print("[yellow]Encrypted at rest: verification deferred until unlock[/]")
+            return  # exit 0 — ExecStartPre não deve travar o boot em FS-mode
+        # DB "cifrado" SEM cofre = corrupção: cai no quick_check real (exit 1)
 
     report = verify_integrity()
     console.print_json(data=report)
@@ -170,6 +497,7 @@ def db_backup(
     dest: Path | None = typer.Option(None, "--dest", help="Default: data/backups/"),
 ):
     """Cópia consistente do DB (sqlite backup API)."""
+    _ensure_db_key()
     from pwm.db import backup_db
 
     path = backup_db(dest)
@@ -177,8 +505,10 @@ def db_backup(
 
 
 @db_app.command("rebuild-from-snapshot")
+@_guard_mutation
 def db_rebuild_from_snapshot(snapshot: Path = typer.Argument(...)):
     """Recria personas/sites/vínculos a partir de um config JSON salvo."""
+    _ensure_db_key()
     from pwm.sync import rebuild_db_from_snapshot
 
     try:
@@ -199,16 +529,19 @@ desktop_app = typer.Typer(help="Integração com Desktop Environment")
 catalog_app = typer.Typer(help="Catálogo do firefoxpwa (catalog lock reversível)")
 script_app = typer.Typer(help="Scripts declarativos (user.js em lote)")
 addon_app = typer.Typer(help="Storage de add-ons (v2 Plano A)")
+persona_app = typer.Typer(help="Backup portátil de personas (export/import)")
 app.add_typer(profile_app, name="profile")
 app.add_typer(desktop_app, name="desktop")
 app.add_typer(catalog_app, name="catalog")
 app.add_typer(script_app, name="script")
 app.add_typer(addon_app, name="addon")
+app.add_typer(persona_app, name="persona")
 
 
 @catalog_app.command("status")
 def catalog_status():
     """Mostra o caminho do catálogo e se há backup de suspensão."""
+    _ensure_db_key()
     from pwm import catalog
 
     path = catalog.catalog_path()
@@ -225,6 +558,7 @@ def catalog_status():
 @catalog_app.command("restore")
 def catalog_restore():
     """Restaura o catálogo integral do backup (config.json.pwm.bak)."""
+    _ensure_db_key()
     from pwm import catalog
 
     if catalog.restore_catalog():
@@ -234,11 +568,13 @@ def catalog_restore():
 
 
 @app.command()
+@_guard_mutation
 def merge(
     output: Path | None = typer.Option(None, "--output", "-o"),
     backup: bool = typer.Option(True, "--backup/--no-backup"),
 ):
     """Gera config.json ordenado e deduplicado a partir do DB."""
+    _ensure_db_key()
     from pwm.config import DATA_DIR
     from pwm.merge import write_config
 
@@ -252,6 +588,7 @@ def merge(
 @app.command()
 def sync():
     """Executa reconciliação tripartite (read-only)."""
+    _ensure_db_key()
     from pwm.sync import run_sync
 
     report = run_sync()
@@ -267,6 +604,7 @@ def sync():
 
 
 @app.command()
+@_guard_mutation
 def lock(
     force: bool = typer.Option(False, "--force", help="Ignora .lock files"),
     timeout: float = typer.Option(
@@ -276,16 +614,33 @@ def lock(
     ),
 ):
     """Encerra sessão segura: criptografa profiles reais e limpa estado."""
+    _ensure_db_key()
     from pwm.effective import lock_all
     from pwm.vault import derive_vault_key
 
-    pwd = typer.prompt("Master Password", hide_input=True).encode()
-    key = derive_vault_key(pwd)
+    # v3/D10: o gate já derivou e provou a vault key contra o DB — reuse
+    # evita o segundo prompt no banco cifrado (e a chave reuse é estritamente
+    # mais segura: é a que o cofre confirma).
+    if _gate_vault_key is not None:
+        key = _gate_vault_key
+    else:
+        pwd = typer.prompt("Master Password", hide_input=True).encode()
+        key = derive_vault_key(pwd)
 
     def progress(current: int, total: int, msg: str) -> None:
         console.print(f"[{current + 1}/{total}] {msg}")
 
     results = lock_all(key, progress_cb=progress, force=force, deadline_seconds=timeout)
+
+    # v3/D5: selo dos metadados no lock CLI — mesmo estado final "locked"
+    # da UI (perfis `.aes` + metadados `.aes`).
+    from pwm import meta
+
+    seal = meta.seal_all(key)
+    console.print(
+        f"🔐 Selo de metadados: {len(seal['sealed'])} selado(s), "
+        f"{len(seal['skipped'])} conflito(s), {len(seal['failed'])} falha(s)"
+    )
 
     if results["failed"]:
         console.print(f"[red]❌ {len(results['failed'])} perfis falharam[/]")
@@ -311,6 +666,7 @@ def profile_edit(
     ),
 ):
     """Edita user.js do perfil com backup e rollback automáticos."""
+    _ensure_db_key()
     from pwm.profiles import set_pref
 
     if not set_values:
@@ -358,6 +714,7 @@ def _print_batch(result: dict, verb: str) -> None:
 @script_app.command("list")
 def script_list():
     """Lista os scripts cadastrados (título, id, nº de prefs)."""
+    _ensure_db_key()
     from pwm.scripts import list_scripts
 
     rows = list_scripts()
@@ -371,6 +728,7 @@ def script_list():
 @script_app.command("show")
 def script_show(script_id: str):
     """Detalhe do script + contagem de sites por status."""
+    _ensure_db_key()
     from collections import Counter
 
     from pwm.scripts import get_script, script_status
@@ -387,6 +745,7 @@ def script_show(script_id: str):
 
 
 @script_app.command("create")
+@_guard_mutation
 def script_create(
     title: str,
     description: str = typer.Option("", "--description"),
@@ -395,6 +754,7 @@ def script_create(
     ),
 ):
     """Cria um script (prefs aceitam bool/int/texto)."""
+    _ensure_db_key()
     from pwm.scripts import ScriptError, create_script
 
     prefs = []
@@ -410,8 +770,10 @@ def script_create(
 
 
 @script_app.command("delete")
+@_guard_mutation
 def script_delete(script_id: str):
     """Remove um script do catálogo (não mexe nos user.js)."""
+    _ensure_db_key()
     from pwm.scripts import delete_script
 
     try:
@@ -431,6 +793,7 @@ def _batch_targets(site: list[str] | None, all_sites: bool) -> list[str]:
 
 
 @script_app.command("apply")
+@_guard_mutation
 def script_apply(
     script_id: str,
     site: list[str] = typer.Option(None, "--site", help="app_id (repetível)"),
@@ -438,6 +801,7 @@ def script_apply(
     template: bool = typer.Option(False, "--template", help="Inclui o template"),
 ):
     """Aplica as prefs do script nos sites/template selecionados."""
+    _ensure_db_key()
     from pwm.scripts import ScriptError, apply_script, get_script
 
     script = get_script(script_id)
@@ -457,6 +821,7 @@ def script_apply(
 
 
 @script_app.command("remove")
+@_guard_mutation
 def script_remove(
     script_id: str,
     site: list[str] = typer.Option(None, "--site", help="app_id (repetível)"),
@@ -464,6 +829,7 @@ def script_remove(
     template: bool = typer.Option(False, "--template", help="Inclui o template"),
 ):
     """Remove as prefs do script dos sites/template selecionados."""
+    _ensure_db_key()
     from pwm.scripts import get_script, remove_from_script
 
     script = get_script(script_id)
@@ -484,6 +850,7 @@ def script_export(
     ),
 ):
     """Exporta a lista de scripts como JSON (conteúdo não sensível)."""
+    _ensure_db_key()
     import json
 
     from pwm.scripts import export_scripts
@@ -501,6 +868,7 @@ def script_export(
 
 
 @script_app.command("import")
+@_guard_mutation
 def script_import(
     src: str = typer.Argument(..., help="Arquivo JSON exportado ('-' = stdin)"),
     replace: bool = typer.Option(
@@ -510,6 +878,7 @@ def script_import(
     ),
 ):
     """Importa scripts de um JSON (merge por id; --replace remove os demais)."""
+    _ensure_db_key()
     import json
     import sys
 
@@ -546,6 +915,7 @@ def script_doctor(
     ),
 ):
     """Varre todas as chaves de user.js (perfis + template) por conflitos."""
+    _ensure_db_key()
     from pwm.scripts import doctor
 
     report = doctor(profile)
@@ -563,6 +933,94 @@ def script_doctor(
         f"[red]✗ {keys} chave(s) conflituosa(s) em {len(report)} perfil(s)[/]"
     )
     raise typer.Exit(1)
+
+
+# ------------------------------------------------------------------
+# Backup portátil de personas (docs/plans/personas-backup.md)
+# ------------------------------------------------------------------
+
+
+@persona_app.command("export")
+def persona_export(
+    dest: str = typer.Argument(
+        "personas.json", help="Arquivo de destino ('-' = stdout)"
+    ),
+    with_profiles: bool = typer.Option(
+        False,
+        "--with-profiles",
+        help="Inclui vínculos site→perfil (backup recuperável)",
+    ),
+):
+    """Exporta personas + sites como JSON portátil (conteúdo não sensível)."""
+    _ensure_db_key()
+    import json
+
+    from pwm.personas import export_personas
+
+    payload = export_personas(include_profiles=with_profiles)
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    if dest == "-":
+        typer.echo(text)
+        return
+    path = Path(dest)
+    path.write_text(text + "\n", encoding="utf-8")
+    console.print(
+        f"[green]✅ {len(payload['personas'])} persona(s), "
+        f"{len(payload['sites'])} site(s) exportados[/] -> {path}"
+    )
+
+
+@persona_app.command("import")
+@_guard_mutation
+def persona_import(
+    src: str = typer.Argument(..., help="Arquivo JSON exportado ('-' = stdin)"),
+    replace: bool = typer.Option(
+        False,
+        "--replace/--merge",
+        help="replace: remove as personas não listadas no arquivo (default: merge)",
+    ),
+):
+    """Importa personas de um JSON (merge por id; --replace remove as demais)."""
+    _ensure_db_key()
+    import json
+    import sys
+
+    from pwm.effective import set_reconcile_pending
+    from pwm.merge import publish_config
+    from pwm.personas import PersonaError, import_personas
+
+    if src == "-":
+        raw = sys.stdin.read()
+    else:
+        path = Path(src)
+        if not path.exists():
+            console.print(f"[red]Arquivo não encontrado: {src}[/]")
+            raise typer.Exit(1)
+        raw = path.read_text(encoding="utf-8")
+    try:
+        payload = json.loads(raw)
+    except ValueError as e:
+        console.print(f"[red]JSON inválido: {e}[/]")
+        raise typer.Exit(1)
+    key = _gate_vault_key  # None em FS-mode/DB plaintext: .aes pulado c/ aviso
+    if key is None and isinstance(payload, dict) and payload.get("profiles"):
+        console.print(
+            "[yellow]⚠️  Chave da sessão indisponível:"
+            " vínculos a .aes serão pulados[/]"
+        )
+    try:
+        result = import_personas(payload, replace=replace, key=key)
+    except PersonaError as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    publish_config()
+    set_reconcile_pending(True)
+    console.print(
+        f"[green]✅ import[/] criados={result['created']}"
+        f" atualizados={result['updated']} removidos={result['removed']}"
+        f" sites={result['sites_created']} vinculados={result['linked']}"
+        f" ignorados={result['unlinked']}"
+    )
 
 
 # ------------------------------------------------------------------
@@ -586,6 +1044,7 @@ def addon_export(
     ),
 ):
     """Exporta a config do addon (storage.local) como envelope JSON."""
+    _ensure_db_key()
     import json
 
     from pwm.addons import AddonError, export_addon
@@ -610,11 +1069,13 @@ def addon_export(
 
 
 @addon_app.command("import")
+@_guard_mutation
 def addon_import(
     src: str = typer.Argument(..., help="Envelope JSON exportado ('-' = stdin)"),
     profile: str = typer.Option(..., "--profile", help="Perfil alvo (ULID)"),
 ):
     """Importa config no storage do addon (backup raw + verify + rollback)."""
+    _ensure_db_key()
     import json
     import sys
 
@@ -649,6 +1110,7 @@ def addon_import(
 
 
 @addon_app.command("rollback")
+@_guard_mutation
 def addon_rollback(
     profile: str = typer.Option(..., "--profile", help="Perfil alvo (ULID)"),
     addon_id: str = typer.Argument(ADDON_UBLOCK, help="ID do addon"),
@@ -657,6 +1119,7 @@ def addon_rollback(
     ),
 ):
     """Restaura o backup raw do store do addon (bytes exatos)."""
+    _ensure_db_key()
     from pwm.addons import AddonError, rollback_addon
 
     try:
@@ -679,6 +1142,7 @@ def addon_verify(
     ),
 ):
     """Re-lê o store e compara canonicamente contra o envelope."""
+    _ensure_db_key()
     from pwm.addons import AddonError, verify_addon
 
     try:
@@ -692,6 +1156,7 @@ def addon_verify(
 @addon_app.command("status")
 def addon_status():
     """Estados do ciclo de vida por perfil × addon."""
+    _ensure_db_key()
     from pwm.addons import status_rows
 
     rows = status_rows()
@@ -714,6 +1179,7 @@ def desktop_toggle(
     hide: bool = typer.Option(True, "--hide/--show"),
 ):
     """Renomeia .desktop <-> .deskcrypt idempotentemente."""
+    _ensure_db_key()
     from pwm.desktop import toggle_visibility
 
     result_path = toggle_visibility(app_id, hide)
@@ -721,7 +1187,115 @@ def desktop_toggle(
     console.print(f"[green]✅ {app_id}: {state}[/] -> {result_path}")
 
 
+@desktop_app.command("doctor")
+def desktop_doctor(
+    as_json: bool = typer.Option(False, "--json", help="Saída JSON"),
+):
+    """Diagnostica a colisão de StartupWMClass que agrupa PWAs no KDE."""
+    from pwm.desktop import diagnose_kde_grouping
+
+    report = diagnose_kde_grouping()
+    if as_json:
+        console.print_json(data=report.as_dict())
+        return
+
+    console.print(f"Desktop: [bold]{report.desktop_env.value}[/]")
+    if report.runtime_name:
+        console.print(f"Runtime: [bold]{report.runtime_name}[/] ({report.runtime_source})")
+    else:
+        console.print("[red]Runtime do firefoxpwa não encontrado.[/]")
+        return
+
+    active = [c for c in report.collisions if c.status == "active"]
+    protected = [c for c in report.collisions if c.status == "protected"]
+    for collision in active:
+        console.print(
+            f"[yellow]⚠️  {collision.desktop_id}[/]: "
+            f"StartupWMClass={collision.startup_wm_class} "
+            f"({collision.scope}) -> {collision.path}"
+        )
+        console.print(f"   override proposto: {collision.shadow_path}")
+    for collision in protected:
+        console.print(
+            f"[yellow]⚠️  {collision.desktop_id}[/]: launcher FFPWA com "
+            f"StartupWMClass={collision.startup_wm_class}; não será alterado."
+        )
+    if report.already_shadowed:
+        console.print(
+            "[green]✅ Já corrigido por override:[/] "
+            + ", ".join(report.already_shadowed)
+        )
+    if active:
+        console.print(
+            "\n[bold]Corrija com:[/] pwm desktop fix-kde"
+            "  (ou veja o plano com --dry-run)"
+        )
+    elif not protected:
+        console.print("[green]✅ Nenhuma colisão de StartupWMClass.[/]")
+
+
+@desktop_app.command("fix-kde")
+def desktop_fix_kde(
+    dry_run: bool = typer.Option(False, "--dry-run", help="Só mostra o plano"),
+    restore: bool = typer.Option(False, "--restore", help="Remove os overrides"),
+    rebuild: bool = typer.Option(
+        True, "--rebuild/--no-rebuild", help="Atualiza o cache do KDE"
+    ),
+):
+    """Corrige o agrupamento de PWAs no KDE Plasma 6.8 (reversível)."""
+    from pwm.desktop import (
+        KdeGroupingError,
+        fix_kde_grouping,
+        restore_kde_grouping,
+    )
+
+    try:
+        if restore:
+            result = restore_kde_grouping(dry_run=dry_run, rebuild=rebuild)
+        else:
+            result = fix_kde_grouping(dry_run=dry_run, rebuild=rebuild)
+    except KdeGroupingError as exc:
+        console.print(f"[red]✗ {exc}[/]")
+        raise typer.Exit(1)
+
+    for collision in result.skipped:
+        console.print(
+            f"[yellow]⚠️  {collision.desktop_id}: launcher FFPWA protegido;"
+            " não alterado.[/]"
+        )
+
+    if not result.changed:
+        if restore:
+            console.print("[yellow]Nenhum override do PWA Manager encontrado.[/]")
+        else:
+            console.print("[green]✅ Nada a corrigir.[/]")
+        return
+
+    action = "seria" if dry_run else "foi"
+    if restore:
+        for path in result.changed:
+            console.print(f"{action} restaurado: {path}")
+    else:
+        for path in result.changed:
+            console.print(f"{action} criado/atualizado: {path}")
+        for backup in result.backups:
+            console.print(f"backup: {backup}")
+
+    if not dry_run and result.cache_command:
+        console.print(f"[green]✅ Cache do KDE atualizado ({result.cache_command}).[/]")
+    elif not dry_run and rebuild:
+        console.print(
+            "[yellow]kbuildsycoca não encontrado; faça logout/login para "
+            "reavaliar os launchers.[/]"
+        )
+    if not restore:
+        console.print(
+            "Reabra as janelas dos PWAs se o agrupamento ainda persistir."
+        )
+
+
 @app.command()
+@_guard_mutation
 def resolve(
     anomaly_type: str = typer.Option(..., "--type", help="ex.: orphan_archive"),
     entity_id: str = typer.Option(..., "--id"),
@@ -731,6 +1305,7 @@ def resolve(
     ),
 ):
     """Resolve uma anomalia offline (mesmas ações da RecoveryView)."""
+    _ensure_db_key()
     from pwm import sync as sync_mod
 
     try:
@@ -808,6 +1383,7 @@ app.add_typer(vault_app, name="vault")
 
 
 @app.command()
+@_guard_mutation
 def restore(
     profile_id: str = typer.Argument(None, help="ID do perfil (.aes) a restaurar"),
     restore_all_flag: bool = typer.Option(
@@ -819,6 +1395,7 @@ def restore(
     Considera os profiles reais (data/real-profiles/) e as cópias do manager
     (data/profiles/). `--all` restaura ambos os namespaces.
     """
+    _ensure_db_key()
     from pwm.session import restore_all, restore_one
     from pwm.vault import derive_vault_key
 
@@ -849,25 +1426,595 @@ def restore(
 
 
 @vault_app.command("export")
-def vault_export(dest: Path = typer.Argument(..., help="Destino do .tar.gz")):
-    """Empacota profiles/ + vault.json + README para resgate/troca de máquina."""
-    from pwm.vault import export_bundle
+def vault_export(
+    dest: Path = typer.Argument(..., help="Destino do .tar.gz"),
+    plaintext: bool = typer.Option(
+        False, "--plaintext",
+        help="Fluxo otimista: recusa se existir qualquer `.aes` (nada cifrado sai)",
+    ),
+):
+    """Empacota profiles/ + vault.json + manifest + README (resgate/troca)."""
+    _ensure_db_key()
+    from pwm import meta
+    from pwm.vault import BundleEncryptedState, bundle_archive_counts, export_bundle
 
-    path = export_bundle(dest)
+    # v3/D12: honesto — com artefato de metadado SELADO e sem chave, o
+    # bundle sairia silenciosamente sem envelopes/scripts.
+    if meta.sealed_any() and _gate_vault_key is None:
+        console.print(
+            "[red]⛔ Metadados selados e sem senha mestra: o bundle sairia "
+            "sem envelopes/scripts. Desbloqueie o cofre (unlock) ou forneça "
+            "a senha e repita.[/]"
+        )
+        raise typer.Exit(1)
+
+    counts = bundle_archive_counts()
+    total = counts["aes_manager"] + counts["aes_real"]
+    if plaintext and total > 0:
+        console.print(
+            f"[red]⛔ Export plaintext recusado: {total} arquivo(s) `.aes` "
+            "presentes. Descriptografe tudo primeiro ou use o export padrão "
+            "(legível apenas com a senha mestra de origem).[/]"
+        )
+        raise typer.Exit(1)
+
+    try:
+        path = export_bundle(dest)
+    except BundleEncryptedState as e:
+        console.print(f"[red]⛔ {e}[/]")
+        raise typer.Exit(1)
+    if total:
+        console.print(
+            f"[yellow]⚠️  Bundle contém {counts['aes_manager']} `.aes` de manager "
+            f"e {counts['aes_real']} reais — a senha mestra de origem será exigida.[/]"
+        )
     console.print(f"[green]✅ Bundle exportado: {path}[/]")
 
 
 @vault_app.command("import")
-def vault_import(src: Path = typer.Argument(..., help="Bundle .tar.gz a restaurar")):
-    """Restaura profiles/ e vault.json a partir de um bundle."""
-    from pwm.vault import import_bundle
+@_guard_mutation
+def vault_import(
+    src: Path = typer.Argument(..., help="Bundle .tar.gz a restaurar"),
+    assume_yes: bool = typer.Option(
+        False, "--yes",
+        help="Confirma sobreposição de salt divergente (sem prompt)",
+    ),
+):
+    """Restaura profiles/, vault.json e scripts a partir de um bundle."""
+    # v3/D12: o gate desela o inventário ANTES de qualquer extração —
+    # extrair sobre `<nome>.json.aes` local criaria coexistência em que o
+    # unseal (D4) sobrescreveria o envelope recém-importado.
+    _ensure_db_key()
+    from pwm import meta
+    from pwm.vault import BundleSaltMismatch, import_bundle, read_bundle_manifest
+
+    if meta.sealed_any() and _gate_vault_key is None:
+        console.print(
+            "[red]⛔ Metadados selados e sem senha mestra: extrair sobre o "
+            "selo corromperia envelopes. Desbloqueie o cofre e repita.[/]"
+        )
+        raise typer.Exit(1)
 
     try:
-        import_bundle(src)
+        manifest = read_bundle_manifest(src)
+    except (FileNotFoundError, ValueError) as e:
+        console.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+
+    counts = manifest["aes_manager"] + manifest["aes_real"]
+    if counts:
+        console.print(
+            f"[yellow]⚠️  Bundle contém {counts} `.aes` — restaurar vai exigir "
+            "a senha mestra de origem nos restores.[/]"
+        )
+
+    confirm = assume_yes
+    confirmed_mismatch = False
+    try:
+        summary = import_bundle(src, confirm=confirm)
+    except BundleSaltMismatch as e:
+        console.print(f"[yellow]⚠️  {e}[/]")
+        answer = typer.confirm(
+            "Proceder com a sobreposição do salt local?", default=False
+        )
+        if not answer:
+            raise typer.Exit(1)
+        confirmed_mismatch = True
+        summary = import_bundle(src, confirm=True)
     except FileNotFoundError as e:
         console.print(f"[red]{e}[/]")
         raise typer.Exit(1)
-    console.print("[green]✅ Bundle importado em data/[/]")
+    if confirmed_mismatch:
+        # v3/D10+I7: o vault foi SOBRESCRITO (salt do bundle) — o re-selo do
+        # atexit com a chave antiga selaria o plaintext sob `meta_key` que a
+        # nova vault não reopena. Cancela o re-selo: o plaintext fica para o
+        # lock seguinte (que já sela com a chave nova; transição documentada).
+        atexit.unregister(_gate_seal_exit)
+    console.print(
+        f"[green]✅ Bundle importado em data/ "
+        f"(aes_manager={summary['aes_manager']}, aes_real={summary['aes_real']})[/]"
+    )
+
+
+@vault_app.command("change-master-password")
+def vault_change_master_password():
+    """Troca as senhas — mestra e/ou administrador (ciclo v3, plano
+    change-master-password-cycle-v2 §5; paridade com o wizard web).
+
+    Fluxo (§5): 1) "Senha mestra (atual)" provada no sentinel; 2) "Senha de
+    administrador (atual)" provada no bcrypt — o MESMO string que passa nas
+    duas = senha única detectada (troca AS DUAS com uma senha nova só);
+    divergentes → menu 1=mestra / 2=admin / 3=ambas. 3) Mestra: saga do
+    backup forçado (metades A/B do código de autorização) + teste de força
+    + `run_password_switch` (decrypt → rekey do SQLCipher → reconfirm;
+    ciclo v2 §10: SEM re-encrypt — perfis seguem desbloqueados). Admin:
+    re-hash no `.env` (0600), SEM saga (D-c) — executada ANTES da mestra
+    (a troca da mestra invalida a sessão/chave da RAM). Retomada (fase
+    gravada): conclui SÓ a mestra — o admin pode ter sido re-hashed antes
+    do crash (estado consistente por desenho; §9 do plano v3).
+    Precondições (fonte única `pwm.vault.switch_precondition`): nenhum
+    perfil `.aes`, nenhuma pendência de lock, nenhuma reconciliação
+    pendente, sentinel presente, nenhum conflito de selo.
+    """
+    import hmac
+    import secrets
+
+    import bcrypt
+
+    from pwm import maintenance, strength
+    from pwm.config import get_settings, overwrite_admin_hash
+    from pwm.vault import (
+        backup_personas_scripts,
+        compare_backup_to_current,
+        derive_vault_key,
+        read_vault_state,
+        restore_admin_from_backup,
+        run_password_switch,
+        switch_precondition,
+        verify_pre_switch_backup,
+        verify_sentinel,
+    )
+
+    try:
+        maintenance.ensure_no_pending_marker()
+    except maintenance.MaintenanceBlocked as e:
+        console.print(f"[red]⛔ {e.hint}[/]")
+        console.print(
+            "[yellow]Use `pwm vault resume-pre-switch`, "
+            "`restore-pre-switch` ou `discard-pre-switch`.[/]"
+        )
+        raise typer.Exit(1) from e
+
+    # Gate puro (v3/F6.5: o comando TOCA o DB — runtime_state/precondições;
+    # sem gate ele crashava em DatabaseLockedError contra o DB cifrado).
+    # `seal=False` (D9/I7): o próprio switch desela na fase decrypt com a
+    # chave antiga e re-sela na reencrypt com a NOVA — um re-selo do atexit
+    # com a chave antiga pós-reconfirm seria perda de dados.
+    _ensure_db_key(seal=False)
+
+    state = read_vault_state() or {}
+    stage = state.get("stage") if state.get("mode") == "password_switch" else None
+    resume = bool(stage)
+
+    # Precondições rígidas (rígidas: a troca mexe em todos os perfis).
+    # v4: retomada com sentinel ausente é permitida; uma troca nova não.
+    reason, hint = switch_precondition(allow_resume=resume)
+    if reason:
+        console.print(f"[red]⛔ Troca bloqueada ({reason}) — {hint}[/]")
+        raise typer.Exit(1)
+    if stage:
+        console.print(f"[yellow]⏳ Retomando troca de senha na fase '{stage}'[/]")
+
+    # v3 §5.1/v4: prova da mestra ATUAL. Com sentinel, ele arbitra; sem
+    # sentinel (crash após a remoção), o DB é a fonte de verdade.
+    from pwm import db as _db_mod
+    from pwm.vault import sentinel_exists
+
+    while True:
+        master_pwd = typer.prompt(
+            "Senha mestra (atual)", hide_input=True
+        ).encode()
+        old_key = derive_vault_key(master_pwd)
+        if sentinel_exists():
+            if verify_sentinel(old_key):
+                break
+        elif _db_mod.key_opens_database(_db_mod.derive_db_key(old_key)):
+            break
+        console.print(
+            f"[red]Senha mestra não confere com o cofre "
+            f"(fase '{stage or 'decrypt'}').[/]"
+        )
+
+    # v3 §5.2: prova do admin ATUAL (bcrypt) + checagem de replicação —
+    # o MESMO string que abre as duas = senha única (decisão do dono: o
+    # fluxo dinâmico aproveita o input em vez de perguntar).
+    admin_hash = get_settings().admin_password_hash
+    admin_pwd: bytes | None = None
+    if admin_hash:
+        while True:
+            admin_pwd = typer.prompt(
+                "Senha de administrador (atual)", hide_input=True
+            ).encode()
+            try:
+                ok = bcrypt.checkpw(admin_pwd, admin_hash.encode())
+            except ValueError:
+                ok = False
+            if ok:
+                break
+            console.print("[red]Senha de administrador não confere.[/]")
+
+    new_admin_pwd: bytes | None = None
+    new_master_pwd: bytes | None = None
+    change_master = change_admin = False
+
+    if resume:
+        # Retomada: conclui a mestra (admin decide-se antes do crash).
+        change_master = True
+    elif admin_pwd is None:
+        # Sem hash admin (instalação pré-login): nada de admin a trocar.
+        change_master = True
+    elif hmac.compare_digest(admin_pwd, master_pwd):
+        console.print(
+            "[green]🔐 Senha única detectada — a troca mudará AS DUAS "
+            "senhas (mestra e administrador).[/]"
+        )
+        change_master = change_admin = True
+    else:
+        choice = ""
+        while choice not in ("1", "2", "3"):
+            choice = typer.prompt(
+                "As senhas são diferentes. O que trocar? "
+                "[1] mestra, [2] admin, [3] ambas"
+            )
+        change_master = choice in ("1", "3")
+        change_admin = choice in ("2", "3")
+
+    backup_info: dict | None = None
+    if change_master and not resume:
+        # Saga step 1: início sinalizado + backup (metade A sai aqui).
+        auth_code = secrets.token_hex(28)
+        console.print("[bold]Início da troca de senha — backup forçado[/]")
+        try:
+            backup = backup_personas_scripts()
+            verify_pre_switch_backup(backup["backup_id"])
+        except Exception as e:  # noqa: BLE001 — sem backup não há troca (D5)
+            console.print(f"[red]⛔ Backup pré-troca falhou: {e}[/]")
+            raise typer.Exit(1)
+        console.print(
+            f"[green]✅ Backup: {backup['personas']} persona(s), "
+            f"{backup['sites']} site(s), {backup['scripts']} script(s)[/] "
+            f"-> {backup['dir']}"
+        )
+        unlinked = backup.get("unlinked_sites") or []
+        if unlinked:
+            console.print(
+                "[yellow]⚠️  Sites sem persona não entram no backup: "
+                + ", ".join(s.get("name") or s["app_id"] for s in unlinked)
+                + "[/]"
+            )
+            if not typer.confirm(
+                "Continuar sem vincular esses sites?", default=False
+            ):
+                raise typer.Exit(1)
+        comparison = compare_backup_to_current(backup["backup_id"])
+        if not comparison.get("ok"):
+            console.print(
+                f"[red]⛔ Backup não confere com o estado atual "
+                f"({comparison.get('reason')}): {comparison.get('hint')}[/]"
+            )
+            raise typer.Exit(1)
+        backup_info = backup
+        console.print(f"  metade A do código de autorização: {auth_code[:28]}")
+
+        # Saga step 2: verificação do backup (metade B sai aqui).
+        verify_pre_switch_backup(backup["backup_id"])
+        console.print("[green]✅ Backup verificado (sha256 + conteúdo ok)[/]")
+        console.print(f"  metade B do código de autorização: {auth_code[28:]}")
+
+        # Saga step 3: A+B digitado unido autoriza o pedido da senha nova.
+        for attempt in range(3):
+            joined = typer.prompt(
+                "Código de autorização (metade A + metade B)"
+            )
+            if hmac.compare_digest(joined, auth_code):
+                break
+            console.print("[red]Código não confere — junte as metades A+B.[/]")
+        else:
+            console.print("[red]⛔ Código de autorização esgotado — troca abortada.[/]")
+            raise typer.Exit(1)
+
+    # Novas senhas (admin primeiro: a execução também é admin→mestra).
+    if change_admin and not (change_master and admin_pwd is not None
+                             and hmac.compare_digest(admin_pwd, master_pwd)):
+        while True:
+            new_admin_pwd = typer.prompt(
+                "Nova senha de administrador", hide_input=True,
+                confirmation_prompt=True,
+            ).encode()
+            weak = strength.check_master_strength(new_admin_pwd)
+            if weak:
+                console.print(f"[red]{weak}[/]")
+                continue
+            break
+    if change_master and not resume:
+        replicated_cli = (
+            change_admin and admin_pwd is not None
+            and hmac.compare_digest(admin_pwd, master_pwd)
+        )
+        while True:
+            new_master_pwd = typer.prompt(
+                "Nova senha (mestra e administrador)" if replicated_cli
+                else "Nova senha mestra",
+                hide_input=True, confirmation_prompt=True,
+            ).encode()
+            weak = strength.check_master_strength(new_master_pwd)
+            if weak:
+                console.print(f"[red]{weak}[/]")
+                continue
+            new_key = derive_vault_key(new_master_pwd)
+            if new_key == old_key:
+                console.print(
+                    "[red]A nova senha é idêntica à atual — nada a fazer.[/]"
+                )
+                raise typer.Exit(1)
+            break
+        if replicated_cli:
+            # Replicada: a MESMA senha nova vira o hash do admin também.
+            new_admin_pwd = new_master_pwd
+
+    # Execução: admin e mestra dentro do MESMO lock/marker (v4).
+    result = None
+    lock = None
+    admin_changed = False
+    if change_master:
+        marker = maintenance.read_marker() or {}
+        operation_id = (
+            (backup_info or {}).get("operation_id")
+            or marker.get("operation_id")
+            or secrets.token_hex(16)
+        )
+        backup_id = (
+            (backup_info or {}).get("backup_id") or marker.get("backup_id")
+        )
+        try:
+            lock = maintenance.acquire(
+                operation_id=operation_id,
+                backup_id=backup_id,
+                owner="cli",
+            )
+            maintenance.write_marker(
+                "active",
+                operation_id=operation_id,
+                backup_id=backup_id,
+                phase="prepared",
+            )
+            with maintenance.internal():
+                if change_admin and new_admin_pwd is not None:
+                    overwrite_admin_hash(new_admin_pwd.decode())
+                    admin_changed = True
+                    console.print(
+                        "[green]✅ Senha de administrador trocada "
+                        "(re-hash, 0600).[/]"
+                    )
+                # Retomada pós-reconfirm: a chave digitada é a NOVA
+                # (sentinela já reescrita); decrypt-stage é no-op e o rekey
+                # é idempotente.
+                result = (
+                    run_password_switch(old_key, old_key, lock=lock)
+                    if resume
+                    else run_password_switch(old_key, new_key, lock=lock)
+                )
+            if result.get("complete"):
+                maintenance.clear_marker()
+            else:
+                maintenance.write_marker(
+                    "failed",
+                    operation_id=operation_id,
+                    backup_id=backup_id,
+                    phase=lock.metadata.get("phase") or "unknown",
+                    rekey_done=bool(lock.metadata.get("rekey_done")),
+                    admin_changed=admin_changed,
+                    failure={"phase": lock.metadata.get("phase"), "error": "incomplete"},
+                )
+                if admin_changed and backup_id:
+                    restore_admin_from_backup(backup_id)
+        except Exception as e:
+            maintenance.write_marker(
+                "failed",
+                operation_id=operation_id,
+                backup_id=backup_id,
+                phase=(lock.metadata.get("phase") if lock else "prepared"),
+                rekey_done=bool(lock.metadata.get("rekey_done")) if lock else False,
+                admin_changed=admin_changed,
+                failure={"phase": lock.metadata.get("phase") if lock else "prepared",
+                         "error": str(e)},
+            )
+            if admin_changed and backup_id:
+                try:
+                    restore_admin_from_backup(backup_id)
+                except Exception as rollback_error:  # noqa: BLE001
+                    console.print(
+                        f"[yellow]⚠️  rollback da admin falhou: "
+                        f"{rollback_error}[/]"
+                    )
+            console.print(f"[red]⛔ Troca falhou: {e}[/]")
+            raise typer.Exit(1) from e
+        finally:
+            if lock is not None:
+                lock.release()
+
+    if change_master:
+        _print_switch_report(result)
+        if not result.get("complete"):
+            raise typer.Exit(1)
+        console.print(
+            "[green]✅ Senha mestre alterada — DB e sentinela sob a chave nova; "
+            "perfis seguem desbloqueados (ciclo pós-first-run).[/]"
+        )
+        console.print(
+            "[yellow]Runtime: reinicie o serviço e relogue "
+            "(a RAM/sessões guardam a chave antiga): "
+            "systemctl --user restart pwa-manager[/]"
+        )
+    else:
+        if change_admin and new_admin_pwd is not None:
+            overwrite_admin_hash(new_admin_pwd.decode())
+            console.print(
+                "[green]✅ Senha de administrador trocada (re-hash, 0600).[/]"
+            )
+        console.print(
+            "[green]✅ Troca concluída: só a senha de administrador mudou "
+            "(sessões existentes seguem válidas).[/]"
+        )
+
+
+@vault_app.command("resume-pre-switch")
+def vault_resume_pre_switch():
+    """Recria o sentinel com a mestra que abre o DB (marker interrupted)."""
+    from pwm import db, maintenance
+    from pwm.vault import (
+        clear_vault_state,
+        create_sentinel,
+        derive_vault_key,
+        restore_admin_from_backup,
+        sentinel_exists,
+        verify_sentinel,
+    )
+
+    marker = maintenance.read_marker() or {}
+    if marker.get("state") != "interrupted":
+        console.print("[red]⛔ Não há manutenção interrompida para retomar.[/]")
+        raise typer.Exit(1)
+    pwd = typer.prompt(
+        "Master password (a que abre o banco)", hide_input=True
+    ).encode()
+    key = derive_vault_key(pwd)
+    if not db.key_opens_database(db.derive_db_key(key)):
+        console.print("[red]Senha mestra não abre o banco.[/]")
+        raise typer.Exit(1)
+    lock = maintenance.acquire(
+        operation_id=marker.get("operation_id") or "resume",
+        backup_id=marker.get("backup_id"),
+        owner="cli",
+    )
+    try:
+        with maintenance.internal():
+            if marker.get("admin_changed") and marker.get("backup_id"):
+                restore_admin_from_backup(marker["backup_id"])
+            if not sentinel_exists() or not verify_sentinel(key):
+                create_sentinel(key)
+            clear_vault_state()
+        maintenance.clear_marker()
+    finally:
+        lock.release()
+    console.print("[green]✅ Manutenção retomada; sentinel recriado.[/]")
+
+
+@vault_app.command("restore-pre-switch")
+def vault_restore_pre_switch():
+    """Restore one-click do backup da operação failed (replace + env.bak)."""
+    import json
+
+    from pwm import db, maintenance
+    from pwm.vault import (
+        clear_vault_state,
+        compare_backup_to_current,
+        create_sentinel,
+        derive_vault_key,
+        restore_pre_switch_backup,
+    )
+
+    marker = maintenance.read_marker() or {}
+    if marker.get("state") != "failed":
+        console.print("[red]⛔ Não há falha de manutenção para restaurar.[/]")
+        raise typer.Exit(1)
+    backup_id = marker.get("backup_id")
+    if not backup_id:
+        console.print("[red]⛔ Marker sem backup.[/]")
+        raise typer.Exit(1)
+    _ensure_db_key(seal=False)
+    preview = compare_backup_to_current(backup_id, require_latest=False)
+    console.print_json(json.dumps({
+        "backup_id": backup_id,
+        "ok": preview.get("ok"),
+        "backup_counts": preview.get("backup_counts"),
+        "current_counts": preview.get("current_counts"),
+        "differences": preview.get("differences"),
+    }, default=str))
+    typed = typer.prompt("Digite RESTAURAR para confirmar")
+    if typed != "RESTAURAR":
+        console.print("[yellow]Restore cancelado.[/]")
+        raise typer.Exit(1)
+    lock = maintenance.acquire(
+        operation_id=marker.get("operation_id") or "restore",
+        backup_id=backup_id,
+        owner="cli",
+    )
+    try:
+        with maintenance.internal():
+            pwd = typer.prompt(
+                "Master password (a que abre o banco)", hide_input=True
+            ).encode()
+            vault_key = derive_vault_key(pwd)
+            if not db.key_opens_database(db.derive_db_key(vault_key)):
+                console.print("[red]Senha mestra não abre o banco.[/]")
+                raise typer.Exit(1)
+            report = restore_pre_switch_backup(backup_id, key=vault_key)
+            create_sentinel(vault_key)
+            clear_vault_state()
+        maintenance.clear_marker()
+    finally:
+        lock.release()
+    console.print(
+        f"[green]✅ Restore concluído: {report['personas']['removed']} persona(s) "
+        f"removida(s), {report['scripts']['removed']} script(s) removido(s); "
+        f"admin restaurada={report['admin_restored']}.[/]"
+    )
+
+
+@vault_app.command("discard-pre-switch")
+def vault_discard_pre_switch():
+    """Descarta só o vínculo guiado; backup/env.bak permanecem no disco."""
+    from pwm import maintenance
+    from pwm.vault import clear_vault_state
+
+    marker = maintenance.read_marker() or {}
+    if marker.get("state") not in ("failed", "interrupted"):
+        console.print("[red]⛔ Não há manutenção pendente para descartar.[/]")
+        raise typer.Exit(1)
+    typed = typer.prompt("Digite DESCARTAR para confirmar")
+    if typed != "DESCARTAR":
+        console.print("[yellow]Descarte cancelado.[/]")
+        raise typer.Exit(1)
+    lock = maintenance.acquire(
+        operation_id=marker.get("operation_id") or "discard",
+        backup_id=marker.get("backup_id"),
+        owner="cli",
+    )
+    try:
+        with maintenance.internal():
+            try:
+                clear_vault_state()
+            except Exception:  # noqa: BLE001, S110 — DB locked/ausente
+                pass
+            maintenance.clear_marker()
+    finally:
+        lock.release()
+    console.print(
+        "[green]✅ Manutenção descartada; backup e env.bak permanecem.[/]"
+    )
+
+
+def _print_switch_report(result: dict) -> None:
+    import json
+
+    console.print_json(json.dumps(
+        {k: v for k, v in result.items()
+         if k in ("stage", "complete", "decrypted", "failed")},
+        default=str,
+    ))
+    for f in result.get("failed", []):
+        console.print(f"[red]❌ {f.get('id')}: {f.get('error')}[/]")
 
 
 # ------------------------------------------------------------------
@@ -878,6 +2025,7 @@ def vault_import(src: Path = typer.Argument(..., help="Bundle .tar.gz a restaura
 @app.command()
 def pending():
     """Lista locks adiados porque o app estava em uso."""
+    _ensure_db_key()
     from pwm.effective import get_pending
 
     items = get_pending()
@@ -896,10 +2044,12 @@ def pending():
 
 
 @app.command()
+@_guard_mutation
 def retry(
     force: bool = typer.Option(False, "--force", help="Criptografa mesmo se em uso"),
 ):
     """Reaplica o estado efetivo nas pendências (após fechar o app)."""
+    _ensure_db_key()
     from pwm.effective import get_pending, retry_pending
     from pwm.vault import derive_vault_key
 
@@ -925,11 +2075,13 @@ def retry(
 
 
 @app.command()
+@_guard_mutation
 def kill(
     target: str = typer.Argument(..., help="app_id ou profile_id"),
     force: bool = typer.Option(False, "--force", help="SIGKILL se não fechar"),
 ):
     """Encerra o PWA (SIGTERM; --force = SIGKILL) e reaplica o lock (F9-D6)."""
+    _ensure_db_key()
     from pwm import profiles_io
     from pwm.db import get_connection
     from pwm.effective import get_pending, retry_pending

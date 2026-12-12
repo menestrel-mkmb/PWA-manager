@@ -1,16 +1,26 @@
-// Checklist de apps: visualização (runtime) e edição (edit mode)
+// Página interna da persona (docs/plans/normalize-ui.md, D1/D2/D7/D8):
+// runtime = instalados da persona + ações no header (ativar/desativar,
+// renomear, editar, excluir); edição = seções "Na persona" / "Fora da
+// persona" com botões remover/adicionar operando no BUFFER LOCAL — persiste
+// só no "Salvar e Sair" (D2).
 import { computed, ref, watch } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
+import { useDialogStore } from "../stores/dialog.js";
 
 function cleanUrl(url) {
     try { return new URL(url).hostname.replace(/^www\./, ""); }
     catch { return url; }
 }
 
+function byName(a, b) {
+    return (a.name || "").localeCompare(b.name || "");
+}
+
 export default {
     name: "AppChecklist",
     setup() {
         const store = useDashboardStore();
+        const dialog = useDialogStore();
         const localSiteIds = ref([]);
 
         // Índice REATIVO app_id -> {count, names} derivado de store.personas:
@@ -35,6 +45,14 @@ export default {
             return siteIndex.value.get(appId) || { count: 0, names: [] };
         }
 
+        // Persona exibida no header: em edição é a que está sendo editada
+        const current = computed(() =>
+            store.currentMode === "edit"
+                ? store.editingPersona
+                : store.activePersona
+        );
+        const isAll = computed(() => current.value?.id === "all");
+
         watch(() => store.editingPersona, (p) => {
             if (p) localSiteIds.value = [...(p.site_ids || [])];
         }, { immediate: true });
@@ -45,10 +63,26 @@ export default {
             }
         });
 
-        function toggleSite(appId) {
-            const idx = localSiteIds.value.indexOf(appId);
-            if (idx >= 0) localSiteIds.value.splice(idx, 1);
-            else localSiteIds.value.push(appId);
+        // Seções da edição (D8): A→z, derivadas do buffer local
+        const inPersona = computed(() =>
+            store.sites
+                .filter(s => localSiteIds.value.includes(s.app_id))
+                .sort(byName)
+        );
+        const outPersona = computed(() =>
+            store.sites
+                .filter(s => !localSiteIds.value.includes(s.app_id))
+                .sort(byName)
+        );
+
+        function addSite(appId) {
+            if (!localSiteIds.value.includes(appId)) {
+                localSiteIds.value = [...localSiteIds.value, appId];
+            }
+        }
+
+        function removeSite(appId) {
+            localSiteIds.value = localSiteIds.value.filter(x => x !== appId);
         }
 
         function save() {
@@ -56,49 +90,127 @@ export default {
             store.savePersonaSites(store.editingPersona.id, localSiteIds.value);
         }
 
-        function isSelected(appId) {
-            return localSiteIds.value.includes(appId);
+        function cancel() {
+            store.exitEditMode();
         }
 
-        return { store, localSiteIds, toggleSite, save, isSelected, cleanUrl, siteInfo };
+        async function renameCurrent() {
+            const p = current.value;
+            if (!p || p.id === "all") return;
+            const name = await dialog.prompt("Novo nome da persona:", {
+                title: "Renomear persona",
+                value: p.name,
+            });
+            if (name && name.trim()) store.renamePersona(p.id, name.trim());
+        }
+
+        return {
+            store, localSiteIds, current, isAll,
+            inPersona, outPersona, addSite, removeSite,
+            save, cancel, renameCurrent, cleanUrl, siteInfo,
+        };
     },
     template: `
       <div class="d-flex flex-column h-100">
-        <!-- Header -->
-        <div class="d-flex justify-content-between align-items-center px-3 py-2 border-bottom" style="flex-shrink:0;">
-          <h5 class="mb-0">
-            <span v-if="store.currentMode === 'edit' && store.editingPersona">
-              {{ store.editingPersona.name }}
-              <span class="badge bg-warning text-dark ms-2">EDITANDO</span>
-            </span>
-            <span v-else-if="store.activePersona">
-              {{ store.activePersona.name }}
-              <span v-if="!store.activePersona.enabled" class="badge bg-secondary ms-2">INATIVA</span>
-            </span>
-            <span v-else>Selecione uma persona</span>
-          </h5>
-          <button v-if="store.currentMode === 'edit'" class="btn btn-sm btn-success" @click="save">
-            <i class="bi bi-check-lg me-1"></i> Salvar e Sair
-          </button>
+        <!-- Header: nome + ativar/desativar + ações (D1/D7) -->
+        <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap px-3 py-2 border-bottom"
+             style="flex-shrink:0;">
+          <div class="d-flex align-items-center gap-3 min-0 flex-grow-1 flex-wrap">
+            <h5 class="mb-0 text-truncate">
+              <template v-if="store.currentMode === 'edit' && current">
+                {{ current.name }}
+                <span class="badge bg-warning text-dark ms-2">EDITANDO</span>
+              </template>
+              <template v-else-if="current">
+                {{ current.name }}
+                <span v-if="!current.enabled" class="badge bg-secondary ms-2">INATIVA</span>
+              </template>
+              <template v-else>Selecione uma persona</template>
+            </h5>
+
+            <!-- D1: ativar/desativar também dentro da página -->
+            <div v-if="store.currentMode === 'runtime' && current && !isAll"
+                 class="form-check form-switch text-white mb-0">
+              <input class="form-check-input" type="checkbox" role="switch"
+                     id="personaActiveSwitch"
+                     :checked="current.enabled"
+                     @change="store.togglePersona(current.id)">
+              <label class="form-check-label small" for="personaActiveSwitch">
+                {{ current.enabled ? 'Ativa' : 'Inativa' }}
+              </label>
+            </div>
+          </div>
+
+          <div class="d-flex align-items-center gap-2 flex-shrink-0">
+            <template v-if="store.currentMode === 'edit'">
+              <button class="btn btn-sm btn-outline-secondary" @click="cancel">
+                <i class="bi bi-x-lg me-1"></i>Cancelar
+              </button>
+              <button class="btn btn-sm btn-success" @click="save">
+                <i class="bi bi-check-lg me-1"></i>Salvar e Sair
+              </button>
+            </template>
+            <template v-else-if="current && !isAll">
+              <button class="btn btn-sm btn-outline-secondary"
+                      title="Renomear" @click="renameCurrent">
+                <i class="bi bi-pencil"></i>
+              </button>
+              <button class="btn btn-sm btn-outline-primary"
+                      title="Editar sites" @click="store.enterEditMode(current.id)">
+                <i class="bi bi-list-check"></i>
+              </button>
+              <button class="btn btn-sm btn-outline-danger"
+                      title="Excluir" @click="store.deletePersona(current.id)">
+                <i class="bi bi-trash"></i>
+              </button>
+            </template>
+          </div>
         </div>
 
         <!-- Content -->
         <div class="flex-grow-1 overflow-auto p-3" style="min-height:0;">
-          <!-- Edit mode: checkboxes -->
-          <template v-if="store.currentMode === 'edit' && store.sortedSitesForEdit.length">
-            <div v-for="site in store.sortedSitesForEdit" :key="site.app_id" class="form-check mb-2">
-              <input class="form-check-input" type="checkbox"
-                     :id="'edit-' + site.app_id"
-                     :checked="isSelected(site.app_id)"
-                     @change="toggleSite(site.app_id)">
-              <label class="form-check-label d-flex justify-content-between w-100" :for="'edit-' + site.app_id">
-                <span>{{ site.name || cleanUrl(site.url) }}</span>
-                <small class="text-secondary">{{ cleanUrl(site.url) }}</small>
-              </label>
+          <!-- Edição (D8): buffer local, seções A→z com botões explícitos -->
+          <template v-if="store.currentMode === 'edit'">
+            <div class="mb-4">
+              <div class="d-flex align-items-center gap-2 mb-1">
+                <h6 class="mb-0">Na persona</h6>
+                <span class="badge bg-primary">{{ inPersona.length }}</span>
+              </div>
+              <div v-for="site in inPersona" :key="site.app_id" class="app-row">
+                <i class="bi bi-check-circle-fill text-success"></i>
+                <span class="app-name">{{ site.name || cleanUrl(site.url) }}</span>
+                <span class="app-url">{{ cleanUrl(site.url) }}</span>
+                <button class="btn btn-sm btn-outline-danger ms-auto"
+                        @click="removeSite(site.app_id)">
+                  <i class="bi bi-dash-lg me-1"></i>Remover da persona
+                </button>
+              </div>
+              <div v-if="!inPersona.length" class="text-secondary py-2">
+                <small>Nenhum site na persona — adicione os de baixo.</small>
+              </div>
+            </div>
+
+            <div>
+              <div class="d-flex align-items-center gap-2 mb-1">
+                <h6 class="mb-0">Fora da persona</h6>
+                <span class="badge bg-secondary">{{ outPersona.length }}</span>
+              </div>
+              <div v-for="site in outPersona" :key="site.app_id" class="app-row">
+                <i class="bi bi-circle text-secondary"></i>
+                <span class="app-name">{{ site.name || cleanUrl(site.url) }}</span>
+                <span class="app-url">{{ cleanUrl(site.url) }}</span>
+                <button class="btn btn-sm btn-outline-success ms-auto"
+                        @click="addSite(site.app_id)">
+                  <i class="bi bi-plus-lg me-1"></i>Adicionar à persona
+                </button>
+              </div>
+              <div v-if="!outPersona.length" class="text-secondary py-2">
+                <small>Todos os sites já estão nesta persona.</small>
+              </div>
             </div>
           </template>
 
-          <!-- Runtime mode: site list -->
+          <!-- Runtime: instalados da persona -->
           <template v-else-if="store.sitesForActivePersona.length">
             <div v-for="site in store.sitesForActivePersona" :key="site.app_id" class="app-row">
               <i class="bi bi-check-circle-fill text-success"></i>

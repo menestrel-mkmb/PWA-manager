@@ -85,6 +85,18 @@ def test_set_prefs_creates_missing_file(app_env, tmp_path):
     assert p.parent.is_dir()
 
 
+def test_userjs_backups_keep_last_five(user_js):
+    backup_dir = user_js.parent / ".backups"
+    backup_dir.mkdir()
+    for i in range(6):
+        (backup_dir / f"user.js.2000010{i + 1}_000000").write_text("old\n")
+
+    assert set_prefs(user_js, {"retention": 1}) is True
+
+    kept = sorted(backup_dir.glob("user.js.*"))
+    assert len(kept) == 5, "backups antigos inflam o .aes do perfil"
+
+
 def test_set_prefs_idempotent_bytes_and_no_extra_backup(user_js):
     prefs = {"browser.cache.disk.capacity": 51200, "geo": 2}
 

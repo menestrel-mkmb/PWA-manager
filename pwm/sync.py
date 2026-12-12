@@ -53,88 +53,92 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
     report = SyncReport()
     live_cfg = live_config_path or LIVE_CONFIG_PATH
 
+    # 1. Coleta o estado do DB numa conexão CURTA (Fase 1 do plano fix-abba:
+    #    nenhum bloco de conexão pode conter I/O de FS/externos — o guard
+    #    global amplia qualquer bloqueio para todos os usuários).
     with get_connection() as conn:
-        # 1. Coleta estado do DB (namespace do store gerenciado: persona id)
-        from pwm.db import managed_persona_ids
+        db_profiles = {r["id"] for r in conn.execute("SELECT id FROM personas")}
+        site_rows = conn.execute(
+            "SELECT app_id, name, url FROM sites"
+        ).fetchall()
+    db_sites = {r["app_id"] for r in site_rows}
+    site_info = {
+        r["app_id"]: {"name": r["name"], "url": r["url"]} for r in site_rows
+    }
 
-        db_profiles = managed_persona_ids()
-        db_sites = {r["app_id"] for r in conn.execute("SELECT app_id FROM sites")}
+    # 2. Scan filesystem (fora de qualquer conexão)
+    if PROFILES_DIR.exists():
+        fs_archives = {f.stem for f in PROFILES_DIR.glob("*.aes")}
+        fs_decrypted = {
+            f.name for f in PROFILES_DIR.iterdir()
+            if f.is_dir() and not f.name.startswith('.')
+        }
+    else:
+        fs_archives = set()
+        fs_decrypted = set()
 
-        # 2. Scan filesystem
-        if PROFILES_DIR.exists():
-            fs_archives = {f.stem for f in PROFILES_DIR.glob("*.aes")}
-            fs_decrypted = {
-                f.name for f in PROFILES_DIR.iterdir()
-                if f.is_dir() and not f.name.startswith('.')
-            }
-        else:
-            fs_archives = set()
-            fs_decrypted = set()
+    # 3. Detecta anomalias FS
+    both = fs_archives & fs_decrypted  # dir + .aes juntos: ciclo interrompido
 
-        # 3. Detecta anomalias FS
-        both = fs_archives & fs_decrypted  # dir + .aes juntos: ciclo interrompido
+    for archive in fs_archives - db_profiles - both:
+        report.add_anomaly(
+            AnomalyType.ORPHAN_ARCHIVE, archive,
+            {"path": str(PROFILES_DIR / f"{archive}.aes")},
+        )
 
-        for archive in fs_archives - db_profiles - both:
-            report.add_anomaly(
-                AnomalyType.ORPHAN_ARCHIVE, archive,
-                {"path": str(PROFILES_DIR / f"{archive}.aes")},
-            )
+    for decrypted in fs_decrypted - db_profiles - both:
+        report.add_anomaly(
+            AnomalyType.UNMANAGED_DECRYPTED, decrypted,
+            {"path": str(PROFILES_DIR / decrypted)},
+        )
 
-        for decrypted in fs_decrypted - db_profiles - both:
-            report.add_anomaly(
-                AnomalyType.UNMANAGED_DECRYPTED, decrypted,
-                {"path": str(PROFILES_DIR / decrypted)},
-            )
+    for profile in db_profiles - (fs_archives | fs_decrypted):
+        report.add_anomaly(
+            AnomalyType.MISSING_PROFILE, profile,
+            {"expected_paths": [
+                str(PROFILES_DIR / f"{profile}.aes"),
+                str(PROFILES_DIR / profile),
+            ]},
+        )
 
-        for profile in db_profiles - (fs_archives | fs_decrypted):
-            report.add_anomaly(
-                AnomalyType.MISSING_PROFILE, profile,
-                {"expected_paths": [
-                    str(PROFILES_DIR / f"{profile}.aes"),
-                    str(PROFILES_DIR / profile),
-                ]},
-            )
+    for pid in sorted(both):
+        report.add_anomaly(
+            AnomalyType.PENDING_DECRYPT, pid,
+            {
+                "dir": str(PROFILES_DIR / pid),
+                "archive": str(PROFILES_DIR / f"{pid}.aes"),
+            },
+        )
 
-        for pid in sorted(both):
-            report.add_anomaly(
-                AnomalyType.PENDING_DECRYPT, pid,
-                {
-                    "dir": str(PROFILES_DIR / pid),
-                    "archive": str(PROFILES_DIR / f"{pid}.aes"),
-                },
-            )
+    _ = db_sites  # external_installs: detecção completa na Fase 3 (adapter)
 
-        _ = db_sites  # external_installs: detecção completa na Fase 3 (adapter)
+    # 3b. Detecta sites stale (no DB mas não no config.json do firefoxpwa)
+    from pwm import catalog
+    from pwm.firefoxpwa import find_config_path, read_sites
 
-        # 3b. Detecta sites stale (no DB mas não no config.json do firefoxpwa)
-        from pwm import catalog
-        from pwm.firefoxpwa import find_config_path, read_sites
-
-        fw_config_path = find_config_path()
-        if fw_config_path:
-            try:
-                fw_site_ids = set(read_sites(fw_config_path).keys())
-                # Sites suspensos pelo catalog lock saíram de propósito: não
-                # são stale (Fase 9). Só é stale o que sumiu externamente.
-                suspended = catalog.suspended_sites()
-                candidates = db_sites - fw_site_ids - suspended
-                # F12-D5: o que ainda tem launcher não desapareceu — o
-                # apply_catalog reconstrói a entrada (F12-D4b) e o site segue
-                # vivo. Stale é só o que não tem mais rastro nenhum.
-                stale = candidates - catalog.restorable_sites(candidates)
-                for site_id in sorted(stale):
-                    row = conn.execute(
-                        "SELECT name, url FROM sites WHERE app_id = ?", (site_id,)
-                    ).fetchone()
-                    report.add_anomaly(
-                        AnomalyType.STALE_SITE, site_id,
-                        {
-                            "name": row["name"] if row else site_id,
-                            "url": row["url"] if row else None,
-                        },
-                    )
-            except (json.JSONDecodeError, OSError):
-                pass  # config.json ilegível: não detecta stale
+    fw_config_path = find_config_path()
+    if fw_config_path:
+        try:
+            fw_site_ids = set(read_sites(fw_config_path).keys())
+            # Sites suspensos pelo catalog lock saíram de propósito: não
+            # são stale (Fase 9). Só é stale o que sumiu externamente.
+            suspended = catalog.suspended_sites()
+            candidates = db_sites - fw_site_ids - suspended
+            # F12-D5: o que ainda tem launcher não desapareceu — o
+            # apply_catalog reconstrói a entrada (F12-D4b) e o site segue
+            # vivo. Stale é só o que não tem mais rastro nenhum.
+            stale = candidates - catalog.restorable_sites(candidates)
+            for site_id in sorted(stale):
+                info = site_info.get(site_id)
+                report.add_anomaly(
+                    AnomalyType.STALE_SITE, site_id,
+                    {
+                        "name": info["name"] if info else site_id,
+                        "url": info["url"] if info else None,
+                    },
+                )
+        except (json.JSONDecodeError, OSError):
+            pass  # config.json ilegível: não detecta stale
 
     # 4. Valida config vivo contra DB
     if live_cfg.exists():
@@ -303,11 +307,19 @@ def resolve_missing_restore_archive(persona_id: str) -> Path:
     return dest
 
 
-def resolve_pending_complete(profile_id: str, master_password: bytes) -> Path:
-    """Conclui ciclo interrompido: re-criptografa o dir sobre o .aes antigo."""
+def resolve_pending_complete(
+    profile_id: str,
+    master_password: bytes,
+    *,
+    ops_timeout: float | None = None,
+) -> Path:
+    """Conclui ciclo interrompido: re-criptografa o dir sobre o .aes antigo.
+
+    `ops_timeout`: watchdog das rotas interativas (Fase 3 do plano fix-abba).
+    """
     from pwm.session import archive_profile  # import tardio: evita ciclo
 
-    result = archive_profile(profile_id, master_password)
+    result = archive_profile(profile_id, master_password, ops_timeout=ops_timeout)
     if result is None:
         raise FileNotFoundError(f"Perfil {profile_id} ausente")
     return result

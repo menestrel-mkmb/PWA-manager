@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 from pathlib import Path
 from typing import Any
@@ -6,6 +7,7 @@ from typing import Any
 from pwm import external
 from pwm.db import get_connection, get_runtime_state
 from pwm.logging_config import get_logger
+from pwm.oplock import profile_ops
 
 log = get_logger("merge")
 
@@ -94,12 +96,24 @@ def write_config(output_path: Path, backup_path: Path | None = None) -> None:
         except json.JSONDecodeError:
             pass  # Não faz backup de arquivo corrompido
 
-    # Atomic write
+    # Atomic write (0600: personas/sites não são públicos para outros users)
     tmp = output_path.with_suffix(".json.tmp")
-    tmp.write_text(content)
+    tmp.write_text(content, encoding="utf-8")
+    os.chmod(tmp, 0o600)
     tmp.replace(output_path)
     log.info("Config escrito: %s (%d personas)",
              output_path.name, len(config.get("personas", {})))
+
+
+def _atomic_copy(src: Path, dest: Path) -> None:
+    """Cópia atômica 0600: o destino antigo só morre no replace."""
+    tmp = dest.with_name(dest.name + ".tmp")
+    try:
+        shutil.copy2(src, tmp)
+        os.chmod(tmp, 0o600)
+        tmp.replace(dest)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def publish_config(live_path: Path | None = None) -> Path:
@@ -118,10 +132,12 @@ def publish_config(live_path: Path | None = None) -> Path:
     live = live_path or _config.LIVE_CONFIG_PATH
     external.assert_writable(live)  # ES-6: só a cópia final é guardada
 
-    out = _config.DATA_DIR / "config.complete.json"
-    write_config(out, _config.DATA_DIR / "config.last_valid.json")
+    # profile_ops: o seal/unseal dos metadados move estes mesmos arquivos.
+    with profile_ops():
+        out = _config.DATA_DIR / "config.complete.json"
+        write_config(out, _config.DATA_DIR / "config.last_valid.json")
 
-    live.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(out, live)
+        live.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_copy(out, live)
     log.info("Config vivo publicado: %s", live)
     return out

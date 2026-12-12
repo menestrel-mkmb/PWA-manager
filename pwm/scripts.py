@@ -411,7 +411,7 @@ def _mutate(
                     remove_prefs(path, set(prefs))
                 result["applied"].append(app_id)
             except Exception as e:  # noqa: BLE001 — batch: um falho não derruba os demais
-                log.warning("%s falhou em %s: %s", verb, row["name"], e)
+                log.warning("%s falhou em %s: %s", verb, row["app_id"], e)
                 result["failed"].append({"id": app_id, "error": str(e)})
 
         if include_template:

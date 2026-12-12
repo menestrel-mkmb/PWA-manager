@@ -8,7 +8,7 @@ do codec vêm dos blobs reais do uBlock (engenharia reversa de 2026-10-06).
 import hashlib
 import json
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from typer.testing import CliRunner
@@ -542,6 +542,49 @@ def test_backup_ts_collision_suffix(app_env, monkeypatch):
     b2 = addons.backup_store(PROFILE, ADDON, pdir, dirs, env)
     assert b1 != b2
     assert b2.name.endswith("-1")
+
+
+def test_backup_store_keeps_last_five(app_env, monkeypatch):
+    _make_profile(app_env, rows=_rows_config())
+    fixed = datetime(2026, 10, 8, 12, 0, 0, tzinfo=UTC)
+
+    class FakeDT(datetime):
+        n = 0
+
+        @classmethod
+        def now(cls, tz=None):
+            cls.n += 1
+            return fixed + timedelta(seconds=cls.n)
+
+    monkeypatch.setattr(addons, "datetime", FakeDT)
+    pdir = profiles_io.profile_path(PROFILE)
+    dirs = addons._storage_dirs(pdir, UUID)
+    env = {"format": addons.FORMAT, "version": 1, "addon_id": ADDON, "keys": {}}
+
+    last = None
+    for _ in range(7):
+        last = addons.backup_store(PROFILE, ADDON, pdir, dirs, env)
+
+    root = config.BACKUP_DIR / "addon-store" / PROFILE / ADDON
+    kept = [d for d in root.iterdir() if d.is_dir()]
+    assert len(kept) == addons.ADDON_BACKUP_KEEP
+    assert last.exists(), "o backup mais novo nunca é podado"
+
+
+def test_prune_removes_old_sealed_pair(app_env):
+    root = config.BACKUP_DIR / "addon-store" / PROFILE / ADDON
+    root.mkdir(parents=True)
+    old_dir = root / "20200101T000000Z"
+    old_dir.mkdir()
+    old_aes = root / "20200101T000000Z.tar.aes"
+    old_aes.write_bytes(b"x")
+    for i in range(addons.ADDON_BACKUP_KEEP):
+        (root / f"2026010{i + 1}T000000Z").mkdir()
+
+    addons._prune_addon_backups(PROFILE, ADDON)
+
+    assert not old_dir.exists()
+    assert not old_aes.exists(), "o par selado não pode ficar órfão"
 
 
 def test_import_failed_carries_backup_ts(app_env, monkeypatch):

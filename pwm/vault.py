@@ -6,15 +6,19 @@ Incluído no `export_bundle` para que o resgate pós-formatação não dependa
 do banco SQLite (Fase 6, decisão D1).
 """
 import base64
+import hashlib
 import io
 import json
 import os
+import re
 import tarfile
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from pwm import config
-from pwm.crypto import decrypt_profile, derive_key, encrypt_profile
+from pwm.crypto import decrypt_check, decrypt_profile, derive_key, encrypt_profile
 from pwm.logging_config import get_logger
 
 log = get_logger("vault")
@@ -39,6 +43,11 @@ Para restaurar em outra máquina (ou após formatar):
   2. `pwm vault import <este-arquivo.tar.gz>` (arquivos + scripts, merge por id)
   3. `pwm restore --all`  (pede a master password)
   4. `pwm sync` para reconciliar o estado.
+
+Os envelopes de add-on (addons/*.json) saem em claro (leitura pós-unlock,
+R1) e aterrissam em `data/addon-envelopes/` na importação; se o cofre estiver
+selado, eles são SELADOS no próximo ciclo de lock (transição documentada do
+selo dos metadados — v3).
 
 A senha mestra NÃO está neste bundle e nunca é armazenada.
 """
@@ -103,14 +112,47 @@ def _migrate_from_db() -> dict | None:
     return data
 
 
+def _local_db_is_encrypted() -> bool:
+    """True quando o DB em disco é SQLCipher (não tem header SQLite)."""
+    from pwm import db
+
+    return config.DB_PATH.exists() and db.db_file_encrypted(config.DB_PATH)
+
+
 def load_or_create_vault() -> dict:
-    """Retorna o vault existente, promove do DB, ou cria um novo."""
+    """Retorna o vault existente, promove do DB, ou cria um novo.
+
+    Guard (plano v1 §4.2/D2): com `.aes` existentes e cofre ausente/ilegível
+    levanta `VaultMissingError` (409 nas superfícies HTTP) — gerar salt novo
+    aqui sob escreve a única referência que abre os archives.
+
+    O mesmo vale para o próprio `vault.json` ilegível e para o DB cifrado: o
+    salt é a única forma de derivar a `db_key`; sobrescrever o arquivo (ou
+    criar outro salt) torna o DB inabrível.
+    """
     existing = load_vault()
     if existing:
         return existing
     migrated = _migrate_from_db()
     if migrated:
         return migrated
+
+    if _vault_path().exists():
+        raise VaultMissingError(
+            f"{VAULT_MISSING} — vault.json existe mas está ilegível; "
+            "restaure-o do backup antes de continuar."
+        )
+    if _local_db_is_encrypted():
+        raise VaultMissingError(
+            f"{VAULT_MISSING} — DB cifrado sem vault.json; "
+            "restaure o vault.json do backup antes de continuar."
+        )
+
+    if archived_profiles():
+        raise VaultMissingError(
+            f"{VAULT_MISSING} — restaure `vault.json` do backup "
+            "(ou `pwm vault import`) antes de continuar."
+        )
 
     salt = os.urandom(SALT_SIZE)
     data = {
@@ -218,6 +260,21 @@ class VaultKeyMismatch(PermissionError):
     """
 
 
+# Mensagem genérica do guard de vault ausente (plano v1 §4.2, decisão #3 do
+# §7): não discrimina a causa (salt novo sob `.aes` órfã vs cofre perdido) —
+# a dica de enumeração não deve nascer aqui.
+VAULT_MISSING = "salt ou senha mestra incorreta ou ausente"
+
+
+class VaultMissingError(PermissionError):
+    """Cofre ausente/ilegível com `.aes` já existentes (plano v1 §4.2).
+
+    Nunca há geração de salt novo sob `.aes` órfãos: o salt antigo é a única
+    coisa que abre eles — criar cofre novo não é recuperação, é perda. Herda
+    de PermissionError para herdar o mapeamento 409 das superfícies HTTP.
+    """
+
+
 def archived_profiles() -> list[Path]:
     """Todos os `.aes` dos dois namespaces, do menor para o maior.
 
@@ -242,10 +299,14 @@ def key_opens_any_archive(
     `ValueError` = header inválido) conta como "não abriu" e tenta o
     próximo. `paths` vem ordenado por tamanho, então `limit` só muda o
     custo do caminho de rejeição — e aí queremos certeza.
+
+    Fase 5 do plano fix-abba: prova em STREAMING (`decrypt_check` escreve no
+    `/dev/null`) — nunca materializa o plaintext em RAM (`decrypt_profile`
+    seria ~3×N no arquivo).
     """
     for path in paths[:limit]:
         try:
-            decrypt_profile(path, vault_key)
+            decrypt_check(path, vault_key)
             return True
         except Exception as e:  # noqa: BLE001 — prova binária: abre ou não
             log.debug("Prova de abertura não passou em %s: %s", path.name, e)
@@ -270,21 +331,1016 @@ def assert_key_matches_archives(vault_key: bytes) -> None:
         raise VaultKeyMismatch(SENTINEL_MISMATCH)
 
 
+def key_opens_all_archives(vault_key: bytes, paths: list[Path]) -> bool:
+    """True se a chave abrir TODOS os `.aes` da lista (plano v1 §4.6).
+
+    Contraparte completa de `key_opens_any_archive` (que para no primeiro
+    sucesso com limit=3): aqui a pergunta é "nenhum arquivo fica por fora",
+    exigência do restore-backup antes de sobrescrever o destino. Exceção em
+    qualquer arquivo = False. Custo: streaming de todos os arquivos (sem
+    materializar plaintext — `pwm/crypto.py decrypt_check`).
+    """
+    from pwm.crypto import decrypt_check
+
+    for path in paths:
+        try:
+            decrypt_check(path, vault_key)
+        except Exception as e:  # noqa: BLE001 — binário: todos abrem ou não
+            log.debug("Prova completa não passou em %s: %s", path.name, e)
+            return False
+    return True
+
+
+# ------------------------------------------------------------------
+# Namespace do estado do cofre — `runtime_state["vault"]` (R5/R6 do
+# plano mestre v2): única chave do domínio; helper único de escrita.
+# ------------------------------------------------------------------
+
+VAULT_STATE_KEY = "vault"
+
+
+def read_vault_state() -> dict | None:
+    """Estado corrente do cofre (`vault.mode`); None quando ausente/vazio."""
+    from pwm.db import get_runtime_state
+
+    state = get_runtime_state(VAULT_STATE_KEY)
+    return state if state else None
+
+
+def record_vault_state(mode: str, **extra: object) -> dict:
+    """Grava/atualiza o objeto `vault.*` (R5): modo + campos na MESMA chave.
+
+    `started_at` é fixo na primeira gravação do modo (retomadas não o remetem);
+    chamadas com o MESMO modo mescam campos; novo modo reseta `started_at`.
+    """
+    from datetime import UTC, datetime
+
+    from pwm.db import set_runtime_state
+
+    current = dict(read_vault_state() or {})
+    if current.get("mode") != mode:
+        current = {"mode": mode, "started_at": datetime.now(UTC).isoformat()}
+    current.update(extra)
+    set_runtime_state(VAULT_STATE_KEY, current)
+    return current
+
+
+def clear_vault_state() -> None:
+    """Encerra a transição corrente do cofre (fases completas)."""
+    from pwm.db import set_runtime_state
+
+    set_runtime_state(VAULT_STATE_KEY, {})
+
+
+# ------------------------------------------------------------------
+# Pré-troca: precondição única + backup forçado (plano
+# change-master-password-cycle §3; saga D2/D3/D5, guard D1)
+# ------------------------------------------------------------------
+
+_PRE_SWITCH_PREFIX = "pre-switch-"
+_BACKUP_ID_RE = re.compile(r"[A-Za-z0-9-]+")
+
+
+def switch_precondition(
+    *, allow_resume: bool = False
+) -> tuple[str | None, str | None]:
+    """Primeira precondição que impede a troca: (reason, hint); ok = (None, None).
+
+    Fonte única de paridade CLI/API (D1): a troca NÃO roda com perfis
+    criptografados — nem iniciando, nem retomando. O guard vale nos
+    chamadores (CLI/API); `run_password_switch` segue assumindo o contrato
+    já validado.
+
+    v4: `allow_resume=True` permite sentinel ausente quando o cofre já está
+    em `password_switch` (crash entre a remoção do sentinel e o rekey). Uma
+    troca NOVA continua exigindo sentinel.
+    """
+    from pwm import effective, meta, profiles_io
+
+    if archived_profiles():
+        return (
+            "encrypted_profiles",
+            (
+                "Existem perfis criptografados (.aes) — desbloqueie/restaure "
+                "todos os perfis (os reais do firefoxpwa e as cópias do "
+                "manager, de volta a diretórios) antes de trocar a senha."
+            ),
+        )
+    if profiles_io.running_profile_dirs():
+        return (
+            "profiles_in_use",
+            "Feche os apps (PWAs/Firefox) que estão usando perfis e tente de novo.",
+        )
+    if effective.reconcile_pending() or effective.get_pending():
+        return (
+            "pending",
+            "Rode 'pwm sync' e garanta que 'pwm pending' esteja vazio antes da troca.",
+        )
+    try:
+        state = read_vault_state() or {}
+    except Exception:  # noqa: BLE001 — DB cifrado sem chave na RAM: sem fase
+        state = {}
+    if not sentinel_exists():
+        if allow_resume and state.get("mode") == "password_switch":
+            pass  # retomada: o DB decide qual mestra abre o cofre
+        else:
+            return (
+                "no_sentinel",
+                (
+                    "O cofre nunca foi confirmado nesta instalação — "
+                    "desbloqueie na tela de unlock."
+                ),
+            )
+    if state.get("mode") == "db_migration":
+        return ("db_migration", "Migração do cofre em andamento — conclua-a antes.")
+    if meta.conflicts():
+        return (
+            "meta_conflict",
+            (
+                "Plaintext e .aes dos metadados coexistem — desbloqueie o cofre "
+                "para resolver."
+            ),
+        )
+    return None, None
+
+
+def remediation_state() -> dict:
+    """Remédios disponíveis para o guard `encrypted_profiles` (plano §11.2).
+
+    Fonte única ao lado de `switch_precondition`: a UI do check da aba
+    Segurança usa isto para habilitar/desabilitar os DOIS botões de
+    remediação — "Descriptografar tudo" (persona desativada sela o site;
+    ativar tudo + apply descriptografa) e "Restaurar AES legados" (o apply
+    nunca toca no namespace manager; só `restore_all` consome).
+
+    `can_decrypt_all` exige site de fato selado (`sites_sealed > 0`) — sem
+    isso o botão reativaria personas à toa num bloqueio só-de-legados.
+    `can_restore_legacy` só abre com os sites já descriptografados: a
+    sequência A → B impede re-selo no meio do caminho.
+    """
+    from pwm import profiles_io
+    from pwm.db import managed_profile_ids
+
+    sealed_real = (
+        len(list(config.REAL_ARCHIVE_DIR.glob("*.aes")))
+        if config.REAL_ARCHIVE_DIR.exists()
+        else 0
+    )
+    sealed_manager = (
+        len(list(config.PROFILES_DIR.glob("*.aes")))
+        if config.PROFILES_DIR.exists()
+        else 0
+    )
+    sites_sealed = sum(
+        1
+        for pid in managed_profile_ids()
+        if profiles_io.archive_path(pid).exists()
+    )
+    sites_decrypted = sites_sealed == 0
+    total_sealed = sealed_real + sealed_manager
+    return {
+        "sealed_real": sealed_real,
+        "sealed_manager": sealed_manager,
+        "sites_sealed": sites_sealed,
+        "sites_decrypted": sites_decrypted,
+        "can_decrypt_all": sites_sealed > 0,
+        "can_restore_legacy": sites_decrypted and total_sealed > 0,
+    }
+
+
+def password_switch_backup_path(backup_id: str) -> Path:
+    """Resolve o dir do backup pré-troca; ValueError = id inválido (traversal)."""
+    name = backup_id.removeprefix(_PRE_SWITCH_PREFIX)
+    if backup_id == name or not _BACKUP_ID_RE.fullmatch(name):
+        raise ValueError(f"backup_id inválido: {backup_id!r}")
+    return config.BACKUP_DIR / backup_id
+
+
+LATEST_BACKUP_NAME = "pre-switch-latest.json"
+_BACKUP_REQUIRED_FILES = ("personas.json", "scripts.json")
+
+
+def _profile_state(profile_id: str) -> str:
+    from pwm import profiles_io
+
+    if profiles_io.profile_path(profile_id).is_dir():
+        return "decrypted"
+    if profiles_io.archive_path(profile_id).exists():
+        return "locked"
+    return "missing"
+
+
+def _snapshot_from_conn(conn: Any) -> dict:
+    """Snapshot canônico numa única conexão (v4).
+
+    Inclui personas reais, sites vinculados, vínculo de profiles, `all_enabled`
+    e scripts. Exclui `all` e sites só em `all` (warning separado).
+    """
+    persona_rows = conn.execute(
+        "SELECT id, name, enabled, sort_order FROM personas"
+        " WHERE id != 'all' ORDER BY sort_order, name"
+    ).fetchall()
+    all_row = conn.execute(
+        "SELECT enabled FROM personas WHERE id = 'all'"
+    ).fetchone()
+
+    personas: list[dict] = []
+    linked_site_ids: set[str] = set()
+    for row in persona_rows:
+        links = conn.execute(
+            "SELECT app_id FROM persona_sites WHERE persona_id = ?"
+            " ORDER BY app_id",
+            (row["id"],),
+        ).fetchall()
+        site_ids = sorted(link["app_id"] for link in links)
+        linked_site_ids.update(site_ids)
+        personas.append({
+            "id": row["id"],
+            "name": row["name"],
+            "enabled": bool(row["enabled"]),
+            "sort_order": row["sort_order"],
+            "site_ids": site_ids,
+        })
+
+    sites: list[dict] = []
+    profiles: list[dict] = []
+    if linked_site_ids:
+        placeholders = ",".join("?" * len(linked_site_ids))
+        site_rows = conn.execute(
+            f"SELECT app_id, name, url, icon_url, profile_id FROM sites"
+            f" WHERE app_id IN ({placeholders}) ORDER BY app_id",
+            sorted(linked_site_ids),
+        ).fetchall()
+        for row in site_rows:
+            sites.append({
+                "app_id": row["app_id"],
+                "name": row["name"],
+                "url": row["url"],
+                "icon_url": row["icon_url"],
+            })
+            if row["profile_id"]:
+                profiles.append({
+                    "app_id": row["app_id"],
+                    "profile_id": row["profile_id"],
+                    "state": _profile_state(row["profile_id"]),
+                })
+
+    scripts = []
+    for row in conn.execute(
+        "SELECT id, title, description, prefs, sort_order FROM scripts"
+        " ORDER BY title COLLATE NOCASE, sort_order"
+    ).fetchall():
+        scripts.append({
+            "id": row["id"],
+            "title": row["title"],
+            "description": row["description"],
+            "prefs": json.loads(row["prefs"]),
+            "sort_order": row["sort_order"],
+        })
+
+    return {
+        "personas": personas,
+        "sites": sites,
+        "profiles": profiles,
+        "all_enabled": bool(all_row["enabled"]) if all_row is not None else False,
+        "scripts": scripts,
+    }
+
+
+def _canonical_snapshot(snapshot: dict) -> dict:
+    """Remove campos voláteis para o hash de comparação."""
+    return {
+        "personas": snapshot.get("personas", []),
+        "sites": snapshot.get("sites", []),
+        "profiles": [
+            {"app_id": p.get("app_id"), "profile_id": p.get("profile_id")}
+            for p in snapshot.get("profiles", [])
+        ],
+        "all_enabled": bool(snapshot.get("all_enabled")),
+        "scripts": snapshot.get("scripts", []),
+    }
+
+
+def snapshot_hash(snapshot: dict) -> str:
+    canonical = _canonical_snapshot(snapshot)
+    blob = json.dumps(
+        canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
+
+
+def snapshot_counts(snapshot: dict) -> dict:
+    return {
+        "personas": len(snapshot.get("personas", [])),
+        "sites": len(snapshot.get("sites", [])),
+        "profiles": len(snapshot.get("profiles", [])),
+        "scripts": len(snapshot.get("scripts", [])),
+    }
+
+
+def unlinked_sites(*, conn: Any | None = None) -> list[dict]:
+    """Sites sem vínculo com persona além de `all` (warning do backup)."""
+    from pwm.db import get_connection
+
+    def _query(c: Any) -> list[dict]:
+        rows = c.execute(
+            "SELECT s.app_id, s.name, s.url FROM sites s"
+            " WHERE NOT EXISTS ("
+            "   SELECT 1 FROM persona_sites ps"
+            "   WHERE ps.app_id = s.app_id AND ps.persona_id != 'all'"
+            " ) ORDER BY s.name COLLATE NOCASE, s.app_id"
+        ).fetchall()
+        return [
+            {"app_id": r["app_id"], "name": r["name"], "url": r["url"]}
+            for r in rows
+        ]
+
+    if conn is not None:
+        return _query(conn)
+    with get_connection() as c:
+        return _query(c)
+
+
+def _salt_fp_current() -> str:
+    vault = load_vault()
+    if not vault or not vault.get("salt_b64"):
+        return ""
+    try:
+        return _salt_fp(base64.b64decode(vault["salt_b64"]))
+    except Exception:  # noqa: BLE001 — descritor ilegível não quebra backup
+        return ""
+
+
+def _latest_path() -> Path:
+    return config.BACKUP_DIR / LATEST_BACKUP_NAME
+
+
+def latest_backup() -> dict | None:
+    """Ponteiro do backup mais recente criado (latest da operação)."""
+    path = _latest_path()
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def is_latest_backup(backup_id: str) -> bool:
+    latest = latest_backup()
+    return bool(latest and latest.get("backup_id") == backup_id)
+
+
+def _write_latest(backup_id: str, operation_id: str, created_at: str) -> None:
+    path = _latest_path()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(
+        json.dumps(
+            {
+                "backup_id": backup_id,
+                "operation_id": operation_id,
+                "created_at": created_at,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    os.chmod(tmp, 0o600)
+    tmp.replace(path)
+
+
+def _write_backup_file(path: Path, payload: dict) -> None:
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    os.chmod(path, 0o600)
+
+
+def _write_env_bak(backup_dir: Path) -> str | None:
+    """Copia só a linha ADMIN_PASSWORD_HASH do .env para env.bak 0600."""
+    env = config.ENV_FILE
+    if not env.is_file():
+        return None
+    try:
+        lines = env.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    hash_line = next(
+        (line.strip() for line in lines if line.startswith("ADMIN_PASSWORD_HASH=")),
+        None,
+    )
+    if not hash_line or hash_line == "ADMIN_PASSWORD_HASH=":
+        return None
+    target = backup_dir / "env.bak"
+    target.write_text(hash_line + "\n", encoding="utf-8")
+    os.chmod(target, 0o600)
+    return str(target)
+
+
+def backup_personas_scripts(
+    *,
+    operation_id: str | None = None,
+    acknowledge_unlinked: bool = False,
+) -> dict:
+    """Saga step 1 (v4): snapshot canônico de personas/sites/scripts.
+
+    Plaintext por contrato. Grava manifest com `state_sha256`, contagens,
+    `salt_fp`, `operation_id`, `unlinked_sites` e `env.bak` (0600). Atualiza
+    o ponteiro `pre-switch-latest`. Falha de escrita aborta a saga.
+    """
+    from pwm.db import get_connection
+
+    operation_id = operation_id or uuid.uuid4().hex
+    created_at = datetime.now(UTC).isoformat(timespec="seconds")
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+
+    with get_connection() as conn:
+        snapshot = _snapshot_from_conn(conn)
+        unlinked = unlinked_sites(conn=conn)
+
+    backup_dir: Path | None = None
+    backup_id = ""
+    for _ in range(3):
+        candidate = f"{_PRE_SWITCH_PREFIX}{stamp}-{os.urandom(4).hex()}"
+        target = config.BACKUP_DIR / candidate
+        try:
+            target.mkdir(parents=True, exist_ok=False, mode=0o700)
+        except FileExistsError:
+            continue
+        backup_dir = target
+        backup_id = candidate
+        break
+    if backup_dir is None:
+        raise RuntimeError("Não foi possível reservar o diretório do backup.")
+    os.chmod(backup_dir, 0o700)
+
+    personas_payload = {
+        "format": "pwm-personas",
+        "version": 1,
+        "exported_at": created_at,
+        "personas": snapshot["personas"],
+        "sites": snapshot["sites"],
+        "profiles": snapshot["profiles"],
+        "all_enabled": snapshot["all_enabled"],
+    }
+    scripts_payload = {
+        "format": "pwm-scripts",
+        "version": 1,
+        "exported_at": created_at,
+        "scripts": snapshot["scripts"],
+    }
+    payloads = {
+        "personas.json": personas_payload,
+        "scripts.json": scripts_payload,
+    }
+    manifest: dict = {
+        "backup_id": backup_id,
+        "operation_id": operation_id,
+        "created_at": created_at,
+        "salt_fp": _salt_fp_current(),
+        "state_sha256": snapshot_hash(snapshot),
+        "counts": snapshot_counts(snapshot),
+        "acknowledge_unlinked": bool(acknowledge_unlinked),
+        "unlinked_sites": unlinked,
+        "files": {},
+    }
+    for filename, payload in payloads.items():
+        target = backup_dir / filename
+        _write_backup_file(target, payload)
+        manifest["files"][filename] = {
+            "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+            "count": len(payload.get(filename.removesuffix(".json"), [])),
+        }
+    env_bak = _write_env_bak(backup_dir)
+    if env_bak:
+        manifest["env_bak"] = env_bak
+    _write_backup_file(backup_dir / "manifest.json", manifest)
+    _write_latest(backup_id, operation_id, created_at)
+    log.info("backup pré-troca criado: %s", backup_dir)
+    return {
+        "backup_id": backup_id,
+        "operation_id": operation_id,
+        "dir": str(backup_dir),
+        "created_at": created_at,
+        "personas": manifest["counts"]["personas"],
+        "sites": manifest["counts"]["sites"],
+        "profiles": manifest["counts"]["profiles"],
+        "scripts": manifest["counts"]["scripts"],
+        "unlinked_sites": unlinked,
+    }
+
+
+def _load_backup_payloads(backup_dir: Path) -> tuple[dict, dict]:
+    personas_payload = json.loads(
+        (backup_dir / "personas.json").read_text(encoding="utf-8")
+    )
+    scripts_payload = json.loads(
+        (backup_dir / "scripts.json").read_text(encoding="utf-8")
+    )
+    if not isinstance(personas_payload, dict) or not isinstance(
+        scripts_payload, dict
+    ):
+        raise TypeError("Payload de backup inválido.")
+    return personas_payload, scripts_payload
+
+
+def _snapshot_from_backup(personas_payload: dict, scripts_payload: dict) -> dict:
+    return {
+        "personas": personas_payload.get("personas", []),
+        "sites": personas_payload.get("sites", []),
+        "profiles": personas_payload.get("profiles", []),
+        "all_enabled": bool(personas_payload.get("all_enabled")),
+        "scripts": scripts_payload.get("scripts", []),
+    }
+
+
+def verify_pre_switch_backup(backup_id: str) -> dict:
+    """Saga step 2 (v4): valida manifest/arquivos/estrutura do backup.
+
+    FileNotFoundError = id inexistente; RuntimeError = corrompido. A
+    comparação com o estado atual é feita por `compare_backup_to_current`.
+    """
+    backup_dir = password_switch_backup_path(backup_id)
+    manifest_path = backup_dir / "manifest.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Backup inexistente: {backup_id}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise TypeError("Manifest do backup inválido.")
+    if manifest.get("backup_id") not in (None, backup_id):
+        raise RuntimeError("Manifest de outro backup.")
+    files = manifest.get("files")
+    if not isinstance(files, dict):
+        raise TypeError("Manifest sem mapa de arquivos.")
+    missing = [name for name in _BACKUP_REQUIRED_FILES if name not in files]
+    if missing:
+        raise RuntimeError(f"Manifest sem arquivo obrigatório: {missing[0]}")
+    report: dict = {
+        "backup_id": backup_id,
+        "operation_id": manifest.get("operation_id"),
+        "created_at": manifest.get("created_at"),
+        "salt_fp": manifest.get("salt_fp"),
+        "state_sha256": manifest.get("state_sha256"),
+        "counts": manifest.get("counts", {}),
+        "unlinked_sites": manifest.get("unlinked_sites", []),
+        "dir": str(backup_dir),
+        "files": {},
+    }
+    for filename in _BACKUP_REQUIRED_FILES:
+        entry = files.get(filename)
+        if not isinstance(entry, dict):
+            raise TypeError(f"Entrada de arquivo inválida: {filename}")
+        target = backup_dir / filename
+        if not target.is_file():
+            raise RuntimeError(f"Arquivo ausente no backup: {filename}")
+        digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        if digest != entry.get("sha256"):
+            raise RuntimeError(f"Checksum divergente: {filename}")
+        payload = json.loads(target.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            raise TypeError(f"Payload inválido: {filename}")
+        key = filename.removesuffix(".json")
+        items = payload.get(key)
+        if not isinstance(items, list):
+            raise TypeError(f"Lista inválida: {filename}")
+        if len(items) != entry.get("count"):
+            raise RuntimeError(f"Contagem divergente: {filename}")
+        report["files"][filename] = {"count": len(items)}
+    personas_payload, scripts_payload = _load_backup_payloads(backup_dir)
+    snapshot = _snapshot_from_backup(personas_payload, scripts_payload)
+    expected = manifest.get("state_sha256")
+    if expected and snapshot_hash(snapshot) != expected:
+        raise RuntimeError("Hash do snapshot do backup não confere.")
+    report["snapshot"] = snapshot
+    return report
+
+
+def _diff_snapshot(backup: dict, current: dict) -> dict:
+    def by_id(items: list[dict], key: str) -> dict:
+        return {str(item.get(key)): item for item in items if item.get(key)}
+
+    diffs: dict[str, Any] = {
+        "personas_added": [],
+        "personas_removed": [],
+        "personas_changed": [],
+        "sites_added": [],
+        "sites_removed": [],
+        "sites_changed": [],
+        "scripts_added": [],
+        "scripts_removed": [],
+        "scripts_changed": [],
+        "all_enabled_changed": False,
+        "profiles_changed": [],
+    }
+    b_personas = by_id(backup.get("personas", []), "id")
+    c_personas = by_id(current.get("personas", []), "id")
+    diffs["personas_added"] = sorted(set(c_personas) - set(b_personas))
+    diffs["personas_removed"] = sorted(set(b_personas) - set(c_personas))
+    for pid in sorted(set(b_personas) & set(c_personas)):
+        if b_personas[pid] != c_personas[pid]:
+            diffs["personas_changed"].append(pid)
+
+    b_sites = by_id(backup.get("sites", []), "app_id")
+    c_sites = by_id(current.get("sites", []), "app_id")
+    diffs["sites_added"] = sorted(set(c_sites) - set(b_sites))
+    diffs["sites_removed"] = sorted(set(b_sites) - set(c_sites))
+    for app_id in sorted(set(b_sites) & set(c_sites)):
+        if b_sites[app_id] != c_sites[app_id]:
+            diffs["sites_changed"].append(app_id)
+
+    b_scripts = by_id(backup.get("scripts", []), "id")
+    c_scripts = by_id(current.get("scripts", []), "id")
+    diffs["scripts_added"] = sorted(set(c_scripts) - set(b_scripts))
+    diffs["scripts_removed"] = sorted(set(b_scripts) - set(c_scripts))
+    for sid in sorted(set(b_scripts) & set(c_scripts)):
+        if b_scripts[sid] != c_scripts[sid]:
+            diffs["scripts_changed"].append(sid)
+
+    diffs["all_enabled_changed"] = bool(backup.get("all_enabled")) != bool(
+        current.get("all_enabled")
+    )
+    b_profiles = {
+        (p.get("app_id"), p.get("profile_id"))
+        for p in backup.get("profiles", [])
+    }
+    c_profiles = {
+        (p.get("app_id"), p.get("profile_id"))
+        for p in current.get("profiles", [])
+    }
+    diffs["profiles_changed"] = sorted(
+        [list(x) for x in b_profiles ^ c_profiles]
+    )
+    return diffs
+
+
+def compare_backup_to_current(
+    backup_id: str,
+    *,
+    require_latest: bool = True,
+) -> dict:
+    """Compara o backup C com o estado atual (v4).
+
+    Retorna `{ok, reason, differences, backup_counts, current_counts,
+    unlinked_sites, ...}`. Não levanta para stale/latest: o chamador mapeia
+    em 409. Levanta para backup inexistente/corrompido.
+    """
+    from pwm.db import get_connection
+
+    report = verify_pre_switch_backup(backup_id)
+    if require_latest and not is_latest_backup(backup_id):
+        return {
+            "ok": False,
+            "reason": "backup_not_current",
+            "hint": "Este backup não é o mais recente; verifique o último.",
+            "latest": latest_backup(),
+            **{k: report[k] for k in (
+                "backup_id", "operation_id", "created_at", "salt_fp",
+                "counts", "unlinked_sites",
+            )},
+        }
+    with get_connection() as conn:
+        current = _snapshot_from_conn(conn)
+        current_unlinked = unlinked_sites(conn=conn)
+    backup_snapshot = report.pop("snapshot")
+    backup_hash = snapshot_hash(backup_snapshot)
+    current_hash = snapshot_hash(current)
+    manifest_salt = report.get("salt_fp")
+    current_salt = _salt_fp_current()
+    if manifest_salt and current_salt and manifest_salt != current_salt:
+        return {
+            "ok": False,
+            "reason": "backup_wrong_installation",
+            "hint": "O backup veio de outra instalação (salt divergente).",
+            "backup_counts": snapshot_counts(backup_snapshot),
+            "current_counts": snapshot_counts(current),
+            "unlinked_sites": current_unlinked,
+            **{k: report[k] for k in (
+                "backup_id", "operation_id", "created_at", "salt_fp", "counts",
+            )},
+        }
+    if backup_hash == current_hash:
+        return {
+            "ok": True,
+            "backup_counts": snapshot_counts(backup_snapshot),
+            "current_counts": snapshot_counts(current),
+            "unlinked_sites": current_unlinked,
+            **{k: report[k] for k in (
+                "backup_id", "operation_id", "created_at", "salt_fp", "counts",
+            )},
+        }
+    return {
+        "ok": False,
+        "reason": "backup_stale",
+        "hint": "O estado atual mudou depois do backup; crie um novo backup.",
+        "backup_counts": snapshot_counts(backup_snapshot),
+        "current_counts": snapshot_counts(current),
+        "differences": _diff_snapshot(backup_snapshot, current),
+        "unlinked_sites": current_unlinked,
+        **{k: report[k] for k in (
+            "backup_id", "operation_id", "created_at", "salt_fp", "counts",
+        )},
+    }
+
+
+def restore_admin_from_backup(backup_id: str) -> bool:
+    """Restaura só o hash da admin do env.bak (rollback de falha tratada)."""
+    from pwm.config import restore_admin_hash
+
+    env_bak = password_switch_backup_path(backup_id) / "env.bak"
+    if not env_bak.is_file():
+        return False
+    line = env_bak.read_text(encoding="utf-8").strip()
+    if not line.startswith("ADMIN_PASSWORD_HASH="):
+        return False
+    restore_admin_hash(line.split("=", 1)[1])
+    return True
+
+
+def restore_pre_switch_backup(
+    backup_id: str,
+    *,
+    restore_admin: bool = True,
+    key: bytes | None = None,
+) -> dict:
+    """One-click restore (v4): replace personas/scripts + env.bak.
+
+    Não exige igualdade com o estado atual (o restore é para o estado
+    pré-troca). Não apaga sites, `all`/`temp-new`, `desktop_files` nem o DB.
+    """
+    from pwm import personas
+    from pwm import scripts as scripts_mod
+    from pwm.config import restore_admin_hash
+
+    report = verify_pre_switch_backup(backup_id)
+    backup_dir = Path(report["dir"])
+    personas_payload, scripts_payload = _load_backup_payloads(backup_dir)
+    p_report = personas.import_personas(
+        personas_payload,
+        replace=True,
+        key=key,
+        protected_ids={"all", "temp-new"},
+    )
+    s_report = scripts_mod.import_scripts(scripts_payload, replace=True)
+    admin_restored = False
+    env_bak = backup_dir / "env.bak"
+    if restore_admin and env_bak.is_file():
+        line = env_bak.read_text(encoding="utf-8").strip()
+        if line.startswith("ADMIN_PASSWORD_HASH="):
+            restore_admin_hash(line.split("=", 1)[1])
+            admin_restored = True
+    return {
+        "backup_id": backup_id,
+        "personas": p_report,
+        "scripts": s_report,
+        "admin_restored": admin_restored,
+    }
+
+
+def run_password_switch(
+    old_key: bytes,
+    new_key: bytes,
+    *,
+    lock: Any | None = None,
+) -> dict:
+    """Troca de senha mestra por fases monotônicas retomáveis (v1 §4.5/D5;
+    ciclo v2 do plano change-master-password-cycle §10: SEM re-encrypt).
+
+    Fases: decrypt (chave velha; no-op — o guard do chamador já exige
+    0 `.aes`) → **rekey do SQLCipher** (banco cifrado NOVO; chave velha
+    ainda na RAM — P4) → reconfirm (sentinela nova). Os perfis NÃO são
+    re-cifrados (decisão do dono, 2026-10-18): o guard garante tudo
+    descriptografado antes e o ciclo segue o fresh-start pós-first-run —
+    tudo continua aberto; o lock normal re-sela com a chave nova quando o
+    dono quiser (o selo dos metadados deriva da vault key).
+
+    Contrato de entrada: precondições já validadas pelo chamador (CLI/API
+    via `switch_precondition`) — 0 perfis `.aes` (SEMPRE, inclusive
+    retomada), sem pendências, sem perfis em uso, e a sentinela confere
+    exatamente com a chave candidata (prova do chamador via
+    `verify_sentinel`, pois a senha nunca chega como bytes brutos aqui
+    além das chaves derivadas). Retomada: `vault.mode ==
+    "password_switch"` decide a fase pelo estado do disco.
+    """
+    state = read_vault_state() or {}
+    mode = state.get("mode")
+    if mode == "db_migration":
+        raise RuntimeError("Migração do cofre em andamento; conclua-a antes.")
+    del state, mode
+
+    # v4: prova a chave antiga no sentinel, mas só remove o sentinel depois
+    # que a fase decrypt passou. Se decrypt/metadados falharem, DB e sentinel
+    # continuam antigos e consistentes. Depois do rekey, o sentinel nunca é
+    # antigo: ele é removido antes do rekey e recriado no reconfirm.
+    sentinel_was_present = sentinel_exists()
+    if sentinel_was_present and not verify_sentinel(old_key):
+        # Recuperação de crash v3 (DB já rekeyado, sentinel antigo): se a
+        # chave atual abre o DB e é a própria retomada old==new, o sentinel
+        # é obsoleto e pode ser removido; o reconfirm cria o novo.
+        from pwm import db as _db_resume
+
+        if old_key == new_key and _db_resume.key_opens_database(
+            _db_resume.derive_db_key(old_key)
+        ):
+            invalidate_sentinel()
+            sentinel_was_present = False
+        else:
+            raise VaultKeyMismatch(SENTINEL_MISMATCH)
+    if lock is not None:
+        lock.update(phase="decrypt")
+        lock.check("decrypt")
+
+    # --- fase 1: decrypt-all (idempotente: presença de .aes decide) ---
+    record_vault_state("password_switch", stage="decrypt")
+    from pwm import maintenance as _maintenance
+
+    _maintenance.touch_marker(phase="decrypt")
+    stage_decrypt = _switch_decrypt(old_key)
+    if stage_decrypt["failed"] or stage_decrypt["skipped"]:
+        return {
+            "stage": "decrypt",
+            "complete": False,
+            **stage_decrypt,
+        }
+    if sentinel_was_present:
+        invalidate_sentinel()
+
+    # --- fase 2: rekey do SQLCipher (P4: a db_key deriva da senha — sem
+    # esta fase o próximo unlock não abre o DB). ANTES do reconfirm de
+    # propósito: a chave ANTIGA ainda está viva na RAM/sentinela, e é ela
+    # que precisa abrir o DB para o export; depois do reconfirm a senha
+    # velha não existe mais (retomada só teria a nova). ---
+    record_vault_state("password_switch", stage="rekey")
+    if lock is not None:
+        lock.update(phase="rekey")
+        # Ainda é seguro cancelar até aqui: o DB não foi re-chaveado.
+        lock.check("decrypt")
+    try:
+        from pwm import db as _db
+
+        rekeyed = _db.rekey_database(new_key)
+    except Exception as e:  # noqa: BLE001 — fase retomável (crash/falha de IO)
+        return {
+            "stage": "rekey",
+            "complete": False,
+            "decrypt": stage_decrypt,
+            "failed": [{"id": "database", "error": str(e)}],
+        }
+
+    # --- fase 3: reconfirm — sentinela nova (0 `.aes` no meio) ---
+    record_vault_state("password_switch", stage="reconfirm")
+    _maintenance.touch_marker(phase="reconfirm", rekey_done=True)
+    if lock is not None:
+        lock.update(phase="reconfirm", rekey_done=True)
+        lock.check("reconfirm")
+    stage_reconfirm = _switch_reconfirm(new_key)
+
+    clear_vault_state()
+    return {
+        "stage": "reconfirm",
+        "complete": True,
+        "rekeyed": rekeyed,
+        "decrypt": stage_decrypt,
+        "reconfirm": stage_reconfirm,
+    }
+
+
+def _switch_decrypt(old_key: bytes) -> dict:
+    """Fase 1: decifra todos os `.aes` dos dois namespaces para diretórios.
+
+    Idempotente: `.aes` sem diretório-alvo é decifrado; sem `.aes` é no-op.
+    Copia de `restore_all` com relatório próprio (phases do plano v1).
+    """
+    from pwm import profiles_io, session
+
+    results: dict[str, list] = {"decrypted": [], "skipped": [], "failed": []}
+    from pwm import config as _config
+
+    real_ids: list[str] = []
+    if _config.REAL_ARCHIVE_DIR.exists():
+        real_ids = sorted(p.stem for p in _config.REAL_ARCHIVE_DIR.glob("*.aes"))
+    for pid in real_ids:
+        try:
+            res = session.unlock_profile(pid, old_key)
+            if res.status == "unlocked" and not profiles_io.archive_path(pid).exists():
+                results["decrypted"].append(pid)
+            else:
+                # noop = dir + `.aes` coexistindo (real_pending_decrypt): a
+                # resolução é manual — a troca de senha não escolhe lado.
+                results["failed"].append({"id": pid, "error": res.reason})
+        except Exception as e:  # noqa: BLE001 — batch: um falho não derruba os demais
+            results["failed"].append({"id": pid, "error": str(e)})
+
+    manager_ids: list[str] = []
+    if _config.PROFILES_DIR.exists():
+        manager_ids = sorted(p.stem for p in _config.PROFILES_DIR.glob("*.aes"))
+    for pid in manager_ids:
+        try:
+            session.restore_profile(pid, old_key)
+            results["decrypted"].append(pid)
+        except Exception as e:  # noqa: BLE001
+            results["failed"].append({"id": pid, "error": str(e)})
+
+    # D9 (v3): o selo dos metadados vive no domínio da vault key — a fase
+    # decrypt desela o inventário com `meta_key_old`; falha individual entra
+    # em `failed` (aborta o switch: um metadado selado com a chave antiga
+    # viraria irrecuperável depois do reconfirm).
+    from pwm import meta
+
+    meta_report = meta.unseal_all(old_key)
+    results["decrypted"].extend(str(p) for p in meta_report["sealed"])
+    results["failed"].extend(meta_report["failed"])
+
+    return results
+
+
+def _switch_reconfirm(new_key: bytes) -> dict:
+    """Fase 2: exige 0 `.aes` e troca a sentinela para a nova chave."""
+    archives = archived_profiles()
+    if archives:
+        raise VaultKeyMismatch(
+            "A troca de senha precisa de todos os perfis descriptografados "
+            f"antes da confirmação (restam {len(archives)} `.aes`)."
+        )
+    invalidate_sentinel()
+    create_sentinel(new_key)
+    return {"created": True}
+
+
 # ------------------------------------------------------------------
 # Export / import (rescue / troca de máquina)
 # ------------------------------------------------------------------
+
+
+# Formato do manifest embutido no bundle (plano v1 §4.4/D4): torna legível
+# um backup fora da CLI estruturada (paste de HD, Live USB) — o sistema
+# entende o estado do bundle sem abrir nenhum `.aes`.
+BUNDLE_FORMAT = "pwm-vault-export"
+BUNDLE_VERSION = 1
+SALT_FP_SIZE = 8
+
+
+class BundleEncryptedState(ValueError):
+    """Export otimista (`--plaintext`) recusado: existem `.aes` no bundle source."""
+
+
+def bundle_archive_counts(
+    profiles_dir: Path | None = None,
+    real_archive_dir: Path | None = None,
+) -> dict[str, int]:
+    """Contagem de `.aes` dos dois namespaces (manager + perfis reais)."""
+    profiles = profiles_dir or config.PROFILES_DIR
+    real_archives = real_archive_dir or config.REAL_ARCHIVE_DIR
+    return {
+        "aes_manager": len(list(profiles.glob("*.aes"))) if profiles.exists() else 0,
+        "aes_real": len(list(real_archives.glob("*.aes"))) if real_archives.exists() else 0,
+    }
+
+
+def _salt_fp(salt: bytes) -> str:
+    """Impressão digital curta do salt (8 primeiros bytes em hex)."""
+    return salt[:SALT_FP_SIZE].hex()
 
 
 def export_bundle(
     dest: Path,
     profiles_dir: Path | None = None,
     real_archive_dir: Path | None = None,
+    plaintext: bool = False,
 ) -> Path:
-    """Empacota cópias do manager + profiles reais + vault.json + README."""
+    """Empacota cópias do manager + profiles reais + vault.json + manifest/README.
+
+    `plaintext=True` (fluxo otimista, plano v1 §4.4/D4): recusa com
+    `BundleEncryptedState` se existir QUALQUER `.aes` nos dois namespaces —
+    nada cifrado sai da máquina. Sem flag: estado misto permitido (é também
+    a rota de recuperação catastrófica enquanto a CLI responte), com counts
+    no manifest embutido.
+    """
     profiles = profiles_dir or config.PROFILES_DIR
     real_archives = real_archive_dir or config.REAL_ARCHIVE_DIR
     vault_path = _vault_path()
-    load_or_create_vault()  # garante que o vault.json existe
+    counts = bundle_archive_counts(profiles, real_archives)
+
+    if plaintext and (counts["aes_manager"] or counts["aes_real"]):
+        raise BundleEncryptedState(
+            f"Export plaintext recusado: {counts['aes_manager'] + counts['aes_real']} "
+            "arquivo(s) `.aes` presentes. Descriptografe tudo primeiro ou use o "
+            "export padrão (com `.aes`, legível só com a senha de origem)."
+        )
+
+    vault = load_or_create_vault()  # garante que o vault.json existe
+    manifest = {
+        "format": BUNDLE_FORMAT,
+        "version": BUNDLE_VERSION,
+        **counts,
+        "salt_fp": _salt_fp(base64.b64decode(vault["salt_b64"])),
+        "sentinel": sentinel_exists(),
+        "created_at": datetime.now(UTC).isoformat(),
+    }
 
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -302,6 +1358,11 @@ def export_bundle(
         _add_tree(tar, real_archives, "real-profiles")
         if vault_path.exists():
             tar.add(vault_path, arcname="vault.json")
+        manifest_blob = json.dumps(manifest, indent=2).encode("utf-8")
+        info = tarfile.TarInfo("manifest.json")
+        info.size = len(manifest_blob)
+        info.mtime = 0
+        tar.addfile(info, io.BytesIO(manifest_blob))
         scripts_payload = _bundle_scripts_payload()
         if scripts_payload is not None:
             blob = json.dumps(
@@ -403,14 +1464,131 @@ def _apply_imported_scripts(payload: dict) -> None:
     )
 
 
-def import_bundle(src: Path, dest_dir: Path | None = None) -> None:
-    """Restaura profiles/, vault.json e scripts a partir de um bundle."""
+def read_bundle_manifest(src: Path) -> dict:
+    """Lê `manifest.json` do bundle; fallback legado conta os membros do tar.
+
+    Bundles pré-manifest (v1.1 e anteriores) continuam importáveis: as
+    contagens vêm de `profiles/**.aes`/`real-profiles/**.aes` e `salt_fp`
+    fica ausente (sem comparação possível).
+    """
+    src = Path(src)
+    with tarfile.open(src, "r:gz") as tar:
+        try:
+            member = tar.getmember("manifest.json")
+        except KeyError:
+            aes_manager = sum(1 for m in tar.getmembers() if m.name.startswith("profiles/") and m.name.endswith(".aes"))
+            aes_real = sum(
+                1 for m in tar.getmembers()
+                if m.name.startswith("real-profiles/") and m.name.endswith(".aes")
+            )
+            return {
+                "format": BUNDLE_FORMAT,
+                "version": 0,
+                "aes_manager": aes_manager,
+                "aes_real": aes_real,
+                "salt_fp": None,
+                "sentinel": False,
+            }
+        fh = tar.extractfile(member)
+        if fh is None:
+            raise ValueError("manifest.json ilegível no bundle")
+        manifest = json.loads(fh.read().decode("utf-8"))
+        if not isinstance(manifest, dict):
+            raise TypeError("manifest.json no formato inesperado")
+        return manifest
+
+
+class BundleSaltMismatch(ValueError):
+    """`salt_fp` do manifest diverge do vault em disco e `confirm` não veio."""
+
+
+def _envelope_members(tar: tarfile.TarFile) -> dict[str, str]:
+    """Membros `addons/<nome>.json` do bundle (v3/D12): `(member, nome)`.
+
+    Nomes com subcaminho/traversal são IGNORADOS (o palco antigo não existe
+    mais: o destino é o inventário do selo); sanitização segue o contrato de
+    `persist_envelope` (`/` → `_`).
+    """
+    out: dict[str, str] = {}
+    for member in tar.getmembers():
+        if not (member.isfile() and member.name.startswith("addons/")
+                and member.name.endswith(".json")):
+            continue
+        stem = member.name[len("addons/"):]
+        if not stem or "/" in stem or "\\" in stem:
+            log.warning("membro addons/ inesperado ignorado no import: %s", member.name)
+            continue
+        out[member.name] = stem.replace("/", "_")
+    return out
+
+
+def _write_extracted_envelopes(tar: tarfile.TarFile, members: dict[str, str], dest_dir: Path) -> int:
+    """Extrai envelopes do bundle DIRETO para `addon-envelopes/` (v3/D12):
+    o plaintext nasce já dentro do inventário do selo — o lock seguinte
+    (ou o re-selo do atexit do CLI) o cobre. Escrita atômica 0600."""
+    import os as _os
+
+    env_dir = dest_dir / "addon-envelopes"
+    written = 0
+    for member_name, stem in sorted(members.items()):
+        fh = tar.extractfile(member_name)
+        if fh is None:
+            continue
+        env_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        target = env_dir / stem
+        tmp = target.with_suffix(".json.tmp")
+        try:
+            tmp.write_bytes(fh.read())
+            tmp.replace(target)
+            _os.chmod(target, 0o600)
+            written += 1
+        except OSError as e:
+            tmp.unlink(missing_ok=True)
+            log.warning("envelope do bundle não extraído (%s): %s", stem, e)
+    return written
+
+
+def import_bundle(
+    src: Path,
+    dest_dir: Path | None = None,
+    *,
+    confirm: bool = False,
+) -> dict:
+    """Restaura profiles/, vault.json e scripts a partir de um bundle.
+
+    Confirmar salt importado (plano v1 §4.4/D4): `salt_fp` do manifest divergente
+    do vault em disco exige `confirm=True` (CLI: prompt; API: campo `confirmed`)
+    — sobrescreve o salt local e os `.aes` locais deixam de ser abríveis.
+
+    v3/D12: membros `addons/<id>.json` extraídos para `addon-envelopes/`
+    (inventário do selo) — nunca para um palco solto em `data/addons/`.
+
+    Retorna resumo `{aes_manager, aes_real, salt_fp, sentinel_born: bool}`.
+    """
     dest_dir = dest_dir or config.DATA_DIR
     src = Path(src)
+    manifest = read_bundle_manifest(src)
+    current = load_vault()
+    if (
+        manifest.get("salt_fp")
+        and current
+        and _salt_fp(base64.b64decode(current["salt_b64"])) != manifest["salt_fp"]
+        and not confirm
+    ):
+        raise BundleSaltMismatch(
+            "O bundle vem de uma instalação com salt diferente. Restaurar "
+            "sobrescreve este vault: `.aes` locais deixam de ser abríveis "
+            "nesta máquina. Repita com confirmação explícita para prosseguir."
+        )
+
     with tarfile.open(src, "r:gz") as tar:
         # lê ANTES da extração: scripts.json não pode cair no DATA_DIR
         scripts_payload = _read_scripts_member(tar)
-        safe_extractall(tar, dest_dir, skip={"scripts.json"})
+        envelopes = _envelope_members(tar)
+        safe_extractall(
+            tar, dest_dir, skip={"scripts.json", *envelopes.keys()}
+        )
+        _write_extracted_envelopes(tar, envelopes, dest_dir)
     if scripts_payload is not None:
         _apply_imported_scripts(scripts_payload)
     # A chave do cofre pode ter mudado com o vault.json importado: o sentinel
@@ -418,6 +1596,40 @@ def import_bundle(src: Path, dest_dir: Path | None = None) -> None:
     # unlock auto) para o usuário reconfirmar a senha mestre.
     invalidate_sentinel()
     log.info("Bundle importado para %s", dest_dir)
+    return {
+        "aes_manager": manifest.get("aes_manager", 0),
+        "aes_real": manifest.get("aes_real", 0),
+        "salt_fp": manifest.get("salt_fp"),
+        "confirmed": confirm,
+    }
+
+
+def validate_bundle_key(src: Path, vault_key: bytes) -> bool:
+    """True se a chave abrir TODOS os `.aes` contidos no bundle (v1 §4.6).
+
+    Contraparte tar-based de `key_opens_all_archives`: o stream de decrypt
+    lê o membro direto do tar (via `pwm/crypto.py decrypt_check_stream`),
+    sem extração prévia em disco e sem plaintext materializado. Nova
+    exceção (tar inválido) propaga para o chamador tratar como 400.
+    """
+    from pwm.crypto import decrypt_check_stream
+
+    with tarfile.open(src, "r:gz") as tar:
+        aes_members = [
+            m for m in tar.getmembers()
+            if (m.name.startswith("profiles/") or m.name.startswith("real-profiles/"))
+            and m.name.endswith(".aes")
+        ]
+        for member in aes_members:
+            fin = tar.extractfile(member)
+            if fin is None:
+                return False
+            try:
+                decrypt_check_stream(fin, vault_key, member.name)
+            except Exception:  # noqa: BLE001 — binário: todos abrem ou nada
+                log.debug("Bundle key probe não passou em %s", member.name)
+                return False
+    return True
 
 
 def safe_extractall(

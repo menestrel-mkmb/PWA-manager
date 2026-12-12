@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "PWA Manager v2 - CLI Core"
 requires-python = ">=3.11"
 dependencies = [
-    "typer[all]>=0.9.0",         # CLI framework
+    "typer>=0.9.0",              # CLI framework (rich e dependencia propria abaixo)
     "cryptography>=42.0.0",      # AES-GCM, PBKDF2
     "python-dotenv>=1.0.0",      # .env loading
     "bcrypt>=4.1.0",             # Admin password hashing
@@ -12,6 +12,8 @@ dependencies = [
     "pydantic-settings>=2.1.0",  # BaseSettings (pacote separado desde o Pydantic v2)
     "rich>=13.7.0",              # Output bonito no terminal
     "fastapi>=0.110.0",          # Adapter HTTP thin (Fase 3)
+    "python-multipart>=0.0.9",   # Upload multipart (setup/restore-backup)
+    "sqlcipher3-wheels==0.5.7",  # DB cifrado em repouso (Fase 2: SQLCipher)
     "uvicorn>=0.29.0",           # Servidor ASGI localhost-only
     "pyjwt>=2.8.0",              # Sessão JWT (cookie assinado)
 ]
@@ -36,6 +38,10 @@ asyncio_mode = "auto"
 
 [tool.mypy]
 plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = "sqlcipher3.*"
+ignore_missing_imports = true
 
 [tool.ruff.lint.per-file-ignores]
 # typer.Option / fastapi Depends em defaults são os padrões idiomáticos

@@ -58,6 +58,72 @@ def get_settings() -> Settings:
     return Settings(_env_file=str(ENV_FILE))
 
 
+# --------------------------------------------------------------- admin hash
+# Ciclo v3 (plano change-master-password-cycle-v2 §3.3): a troca da senha de
+# administrador vive aqui para servir CLI e rotas com o MESMO código (a
+# escrita é o .env inteiro — arquivo de propósito único, já era assim no
+# primeiro-run `_write_admin_hash`).
+
+
+def _persist_admin_hash(hashed: str) -> None:
+    """Escrita única do ADMIN_PASSWORD_HASH (0600) + cache-clear."""
+    ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
+    ENV_FILE.write_text(f"ADMIN_PASSWORD_HASH={hashed}\n")
+    os.chmod(ENV_FILE, 0o600)
+    # load_dotenv já exportou o hash antigo para o processo: sem atualizar o
+    # ambiente, Settings (que lê env antes do .env) devolveria o hash velho
+    # até o restart.
+    os.environ["ADMIN_PASSWORD_HASH"] = hashed
+    get_settings.cache_clear()
+
+
+MAX_BCRYPT_BYTES = 72
+
+
+def validate_admin_password(password: str) -> None:
+    """bcrypt só aceita 72 BYTES (não caracteres); multibyte estoura."""
+    if len(password.encode("utf-8")) > MAX_BCRYPT_BYTES:
+        raise ValueError(
+            "Senha muito longa: o máximo é 72 bytes (não caracteres)."
+        )
+
+
+def overwrite_admin_hash(password: str) -> None:
+    """Sobrescreve ADMIN_PASSWORD_HASH (0600). A prova da senha admin ATUAL
+    é responsabilidade do chamador (bcrypt.checkpw antes de chamar)."""
+    import bcrypt
+
+    validate_admin_password(password)
+    hashed = bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
+    _persist_admin_hash(hashed)
+
+
+def restore_admin_hash(hashed: str) -> None:
+    """Restaura um hash bcrypt já calculado (env.bak do backup pré-troca).
+
+    Preserva outras linhas do `.env` (se existirem); grava 0600 e atualiza o
+    ambiente/cache para o processo atual.
+    """
+    if not hashed or not hashed.startswith(("$2a$", "$2b$", "$2y$")):
+        raise ValueError("Hash de admin inválido no env.bak.")
+    lines: list[str] = []
+    if ENV_FILE.exists():
+        try:
+            lines = [
+                line
+                for line in ENV_FILE.read_text(encoding="utf-8").splitlines()
+                if not line.startswith("ADMIN_PASSWORD_HASH=")
+            ]
+        except OSError:
+            lines = []
+    lines.append(f"ADMIN_PASSWORD_HASH={hashed}")
+    ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
+    ENV_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.chmod(ENV_FILE, 0o600)
+    os.environ["ADMIN_PASSWORD_HASH"] = hashed
+    get_settings.cache_clear()
+
+
 def ensure_directories():
     """Cria estrutura de dados idempotente. Chamado no init."""
     for d in [DATA_DIR, PROFILES_DIR, BACKUP_DIR, REAL_ARCHIVE_DIR]:

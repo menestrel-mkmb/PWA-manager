@@ -1,8 +1,9 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from adapter.dependencies import get_session_store
@@ -14,10 +15,12 @@ from adapter.routes import (
     personas,
     recovery,
     scripts,
+    setup,
     sites,
     system,
+    vault,
 )
-from pwm.db import initialize_db
+from pwm.db import DatabaseLockedError, initialize_db
 
 
 @asynccontextmanager
@@ -26,9 +29,44 @@ async def lifespan(app: FastAPI):
 
     setup_logging()
     print("🔐 PWA Manager Adapter iniciando...")
-    # Idempotente: garante schema p/ runtime_state (crypto_salt, install_mode)
-    initialize_db()
+    # v4: marker `active` com lock livre = serviço reiniciou no meio da
+    # manutenção; vira `interrupted` (não apaga o marker). O lock órfão é
+    # limpo pelo próprio flock (processo morto).
+    try:
+        from pwm import maintenance
 
+        maintenance.reconcile_startup()
+    except Exception as e:  # noqa: BLE001 — nunca derrubar o boot
+        print(f"⚠️  Reconcile do lock de manutenção falhou: {e}")
+    # F2.2 (FS-mode): DB em repouso cifrado sem chave = BOOT SEM DB. O
+    # initialize_db é idempotente — roda de novo pós-unlock (adapter/warmup).
+    try:
+        initialize_db()
+    except DatabaseLockedError:
+        print("🔒 DB cifrado em repouso: boot FS-mode (trabalho DB pós-unlock)")
+
+    if _db_openable():
+        # Fase 10 (F10-D4): sem chave não dá para descriptografar; sinaliza que há
+        # perfis ativos criptografados para a UI reconciliar no unlock.
+        _lifespan_db_work()
+    else:
+        print("⏳ Passos de DB adiados ao primeiro unlock (warm-up)")
+        yield
+        _lifespan_shutdown()
+        return
+
+    yield
+    _lifespan_shutdown()
+
+
+def _db_openable() -> bool:
+    """FS-mode: False quando o DB em disco está cipher e sem chave na RAM."""
+    from pwm.db import db_file_encrypted, get_database_key
+
+    return (not db_file_encrypted()) or get_database_key() is not None
+
+
+def _lifespan_db_work() -> None:
     # Importa sites do config.json do firefoxpwa (idempotente)
     try:
         from adapter.routes.system import _import_sites_from_config
@@ -77,9 +115,8 @@ async def lifespan(app: FastAPI):
     except Exception as e:  # noqa: BLE001 — watcher é otimização, nunca bloqueia boot
         print(f"⚠️  Watcher falhou ao iniciar: {e}")
 
-    yield
 
-    # Para watcher se estiver rodando
+def _lifespan_shutdown() -> None:
     try:
         from adapter.routes.system import _stop_watcher
         _stop_watcher()
@@ -96,6 +133,28 @@ async def lifespan(app: FastAPI):
     store = get_session_store()
     key = store.any_key()
     if key is not None:
+        # v4: durante/pós manutenção pendente, o lock de shutdown é uma
+        # mutação e deve ser pulado; os perfis seguem descriptografados e a
+        # recuperação decide o próximo passo.
+        try:
+            from pwm import maintenance
+
+            marker = maintenance.read_marker() or {}
+            if (
+                maintenance.lock_is_held()
+                or marker.get("state") in maintenance.BLOCKING_STATES
+            ):
+                print(
+                    "⏸️  Manutenção pendente: lock de shutdown pulado "
+                    "(perfis seguem como estão)"
+                )
+                store.wipe()
+                from adapter.warmup import post_lock_cleanup
+
+                post_lock_cleanup()
+                return
+        except Exception as e:  # noqa: BLE001 — nunca segurar o shutdown
+            print(f"⚠️  Checagem de manutenção no shutdown falhou: {e}")
         # Fase 11 (F11-E1): "criptografar tudo ao encerrar" é opcional.
         # Sem estado gravado (ou se a leitura falhar) -> criptografa (padrão).
         try:
@@ -120,11 +179,96 @@ async def lifespan(app: FastAPI):
             except Exception as e:  # noqa: BLE001 — nunca segurar o shutdown da máquina
                 print(f"⚠️  Lock de emergência falhou: {e}")
 
+        # v3/D5: selo dos metadados é INCONDICIONAL (fora do condicional
+        # lock_on_logout — política de metadados é separada da de perfis).
+        try:
+            from pwm import meta
+
+            seal = meta.seal_all(key)
+            print(f"🔐 Selo de metadados: {len(seal['sealed'])} selado(s), "
+                  f"{len(seal['skipped'])} conflito(s), {len(seal['failed'])} falha(s)")
+        except Exception as e:  # noqa: BLE001 — nunca segurar o shutdown da máquina
+            print(f"⚠️  Selo dos metadados falhou: {e}")
+
     wiped = store.wipe()
     print(f"🧹 Shutdown: {wiped} sessões wiped da RAM")
 
+    # F2.2: db_key sai da RAM — o arquivo em repouso fica seguro (cipher).
+    try:
+        from adapter.warmup import post_lock_cleanup
+
+        post_lock_cleanup()
+    except Exception as e:  # noqa: BLE001 — não bloquear o shutdown
+        print(f"⚠️  Cleanup da db_key no shutdown falhou: {e}")
+
 
 app = FastAPI(title="PWA Manager v2 API", lifespan=lifespan)
+
+
+# v4: guard de mutações. O middleware cobre todas as rotas HTTP; as rotas do
+# wizard de senha são a exceção porque elas mesmas decidem lock/marker/resume.
+# Login/unlock/renew e bootstrap/inspect são pré-sessão/read-only.
+_MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+_MAINTENANCE_ALLOWED_EXACT = {
+    "/api/auth/login",
+    "/api/auth/unlock",
+    "/api/auth/renew",
+    "/api/setup/bootstrap",
+    "/api/setup/inspect",
+}
+_MAINTENANCE_ALLOWED_PREFIXES = ("/api/vault/password-switch",)
+
+
+def _maintenance_allowed(path: str) -> bool:
+    return path in _MAINTENANCE_ALLOWED_EXACT or any(
+        path.startswith(prefix) for prefix in _MAINTENANCE_ALLOWED_PREFIXES
+    )
+
+
+@app.middleware("http")
+async def maintenance_guard(request: Request, call_next):
+    if request.method in _MUTATING_METHODS and not _maintenance_allowed(
+        request.url.path
+    ):
+        from pwm import maintenance
+
+        try:
+            maintenance.guard_mutation()
+        except maintenance.MaintenanceBlocked as e:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": {
+                        "reason": "maintenance_blocked",
+                        "hint": e.hint,
+                        "state": e.state,
+                    }
+                },
+            )
+        except maintenance.MaintenanceLocked as e:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": {
+                        "reason": "maintenance_locked",
+                        "hint": str(e),
+                        "state": e.metadata.get("state"),
+                    }
+                },
+            )
+    return await call_next(request)
+
+
+@app.exception_handler(DatabaseLockedError)
+async def db_locked_handler(_request, _exc: DatabaseLockedError):
+    """FS-mode (F2.2): qualquer rota DB-dependent pré-unlock → 403 fixo."""
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse(
+        status_code=403,
+        content={"detail": "Unlock necessário: faça login e desbloqueie."},
+    )
+
 
 # CORS restrito a localhost (armadilha nº 6: nunca "*" com credentials)
 app.add_middleware(
@@ -140,6 +284,7 @@ app.add_middleware(
 
 # Registra rotas
 app.include_router(auth.router)
+app.include_router(setup.router)
 app.include_router(personas.router)
 app.include_router(actions.router)
 app.include_router(system.router)
@@ -148,6 +293,7 @@ app.include_router(sites.router)
 app.include_router(effective.router)
 app.include_router(scripts.router)
 app.include_router(addons.router)
+app.include_router(vault.router)
 
 # Serve UI estática (Fase 4 consome; mount por último para não sombrear /api)
 ui_dir = Path(__file__).parent.parent / "ui"

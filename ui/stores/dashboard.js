@@ -71,7 +71,10 @@ export const useDashboardStore = defineStore("dashboard", () => {
     // contêiner mudam juntos por seção. A página DENTRO da seção Personas
     // mora em personaPage — 'estado' é a página inicial (pendências/estado).
     const mainTab = ref("personas");
-    const personaPage = ref("estado"); // "estado" | "lista"
+    // normalize-ui (D9): 'catalogo' é a home nova da seção (catálogo de
+    // personas com Novo + toggles); 'estado' = Resultante; 'lista' = página
+    // interna da persona (instalados / modo edição).
+    const personaPage = ref("catalogo"); // "catalogo" | "estado" | "lista"
 
     // Log
     const log = ref([]);
@@ -108,18 +111,6 @@ export const useDashboardStore = defineStore("dashboard", () => {
         if (!activePersona.value) return sites.value;
         const assigned = new Set(activePersona.value.site_ids || []);
         return sites.value.filter(s => assigned.has(s.app_id));
-    });
-
-    const sortedSitesForEdit = computed(() => {
-        if (!editingPersona.value) return [];
-        const assigned = new Set(editingPersona.value.site_ids || []);
-        const selected = sites.value
-            .filter(s => assigned.has(s.app_id))
-            .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
-        const unselected = sites.value
-            .filter(s => !assigned.has(s.app_id))
-            .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
-        return [...selected, ...unselected];
     });
 
     // Actions
@@ -235,6 +226,37 @@ export const useDashboardStore = defineStore("dashboard", () => {
         }
     }
 
+    // ES-D2: expiração de sessão apaga TUDO que a aba carregou — o Dashboard
+    // é desmontado em seguida, então nada resta no DOM. Preferências
+    // persistidas (installMode, lockOnLogout, addons) permanecem.
+    function reset() {
+        stopExternalPolling();
+        lastProgressAt = 0;
+        personas.value = [];
+        sites.value = [];
+        pending.value = [];
+        resultante.value = null;
+        log.value = [];
+        toasts.value = [];
+        scripts.value = [];
+        addonsList.value = [];
+        addonCapture.value = null;
+        scriptStatus.value = null;
+        scriptRun.value = null;
+        selectedScriptId.value = null;
+        selectedAddonId.value = null;
+        activePersonaId.value = null;
+        editingPersonaId.value = null;
+        currentMode.value = "runtime";
+        mainTab.value = "personas";
+        personaPage.value = "catalogo";
+        reconcilePending.value = false;
+        firefoxpwaOk.value = true;
+        activity.value = { running: false, phase: "", current: 0, total: 0, message: "" };
+        error.value = "";
+        loaded.value = false;
+    }
+
     async function togglePersona(personaId) {
         if (currentMode.value !== "runtime") {
             addLog("Saia do modo de edição antes de alternar personas.");
@@ -260,7 +282,9 @@ export const useDashboardStore = defineStore("dashboard", () => {
         try {
             const newP = await Api.post("/personas", { name: name.trim() });
             personas.value.push(newP);
+            // normalize-ui: criar no catálogo navega para a página interna
             activePersonaId.value = newP.id;
+            personaPage.value = "lista";
             addLog(`Persona '${name.trim()}' criada.`);
         } catch (e) {
             addLog(`Falha ao criar persona: ${e.message}`, false);
@@ -296,6 +320,8 @@ export const useDashboardStore = defineStore("dashboard", () => {
             personas.value = personas.value.filter(x => x.id !== id);
             if (activePersonaId.value === id) activePersonaId.value = personas.value[0]?.id || null;
             if (editingPersonaId.value === id) exitEditMode();
+            // normalize-ui: exclusão parte da página interna ⇒ volta ao catálogo
+            personaPage.value = "catalogo";
             addLog(`Persona '${p.name}' excluída.`);
         } catch (e) {
             addLog(`Falha ao excluir: ${e.message}`, false);
@@ -335,6 +361,54 @@ export const useDashboardStore = defineStore("dashboard", () => {
         }
     }
 
+    function _personasFilename(includeProfiles) {
+        const d = new Date();
+        const stamp = [
+            d.getFullYear(),
+            String(d.getMonth() + 1).padStart(2, "0"),
+            String(d.getDate()).padStart(2, "0"),
+        ].join("");
+        return includeProfiles
+            ? `pwm-personas-completo-${stamp}.json`
+            : `pwm-personas-${stamp}.json`;
+    }
+
+    // Backup portátil de personas (docs/plans/personas-backup.md): baixa o
+    // envelope JSON da API (manifesto de CRUD + sites; `--with-profiles`
+    // traz vínculos site→perfil p/ restore recuperável).
+    async function exportPersonas(includeProfiles) {
+        try {
+            const qs = includeProfiles ? "?profiles=true" : "";
+            const r = await Api.get(`/personas/export${qs}`);
+            _downloadJson(r, _personasFilename(includeProfiles));
+            addLog(
+                `Backup de personas exportado (${_personasFilename(includeProfiles)}):`
+                + ` ${r.personas?.length || 0} persona(s).`,
+            );
+        } catch (e) {
+            addLog(`Falha ao exportar personas: ${e.message}`, false);
+            pushToast(`Falha ao exportar personas: ${e.message}`, "danger");
+        }
+    }
+
+    // Importação de backup: merge por id (nunca replace via UI). Recarrega a
+    // lista do servidor e aplica em seguida (a rota seta reconcile_pending).
+    async function importPersonas(payload) {
+        try {
+            const r = await Api.post("/personas/import", payload);
+            await load();
+            if (r.reconcile_pending) reconcilePending.value = true;
+            addLog(
+                `Backup importado: ${r.created} criada(s), ${r.updated} atualizada(s),`
+                + ` ${r.removed} removida(s).`,
+            );
+            await runApply({ title: "Aplicando personas importadas..." });
+        } catch (e) {
+            addLog(`Falha ao importar personas: ${e.message}`, false);
+            pushToast(`Falha ao importar personas: ${e.message}`, "danger");
+        }
+    }
+
     async function setInstallMode(enabled) {
         if (activity.value.running) return; // reentrada (toggle ficava clicável)
         addLog("Alternando modo instalação...");
@@ -368,6 +442,11 @@ export const useDashboardStore = defineStore("dashboard", () => {
     // Entrada fixa "Estado atual" do menu lateral (página inicial de Personas)
     function selectEstadoAtual() {
         personaPage.value = "estado";
+    }
+
+    // Entrada fixa "Catálogo" do menu lateral (normalize-ui, D9)
+    function selectPersonaCatalog() {
+        personaPage.value = "catalogo";
     }
 
     // Fase 11 (F11-E1): opcional "criptografar tudo ao encerrar"
@@ -523,6 +602,12 @@ export const useDashboardStore = defineStore("dashboard", () => {
     const selectedScriptId = ref(null);
     const scriptStatus = ref(null); // {items:[{app_id,name,status,reason}], template}
     const scriptRun = ref(null);    // último batch {action, applied, skipped, failed}
+
+    // normalize-ui (D5): dinâmico sempre A→z (catálogo + menu lateral)
+    const sortedScripts = computed(() =>
+        [...scripts.value].sort((a, b) =>
+            (a.title || "").localeCompare(b.title || ""))
+    );
 
     async function loadScripts() {
         try {
@@ -731,6 +816,12 @@ export const useDashboardStore = defineStore("dashboard", () => {
     // Captura = envelope do perfil de referência; apply = lote com backup
     // raw automático + verify + rollback em divergência (decisões A1–A3).
     const addonsList = ref([]); // [{addon_id, addon_name, profiles:[{...}]}]
+
+    // normalize-ui (D5): dinâmico sempre A→z (catálogo + menu lateral)
+    const sortedAddons = computed(() =>
+        [...addonsList.value].sort((a, b) =>
+            (a.addon_name || "").localeCompare(b.addon_name || ""))
+    );
     const addonCapture = ref(null); // último envelope capturado
     // Etapa 8 (docs/scripts-tab-enhanced-v2.md): sem seleção = catálogo de
     // cards; seleção na store (espelho de selectedScriptId) sobrevive à
@@ -1245,14 +1336,17 @@ export const useDashboardStore = defineStore("dashboard", () => {
         loaded, error, log, pending, resultante, mainTab, personaPage,
         currentMode, editingPersonaId,
         activity, toasts, reconcilePending, firefoxpwaOk,
-        sortedPersonas, activePersona, editingPersona, sitesForActivePersona, sortedSitesForEdit,
-        scripts, selectedScriptId, scriptStatus, scriptRun,
-        addonsList, addonCapture, selectedAddonId,
+        sortedPersonas, activePersona, editingPersona, sitesForActivePersona,
+        scripts, sortedScripts, selectedScriptId, scriptStatus, scriptRun,
+        addonsList, sortedAddons, addonCapture, selectedAddonId,
         addonInstallMode, silentConsent, syncAddonInstallMode,
         setAddonInstallMode, setSilentConsent,
         load, addLog, togglePersona, createPersona, renamePersona, deletePersona,
+        reset,
+        exportPersonas, importPersonas,
         enterEditMode, exitEditMode, savePersonaSites,
         setInstallMode, setLockOnLogout, selectPersona, selectEstadoAtual,
+        selectPersonaCatalog,
         retryPending, closePending,
         runApply, runLock, syncSites, pushToast, loadResultante,
         loadScripts, loadScriptStatus, selectScript, closeScriptDetail,

@@ -1,4 +1,6 @@
 """Isolamento hermético: nenhum teste toca data/, .env ou /tmp reais."""
+
+import atexit
 from pathlib import Path
 
 import bcrypt
@@ -6,6 +8,20 @@ import pytest
 
 from pwm import cli, config, db, desktop, profiles, profiles_io, recovery, session, sync
 from pwm.config import get_settings
+
+
+@pytest.fixture(autouse=True)
+def reset_gate_seal_state():
+    """v3/D10: estado do gate de selo é global de módulo — zera entre testes
+    (a chave retida + o conjunto deselado não podem vazar para o próximo) e
+    desregistra o atexit de re-selo (CliRunner não sai do processo)."""
+    atexit.unregister(cli._gate_seal_exit)
+    cli._gate_vault_key = None
+    cli._gate_unsealed = set()
+    yield
+    atexit.unregister(cli._gate_seal_exit)
+    cli._gate_vault_key = None
+    cli._gate_unsealed = set()
 
 
 @pytest.fixture
@@ -27,6 +43,11 @@ def app_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     fake_live_cfg = tmp_path / "live-config.json"
     fake_apps_dir = tmp_path / "applications"
     fake_apps_dir.mkdir()
+    # Diretório de aplicações "do sistema" isolado: `desktop doctor` e
+    # `fix-kde` não podem escanear /usr/share real nos testes.
+    fake_system_share = tmp_path / "system-share"
+    (fake_system_share / "applications").mkdir(parents=True)
+    monkeypatch.setenv("XDG_DATA_DIRS", str(fake_system_share))
 
     monkeypatch.setattr(config, "DATA_DIR", data_dir)
     monkeypatch.setattr(config, "PROFILES_DIR", profiles_dir)
@@ -40,6 +61,12 @@ def app_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     # Módulos que vincularam constantes no próprio namespace no import
     monkeypatch.setattr(db, "DB_PATH", fake_db)
+    # Fase 2: chave de páginas do DB é estado de PROCESSO — sem limpeza entre
+    # testes, a chave do teste anterior vaza e cifra o DB do próximo.
+    db.clear_database_key()
+    from adapter.routes.auth import _reset_login_throttle
+
+    _reset_login_throttle()
     monkeypatch.setattr(recovery, "DB_PATH", fake_db)
     monkeypatch.setattr(recovery, "PROFILES_DIR", profiles_dir)
     monkeypatch.setattr(recovery, "MANIFEST_PATH", tmp_path / "manifest.json")
@@ -67,6 +94,8 @@ def app_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     desktop.detect_de.cache_clear()  # higiene do lru_cache entre testes
     get_settings.cache_clear()
     yield data_dir
+    db.clear_database_key()  # higiene da chave de DB entre testes (Fase 2)
+    _reset_login_throttle()
     desktop.detect_de.cache_clear()
     get_settings.cache_clear()
 

@@ -1,6 +1,14 @@
 // Web Crypto PBKDF2 — parâmetros SEMPRE vindos de /api/config/crypto-params
 // (fonte única; nada de hardcode duplo com pwm/crypto.py)
 
+/** Remove quebras de linha (\r\n) das PONTAS do campo de senha — NUNCA
+ * espaços (uma senha legítima pode contê-los; F2 do plano
+ * change-master-password-cycle-v2). Paridade browser×CLI: a entrada por
+ * linha do CLI nunca carrega \r\n no fim — o campo web pode. */
+export function trimPasswordEdges(password) {
+    return (password || "").replace(/^[\r\n]+|[\r\n]+$/g, "");
+}
+
 export const CryptoUtil = {
     /**
      * Deriva chave AES-256 via PBKDF2-SHA256.

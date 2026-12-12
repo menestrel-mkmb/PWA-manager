@@ -1,9 +1,17 @@
 import stat
 
+import bcrypt
 import pytest
 from pydantic import ValidationError
 
-from pwm.config import Settings, ensure_directories, get_settings
+from pwm.config import (
+    MAX_BCRYPT_BYTES,
+    Settings,
+    ensure_directories,
+    get_settings,
+    overwrite_admin_hash,
+    validate_admin_password,
+)
 
 
 def test_directories_created_owner_only(app_env):
@@ -34,3 +42,24 @@ def test_unknown_setting_rejected(app_env):
 
 def test_settings_are_cached(app_env):
     assert get_settings() is get_settings()
+
+
+def test_validate_admin_password_counts_bytes(app_env):
+    validate_admin_password("a" * MAX_BCRYPT_BYTES)
+    with pytest.raises(ValueError, match="72 bytes"):
+        validate_admin_password("😀" * 40)
+
+
+def test_overwrite_admin_hash_wins_over_loaded_env(app_env, monkeypatch):
+    """load_dotenv exporta o hash antigo para o processo; a troca precisa
+    atualizar o ambiente, senão Settings continua devolvendo o hash velho."""
+    (app_env.parent / ".env").write_text("ADMIN_PASSWORD_HASH=old\n")
+    monkeypatch.setenv("ADMIN_PASSWORD_HASH", "old")
+    get_settings.cache_clear()
+
+    overwrite_admin_hash("new-password")
+
+    assert bcrypt.checkpw(
+        b"new-password", get_settings().admin_password_hash.encode()
+    )
+    assert not bcrypt.checkpw(b"old", get_settings().admin_password_hash.encode())

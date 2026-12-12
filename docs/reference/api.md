@@ -1,0 +1,148 @@
+# API HTTP
+
+Superfície do `adapter/` (FastAPI). Base `/api`, mesmo domínio; CORS apenas `http://localhost:5173` (dev). Dependências:
+
+| Dependência | Exige | Falha | Usada em |
+|---|---|---|---|
+| `get_session_payload` | Cookie JWT `pwm_session` (HS256) | 401 `Não autenticado` / `Sessão expirada` / `Token inválido` | `GET /auth/session` |
+| `get_session_id` | Cookie JWT `pwm_session` (HS256, TTL = `session_ttl_seconds`, default 15 min) | 401 `Não autenticado` / `Sessão expirada` / `Token inválido` | rotas pré-unlock |
+| `get_current_session` | JWT + chave registrada | 401 / 403 | rotas pós-unlock |
+| `get_aes_key` | JWT + chave 32 B na RAM (`session_store`) + **DB openable** (Fase 2) | 401 sem JWT · 403 sem chave · 403 `Unlock necessário` (FS-mode: DB cipher sem db_key) | maioria das rotas |
+
+Mapeamento de erros de domínio: `ScriptError`→400, `AddonError`→400, `LookupError`→404, `PermissionError` (incl. `VaultKeyMismatch`)→409, `HostStoreBlockedError`→403, `DatabaseLockedError`→**403 handler global** (FS-mode).
+
+## Auth — `/api/auth`
+
+| Rota | Req | Res | Erros |
+|---|---|---|---|
+| `POST /login` | `{password}` | `{status: "ok"}` + cookie HttpOnly JWT | 401 senha incorreta; 500 hash admin não configurado |
+| `GET /session` | — | `{expires_in}` — segundos restantes (relativo) do JWT; alimenta o timer de expiração proativa da UI | 401 sessão expirada/inválida |
+| `POST /unlock` | `{aes_key_b64, confirmed=true, replace_sentinel=false}` — b64 de 32 B exatos | 204 vazio | 401 sentinela não confere (com `.aes` existentes); 409 `{message SENTINEL_MISMATCH, replacable: true}` — sentinela divergente com 0 `.aes` (segunda tentativa com `replace_sentinel=true` substitui e segue); 409 ARCHIVE_KEY_MISMATCH; 409 first-run (sem sentinela, `confirmed=false`) |
+
+`confirmed=false` é o auto-unlock pós-login: valida a chave mas nunca cria sentinela nem a armazena.
+
+## System — `/api`
+
+| Rota | Req | Res |
+|---|---|---|
+| `GET /sync` | — | `{anomalies, db_consistent, fs_consistent, config_valid, requires_resolution}` (run_sync, somente leitura) |
+| `GET /config/crypto-params` | JWT only | `{iterations, hash: "SHA-256", key_size: 32, salt_b64}` |
+| `GET /settings/install-mode` | JWT | `{enabled}` |
+| `POST /settings/install-mode` | `{enabled}` | `{enabled, reconcile_pending: true}` — grava runtime_state, liga/desliga watcher, importa sites, sincroniza config |
+| `GET /settings/lock-on-logout` | JWT | `{enabled}` (default true) |
+| `POST /settings/lock-on-logout` | `{enabled}` | `{enabled}` |
+| `POST /sites/sync?reconcile=bool` | — | com `reconcile=true`: + `{locked, unlocked, hidden, shown, pending, failed, config_synced, imported, updated, total_in_config, profiles_created, assigned, temp_persona?}`; sempre incrementa `apply_gen` |
+| `GET /status` | — | `{reconcile_pending, pending, firefoxpwa_ok, apply, last_apply}` |
+
+## Setup — `/api/setup` (`get_session_id`; JWT válido, pré-unlock)
+
+Rotas do onboarding web (`docs/plans/web-first-run-setup.md`): o instalador não pede mais senhas — a primeira senha nasce na UI. **Nota**: no bootstrap de instalação virgem o DB nasce plaintext e é migrado para SQLCipher no primeiro unlock (mesmo caminho da migração F2.1 — `from_pwm_needs_migration`).
+
+| Rota | Req | Res |
+|---|---|---|
+| `GET /state` | — | `{vault_present, sentinel_present, archives: {manager, real}, vault_state}` — visão de saúde do cofre (única fonte) |
+| `POST /bootstrap` | — | 200 `{mode: "onboarding"\|"admin_reset"\|"blocked", state: <state>}` + cookie de sessão (S1/S3/S4); 401 config válida (S8 — stateless: a UI cai no login normal); 409 blocked sem cookie (S5/S6 — só guia, sem sessão) |
+| `POST /initialize` | `{admin_password}` | 201 `{status, mode, crypto_params: {iterations, hash, key_size, salt_b64}}` + sessão (cofre novo criado); 409 se hash/vault/aes já existem |
+| `POST /admin-password` | `{admin_password}` | `{status, state}` — só o hash admin (reset S3/S4; não toca o cofre); 409 se hash já existe |
+| `POST /inspect` | multipart: bundle tar | `{salt_b64, iterations, format, version, aes_manager, aes_real}` (400 inválido) — cliente exibe `salt_fp` (8 primeiros bytes em hex) como cara-crachá |
+| `POST /restore-backup` | multipart: bundle + Form `aes_key_b64` (32 B) | 204 — valida manifest, **desela o selo local com a chave postada quando existe metadado `.aes`** (v3/D12: unseal ANTES de extrair; não abre → 409 genérico "salt ou senha mestra incorreta ou ausente"), prova **todos** os `.aes` (streaming, sem fim no disco), extrai (envelopes → `addon-envelopes/`), mescla scripts, invalida sentinela; 409 genérico; 400 chave/tar inválidos |
+
+## Vault — `/api/vault` (`get_aes_key` salvo onde indicado)
+
+Wizard de troca de senha — mestra e administrador (ciclo v3, plano
+`change-master-password-cycle-v3`; `run_password_switch` em fases decrypt → **rekey do SQLCipher** → reconfirm, retomável por `runtime_state`). Zero-knowledge: as CHAVES (velha e nova) são derivadas no navegador (PBKDF2) e as rotas recebem só os 32 B em b64 — a senha de ADMINISTRADOR é a exceção por design (vive em bcrypt server-side, mesma exposição do `/auth/login`).
+
+| Rota | Req | Res |
+|---|---|---|
+| `GET /password-switch/status` | — | `{active, stage, preconditions: {ok, reason, hint}, remediation}` — pré-condições (fonte única `pwm.vault.switch_precondition`, CLI incluso): `encrypted_profiles`, `profiles_in_use`, `pending`, `no_sentinel`, `db_migration`, `meta_conflict`. `remediation` (fonte única `pwm.vault.remediation_state`, plano §11): `{sealed_real, sealed_manager, sites_sealed, sites_decrypted, can_decrypt_all, can_restore_legacy}` — flags que a UI usa para habilitar os 2 botões de remediação do check |
+| `POST /password-switch/verify-master` | `{aes_key_b64}` (`get_session_id`; **não exige unlock**) | `{ok: true}` — prova da senha mestra ATUAL via sentinel (§3.2); 401 `master_password_incorrect` |
+| `POST /password-switch/verify-admin` | `{admin_password}` (`get_session_id`; **não exige unlock e NÃO re-emite sessão** — o login re-emitiria o cookie e mataria a chave da RAM) | `{ok: true}` — prova da senha de administrador ATUAL via bcrypt (§3.1); 401 `admin_password_incorrect`; 409 `admin_hash_absent` |
+| `POST /admin-password` | `{current_admin_password, new_admin_password}` (`get_session_id`; piso 8 / teto 72 chars — medidor de força roda no cliente) | `{status: "ok"}` — troca de admin: prova do bcrypt da ATUAL → re-hash no `.env` (0600, `pwm.config.overwrite_admin_hash`). **Instantânea, sem saga** (D-c: toca só o hash); sessões existentes não são invalidadas; 401/409 idem verify-admin |
+| `POST /password-switch/backup` | — | Saga step 1: `{backup_id, dir, personas, scripts}` — grava personas+scripts (`data/backups/pre-switch-<ts>/` + `manifest.json` com sha256/contagens); falha aborta a saga |
+| `POST /password-switch/verify-backup` | `{backup_id}` | Saga step 2: relê os arquivos do disco (sha256 + re-parse) → `{backup_id, dir, files: {<arq>: {count}}}`; 404 id desconhecido; 409 corrompido; 400 id malformado |
+| `POST /password-switch` | `{old_aes_key_b64, new_aes_key_b64, backup_id}` (b64 de 32 B; `old` = a mestra ANTIGA derivada no browser — **prova no sentinel**, §3.4; `backup_id` **obrigatório** — o servidor RE-VERIFICA o backup antes da troca) | SSE: heartbeat 0,5 s + eventos **`stage` ao vivo** (`{stage}` conforme `runtime_state`; decrypt → rekey do SQLCipher → reconfirm — **SEM re-encrypt de perfis**, ciclo v2/fresh-start: perfis seguem desbloqueados) → `complete` (relatório `{complete, stage, rekeyed?, failed[], backup: {backup_id, dir}}`; sessão **invalidada** no sucesso: `reauth_required: true` + mensagem de re-login) ou `error {error}`; 409 precondição/`backup_required`/`backup_unknown`/`backup_corrupt`/`already_running`; 400 senha idêntica/`resume_needs_current_password`; 401 `old_password_incorrect` (sentinel não confere); retomada em `stage == "reconfirm"` (crash pós-troca de sentinela) exige `old == new` |
+
+> Decisão mestra×admin (§4.2 do plano v3): a checagem "é replicada?" é do
+> CLIENTE — no estado replicado a mesma senha passa em `verify-master` +
+> `verify-admin`; no divergente as **DUAS** provas são obrigatórias em
+> **qualquer** caminho (inclusive "só admin"). Cada troca tem prova
+> server-side independente, então um cliente malicioso não pula nenhuma prova.
+>
+> UI: os 401 de `verify-master`, `verify-admin`, `/admin-password` e do SSE
+> `/password-switch` são resposta de prova (senha errada) e **não** disparam
+> o modal de sessão expirada; `/status`, `/backup` e `/verify-backup`
+> continuam expirando.
+
+## Recovery — `/api/recovery` (`get_aes_key`)
+
+| Rota | Req | Res |
+|---|---|---|
+| `GET /manifest` | — | `{requires_auth, anomalies, fs_consistent, config_valid}` |
+| `POST /resolve` | `{type, entity_id, action, target_persona_id?, target?}` | `{"status": <por par tipo×ação>}` — matriz completa em [state-machines.md](state-machines.md#recuperação--anomalia--ação); erros: 400 par inválido, 404 ausente, 409 permissão/vault |
+| `POST /finalize` | — | `{requires_auth, anomalies}` |
+
+## Personas — `/api/personas` (`get_aes_key`)
+
+| Rota | Req | Res | Erros |
+|---|---|---|---|
+| `GET ""` | — | `[PersonaOut {id, name, enabled, sort_order, site_ids}]` (persona `all` recebe todos os ids) | — |
+| `POST ""` | `{name}` | PersonaOut (id `uuid4().hex[:8]`) | 400 nome vazio |
+| `POST /{id}/rename` | `{name}` | `{status, id, name}` | 400 se `all`; 404 |
+| `POST /{id}/delete` | — | `{status: "deleted", id}` | 400 se `all`; 404; cascatada de `persona_sites` |
+| `POST /{id}/sites` | `{site_ids[]}` | `{status: "saved", id, count, reconcile_pending: true}` | 404 |
+| `POST /{id}/toggle` | — | `{status: "toggled", id, reconcile_pending}` | 404 |
+| `POST /enable-all` | — | `{status: "enabled_all", enabled, reconcile_pending}` — ativa TODAS (`UPDATE ... WHERE enabled = 0`; `enabled` = alteradas, 0 = idempotente) + `publish_config` + reconcile (plano §11.3 — botão "Descriptografar tudo" da aba Segurança; a aplicação via SSE `/actions/apply` segue sendo da UI) | — |
+| `GET /export?profiles=` | — | envelope `pwm-personas` v1 + `Content-Disposition: attachment; filename="pwm-personas.json"`; `profiles=true` acrescenta vínculos site→perfil com estado computado no FS (`decrypted`/`locked`/`missing`) | — |
+| `POST /import` | `{personas[], sites[], profiles?[], replace=false}` | `{status: "imported", created, updated, removed, sites_created, sites_updated, linked, unlinked, reconcile_pending}` (merge por id; `replace` é CLI-only) | 400 `PersonaError` (formato/versão desconhecidos, `Entrada #N`, balde `all`, id duplicado) |
+
+## Sites / Effective
+
+| Rota | Req | Res |
+|---|---|---|
+| `GET /api/sites?persona_id=` | — | `[{app_id, name, url, icon_url, source, profile_id, persona_count, persona_names, unassigned}]` (contagem exclui balde `all`; ORDER BY name NOCASE) |
+| `GET /api/effective/state` | `get_aes_key` | `effective_view()`: sites com `profile_state ∈ {both, decrypted, encrypted, missing}`, pendências, summary, last_apply, install_mode |
+
+## Actions — `/api/actions` (`get_aes_key`)
+
+| Rota | Req | Res |
+|---|---|---|
+| `POST /restore` | `{profile_ids?[], all? bool}` | `{restored[], failed[{id,error}]}` |
+| `GET /pending` | — | `{items[...]}` (enriquecidos com `label`/`apps`/`in_use`) |
+| `POST /retry?force=` | — | ApplyReport `{locked, unlocked, hidden, shown, pending, failed}` |
+| `POST /close` | `{app_id? , profile_id?, force}` | `{profile_id, pids, closed, forced, locked, hidden, pending, failed}` (404 se perfil não resolvido) |
+| `POST /apply` (SSE) | — | eventos `progress` / `complete` (só estável, com `rounds`) / `error`; heartbeat 0,5 s |
+| `POST /lock` (SSE) | `get_current_session` | eventos `progress` → `complete` (payload lock_all) → `wiped`; wipe da chave + cookie expirado no fim |
+
+## Scripts — `/api/scripts` (`get_aes_key`; ScriptError→400, LookupError→404)
+
+| Rota | Req | Res |
+|---|---|---|
+| `GET ""` | — | lista (ORDER BY title NOCASE) |
+| `POST ""` (201) | `{title, description="", prefs[]}` | script |
+| `PUT /{id}` | `{title, description, prefs}` | script |
+| `DELETE /{id}` | — | `{deleted: true}` |
+| `GET /{id}/status` | — | `{items[{app_id, name, profile_id, status, reason, in_use}], template}` |
+| `POST /{id}/apply` | `{targets[], include_template}` | `{applied, skipped[{id,reason}], failed, template}`  |
+| `POST /{id}/remove` | `{targets[], include_template}` | idem |
+| `GET /export` | — | `pwm-scripts` v1 + `Content-Disposition: attachment` |
+| `POST /import` | `{scripts, replace=false}` | `{created, updated, removed}` (formato/version inválidos → 400) |
+
+## Add-ons — `/api/addons` (`get_aes_key`; AddonError→400, LookupError→404)
+
+| Rota | Req | Res |
+|---|---|---|
+| `GET ""` | — | `overview()` |
+| `POST /capture` | `{addon_id, profile_id?}` | envelope |
+| `POST /apply` | `{addon_id, source_profile?, envelope?, targets[], install=false}` | `{applied[{profile_id,state,written,kept,backup_ts,seeded}], skipped, failed[{profile_id,error}]}` |
+| `POST /install` | `{addon_id, targets[], mode="seed"\|"dialog"\|"silent"}` | por modo: dialog exige exatamente 1 alvo (400); `{installed[{profile_id, uuid, xpi}], skipped, failed}` |
+| `POST /install-status` | `{addon_id}` | payload de detecção/conclusão (polling UI 2 s) |
+| `POST /install-cancel` | `{addon_id, profile_id?}` | cancela pendência |
+| `POST /policy-remove` | `{addon_id}` | `{policy_removed, cancelled, done}` |
+| `GET /xpi/{addon_id}` | **sem auth** (localhost) | `FileResponse application/x-xpinstall`; 404 se cache falha |
+| `POST /uninstall` | `{addon_id, targets[]}` | `{restored, skipped, failed}` |
+| `POST /verify` | `{addon_id, profile_id}` | `{"state": "verified", "keys": n}` |
+| `POST /rollback` | `{addon_id, profile_id, ts?}` | estado `rolled-back` |
+
+## UI — endpoint map (lado cliente)
+
+A UI consome apenas as rotas acima via `Api` (fetch, `credentials:"include"`); SSE via POST-over-fetch (EventSource não faz POST). Fluxos de chamada: [ui.md](ui.md); contratos de cada rota: tabelas acima.
