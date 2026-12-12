@@ -12,6 +12,7 @@ from pwm.cli_i18n import (
     bootstrap_argv_lang,
     cli_tr,
     cli_tr_map,
+    refresh_lang,
     set_cli_lang,
 )
 from pwm.config import ENV_FILE, ensure_directories, get_settings
@@ -211,6 +212,7 @@ def _cli_main(
     ),
 ):
     """PWA Manager v2."""
+    refresh_lang()
     set_cli_lang(lang)
     setup_logging(log_level)
 

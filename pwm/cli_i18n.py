@@ -30,6 +30,12 @@ def cli_lang() -> str:
     return _current_lang
 
 
+def refresh_lang() -> None:
+    """Re-resolve a cadeia de ambiente (CliRunner/embutido pode trocar env)."""
+    global _current_lang
+    _current_lang = _env_lang()
+
+
 def set_cli_lang(tag: str | None) -> bool:
     """Aplica uma tag válida; tag inválida mantém o fallback atual."""
     global _current_lang
