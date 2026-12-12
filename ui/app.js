@@ -2,19 +2,21 @@
 import { createApp } from "vue";
 import { createPinia } from "pinia";
 
+import { initI18n, installI18n } from "./lib/i18n.js";
 import { useAuthStore } from "./stores/auth.js";
 import LoginView from "./components/LoginView.js";
 import SetupView from "./components/SetupView.js";
 import UnlockView from "./components/UnlockView.js";
 import RecoveryView from "./components/RecoveryView.js";
 import Dashboard from "./components/Dashboard.js";
+import LocaleSwitch from "./components/LocaleSwitch.js";
 import SessionExpiredModal from "./components/SessionExpiredModal.js";
 import DialogModal from "./components/DialogModal.js";
 
 const AppRoot = {
     components: {
         LoginView, SetupView, UnlockView, RecoveryView, Dashboard,
-        SessionExpiredModal, DialogModal,
+        LocaleSwitch, SessionExpiredModal, DialogModal,
     },
     setup() {
         const auth = useAuthStore();
@@ -25,6 +27,10 @@ const AppRoot = {
     },
     template: `
       <main class="container flow-container">
+        <div v-if="auth.currentView && auth.currentView !== 'Dashboard'"
+             class="locale-auth">
+          <LocaleSwitch />
+        </div>
         <component :is="auth.currentView" />
         <SessionExpiredModal />
         <DialogModal />
@@ -32,4 +38,9 @@ const AppRoot = {
     `,
 };
 
-createApp(AppRoot).use(createPinia()).mount("#app");
+// O fetch dos catálogos vem antes do mount: a primeira pintura já sai no
+// idioma resolvido, sem flash de chaves.
+await initI18n();
+const app = createApp(AppRoot).use(createPinia());
+installI18n(app);
+app.mount("#app");

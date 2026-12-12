@@ -5,6 +5,7 @@ qualquer `PWM_PORT` (multi-user / porta alternativa). Um fallback fixo para
 `127.0.0.1:8765` faria a UI de um usuário falar com a instância de OUTRO
 usuário na 8765.
 """
+import json
 import re
 from pathlib import Path
 
@@ -1378,3 +1379,80 @@ def test_all_ui_js_parse_as_esm(tmp_path) -> None:
             first_err = proc.stderr.strip().splitlines()[-1]
             broken.append(f"{src.relative_to(UI.parent)}: {first_err}")
     assert not broken, "JS inválido como ESM:\n" + "\n".join(broken)
+
+
+# ------------------------------------------------ i18n: JSON e fallback ----
+
+I18N_JS = UI / "lib" / "i18n.js"
+LOCALES = UI / "locales"
+LOCALE_SWITCH = UI / "components" / "LocaleSwitch.js"
+
+
+def _locale(name: str) -> dict:
+    return json.loads((LOCALES / name).read_text(encoding="utf-8"))
+
+
+def test_i18n_json_parse_and_terms() -> None:
+    pt = _locale("pt-br.json")
+    en = _locale("en-us.json")
+    for catalog in (pt, en):
+        for key in ("terms.persona", "terms.script", "terms.addon",
+                    "terms.pwaManager"):
+            assert key in catalog, f"termo canônico ausente: {key}"
+        assert catalog["terms.pwaManager"] == "PWA Manager"
+
+
+def test_i18n_catalog_parity() -> None:
+    pt = _locale("pt-br.json")
+    en = _locale("en-us.json")
+    assert set(pt) == set(en), (
+        f"chaves divergentes: só pt={sorted(set(pt) - set(en))}, "
+        f"só en={sorted(set(en) - set(pt))}"
+    )
+
+
+def test_i18n_used_keys_exist() -> None:
+    keys = set()
+    for path in sorted(UI.rglob("*.js")):
+        src = path.read_text(encoding="utf-8")
+        keys.update(re.findall(
+            r"""(?<![A-Za-z0-9_$])\$?t\(\s*["']([^"']+)["']""", src
+        ))
+    catalogs = [_locale("pt-br.json"), _locale("en-us.json")]
+    for key in sorted(keys):
+        for catalog in catalogs:
+            assert key in catalog, f"chave usada sem tradução: {key}"
+
+
+def test_i18n_fallback_is_en_us() -> None:
+    src = I18N_JS.read_text(encoding="utf-8")
+    assert 'const FALLBACK = "en-US"' in src
+    assert "catalogs[FALLBACK]" in src, "fallback de catálogo ausente"
+    assert "?? fallback[key]" in src, "fallback de chave ausente"
+
+
+def test_i18n_locale_persistence() -> None:
+    src = I18N_JS.read_text(encoding="utf-8")
+    assert 'const STORAGE_KEY = "pwm.locale"' in src
+    assert "localStorage.setItem(STORAGE_KEY, value)" in src
+    assert "document.documentElement.lang = locale.value" in src
+
+
+def test_locale_switch_mounted() -> None:
+    app = APP_JS.read_text(encoding="utf-8")
+    dash = DASHBOARD_JS.read_text(encoding="utf-8")
+    switch = LOCALE_SWITCH.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    assert "LocaleSwitch" in app and "<LocaleSwitch />" in app
+    assert "LocaleSwitch" in dash and "<LocaleSwitch />" in dash
+    assert "./components/LocaleSwitch.js" in html
+    assert "aria-pressed" in switch and "<svg" in switch
+    assert "setLocale('pt-BR')" in switch and "setLocale('en-US')" in switch
+
+
+def test_i18n_no_html_values() -> None:
+    tag = re.compile(r"</?[a-z][^>]*>", re.IGNORECASE)
+    for name in ("pt-br.json", "en-us.json"):
+        for key, value in _locale(name).items():
+            assert not tag.search(value), f"HTML no catálogo em {name}: {key}"

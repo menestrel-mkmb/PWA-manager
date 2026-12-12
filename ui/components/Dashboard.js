@@ -17,6 +17,7 @@ import ScriptsView from "./ScriptsView.js";
 import AddonsView from "./AddonsView.js";
 import Toaster from "./Toaster.js";
 import ChangePasswordWizard from "./ChangePasswordWizard.js";
+import LocaleSwitch from "./LocaleSwitch.js";
 
 export default {
     name: "Dashboard",
@@ -24,7 +25,7 @@ export default {
         PersonaSidebar, ScriptsSidebar, AddonsSidebar, AppChecklist, ActionLog,
         SecureLockBtn, InstallModeToggle, LockOnLogoutToggle, PendingPanel,
         ResultanteView, PersonasView, ScriptsView, AddonsView, Toaster,
-        ChangePasswordWizard,
+        ChangePasswordWizard, LocaleSwitch,
     },
     setup() {
         const auth = useAuthStore();
@@ -94,6 +95,7 @@ export default {
               <i class="bi me-1" :class="syncing ? 'bi-arrow-clockwise spin' : 'bi-arrow-repeat'"></i>
               {{ syncing ? 'Sincronizando...' : 'Sync Sites' }}
             </button>
+            <LocaleSwitch />
             <SecureLockBtn />
           </div>
         </nav>
