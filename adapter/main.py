@@ -2,11 +2,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from adapter.dependencies import get_session_store
+from adapter.errors import ApiError, error_response, response_from_api_error
 from adapter.routes import (
     actions,
     addons,
@@ -21,6 +24,9 @@ from adapter.routes import (
     vault,
 )
 from pwm.db import DatabaseLockedError, initialize_db
+from pwm.logging_config import get_logger
+
+log = get_logger("adapter")
 
 
 @asynccontextmanager
@@ -235,39 +241,66 @@ async def maintenance_guard(request: Request, call_next):
         try:
             maintenance.guard_mutation()
         except maintenance.MaintenanceBlocked as e:
-            return JSONResponse(
-                status_code=409,
-                content={
-                    "detail": {
-                        "reason": "maintenance_blocked",
-                        "hint": e.hint,
-                        "state": e.state,
-                    }
-                },
+            return error_response(
+                request,
+                409,
+                "maintenance.blocked",
+                reason="maintenance_blocked",
+                state=e.state,
             )
         except maintenance.MaintenanceLocked as e:
-            return JSONResponse(
-                status_code=409,
-                content={
-                    "detail": {
-                        "reason": "maintenance_locked",
-                        "hint": str(e),
-                        "state": e.metadata.get("state"),
-                    }
-                },
+            return error_response(
+                request,
+                409,
+                "maintenance.locked",
+                reason="maintenance_locked",
+                state=e.metadata.get("state"),
             )
     return await call_next(request)
 
 
-@app.exception_handler(DatabaseLockedError)
-async def db_locked_handler(_request, _exc: DatabaseLockedError):
-    """FS-mode (F2.2): qualquer rota DB-dependent pré-unlock → 403 fixo."""
-    from fastapi.responses import JSONResponse
+@app.exception_handler(ApiError)
+async def api_error_handler(request: Request, exc: ApiError):
+    return response_from_api_error(request, exc)
 
-    return JSONResponse(
-        status_code=403,
-        content={"detail": "Unlock necessário: faça login e desbloqueie."},
+
+@app.exception_handler(DatabaseLockedError)
+async def db_locked_handler(request: Request, _exc: DatabaseLockedError):
+    """FS-mode (F2.2): qualquer rota DB-dependent pré-unlock → 403 fixo."""
+    return error_response(request, 403, "vault.db_locked")
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError):
+    return error_response(
+        request,
+        422,
+        "request.validation_error",
+        errors=jsonable_encoder(exc.errors()),
     )
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    if exc.status_code == 404:
+        code = "request.not_found"
+    elif exc.status_code == 405:
+        code = "request.method_not_allowed"
+    else:
+        code = "request.http_error"
+    return error_response(
+        request,
+        exc.status_code,
+        code,
+        http_detail=exc.detail,
+        headers=dict(exc.headers or {}),
+    )
+
+
+@app.exception_handler(Exception)
+async def unexpected_error_handler(request: Request, exc: Exception):
+    log.exception("Erro não tratado em %s %s", request.method, request.url.path)
+    return error_response(request, 500, "internal.unexpected")
 
 
 # CORS restrito a localhost (armadilha nº 6: nunca "*" com credentials)

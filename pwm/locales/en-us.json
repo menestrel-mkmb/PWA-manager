@@ -1,0 +1,10 @@
+{
+  "request.validation_error": "Invalid request.",
+  "request.not_found": "Resource not found.",
+  "request.method_not_allowed": "Method not allowed.",
+  "request.http_error": "Request failed.",
+  "internal.unexpected": "Unexpected error.",
+  "vault.db_locked": "Unlock required: please sign in and unlock first.",
+  "maintenance.blocked": "Maintenance blocks this operation.",
+  "maintenance.locked": "Maintenance is already in progress. Wait or restart the service."
+}

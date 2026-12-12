@@ -1,0 +1,10 @@
+{
+  "request.validation_error": "Requisição inválida.",
+  "request.not_found": "Recurso não encontrado.",
+  "request.method_not_allowed": "Método não permitido.",
+  "request.http_error": "Falha na requisição.",
+  "internal.unexpected": "Erro inesperado.",
+  "vault.db_locked": "Unlock necessário: faça login e desbloqueie.",
+  "maintenance.blocked": "A manutenção bloqueia esta operação.",
+  "maintenance.locked": "Já existe uma manutenção em andamento. Aguarde ou reinicie o serviço."
+}
