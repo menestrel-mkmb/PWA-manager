@@ -4,6 +4,7 @@ import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { Api, onLog, onSessionExpired } from "../lib/api.js";
 import { CryptoUtil } from "../lib/crypto.js";
+import { t } from "../lib/i18n.js";
 import { useDashboardStore } from "./dashboard.js";
 
 export const useAuthStore = defineStore("auth", () => {
@@ -74,8 +75,7 @@ export const useAuthStore = defineStore("auth", () => {
             // provar o bcrypt do admin — um 401 aqui é a mestra divergente,
             // não "senha errada" genérica.
             errorMessage.value = (e.status === 401)
-                ? "Senha de administrador correta — a senha mestre é "
-                  + "diferente; informe-a."
+                ? t("login.masterDifferent")
                 : e.message;
         }
     }

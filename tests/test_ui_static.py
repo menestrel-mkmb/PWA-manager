@@ -157,14 +157,16 @@ def test_session_expired_modal_is_mounted_at_root() -> None:
 
 
 def test_session_expired_modal_texts() -> None:
-    """Texto pedido pelo usuário (2026-09-29)."""
+    """Textos pedidos pelo usuário (2026-09-29), agora via catálogo."""
     src = EXPIRED_MODAL.read_text(encoding="utf-8")
 
-    assert "Sua sessão expirou" in src
-    assert "Por favor, entre novamente" in src
+    assert 't("sessionExpired.message")' in src
+    assert 't("sessionExpired.pleaseLogin")' in src
     assert "ackSessionExpired()" in src
     # sem dismiss no backdrop: só o OK fecha
     assert "@click.self" not in src
+    assert _locale("pt-br.json")["sessionExpired.message"] == "Sua sessão expirou"
+    assert _locale("en-us.json")["sessionExpired.message"] == "Your session expired"
 
 
 def test_firefoxpwa_banner_on_dashboard() -> None:
@@ -203,7 +205,7 @@ def test_login_view_focuses_input_on_mount() -> None:
     assert '@submit.prevent="submit"' in src
     assert 'type="submit"' in src
     # o ref precisa ser exposto pelo setup para o binding do template funcionar
-    assert "return { auth, password, busy, submit, field, attemptedLen };" in src
+    assert "return { auth, password, busy, submit, field, attemptedLen, t };" in src
 
 
 def test_unlock_view_focuses_input_on_mount() -> None:
@@ -215,7 +217,7 @@ def test_unlock_view_focuses_input_on_mount() -> None:
     assert '@submit.prevent="submit"' in src
     assert 'type="submit"' in src
     # o ref precisa ser exposto pelo setup para o binding do template funcionar
-    assert "return { auth, masterPassword, busy, phase, submit, field" in src
+    assert "auth, masterPassword, busy, phase, submit, field," in src
 
 
 # ------------- indicadores de reconciliação + aba Resultante (plano UX) ------
@@ -1100,14 +1102,11 @@ def test_setup_view_contract() -> None:
     # salt_fp = 8 primeiros bytes em hex (pwm/vault.py) — "cara-crachá"
     assert "slice(0, 8)" in setup, "cara-crachá de salt ausente"
     # bloqueio S5/S6 nunca oferece continuação
-    assert "Bloqueio" in setup and "guide" in setup
+    assert "setup.blocked" in setup and "guide" in setup
 
     # §4.4: qualquer .aes bloqueia a criação da mestra; admin_reset só avisa.
-    copy = (
-        "Perfis criptografados detectados — a migração de chaves "
-        "anteriores deve ser feita."
-    )
-    assert copy in setup, "copy de perfis criptografados ausente"
+    pt = _locale("pt-br.json")
+    assert "Perfis criptografados detectados" in pt["setup.encryptedProfiles"]
     assert "encryptedProfiles" in setup and "aesTotal" in setup, (
         "detecção de .aes fora da SetupView"
     )
@@ -1115,7 +1114,7 @@ def test_setup_view_contract() -> None:
         "formulário de criação não é bloqueado pelos .aes"
     )
     assert "mode === 'admin_reset'" in setup, "reset de admin sumiu"
-    assert "O reset grava só o hash" in setup, (
+    assert "setup.adminReset.hashOnly" in setup, (
         "admin_reset não avisa que só mexe no hash"
     )
 
@@ -1295,8 +1294,11 @@ def test_password_form_shared_by_setup_and_switch() -> None:
     assert 'v-model="masterPwd"' in setup and 'v-model:second="masterPwd2"' in setup
     assert 'v-model="newA"' in wizard and 'v-model:second="newA2"' in wizard
     assert 'v-model="newM"' in wizard and 'v-model:second="newM2"' in wizard
-    label = "Usar a mesma senha para administrador e mestre"
-    assert label in setup and label in wizard, "checkbox divergente entre os fluxos"
+    label = _locale("pt-br.json")["setup.samePassword"]
+    assert "setup.samePassword" in setup, "label do setup fora do catálogo"
+    assert label in wizard or "setup.samePassword" in wizard, (
+        "checkbox divergente entre os fluxos"
+    )
 
 
 def test_auth_honest_login_and_trim() -> None:
@@ -1317,9 +1319,10 @@ def test_auth_honest_login_and_trim() -> None:
     assert "trimPasswordEdges(masterPassword.value)" in unlock, "unlock sem trim (F2)"
     assert "trimPasswordEdges" in setup, "setup sem trim (F2)"
 
-    assert "senha mestre é " in auth and "informe-a" in auth, (
+    assert "login.masterDifferent" in auth, (
         "login honesto (F1): admin ok + mestra divergente tem que dizer"
     )
+    assert "senha mestre é diferente" in _locale("pt-br.json")["login.masterDifferent"]
     assert "e.status === 401" in auth, "F1 deve distinguir 401 de outras falhas"
 
     assert "attemptedLen" in login and "attemptedLen" in unlock, (

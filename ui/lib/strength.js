@@ -1,7 +1,8 @@
-// Medidor de força de senha — sem dependências (web-first-run Fase C.3).
+// Medidor de força de senha (web-first-run Fase C.3).
 // Scoring: comprimento + classes de caracteres − padrões comuns/repetições.
 // A exigência mínima (senha única admin+master) é ≥ 10 chars e 2+ classes,
 // com a razão legível em `reason`.
+import { t } from "./i18n.js";
 
 const COMMON = [
     "password", "senha", "123456", "12345678", "qwerty", "admin", "letmein",
@@ -50,7 +51,11 @@ export function scorePassword(password) {
     if (hasSequence(pwd)) score -= 1;
     score = Math.max(0, Math.min(4, score));
 
-    const labels = ["muito fraca", "fraca", "média", "boa", "forte"];
+    const labels = [
+        "password.strength.veryWeak", "password.strength.weak",
+        "password.strength.medium", "password.strength.good",
+        "password.strength.strong",
+    ];
     const percent = (score / 4) * 100;
 
     // Exigência mínima para admin+master (plano §C.3): comprimento + mistura.
@@ -58,16 +63,16 @@ export function scorePassword(password) {
     let reason = "";
     if (pwd.length < 10) {
         ok = false;
-        reason = "Use pelo menos 10 caracteres.";
+        reason = t("password.reason.minLength");
     } else if (classes < 2) {
         ok = false;
-        reason = "Misture tipos de caractere (letras, números, símbolos).";
+        reason = t("password.reason.mixedTypes");
     } else if (containsCommon(pwd)) {
         ok = false;
-        reason = "Evite senhas comuns ou partes óbvias (ex.: senha, 123456).";
+        reason = t("password.reason.common");
     }
 
-    return { score, percent, label: labels[score], ok, reason };
+    return { score, percent, label: t(labels[score]), ok, reason };
 }
 
 /**
@@ -84,18 +89,18 @@ export function passwordRequirements(password, confirm = null) {
     const classes = [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/]
         .filter(re => re.test(pwd)).length;
     const items = [
-        { label: "Pelo menos 10 caracteres", ok: pwd.length >= 10 },
+        { label: t("password.req.minLength"), ok: pwd.length >= 10 },
         {
-            label: "Misture tipos (letras, números, símbolos)",
+            label: t("password.req.mixedTypes"),
             ok: pwd !== "" && classes >= 2,
         },
         {
-            label: "Sem partes óbvias (ex.: senha, 123456)",
+            label: t("password.req.noCommon"),
             ok: pwd !== "" && !containsCommon(pwd),
         },
     ];
     if (confirm !== null) {
-        items.push({ label: "As senhas coincidem", ok: pwd !== "" && pwd === confirm });
+        items.push({ label: t("password.req.match"), ok: pwd !== "" && pwd === confirm });
     }
     return items;
 }
