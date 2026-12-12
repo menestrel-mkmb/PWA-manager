@@ -262,14 +262,14 @@ def test_resultante_view_sections_and_install_mode_hidden() -> None:
     """Sub-abas e labels da conferência (decisão 1: oculta em instalação)."""
     src = RESULTANTE_VIEW.read_text(encoding="utf-8")
 
-    assert "Estado atual" in src
-    assert "Pendentes de criptografia" in src
-    assert "Pendentes de descriptografia" in src
+    assert 't("resultante.currentState")' in src
+    assert 't("resultante.pendingEncrypt"' in src
+    assert 't("resultante.pendingDecrypt"' in src
     assert "v-if=\"!store.installMode\"" in src, (
         "sub-aba 'Estado atual' não some no modo instalação"
     )
-    assert "Nada pendente — estado convergido" in src
-    assert "sem persona" in src, "badge de órfão ausente"
+    assert 't("resultante.nonePending")' in src
+    assert 't("resultante.noPersona")' in src, "badge de órfão ausente"
 
 
 def test_pending_actions_extracted_and_shared() -> None:
@@ -1016,12 +1016,15 @@ def test_persona_detail_page_actions() -> None:
     assert "dialog.prompt(" in src, "renomear não passa pelo prompt"
     assert "enterEditMode" in src, "ação editar ausente"
     assert "deletePersona" in src, "ação excluir ausente"
-    assert "Salvar e Sair" in src and "Cancelar" in src, "fluxo de edição incompleto"
+    assert 't("common.save")' in src and 't("common.cancel")' in src, (
+        "fluxo de edição incompleto"
+    )
 
     # D8: seções explícitas com botões, em vez de checkboxes
-    assert "Na persona" in src and "Fora da persona" in src, "seções da edição ausentes"
-    assert "Adicionar à persona" in src, "botão adicionar ausente"
-    assert "Remover da persona" in src, "botão remover ausente"
+    assert 't("appChecklist.inPersona")' in src
+    assert 't("appChecklist.outPersona")' in src, "seções da edição ausentes"
+    assert 't("appChecklist.addToPersona")' in src, "botão adicionar ausente"
+    assert 't("appChecklist.removeFromPersona")' in src, "botão remover ausente"
     assert "inPersona" in src and "outPersona" in src, "computeds das seções ausentes"
 
     # D2: persistência só no salvar (buffer local)

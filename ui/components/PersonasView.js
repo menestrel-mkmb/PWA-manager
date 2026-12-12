@@ -8,6 +8,7 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
 import { useDialogStore } from "../stores/dialog.js";
+import { t } from "../lib/i18n.js";
 import CatalogView from "./CatalogView.js";
 import InstallModeToggle from "./InstallModeToggle.js";
 import LockOnLogoutToggle from "./LockOnLogoutToggle.js";
@@ -27,9 +28,9 @@ export default {
         );
 
         async function create() {
-            const name = await dialog.prompt("Nome da nova persona:", {
-                title: "Nova persona",
-                placeholder: "Ex.: Trabalho",
+            const name = await dialog.prompt(t("personas.createPrompt"), {
+                title: t("personas.createTitle"),
+                placeholder: t("personas.createPlaceholder"),
             });
             if (name && name.trim()) await store.createPersona(name.trim());
         }
@@ -69,8 +70,8 @@ export default {
                 await store.importPersonas(payload);
             } catch (err) {
                 await dialog.alert(
-                    `JSON inválido: ${err.message}`,
-                    { title: "Importação de backup" },
+                    t("personas.importInvalid", { error: err.message }),
+                    { title: t("personas.importDialogTitle") },
                 );
             } finally {
                 input.value = "";
@@ -83,15 +84,15 @@ export default {
         return {
             store, all, items, create, open, siteCount,
             showExportMenu, fileInput,
-            toggleExportMenu, exportPersonas, pickImportFile, onImportFile,
+            toggleExportMenu, exportPersonas, pickImportFile, onImportFile, t,
         };
     },
     template: `
-      <CatalogView title="Personas" icon="bi-people-fill"
+      <CatalogView :title="t('personas.catalogTitle')" icon="bi-people-fill"
                    :count="store.personas.length"
                    :empty="!store.personas.length"
                    empty-icon="bi-people"
-                   empty-text="Nenhuma persona cadastrada.">
+                   :empty-text="t('personas.empty')">
         <template #tools>
           <LockOnLogoutToggle />
           <InstallModeToggle />
@@ -99,30 +100,30 @@ export default {
 
         <template #actions>
           <button class="btn btn-sm btn-primary" @click="create">
-            <i class="bi bi-plus-lg me-1"></i>Novo
+            <i class="bi bi-plus-lg me-1"></i>{{ t("personas.new") }}
           </button>
           <div class="dropdown" @click.stop>
             <button class="btn btn-sm btn-outline-secondary dropdown-toggle"
                     :class="{ show: showExportMenu }"
                     type="button" @click="toggleExportMenu">
-              Exportar
+              {{ t("personas.export") }}
             </button>
             <div class="dropdown-menu dropdown-menu-end"
                  :class="{ show: showExportMenu }">
               <button class="dropdown-item" type="button"
                       @click="exportPersonas(false)">
-                <i class="bi bi-download me-1"></i>Somente personas
+                <i class="bi bi-download me-1"></i>{{ t("personas.exportOnly") }}
               </button>
               <button class="dropdown-item" type="button"
                       @click="exportPersonas(true)">
-                <i class="bi bi-download me-1"></i>Completo (com perfis)
+                <i class="bi bi-download me-1"></i>{{ t("personas.exportFull") }}
               </button>
             </div>
           </div>
           <button class="btn btn-sm btn-outline-secondary" type="button"
-                  title="Importar backup JSON (merge por id)"
+                  :title="t('personas.importTitle')"
                   @click="pickImportFile">
-            <i class="bi bi-upload me-1"></i>Importar
+            <i class="bi bi-upload me-1"></i>{{ t("personas.import") }}
           </button>
           <input ref="fileInput" type="file" accept="application/json,.json"
                  style="display: none" @change="onImportFile" />
@@ -130,7 +131,7 @@ export default {
 
         <template #empty>
           <button class="btn btn-sm btn-primary" @click="create">
-            <i class="bi bi-plus-lg me-1"></i>Criar a primeira persona
+            <i class="bi bi-plus-lg me-1"></i>{{ t("personas.createFirst") }}
           </button>
         </template>
 
@@ -148,12 +149,12 @@ export default {
                     <span class="badge bg-secondary">{{ siteCount(all) }}</span>
                     <input class="form-check-input" type="checkbox"
                            :checked="all.enabled"
-                           title="Balde com todos os sites"
+                           :title="t('personas.allTitle')"
                            @click.stop @change="store.togglePersona(all.id)" />
                   </div>
                 </div>
                 <p class="card-text small text-secondary mb-0">
-                  Todos os sites, sem restrição de persona.
+                  {{ t("personas.allDescription") }}
                 </p>
               </div>
             </div>
@@ -171,14 +172,14 @@ export default {
                     <input class="form-check-input" type="checkbox"
                            :checked="p.enabled"
                            :title="p.enabled
-                               ? 'Ativa — clique para desativar'
-                               : 'Inativa — clique para ativar'"
+                               ? t('personas.toggleEnable')
+                               : t('personas.toggleDisable')"
                            @click.stop @change="store.togglePersona(p.id)" />
                   </div>
                 </div>
                 <p class="card-text small text-secondary mb-0">
-                  {{ p.enabled ? 'Ativa' : 'Inativa' }} ·
-                  {{ siteCount(p) }} site(s)
+                  {{ p.enabled ? t("personas.active") : t("personas.inactive") }} ·
+                  {{ t("personas.siteCount", { count: siteCount(p) }) }}
                 </p>
               </div>
             </div>

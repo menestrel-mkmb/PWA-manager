@@ -2,6 +2,7 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { Api, onLog } from "../lib/api.js";
+import { t } from "../lib/i18n.js";
 import { useDialogStore } from "./dialog.js";
 
 export const useDashboardStore = defineStore("dashboard", () => {
@@ -167,11 +168,11 @@ export const useDashboardStore = defineStore("dashboard", () => {
                 activePersonaId.value = p.length ? p[0].id : null;
             }
             loaded.value = true;
-            addLog("Dados carregados com sucesso.");
+            addLog(t("dashboard.log.loaded"));
         } catch (e) {
             error.value = e.message;
             // store.error nunca é renderizado — manda pro log, em vermelho
-            addLog(`Falha ao carregar dados: ${e.message}`, false);
+            addLog(t("dashboard.log.loadFailed", { error: e.message }), false);
         }
     }
 
@@ -180,7 +181,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
         try {
             resultante.value = await Api.get("/effective/state");
         } catch (e) {
-            addLog(`Falha ao carregar a resultante: ${e.message}`, false);
+            addLog(t("dashboard.log.resultanteFailed", { error: e.message }), false);
         }
     }
 
@@ -191,9 +192,9 @@ export const useDashboardStore = defineStore("dashboard", () => {
         setActivity({
             running: true, phase: "externo",
             current: initial.current || 0, total: initial.total || 0,
-            message: initial.message || "Reconciliação em andamento...",
+            message: initial.message || t("dashboard.log.externalMessage"),
         });
-        addLog("Reconciliação em andamento detectada — acompanhando...");
+        addLog(t("dashboard.log.externalRunning"));
         pollTimer = setInterval(async () => {
             let st;
             try {
@@ -206,12 +207,12 @@ export const useDashboardStore = defineStore("dashboard", () => {
                 setActivity({
                     current: st.apply.current || 0,
                     total: st.apply.total || 0,
-                    message: st.apply.message || "Reconciliando estado...",
+                    message: st.apply.message || t("dashboard.log.externalState"),
                 });
                 return;
             }
             stopExternalPolling();
-            addLog("Reconciliação concluída.");
+            addLog(t("dashboard.log.externalDone"));
             await load();
         }, 2500);
     }
@@ -259,7 +260,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
 
     async function togglePersona(personaId) {
         if (currentMode.value !== "runtime") {
-            addLog("Saia do modo de edição antes de alternar personas.");
+            addLog(t("personas.log.editModeExit"));
             return;
         }
         const p = personas.value.find(x => x.id === personaId);
@@ -268,12 +269,13 @@ export const useDashboardStore = defineStore("dashboard", () => {
         try {
             const resp = await Api.post(`/personas/${personaId}/toggle`);
             p.enabled = !prev;
-            addLog(`Persona '${p.name}' ${p.enabled ? "ATIVADA" : "DESATIVADA"}.`);
+            addLog(t(p.enabled ? "personas.log.activated" : "personas.log.deactivated",
+                { name: p.name }));
             if (resp.reconcile_pending) reconcilePending.value = true;
-            await runApply({ title: `Aplicando persona '${p.name}'...` });
+            await runApply({ title: t("personas.log.applyTitle", { name: p.name }) });
         } catch (e) {
             p.enabled = prev;
-            addLog(`Falha ao alternar persona: ${e.message}`, false);
+            addLog(t("personas.log.toggleFailed", { error: e.message }), false);
         }
     }
 
@@ -285,34 +287,34 @@ export const useDashboardStore = defineStore("dashboard", () => {
             // normalize-ui: criar no catálogo navega para a página interna
             activePersonaId.value = newP.id;
             personaPage.value = "lista";
-            addLog(`Persona '${name.trim()}' criada.`);
+            addLog(t("personas.log.created", { name: name.trim() }));
         } catch (e) {
-            addLog(`Falha ao criar persona: ${e.message}`, false);
+            addLog(t("personas.log.createFailed", { error: e.message }), false);
         }
     }
 
     async function renamePersona(id, newName) {
         if (!newName?.trim()) return;
-        if (id === 'all') { addLog("A persona 'All' não pode ser renomeada."); return; }
+        if (id === 'all') { addLog(t("personas.log.allRename")); return; }
         try {
             await Api.post(`/personas/${id}/rename`, { name: newName.trim() });
             const p = personas.value.find(x => x.id === id);
             if (p) {
                 p.name = newName.trim();
-                addLog(`Persona renomeada para '${newName.trim()}'.`);
+                addLog(t("personas.log.renamed", { name: newName.trim() }));
             }
         } catch (e) {
-            addLog(`Falha ao renomear: ${e.message}`, false);
+            addLog(t("personas.log.renameFailed", { error: e.message }), false);
         }
     }
 
     async function deletePersona(id) {
         const p = personas.value.find(x => x.id === id);
         if (!p) return;
-        if (id === 'all') { addLog("A persona 'All' não pode ser excluída."); return; }
+        if (id === 'all') { addLog(t("personas.log.allDelete")); return; }
         const ok = await useDialogStore().confirm(
-            `Excluir persona '${p.name}'? Esta ação não pode ser desfeita.`,
-            { danger: true, label: "Excluir" },
+            t("personas.confirmDelete", { name: p.name }),
+            { danger: true, label: t("personas.deleteLabel") },
         );
         if (!ok) return;
         try {
@@ -322,28 +324,28 @@ export const useDashboardStore = defineStore("dashboard", () => {
             if (editingPersonaId.value === id) exitEditMode();
             // normalize-ui: exclusão parte da página interna ⇒ volta ao catálogo
             personaPage.value = "catalogo";
-            addLog(`Persona '${p.name}' excluída.`);
+            addLog(t("personas.log.deleted", { name: p.name }));
         } catch (e) {
-            addLog(`Falha ao excluir: ${e.message}`, false);
+            addLog(t("personas.log.deleteFailed", { error: e.message }), false);
         }
     }
 
     function enterEditMode(personaId) {
         const p = personas.value.find(x => x.id === personaId);
         if (!p) return;
-        if (personaId === 'all') { addLog("A persona 'All' não pode ser editada."); return; }
+        if (personaId === 'all') { addLog(t("personas.log.allEdit")); return; }
         currentMode.value = "edit";
         editingPersonaId.value = personaId;
         activePersonaId.value = personaId;
         mainTab.value = "personas";
         personaPage.value = "lista";
-        addLog(`Editando persona '${p.name}'...`);
+        addLog(t("personas.log.editing", { name: p.name }));
     }
 
     async function exitEditMode() {
         currentMode.value = "runtime";
         editingPersonaId.value = null;
-        addLog("Modo de edição encerrado.");
+        addLog(t("personas.log.editExited"));
         await load();
     }
 
@@ -353,11 +355,15 @@ export const useDashboardStore = defineStore("dashboard", () => {
             const p = personas.value.find(x => x.id === personaId);
             if (p) p.site_ids = siteIds;
             if (resp.reconcile_pending) reconcilePending.value = true;
-            addLog(`${siteIds.length} sites salvos em '${p?.name || personaId}'.`);
+            addLog(t("personas.log.sitesSaved", {
+                count: siteIds.length, name: p?.name || personaId,
+            }));
             await exitEditMode();
-            await runApply({ title: `Aplicando sites de '${p?.name || personaId}'...` });
+            await runApply({
+                title: t("personas.log.applyTitle", { name: p?.name || personaId }),
+            });
         } catch (e) {
-            addLog(`Falha ao salvar sites: ${e.message}`, false);
+            addLog(t("personas.log.sitesSaveFailed", { error: e.message }), false);
         }
     }
 
@@ -381,13 +387,13 @@ export const useDashboardStore = defineStore("dashboard", () => {
             const qs = includeProfiles ? "?profiles=true" : "";
             const r = await Api.get(`/personas/export${qs}`);
             _downloadJson(r, _personasFilename(includeProfiles));
-            addLog(
-                `Backup de personas exportado (${_personasFilename(includeProfiles)}):`
-                + ` ${r.personas?.length || 0} persona(s).`,
-            );
+            addLog(t("personas.log.exported", {
+                file: _personasFilename(includeProfiles),
+                count: r.personas?.length || 0,
+            }));
         } catch (e) {
-            addLog(`Falha ao exportar personas: ${e.message}`, false);
-            pushToast(`Falha ao exportar personas: ${e.message}`, "danger");
+            addLog(t("personas.log.exportFailed", { error: e.message }), false);
+            pushToast(t("personas.toast.exportFailed", { error: e.message }), "danger");
         }
     }
 
@@ -398,14 +404,13 @@ export const useDashboardStore = defineStore("dashboard", () => {
             const r = await Api.post("/personas/import", payload);
             await load();
             if (r.reconcile_pending) reconcilePending.value = true;
-            addLog(
-                `Backup importado: ${r.created} criada(s), ${r.updated} atualizada(s),`
-                + ` ${r.removed} removida(s).`,
-            );
-            await runApply({ title: "Aplicando personas importadas..." });
+            addLog(t("personas.log.imported", {
+                created: r.created, updated: r.updated, removed: r.removed,
+            }));
+            await runApply({ title: t("personas.log.applyImported") });
         } catch (e) {
-            addLog(`Falha ao importar personas: ${e.message}`, false);
-            pushToast(`Falha ao importar personas: ${e.message}`, "danger");
+            addLog(t("personas.log.importFailed", { error: e.message }), false);
+            pushToast(t("personas.toast.importFailed", { error: e.message }), "danger");
         }
     }
 
