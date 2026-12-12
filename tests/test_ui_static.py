@@ -1157,11 +1157,12 @@ def test_security_tab_hosts_password_switch_wizard() -> None:
     )
     assert "/vault/admin-password" in wizard, "troca do admin ausente"
     assert "old_aes_key_b64" in wizard, "prompt da mestra antiga não vai no POST"
-    assert "senha única detectada" in wizard.lower(), (
-        "banner de senha única ausente"
-    )
-    assert "DIFERENTE" in wizard, "aviso de divergência ausente"
-    assert "obrigatórias nesta troca" in wizard, (
+    pt = _locale("pt-br.json")
+    assert "security.replicated" in wizard, "banner de senha única ausente"
+    assert "senha única detectada" in pt["security.replicated"].lower()
+    assert "security.divergent" in wizard, "aviso de divergência ausente"
+    assert "DIFERENTE" in pt["security.divergent"]
+    assert "obrigatórias nesta troca" in pt["security.divergent"], (
         "estado divergente não exige as duas atuais"
     )
     assert "decision" not in wizard and "chooseScope" not in wizard, (
@@ -1171,13 +1172,11 @@ def test_security_tab_hosts_password_switch_wizard() -> None:
     assert "continueFlow" in wizard and "startAdminOnly" in wizard, (
         "caminho principal/atalho só-admin ausentes"
     )
-    assert "Trocar só a senha de administrador" in wizard, (
-        "atalho só-admin ausente"
-    )
+    assert "security.adminOnly" in wizard, "atalho só-admin ausente"
     assert "samePassword" in wizard and "sameAsCurrent" in wizard, (
         "checkbox/estado atual do par novo ausentes"
     )
-    assert "Usar a mesma senha para administrador e mestre" in wizard, (
+    assert "security.new.samePassword" in wizard, (
         "checkbox fora do formulário da troca"
     )
     assert "trimPasswordEdges" in wizard, "trim de \\r\\n ausente (F2)"
@@ -1185,8 +1184,8 @@ def test_security_tab_hosts_password_switch_wizard() -> None:
     # §11 (plano change-master-password-cycle-v2): remediação NO painel de
     # bloqueio — 2 botões com gating do status, sem CLI nem console.
     assert "encrypted_profiles" in wizard, "âncora do bloco de remediação ausente"
-    assert "Descriptografar tudo" in wizard, "botão A ausente"
-    assert "Restaurar AES legados" in wizard, "botão B ausente"
+    assert "security.remedy.decryptAll" in wizard, "botão A ausente"
+    assert "security.remedy.restoreLegacy" in wizard, "botão B ausente"
     assert "/personas/enable-all" in wizard, "enable-all (backend do A) ausente"
     assert "/actions/restore" in wizard, "restore-all (backend do B) ausente"
     assert "rem?.can_decrypt_all" in wizard, "gating do botão A ausente"
@@ -1215,9 +1214,10 @@ def test_password_switch_derives_from_new_and_proves_replicated_admin() -> None:
     assert "JÁ foi trocada" not in wizard, (
         "copy antiga de falha parcial ainda afirma admin trocada"
     )
-    assert "admin foi restaurada" in wizard, (
+    assert "security.failure.notComplete" in wizard, (
         "falha v4 não informa que a admin foi restaurada"
     )
+    assert "admin foi restaurada" in _locale("pt-br.json")["security.failure.notComplete"]
     assert "resetCurrentProof" in wizard, (
         "reset do wizard ausente"
     )
@@ -1258,8 +1258,8 @@ def test_v4_maintenance_session_backup_and_recovery_ui() -> None:
         assert token in auth, f"renovação de sessão ausente: {token}"
     for token in (
         "renewalRequired",
-        "Renove a sessão para continuar a troca",
-        "10 min",
+        "security.renewal.title",
+        "security.renewal.remaining",
         "unlinkedSites",
         "acknowledgeUnlinked",
         "acknowledged_unlinked_ids",
@@ -1300,9 +1300,12 @@ def test_password_form_shared_by_setup_and_switch() -> None:
     assert 'v-model="masterPwd"' in setup and 'v-model:second="masterPwd2"' in setup
     assert 'v-model="newA"' in wizard and 'v-model:second="newA2"' in wizard
     assert 'v-model="newM"' in wizard and 'v-model:second="newM2"' in wizard
-    label = _locale("pt-br.json")["setup.samePassword"]
     assert "setup.samePassword" in setup, "label do setup fora do catálogo"
-    assert label in wizard or "setup.samePassword" in wizard, (
+    assert "security.new.samePassword" in wizard, (
+        "checkbox divergente entre os fluxos"
+    )
+    pt = _locale("pt-br.json")
+    assert pt["security.new.samePassword"] == pt["setup.samePassword"], (
         "checkbox divergente entre os fluxos"
     )
 

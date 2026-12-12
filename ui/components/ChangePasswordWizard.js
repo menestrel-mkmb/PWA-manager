@@ -21,15 +21,16 @@ import { useDashboardStore } from "../stores/dashboard.js";
 import { useDialogStore } from "../stores/dialog.js";
 import { Api } from "../lib/api.js";
 import { CryptoUtil, trimPasswordEdges } from "../lib/crypto.js";
+import { t } from "../lib/i18n.js";
 import { passwordRequirements, scorePassword } from "../lib/strength.js";
 import PasswordPairFields from "./PasswordPairFields.js";
 
 // Fases ao vivo (eventos SSE `stage`) — o dono acompanha o que o backend
 // está fazendo SEM recorrer ao journalctl (feedback 2026-10-18).
 const STAGE_LABELS = {
-    decrypt: "Abrindo artefatos protegidos…",
-    rekey: "Criando o novo banco cifrado (SQLCipher)…",
-    reconfirm: "Gravando a sentinela da chave nova…",
+    decrypt: "security.stage.decrypt",
+    rekey: "security.stage.rekey",
+    reconfirm: "security.stage.reconfirm",
 };
 
 export default {
@@ -110,10 +111,26 @@ export default {
 
         // Stepper dinâmico (D-c): admin-only pula backup/verificar.
         const steps = computed(() => {
-            if (resumeMode.value) return ["Backup", "Verificar", "Concluir"];
+            if (resumeMode.value) {
+                return [
+                    t("security.steps.backup"),
+                    t("security.steps.verify"),
+                    t("security.steps.done"),
+                ];
+            }
             return masterIncluded.value
-                ? ["Senhas atuais", "Backup", "Verificar", "Nova senha", "Conclusão"]
-                : ["Senhas atuais", "Nova senha", "Conclusão"];
+                ? [
+                    t("security.steps.currentPasswords"),
+                    t("security.steps.backup"),
+                    t("security.steps.verify"),
+                    t("security.steps.newPassword"),
+                    t("security.steps.done"),
+                ]
+                : [
+                    t("security.steps.currentPasswords"),
+                    t("security.steps.newPassword"),
+                    t("security.steps.done"),
+                ];
         });
         const currentPhase = ref("senhas"); // senhas|backup|verificar|nova
         const phaseIdx = computed(() => {
@@ -150,7 +167,8 @@ export default {
         });
 
         function hintOf(e) {
-            return e?.detail?.hint || e?.detail?.message || e?.message || "Erro.";
+            return e?.detail?.hint || e?.detail?.message || e?.message
+                || t("security.error.generic");
         }
 
         function badgeClass(n) {
@@ -186,7 +204,9 @@ export default {
                 await Api.post("/personas/enable-all");
                 await store.runApply();
             } catch (e) {
-                store.pushToast(`Falha ao descriptografar: ${hintOf(e)}`, "danger");
+                store.pushToast(t("security.remedy.decryptFailed", {
+                    error: hintOf(e),
+                }), "danger");
             } finally {
                 remedyBusy.value = "";
                 loadStatus();
@@ -204,16 +224,20 @@ export default {
                 const r = await Api.post("/actions/restore", { all: true });
                 const n = (r.restored || []).length;
                 if (r.failed?.length) {
-                    store.pushToast(
-                        `Restaurados ${n}; ${r.failed.length} falha(s): ` +
-                        r.failed.map(f => f.error).join("; "),
-                        "warning",
-                    );
+                    store.pushToast(t("security.remedy.restorePartial", {
+                        count: n,
+                        failed: r.failed.length,
+                        errors: r.failed.map(f => f.error).join("; "),
+                    }), "warning");
                 } else {
-                    store.pushToast(`AES legados restaurados (${n}).`, "success");
+                    store.pushToast(t("security.remedy.restored", {
+                        count: n,
+                    }), "success");
                 }
             } catch (e) {
-                store.pushToast(`Falha no restore: ${hintOf(e)}`, "danger");
+                store.pushToast(t("security.remedy.restoreFailed", {
+                    error: hintOf(e),
+                }), "danger");
             } finally {
                 remedyBusy.value = "";
                 loadStatus();
@@ -241,7 +265,7 @@ export default {
             errorMsg.value = "";
             try {
                 const params = await Api.get("/config/crypto-params");
-                phase.value = "Derivando chave da senha mestra…";
+                phase.value = t("security.phase.derivingCurrent");
                 const key = await CryptoUtil.deriveKey(
                     trimPasswordEdges(curMaster.value),
                     params.salt_b64, params.iterations,
@@ -350,7 +374,7 @@ export default {
                     acknowledged_unlinked_ids: ackIds,
                 });
                 if (!backup.value?.backup_id) {
-                    throw new Error("O servidor não devolveu um backup válido.");
+                    throw new Error(t("security.error.invalidBackup"));
                 }
                 operationId.value = backup.value.operation_id || "";
                 unlinkedSites.value = backup.value.unlinked_sites || [];
@@ -379,7 +403,7 @@ export default {
         // Saga step 2: verificação do backup (sha256 + contagens)
         async function verifyBackup() {
             if (!backup.value?.backup_id) {
-                errorMsg.value = "Backup ausente — crie o backup novamente.";
+                errorMsg.value = t("security.error.backupMissing");
                 currentPhase.value = "backup";
                 return;
             }
@@ -442,7 +466,7 @@ export default {
                 // POST/lock. "Só admin" continua instantâneo e separado.
                 if (!masterIncluded.value) {
                     busy.value = true;
-                    phase.value = "Trocando a senha de administrador…";
+                    phase.value = t("security.phase.switchingAdmin");
                     await Api.post("/vault/admin-password", {
                         current_admin_password: trimPasswordEdges(
                             replicated.value ? curMaster.value : curAdmin.value,
@@ -458,7 +482,7 @@ export default {
                 }
 
                 if (!backup.value?.backup_id) {
-                    errorMsg.value = "Backup pré-troca ausente — recomece no passo do backup.";
+                    errorMsg.value = t("security.error.backupPreMissing");
                     currentPhase.value = "backup";
                     confirmed.value = false;
                     return;
@@ -469,12 +493,12 @@ export default {
                 // Renovação silenciosa no POST: o gate de 10 min do
                 // "Continuar" é atenção; aqui já estamos no fluxo.
                 if (auth.remainingSeconds() < 600) {
-                    phase.value = "Renovando a sessão para a manutenção…";
+                    phase.value = t("security.phase.renewing");
                     await auth.renewSession();
                 }
 
                 const params = await Api.get("/config/crypto-params");
-                phase.value = "Derivando a nova chave (neste navegador)…";
+                phase.value = t("security.phase.derivingNew");
                 const newKey = await CryptoUtil.deriveKey(
                     trimPasswordEdges(
                         resumeMode.value ? curMaster.value : newM.value,
@@ -501,7 +525,7 @@ export default {
                     );
                 }
 
-                phase.value = "Trocando senha mestra (fases ao vivo)…";
+                phase.value = t("security.phase.switchingMaster");
                 await Api.streamSSE(
                     "/vault/password-switch",
                     body,
@@ -509,7 +533,8 @@ export default {
                         stage: (data) => {
                             liveStage.value = data.stage;
                             phase.value = STAGE_LABELS[data.stage]
-                                || "Trocando senha mestra…";
+                                ? t(STAGE_LABELS[data.stage])
+                                : t("security.phase.switchingMasterShort");
                         },
                         complete: (data) => {
                             result.value = data;
@@ -521,7 +546,7 @@ export default {
                             }
                         },
                         error: (data) => {
-                            const msg = data?.error || "Falha na troca.";
+                            const msg = data?.error || t("security.error.switchFailed");
                             errorMsg.value = msg;
                             phase.value = "";
                         },
@@ -569,18 +594,28 @@ export default {
             const c = p.current_counts || {};
             const diffs = p.differences || {};
             const lines = [
-                `Backup: ${b.personas || 0} persona(s), ${b.sites || 0} site(s), `
-                + `${b.scripts || 0} script(s).`,
-                `Atual: ${c.personas || 0} persona(s), ${c.sites || 0} site(s), `
-                + `${c.scripts || 0} script(s).`,
+                t("security.restore.backupLine", {
+                    personas: b.personas || 0,
+                    sites: b.sites || 0,
+                    scripts: b.scripts || 0,
+                }),
+                t("security.restore.currentLine", {
+                    personas: c.personas || 0,
+                    sites: c.sites || 0,
+                    scripts: c.scripts || 0,
+                }),
             ];
             const changes = [];
             for (const [k, v] of Object.entries(diffs)) {
                 if (Array.isArray(v) && v.length) changes.push(`${k}: ${v.join(", ")}`);
                 else if (v === true) changes.push(k);
             }
-            if (changes.length) lines.push("Diferenças: " + changes.join("; "));
-            lines.push("A admin anterior será restaurada; o banco permanece na mestra atual.");
+            if (changes.length) {
+                lines.push(t("security.restore.differences", {
+                    changes: changes.join("; "),
+                }));
+            }
+            lines.push(t("security.restore.warning"));
             return lines.join("\n");
         }
 
@@ -588,10 +623,10 @@ export default {
             if (!restorePreview.value) await previewRestore();
             if (!restorePreview.value) return;
             const typed = await dialog.prompt(
-                restoreSummary() + "\n\nDigite RESTAURAR para confirmar.",
+                restoreSummary() + t("security.restore.confirmPrompt"),
                 {
-                    title: "Restaurar backup pré-troca",
-                    label: "Restaurar",
+                    title: t("security.restore.title"),
+                    label: t("security.restore.label"),
                     danger: true,
                     placeholder: "RESTAURAR",
                 },
@@ -618,16 +653,17 @@ export default {
         async function discardMaintenance() {
             const failed = maintenanceState.value?.state === "failed";
             const typed = await dialog.prompt(
-                (failed
-                    ? "Descartar a falha remove o vínculo guiado; o backup C e o "
-                      + "env.bak permanecem no disco. Uma nova troca será liberada."
-                    : "Cancelar a manutenção remove o vínculo guiado; o backup "
-                      + "C e o env.bak permanecem no disco. Uma nova troca será "
-                      + "liberada.")
-                + "\n\nDigite DESCARTAR para confirmar.",
+                t(failed
+                    ? "security.discard.failedPrompt"
+                    : "security.discard.cancelPrompt")
+                + t("security.discard.confirmPrompt"),
                 {
-                    title: failed ? "Descartar manutenção" : "Cancelar manutenção",
-                    label: failed ? "Descartar" : "Cancelar manutenção",
+                    title: t(failed
+                        ? "security.discard.titleFailed"
+                        : "security.discard.titleCancel"),
+                    label: t(failed
+                        ? "security.discard.labelFailed"
+                        : "security.discard.labelCancel"),
                     danger: true,
                     placeholder: "DESCARTAR",
                 },
@@ -665,9 +701,12 @@ export default {
 
         async function cancelActiveMaintenance() {
             const ok = await dialog.confirm(
-                "Cancelar a manutenção antes do rekey? O DB e o sentinel "
-                + "continuam consistentes; a troca não será aplicada.",
-                { title: "Cancelar manutenção", label: "Cancelar manutenção", danger: true },
+                t("security.cancelActive.prompt"),
+                {
+                    title: t("security.maintenance.cancel"),
+                    label: t("security.maintenance.cancel"),
+                    danger: true,
+                },
             );
             if (!ok) return;
             recoveryBusy.value = true;
@@ -698,7 +737,7 @@ export default {
             previewRestore, restoreSummary, restoreMaintenance,
             discardMaintenance, resumeMaintenance, cancelActiveMaintenance,
             startConfirm, submit, backToLogin,
-            rem, remedyBusy, decryptAll, restoreLegacy,
+            rem, remedyBusy, decryptAll, restoreLegacy, t,
         };
     },
     template: `
@@ -706,22 +745,22 @@ export default {
         <div class="card shadow-sm mx-auto" style="max-width:560px;">
           <div class="card-body p-4">
             <h5 class="card-title mb-2">
-              <i class="bi bi-key me-2"></i>Trocar senha
+              <i class="bi bi-key me-2"></i>{{ t("security.title") }}
             </h5>
 
-            <div v-if="loading" class="text-secondary">Verificando pré-condições…</div>
+            <div v-if="loading" class="text-secondary">{{ t("security.loading") }}</div>
 
             <!-- v4: recuperação de manutenção (interrupted/failed/active) -->
             <template v-else-if="maintenanceState && ['failed', 'interrupted', 'active'].includes(maintenanceState.state)">
               <div class="alert"
                    :class="maintenanceState.state === 'failed' ? 'alert-danger' : 'alert-warning'">
-                <strong v-if="maintenanceState.state === 'failed'">Manutenção falhou.</strong>
-                <strong v-else-if="maintenanceState.state === 'interrupted'">Manutenção interrompida.</strong>
-                <strong v-else>Manutenção em andamento.</strong>
-                <div class="small mt-1">{{ maintenanceState.hint || 'Resolva a manutenção antes de qualquer mutação.' }}</div>
+                <strong v-if="maintenanceState.state === 'failed'">{{ t("security.maintenance.failed") }}</strong>
+                <strong v-else-if="maintenanceState.state === 'interrupted'">{{ t("security.maintenance.interrupted") }}</strong>
+                <strong v-else>{{ t("security.maintenance.active") }}</strong>
+                <div class="small mt-1">{{ maintenanceState.hint || t("security.maintenance.defaultHint") }}</div>
                 <div class="small mt-1" v-if="maintenanceState.operation_id">
-                  Operação: <code>{{ maintenanceState.operation_id }}</code>
-                  <span v-if="maintenanceState.phase"> · fase: <code>{{ maintenanceState.phase }}</code></span>
+                  {{ t("security.maintenance.operation") }} <code>{{ maintenanceState.operation_id }}</code>
+                  <span v-if="maintenanceState.phase"> · {{ t("security.maintenance.phase") }} <code>{{ maintenanceState.phase }}</code></span>
                 </div>
               </div>
 
@@ -732,15 +771,15 @@ export default {
                 <button class="btn btn-primary w-100 mb-2"
                         :disabled="recoveryBusy" @click="previewRestore">
                   <span v-if="recoveryBusy" class="spinner-border spinner-border-sm me-1"></span>
-                  <i v-else class="bi bi-eye me-1"></i>Ver prévia do restore
+                  <i v-else class="bi bi-eye me-1"></i>{{ t("security.maintenance.preview") }}
                 </button>
                 <button class="btn btn-danger w-100 mb-2"
                         :disabled="recoveryBusy" @click="restoreMaintenance">
-                  <i class="bi bi-arrow-counterclockwise me-1"></i>Restaurar backup pré-troca
+                  <i class="bi bi-arrow-counterclockwise me-1"></i>{{ t("security.maintenance.restore") }}
                 </button>
                 <button class="btn btn-outline-secondary w-100"
                         :disabled="recoveryBusy" @click="discardMaintenance">
-                  Descartar falha e continuar
+                  {{ t("security.maintenance.discardFailed") }}
                 </button>
               </template>
 
@@ -748,18 +787,18 @@ export default {
                 <button class="btn btn-primary w-100 mb-2"
                         :disabled="recoveryBusy" @click="resumeMaintenance">
                   <span v-if="recoveryBusy" class="spinner-border spinner-border-sm me-1"></span>
-                  <i v-else class="bi bi-play-fill me-1"></i>Retomar manutenção
+                  <i v-else class="bi bi-play-fill me-1"></i>{{ t("security.maintenance.resume") }}
                 </button>
                 <button class="btn btn-outline-secondary w-100"
                         :disabled="recoveryBusy" @click="discardMaintenance">
-                  Cancelar manutenção
+                  {{ t("security.maintenance.cancel") }}
                 </button>
               </template>
 
               <template v-else>
                 <button class="btn btn-outline-danger w-100"
                         :disabled="recoveryBusy" @click="cancelActiveMaintenance">
-                  Cancelar manutenção (antes do rekey)
+                  {{ t("security.maintenance.cancelBeforeRekey") }}
                 </button>
               </template>
             </template>
@@ -768,26 +807,22 @@ export default {
             <template v-else-if="result && result.reauth_required">
               <div class="alert alert-success">
                 <i class="bi bi-check-circle me-1"></i>
-                {{ result.message || 'Senha mestre alterada.' }}
+                {{ result.message || t("security.success.masterChanged") }}
               </div>
               <p class="small text-secondary" v-if="result.rekeyed !== undefined">
-                Banco re-chaveado: <strong>{{ result.rekeyed ? 'sim' : 'não precisou' }}</strong>.
+                {{ t("security.success.rekeyed") }} <strong>{{ result.rekeyed ? t("security.success.rekeyedYes") : t("security.success.rekeyedNo") }}</strong>.
               </p>
               <p class="small text-secondary" v-if="adminChanged">
-                A senha de administrador <strong>também foi trocada</strong> —
-                use a nova no próximo login.
+                {{ t("security.success.adminAlsoChanged") }}
               </p>
               <p class="small text-secondary">
-                Perfis <strong>não foram re-cifrados</strong>: seguem
-                desbloqueados (ciclo pós-first-run) — o próximo lock normal
-                re-sela com a chave nova.
+                {{ t("security.success.profilesNotReencrypted") }}
               </p>
               <div class="alert alert-light border py-2 small" v-if="result.backup">
-                Backup pré-troca em <code>{{ result.backup.dir }}</code> —
-                guarde-o: ele restaura personas e scripts se algo falhar depois.
+                {{ t("security.success.backup", { dir: result.backup.dir }) }}
               </div>
               <button class="btn btn-primary w-100" @click="backToLogin">
-                Entrar de novo
+                {{ t("security.success.loginAgain") }}
               </button>
             </template>
 
@@ -795,32 +830,28 @@ export default {
             <template v-else-if="adminDone">
               <div class="alert alert-success">
                 <i class="bi bi-check-circle me-1"></i>
-                Senha de administrador alterada — as sessões existentes
-                seguem válidas (nada do cofre foi tocado).
+                {{ t("security.adminDone") }}
               </div>
             </template>
 
             <!-- Falha do run: estado depende da fase (não afirmar "senha antiga") -->
             <template v-else-if="result && !result.complete">
               <div class="alert alert-danger">
-                A troca <strong>não concluiu</strong>. Se a falha foi antes do
-                rekey, as senhas continuam as anteriores; se o rekey já
-                concluiu, o banco está na <strong>nova mestra</strong> e a
-                admin foi restaurada. Use a recuperação da aba Segurança;
-                não apague nada. Backup pré-troca:
-                <code>{{ result.backup?.dir || 'data/backups/' }}</code>.
+                {{ t("security.failure.notComplete", {
+                    dir: result.backup?.dir || "data/backups/",
+                }) }}
               </div>
               <pre class="small bg-dark text-light p-2 rounded">{{ JSON.stringify(result, null, 1) }}</pre>
               <button class="btn btn-outline-secondary w-100" @click="result = null; loadStatus()">
-                Tentar de novo
+                {{ t("security.failure.retry") }}
               </button>
             </template>
 
             <!-- Pré-condição bloqueada: guia + remédios do próprio guard -->
             <template v-else-if="pre && !pre.ok">
               <div class="alert alert-warning">
-                <strong>Bloqueio:</strong> {{ pre.hint }}
-                <div class="form-text mt-1">Código: <code>{{ pre.reason }}</code></div>
+                <strong>{{ t("security.blocked") }}</strong> {{ pre.hint }}
+                <div class="form-text mt-1">{{ t("security.code") }} <code>{{ pre.reason }}</code></div>
               </div>
 
               <!-- §11: remediação SEM CLI/console — ancorada no reason
@@ -832,30 +863,30 @@ export default {
                         @click="decryptAll">
                   <span v-if="remedyBusy === 'decrypt'"
                         class="spinner-border spinner-border-sm me-1"
-                        role="status" aria-label="Descriptografando..."></span>
+                        role="status" :aria-label="t('security.remedy.decryptAll')"></span>
                   <i v-else class="bi bi-unlock me-1"></i>
-                  Descriptografar tudo
+                  {{ t("security.remedy.decryptAll") }}
                 </button>
                 <div class="form-text" v-if="rem && !rem.can_decrypt_all">
-                  Nenhum site está selado — nada a descriptografar aqui.
+                  {{ t("security.remedy.noSealed") }}
                 </div>
                 <button class="btn btn-outline-primary"
                         :disabled="!!remedyBusy || !rem?.can_restore_legacy"
                         @click="restoreLegacy">
                   <span v-if="remedyBusy === 'restore'"
                         class="spinner-border spinner-border-sm me-1"
-                        role="status" aria-label="Restaurando..."></span>
+                        role="status" :aria-label="t('security.remedy.restoreLegacy')"></span>
                   <i v-else class="bi bi-arrow-counterclockwise me-1"></i>
-                  Restaurar AES legados
+                  {{ t("security.remedy.restoreLegacy") }}
                 </button>
                 <div class="form-text" v-if="rem && !rem.can_restore_legacy">
-                  Disponível quando todos os sites estiverem descriptografados.
+                  {{ t("security.remedy.restoreAvailable") }}
                 </div>
               </div>
 
               <button class="btn btn-outline-secondary w-100"
                       :disabled="!!remedyBusy" @click="loadStatus()">
-                <i class="bi bi-arrow-clockwise me-1"></i>Verificar de novo
+                <i class="bi bi-arrow-clockwise me-1"></i>{{ t("security.recheck") }}
               </button>
             </template>
 
@@ -869,100 +900,89 @@ export default {
 
               <div v-if="running"
                    class="alert alert-info py-2">
-                Uma troca anterior parou na fase
-                <code>{{ stage }}</code> — faça o backup pré-troca e informe a senha
-                <strong>{{ resumeMode ? 'ATUAL (a nova, já aplicada)' : 'NOVA' }}</strong>
-                para concluir.
+                {{ t("security.running", {
+                    stage,
+                    mode: resumeMode
+                        ? t("security.runningCurrent")
+                        : t("security.runningNew"),
+                }) }}
               </div>
 
               <!-- Passo: senhas atuais (1 ou 2 provas reais — D-a/D-b) -->
               <template v-if="currentPhase === 'senhas'">
-                <p class="text-secondary small">
-                  Este gerenciador tem <strong>duas senhas</strong>: a de
-                  administrador (login) e a mestra (cofre). Confirme quantas
-                  existem hoje — a troca só libera com todas provadas.
-                </p>
+                <p class="text-secondary small">{{ t("security.intro") }}</p>
 
                 <div class="mb-2">
-                  <label class="form-label">Senha mestra (atual)</label>
+                  <label class="form-label">{{ t("security.currentMaster") }}</label>
                   <input type="password" class="form-control" v-model="curMaster"
                          autocomplete="off" :disabled="verifying || masterOk" required>
                 </div>
                 <button class="btn btn-primary w-100 mb-2" :disabled="!curMaster || verifying || masterOk"
                         @click="verifyMaster">
-                  {{ verifying ? 'Verificando…' : (masterOk ? 'Senha mestra verificada' : 'Verificar senha mestra') }}
+                  {{ verifying
+                      ? t("security.verifying")
+                      : (masterOk ? t("security.masterVerified") : t("security.verifyMaster")) }}
                 </button>
 
                 <div v-if="replicated" class="alert alert-success py-2 small mb-2">
-                  Senha única detectada — a mestra e a administradora são o
-                  mesmo string. As duas foram provadas.
+                  {{ t("security.replicated") }}
                 </div>
 
                 <div v-else-if="noAdmin" class="alert alert-light border py-2 small mb-2">
-                  Não há senha de administrador configurada — só a mestra
-                  existe nesta instalação.
+                  {{ t("security.noAdmin") }}
                 </div>
 
                 <!-- Divergente: as DUAS atuais são obrigatórias (§4.2). -->
                 <div v-else-if="divergent && !adminOk" class="mb-2">
                   <div class="alert alert-warning py-2 small">
-                    Senha mestra correta — a senha de administrador é
-                    <strong>DIFERENTE</strong>. Informe-a: as duas são
-                    obrigatórias nesta troca.
+                    {{ t("security.divergent") }}
                   </div>
-                  <label class="form-label">Senha de administrador (atual)</label>
+                  <label class="form-label">{{ t("security.currentAdmin") }}</label>
                   <input type="password" class="form-control" v-model="curAdmin"
                          autocomplete="off" :disabled="verifying" required>
                   <button class="btn btn-primary w-100 mt-2" :disabled="!curAdmin || verifying"
                           @click="verifyAdmin">
-                    {{ verifying ? 'Verificando…' : 'Verificar senha de administrador' }}
+                    {{ verifying ? t("security.verifying") : t("security.verifyAdmin") }}
                   </button>
                 </div>
 
                 <!-- Todas as atuais provadas: par (principal) ou só-admin -->
                 <div v-if="replicated || adminOk || noAdmin">
                   <div v-if="divergent && adminOk" class="alert alert-info py-2 small mb-2">
-                    As duas senhas atuais foram provadas. O caminho principal
-                    troca o par; "só admin" grava apenas o hash.
+                    {{ t("security.bothProven") }}
                   </div>
                   <button class="btn btn-primary w-100 mt-2" @click="continueFlow">
-                    Continuar
+                    {{ t("security.continue") }}
                   </button>
                   <button v-if="!noAdmin" class="btn btn-outline-secondary w-100 mt-2"
                           @click="startAdminOnly">
-                    Trocar só a senha de administrador (instantâneo, sem saga)
+                    {{ t("security.adminOnly") }}
                   </button>
                 </div>
               </template>
 
               <!-- Passo: backup forçado de personas+scripts -->
               <template v-else-if="currentPhase === 'backup'">
-                <p class="text-secondary small">
-                  Antes de re-chavear, um backup de <strong>personas, sites e
-                  scripts</strong> é gravado em <code>data/backups/</code>.
-                  Ele é a rede de segurança: se a troca falhar no meio,
-                  é dele que se restauram personas e scripts.
-                </p>
+                <p class="text-secondary small">{{ t("security.backup.intro") }}</p>
 
                 <div v-if="unlinkedSites.length" class="alert alert-warning py-2 small">
-                  <strong>Sites sem persona não entram no backup.</strong>
+                  <strong>{{ t("security.backup.unlinkedTitle") }}</strong>
                   <ul class="mb-1 mt-1">
                     <li v-for="s in unlinkedSites" :key="s.app_id">
                       {{ s.name || s.app_id }} <span class="text-secondary">({{ s.url }})</span>
                     </li>
                   </ul>
-                  Eles não são criptografados, mas não serão restaurados a partir
-                  deste backup. Vincule-os em Personas ou continue ciente.
+                  {{ t("security.backup.unlinkedBody") }}
                   <div class="form-check mt-2">
                     <input class="form-check-input" type="checkbox" id="ack-unlinked"
                            v-model="acknowledgeUnlinked">
                     <label class="form-check-label" for="ack-unlinked">
-                      Continuar sem vincular esses sites
+                      {{ t("security.backup.ack") }}
                     </label>
                   </div>
                   <button class="btn btn-sm btn-outline-secondary mt-2"
                           :disabled="busy" @click="loadStatus">
-                    <i class="bi bi-arrow-clockwise me-1"></i>Atualizar lista
+                    <i class="bi bi-arrow-clockwise me-1"></i>{{ t("security.backup.refresh") }}
                   </button>
                 </div>
 
@@ -970,43 +990,46 @@ export default {
                         :disabled="busy || (unlinkedSites.length > 0 && !acknowledgeUnlinked)"
                         @click="createBackup">
                   <i class="bi bi-download me-1"></i>
-                  {{ busy ? 'Criando backup…' : 'Criar backup de personas, sites e scripts' }}
+                  {{ busy ? t("security.backup.creating") : t("security.backup.create") }}
                 </button>
                 <div v-if="backup" class="alert alert-light border py-2 small mt-3">
                   <code>{{ backup.dir }}</code>
-                  ({{ backup.personas }} persona(s), {{ backup.sites }} site(s),
-                  {{ backup.profiles }} perfil(is), {{ backup.scripts }} script(s))
+                  ({{ t("security.backup.summary", {
+                      personas: backup.personas,
+                      sites: backup.sites,
+                      profiles: backup.profiles,
+                      scripts: backup.scripts,
+                  }) }})
                 </div>
               </template>
 
               <!-- Passo: verificação do backup -->
               <template v-else-if="currentPhase === 'verificar'">
                 <p class="text-secondary small">
-                  Backup criado em <code>{{ backup?.dir || '—' }}</code>.
-                  O servidor relê os arquivos (sha256), confere o
-                  <strong>latest da operação</strong> e compara personas,
-                  sites e scripts com o estado atual.
+                  {{ t("security.verify.intro", { dir: backup?.dir || "—" }) }}
                 </p>
                 <button class="btn btn-primary w-100" :disabled="busy"
                         @click="verifyBackup">
                   <i class="bi bi-check2-square me-1"></i>
-                  {{ busy ? 'Verificando…' : 'Verificar backup' }}
+                  {{ busy ? t("security.verifying") : t("security.verify.verify") }}
                 </button>
                 <button v-if="errorMsg" class="btn btn-outline-secondary w-100 mt-2"
                         :disabled="busy" @click="backToBackup">
-                  <i class="bi bi-arrow-left me-1"></i>Criar novo backup
+                  <i class="bi bi-arrow-left me-1"></i>{{ t("security.verify.newBackup") }}
                 </button>
                 <div v-if="unlinkedSites.length" class="alert alert-warning py-2 small mt-2">
-                  Ainda há sites sem persona que não entram neste backup:
-                  {{ unlinkedSites.map(s => s.name || s.app_id).join(', ') }}.
-                  Se a lista mudou depois do backup, crie um novo.
+                  {{ t("security.verify.stillUnlinked", {
+                      sites: unlinkedSites.map(s => s.name || s.app_id).join(", "),
+                  }) }}
                 </div>
                 <div v-if="verified" class="alert alert-success py-2 small mt-3">
-                  Backup verificado — pronto para trocar.
+                  {{ t("security.verify.ok") }}
                   <div v-if="verified.backup_counts" class="mt-1">
-                    {{ verified.backup_counts.personas }} persona(s),
-                    {{ verified.backup_counts.sites }} site(s),
-                    {{ verified.backup_counts.scripts }} script(s).
+                    {{ t("security.verify.counts", {
+                        personas: verified.backup_counts.personas,
+                        sites: verified.backup_counts.sites,
+                        scripts: verified.backup_counts.scripts,
+                    }) }}
                   </div>
                 </div>
               </template>
@@ -1014,27 +1037,23 @@ export default {
               <!-- Passo: nova(s) senha(s) — MESMO formulário do setup (§4.1) -->
               <template v-else-if="currentPhase === 'nova'">
                 <p class="text-secondary small" v-if="resumeMode">
-                  A troca já passou do re-key — informe a senha
-                  <strong>ATUAL (a nova, já aplicada)</strong> para concluir.
+                  {{ t("security.new.resumeIntro") }}
                 </p>
                 <p class="text-secondary small" v-else>
-                  A chave nova é derivada <em>neste navegador</em> e troca o
-                  banco (SQLCipher) e a sentinela. Os perfis <strong>não são
-                  re-cifrados</strong> — seguem desbloqueados (ciclo
-                  pós-first-run). A senha <strong>não pode ser recuperada</strong>.
+                  {{ t("security.new.intro") }}
                 </p>
 
                 <!-- Fases ao vivo (eventos SSE "stage"): troca nunca muda na UI -->
                 <div v-if="busy" class="alert alert-primary py-2">
                   <span class="spinner-border spinner-border-sm me-2"></span>
-                  <strong>Trocando</strong>
-                  — {{ phase || 'preparando…' }}
+                  <strong>{{ t("security.new.switching") }}</strong>
+                  — {{ phase || t("security.new.preparing") }}
                 </div>
 
                 <form @submit.prevent="startConfirm">
                   <!-- Retomada: a ATUAL prova a sessão (sem medidor/confirm) -->
                   <div class="mb-2" v-if="resumeMode">
-                    <label class="form-label">Senha atual (a nova, já aplicada)</label>
+                    <label class="form-label">{{ t("security.new.currentPassword") }}</label>
                     <input type="password" class="form-control" v-model="curMaster"
                            autocomplete="off" :disabled="busy" required>
                   </div>
@@ -1044,65 +1063,60 @@ export default {
                       <input class="form-check-input" type="checkbox"
                              id="wiz-same-pwd" v-model="samePassword" :disabled="busy">
                       <label class="form-check-label small" for="wiz-same-pwd">
-                        Usar a mesma senha para administrador e mestre
+                        {{ t("security.new.samePassword") }}
                       </label>
                     </div>
 
                     <PasswordPairFields v-if="unify"
                                         v-model="newM" v-model:second="newM2"
-                                        label="Nova senha única (mestra e administrador)"
+                                        :label="t('security.new.singlePassword')"
                                         class="mb-3" :disabled="busy" />
                     <template v-else>
                       <PasswordPairFields v-if="adminIncluded"
                                           v-model="newA" v-model:second="newA2"
-                                          label="Nova senha de administrador"
-                                          confirm-label="Confirmar senha de administrador"
+                                          :label="t('security.new.adminPassword')"
+                                          :confirm-label="t('security.new.confirmAdmin')"
                                           class="mb-2" :disabled="busy" />
                       <PasswordPairFields v-if="masterIncluded"
                                           v-model="newM" v-model:second="newM2"
-                                          label="Nova senha mestra"
-                                          confirm-label="Confirmar nova senha mestra"
+                                          :label="t('security.new.masterPassword')"
+                                          :confirm-label="t('security.new.confirmMaster')"
                                           class="mb-3" :disabled="busy" />
                     </template>
 
                     <div v-if="unify" class="alert alert-info py-2 small">
-                      A mesma senha nova será gravada para administrador e mestra.
+                      {{ t("security.new.unifyHint") }}
                     </div>
                     <div v-else-if="adminIncluded && masterIncluded"
                          class="alert alert-light border py-2 small">
-                      As duas senhas novas são independentes — podem ser
-                      iguais ou diferentes.
+                      {{ t("security.new.independentHint") }}
                     </div>
 
                     <div v-if="sameAsCurrent" class="alert alert-warning py-2 small">
-                      A nova senha mestra é igual à atual — o servidor recusa
-                      a troca (a chave não mudaria). Escolha outra.
+                      {{ t("security.new.sameAsCurrent") }}
                     </div>
                   </template>
 
                   <!-- Confirmação explícita (D-d): nada roda sem este passo -->
                   <div class="alert alert-warning py-2 small" v-if="confirmed && !busy">
-                    Confirmar agora?
-                    <span v-if="masterIncluded"> Os arquivos protegidos serão
-                      re-chaveados com esta senha; a sessão atual será
-                      encerrada.</span>
-                    <span v-else> Só o hash da senha de administrador será
-                      regravado (0600).</span>
+                    {{ t("security.new.confirmNow") }}
+                    <span v-if="masterIncluded">{{ t("security.new.confirmMasterEffect") }}</span>
+                    <span v-else>{{ t("security.new.confirmAdminEffect") }}</span>
                   </div>
 
                   <div class="d-flex gap-2">
                     <button v-if="!confirmed" type="submit" class="btn btn-primary flex-fill"
                             :disabled="!formOk || busy">
-                      Revisar troca
+                      {{ t("security.new.review") }}
                     </button>
                     <template v-else>
                       <button type="button" class="btn btn-danger flex-fill"
                               :disabled="busy || !formOk" @click="submit">
-                        {{ busy ? (phase || 'Executando…') : 'Confirmar e trocar' }}
+                        {{ busy ? (phase || t("security.new.executing")) : t("security.new.confirmSwap") }}
                       </button>
                       <button type="button" class="btn btn-outline-secondary"
                               :disabled="busy" @click="confirmed = false">
-                        Voltar
+                        {{ t("common.back") }}
                       </button>
                     </template>
                   </div>
@@ -1123,26 +1137,20 @@ export default {
                aria-modal="true" aria-labelledby="pwm-renew-title">
             <div class="pwm-modal-header">
               <span id="pwm-renew-title">
-                <i class="bi bi-clock-history me-2"></i>Renove a sessão para continuar a troca
+                <i class="bi bi-clock-history me-2"></i>{{ t("security.renewal.title") }}
               </span>
             </div>
             <div class="pwm-modal-body" style="padding: 1.25rem 1rem">
-              <p class="mb-2">
-                Para garantir o ciclo de verificação e manutenção, pedimos que
-                você renove a sessão do PWA Manager. Feche todos os PWAs e dê
-                atenção à troca de senha para evitar perda de dados sensíveis
-                ou relevantes.
-              </p>
+              <p class="mb-2">{{ t("security.renewal.body") }}</p>
               <p class="mb-0 text-secondary small">
-                A sessão atual tem {{ renewalRemainingMin }} min restantes; o
-                mínimo para iniciar a manutenção é 10 min.
+                {{ t("security.renewal.remaining", { min: renewalRemainingMin }) }}
               </p>
             </div>
             <div class="pwm-modal-footer">
               <button type="button" class="btn btn-outline-secondary"
-                      @click="cancelRenewal">Cancelar</button>
+                      @click="cancelRenewal">{{ t("common.cancel") }}</button>
               <button type="button" class="btn btn-primary" autofocus
-                      @click="renewForMaintenance">Entrar de novo e renovar</button>
+                      @click="renewForMaintenance">{{ t("security.renewal.renew") }}</button>
             </div>
           </div>
         </div>
