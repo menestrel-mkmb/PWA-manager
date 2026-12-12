@@ -566,17 +566,17 @@ def test_addons_view_wired_to_store() -> None:
     assert "addonCapture.value = null" in store
 
     # captura (D2: POR LINHA no grupo 1) + download/upload do envelope
-    assert "Capturar config" in view
-    assert "Baixar JSON" in view
-    assert "Carregar JSON" in view
+    assert 't("addons.capture")' in view
+    assert 't("addons.downloadJson")' in view
+    assert 't("addons.loadJson")' in view
     assert "pwm-addon-" in store  # nome do arquivo baixado
 
     # hover explicativo (pedido do usuário 2026-10-13): linha inteira +
     # botão de download sem config
-    assert "Capture a configuração de um site para exportá-la" in view
-    assert "Store ausente — abra o PWA uma vez" in view
-    assert "Perfil em uso — feche o PWA" in view
-    assert "add-on sem storage" in view
+    assert "addons.downloadJsonEmpty" in view
+    assert 't("addons.hint.storeMissingRow")' in view
+    assert 't("addons.hint.inUseRow")' in view
+    assert 't("addons.hint.storagelessRow")' in view
     assert "storageless" in view
 
     # add-on sem storage vira controlo só de instalação (2026-10-13):
@@ -585,7 +585,8 @@ def test_addons_view_wired_to_store() -> None:
 
     # docs/addons-ui-v2.md: dois grupos + ações condicionais (D1/D4/D7)
     assert "groupInstalled" in view and "groupNew" in view
-    assert "Instalado (" in view and "Não instalado (" in view
+    assert 't("addons.groupInstalled"' in view
+    assert 't("addons.groupNew"' in view
 
     # docs/addons-ui-v2.md §0/D14: os dois modos de instalação (o seed sai
     # da UI; "Injetar add-on com config" fica escondido até a fase config)
@@ -600,10 +601,10 @@ def test_addons_view_wired_to_store() -> None:
         'localStorage.getItem("pwm.addons.installMode")' in store
     )  # Q4: modo/consent persistem em localStorage
     assert 'mode: "dialog"' in store and 'mode: "silent"' in store
-    assert "Instalar nos selecionados (fila 1-a-1" in view
-    assert "Registrar na policy" in view
-    assert "Cancelar pendente" in view
-    assert "Injetar config nos selecionados" in view
+    assert 't("addons.installSelected"' in view
+    assert 't("addons.dialog.registerPolicy")' in view
+    assert 't("addons.cancelPending")' in view
+    assert 't("addons.injectSelected"' in view
     assert (
         "Injetar add-on com config" not in view.replace(
             "Injetar add-on com config", ""
@@ -613,14 +614,16 @@ def test_addons_view_wired_to_store() -> None:
     )  # escondido até a fase de config (D14; comentário §0 é aceitável)
 
     # modal de consentimento do modo silencioso (texto do usuário, verbatim)
-    for txt in (
-        "bloatware",
-        "Eu entendo e quero continuar",
-        "Cancelar, voltar a autorização individual",
+    pt = _locale("pt-br.json")
+    for key in (
+        "addons.silentWarning",
+        "addons.consent.understand",
+        "addons.consent.cancel",
     ):
-        assert txt in view, f"texto do modal ausente: {txt}"
+        assert key in view, f"texto do modal ausente: {key}"
+    assert "bloatware" in pt["addons.silentWarning"].lower()
 
-    assert "Config capturada de:" in view  # indicador (D3)
+    assert 't("addons.configCaptured"' in view  # indicador (D3)
     assert "Importar nos selecionados" not in view  # lote único removido
     assert "stage0Backup" in view and "seededInSession" in view  # stage 0 (D8)
     assert "verifyAddon(item" not in view and "doVerify" not in view  # D9
@@ -661,7 +664,7 @@ def test_addons_cards_catalog_ui() -> None:
     assert "addon-card" in view, "card de add-on ausente"
     assert "row-cols" in view, "grid responsivo ausente"
     assert "cardSummary" in view, "linha de resumo do card ausente"
-    assert "Voltar" in view, "volta do detalhe ausente"
+    assert 't("common.back")' in view, "volta do detalhe ausente"
     assert "closeAddonDetail" in view and "function closeAddonDetail" in store
 
     # seleção vive na store (espelho de selectedScriptId/closeScriptDetail)
@@ -672,7 +675,7 @@ def test_addons_cards_catalog_ui() -> None:
     assert "form-select" not in view, "dropdown secundário do detalhe voltou"
 
     # estado vazio + CSS do card
-    assert "Nenhum add-on com storage encontrado" in view
+    assert "addons.empty" in view
     assert ".addon-card" in html
 
     assert not NATIVE_DIALOG.search(view), "diálogo nativo em AddonsView.js"
@@ -769,8 +772,8 @@ def test_dialog_install_manual_fallback_toast() -> None:
     assert 'r.via || "").includes("start-url")' in src.replace("(", "").replace(
         '(r.via || "").includes', '(r.via || "").includes'
     ) or 'includes("start-url")' in src, "branch de reserva ausente"
-    assert "abra o PWA pelo atalho" in src, "toast do fallback manual ausente"
-    assert "start_url como reserva" in src, "log do launch+start-url ausente"
+    assert "addons.toast.openedManual" in src, "toast do fallback manual ausente"
+    assert "addons.log.openedReserve" in src, "log do launch+start-url ausente"
     # mensagem antiga (prejudicada pelo incidente) não deve voltar
     assert "Sem display no serviço" not in src
 
@@ -868,19 +871,19 @@ def test_remove_policy_button_and_action() -> None:
     # cabeçalho do grupo 1 (lote) vem antes da primeira linha
     # (template p/ ignorar o label do confirm no setup)
     tmpl = view.split("template: `", 1)[1]
-    g1_header = tmpl.index("Injetar config nos selecionados")
-    assert g1_header < tmpl.index("Remover policy AMO"), (
+    g1_header = tmpl.index('t("addons.injectSelected"')
+    assert g1_header < tmpl.index('t("addons.dialog.removePolicy")'), (
         "botão de lote do grupo instalado ausente"
     )
     # ação é global — confirmação avisa (policy é por runtime, não por perfil)
-    assert "AÇÃO GLOBAL" in view
+    assert "AÇÃO GLOBAL" in _locale("pt-br.json")["addons.confirm.removePolicy"]
     # detalhe sempre sincroniza policy_active (abre sem row awaiting também)
     assert "policyActive.value = !!(r && r.policy_active)" in view
 
     store = _dashboard_store_src()
     assert "async function removeAddonPolicy(" in store
     assert '"/addons/policy-remove"' in store
-    assert "permanecem" in store  # toast honesto: não desinstala
+    assert "addons.toast.policyRemovedKeep" in store  # toast honesto: não desinstala
 
 
 # ------------- normalização de UI entre entidades (normalize-ui) --------------

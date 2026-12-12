@@ -892,7 +892,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
                 selectedAddonId.value = null;
             }
         } catch (e) {
-            addLog(`Falha ao carregar add-ons: ${e.message}`, false);
+            addLog(t("addons.log.loadFailed", { error: e.message }), false);
         }
     }
 
@@ -909,16 +909,17 @@ export const useDashboardStore = defineStore("dashboard", () => {
     }
 
     function _addonSummary(r) {
-        const n = Object.keys(r.keys || {}).length;
-        const skipped = (r.skipped || []).length;
-        return `${n} chave(s), ${skipped} de cache ignorada(s)`;
+        return t("addons.summary.capture", {
+            keys: Object.keys(r.keys || {}).length,
+            skipped: (r.skipped || []).length,
+        });
     }
 
     async function captureAddon(addonId, profileId) {
         if (activity.value.running) return null;
         setActivity({
             running: true, phase: "addons", current: 0, total: 0,
-            message: "Capturando config do addon...",
+            message: t("addons.log.captureMessage"),
         });
         try {
             const r = await Api.post("/addons/capture", {
@@ -927,13 +928,13 @@ export const useDashboardStore = defineStore("dashboard", () => {
             });
             addonCapture.value = r;
             const summary = _addonSummary(r);
-            addLog(`Config do addon capturada (${summary}).`);
-            pushToast(`Config capturada: ${summary}.`, "success");
+            addLog(t("addons.log.captured", { summary }));
+            pushToast(t("addons.toast.captured", { summary }), "success");
             await loadAddons();
             return r;
         } catch (e) {
-            addLog(`Falha ao capturar config do addon: ${e.message}`, false);
-            pushToast(`Falha na captura: ${e.message}`, "danger");
+            addLog(t("addons.log.captureFailed", { error: e.message }), false);
+            pushToast(t("addons.toast.captureFailed", { error: e.message }), "danger");
             return null;
         } finally {
             setActivity({ running: false, phase: "", current: 0, total: 0, message: "" });
@@ -961,7 +962,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
     function downloadAddonEnvelope(payload) {
         const r = payload || addonCapture.value;
         if (!r) {
-            pushToast("Nenhuma config para baixar: capture ou carregue um envelope.", "warning");
+            pushToast(t("addons.toast.noConfigDownload"), "warning");
             return;
         }
         const d = new Date();
@@ -971,16 +972,18 @@ export const useDashboardStore = defineStore("dashboard", () => {
             String(d.getDate()).padStart(2, "0"),
         ].join("");
         _downloadJson(r, `pwm-addon-${stamp}.json`);
-        addLog(`Envelope do addon baixado (pwm-addon-${stamp}.json).`);
+        addLog(t("addons.log.envelopeDownloaded", {
+            file: `pwm-addon-${stamp}.json`,
+        }));
     }
 
     async function applyAddons(addonId, targets, { sourceProfile, envelope, install } = {}) {
         if (!targets.length || activity.value.running) return null;
         setActivity({
             running: true, phase: "addons", current: 0, total: targets.length,
-            message: install
-                ? "Injetando add-on com config nos alvos..."
-                : "Importando config do addon nos alvos...",
+            message: t(install
+                ? "addons.log.injectMessage"
+                : "addons.log.applyMessage"),
         });
         try {
             const r = await Api.post("/addons/apply", {
@@ -990,22 +993,30 @@ export const useDashboardStore = defineStore("dashboard", () => {
                 install: !!install,
                 targets,
             });
-            const verb = install ? "Injeção do add-on" : "Import do addon";
-            const bits = [`${r.applied.length} aplicado(s)`];
-            if (r.skipped.length) bits.push(`${r.skipped.length} pulado(s)`);
-            if (r.failed.length) bits.push(`${r.failed.length} falha(s)`);
-            addLog(`${verb}: ${bits.join("; ")}.`);
-            r.failed.forEach(f =>
-                addLog(`Falha em '${f.profile_id}': ${f.error}`, false));
+            const verb = t(install ? "addons.verb.inject" : "addons.verb.import");
+            const bits = [t("scripts.summary.applied", { count: r.applied.length })];
+            if (r.skipped.length) {
+                bits.push(t("scripts.summary.skipped", { count: r.skipped.length }));
+            }
+            if (r.failed.length) {
+                bits.push(t("scripts.summary.failed", { count: r.failed.length }));
+            }
+            const summary = bits.join("; ");
+            addLog(t("addons.log.applied", { verb, summary }));
+            r.failed.forEach(f => addLog(
+                t("addons.log.failedItem", {
+                    profile: f.profile_id, error: f.error,
+                }), false,
+            ));
             pushToast(
-                `${verb}: ${bits.join("; ")}.`,
+                t("addons.toast.applied", { verb, summary }),
                 r.failed.length ? "warning" : r.skipped.length ? "info" : "success",
             );
             await loadAddons();
             return r;
         } catch (e) {
-            addLog(`Falha no lote do addon: ${e.message}`, false);
-            pushToast(`Falha no lote do addon: ${e.message}`, "danger");
+            addLog(t("addons.log.applyFailed", { error: e.message }), false);
+            pushToast(t("addons.toast.applyFailed", { error: e.message }), "danger");
             return null;
         } finally {
             setActivity({ running: false, phase: "", current: 0, total: 0, message: "" });
@@ -1017,28 +1028,36 @@ export const useDashboardStore = defineStore("dashboard", () => {
         if (!targets.length || activity.value.running) return null;
         setActivity({
             running: true, phase: "addons", current: 0, total: targets.length,
-            message: "Instalando add-on nos alvos...",
+            message: t("addons.log.installMessage"),
         });
         try {
             const r = await Api.post("/addons/install", {
                 addon_id: addonId,
                 targets,
             });
-            const bits = [`${r.installed.length} instalado(s)`];
-            if (r.skipped.length) bits.push(`${r.skipped.length} pulado(s)`);
-            if (r.failed.length) bits.push(`${r.failed.length} falha(s)`);
-            addLog(`Install do addon: ${bits.join("; ")}.`);
-            r.failed.forEach(f =>
-                addLog(`Falha em '${f.profile_id}': ${f.error}`, false));
+            const bits = [t("addons.summary.installed", { count: r.installed.length })];
+            if (r.skipped.length) {
+                bits.push(t("scripts.summary.skipped", { count: r.skipped.length }));
+            }
+            if (r.failed.length) {
+                bits.push(t("scripts.summary.failed", { count: r.failed.length }));
+            }
+            const summary = bits.join("; ");
+            addLog(t("addons.log.installed", { summary }));
+            r.failed.forEach(f => addLog(
+                t("addons.log.failedItem", {
+                    profile: f.profile_id, error: f.error,
+                }), false,
+            ));
             pushToast(
-                `Install do addon: ${bits.join("; ")}.`,
+                t("addons.toast.installed", { summary }),
                 r.failed.length ? "warning" : r.skipped.length ? "info" : "success",
             );
             await loadAddons();
             return r;
         } catch (e) {
-            addLog(`Falha no lote de install do addon: ${e.message}`, false);
-            pushToast(`Falha no install do addon: ${e.message}`, "danger");
+            addLog(t("addons.log.installFailed", { error: e.message }), false);
+            pushToast(t("addons.toast.installFailed", { error: e.message }), "danger");
             return null;
         } finally {
             setActivity({ running: false, phase: "", current: 0, total: 0, message: "" });
@@ -1078,7 +1097,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
                 addon_id: addonId,
             });
             if (!r) {
-                addLog("Falha ao consultar status de instalação.", false);
+                addLog(t("addons.log.pollFailed"), false);
                 return null;
             }
             await loadAddons();
@@ -1100,9 +1119,9 @@ export const useDashboardStore = defineStore("dashboard", () => {
             const pid = profileIds[i];
             setActivity({
                 running: true, phase: "addons", current: i, total,
-                message:
-                    `Instalação ${i + 1}/${total}: aguardando confirmação` +
-                    ` no PWA (${pid === profileIds[0] ? profileIds[0] : pid})...`,
+                message: t("addons.log.queueMessage", {
+                    current: i + 1, total, profile: pid,
+                }),
             });
             let r;
             try {
@@ -1112,31 +1131,25 @@ export const useDashboardStore = defineStore("dashboard", () => {
                     mode: "dialog",
                 });
             } catch (e) {
-                addLog(`Falha ao abrir PWA de '${pid}': ${e.message}`, false);
-                pushToast(`Falha ao abrir PWA de '${pid}': ${e.message}`, "danger");
+                addLog(t("addons.log.openFailed", {
+                    profile: pid, error: e.message,
+                }), false);
+                pushToast(t("addons.toast.openFailed", {
+                    profile: pid, error: e.message,
+                }), "danger");
                 failures++;
                 continue;
             }
             if ((r.via || "").includes("start-url")) {
                 const manual = r.via === "start-url";
-                addLog(
-                    manual
-                        ? `PWA de '${pid}' não abriu — start_url trocado:` +
-                            " abra o PWA pelo atalho e confirme."
-                        : `PWA de '${pid}' aberto + start_url como reserva —` +
-                            ` confirme "Adicionar X?" (se a janela faltar,` +
-                            " abra pelo atalho).",
-                );
-                pushToast(
-                    manual
-                        ? "Não consegui abrir a janela: abra o PWA pelo" +
-                            " atalho — ele abre no instalador do add-on."
-                        : "Confirme \"Adicionar X?\" no PWA. Se a janela" +
-                            " não abrir, abra o PWA pelo atalho (reserva).",
-                    manual ? "warning" : "info",
-                );
+                addLog(t(manual
+                    ? "addons.log.openedManual"
+                    : "addons.log.openedReserve", { profile: pid }));
+                pushToast(t(manual
+                    ? "addons.toast.openedManual"
+                    : "addons.toast.openedReserve"), manual ? "warning" : "info");
             } else {
-                addLog(`PWA de '${pid}' aberto — confirme "Adicionar X?"`);
+                addLog(t("addons.log.opened", { profile: pid }));
             }
             const ok = await pollInstallStatus(addonId, [pid]);
             if (!ok) {
@@ -1144,15 +1157,8 @@ export const useDashboardStore = defineStore("dashboard", () => {
                     addon_id: addonId,
                     profile_id: pid,
                 });
-                addLog(
-                    `Timeout aguardando confirmação em '${pid}' —` +
-                    " pendente cancelado.",
-                    false
-                );
-                pushToast(
-                    `Fila: confirmação não detectada em '${pid}' (cancelado).`,
-                    "warning"
-                );
+                addLog(t("addons.log.timeout", { profile: pid }), false);
+                pushToast(t("addons.toast.timeout", { profile: pid }), "warning");
                 failures++;
             } else {
                 // resolvido ≠ sempre sucesso: fechou sem confirmar grava
@@ -1161,25 +1167,18 @@ export const useDashboardStore = defineStore("dashboard", () => {
                     .find(a => a.addon_id === addonId)
                     ?.profiles?.find(p => p.profile_id === pid);
                 if (alegado && alegado.state === "cancelled") {
-                    addLog(
-                        `Fila: '${pid}' fechou o PWA sem confirmar — pendente` +
-                        " cancelado.",
-                        false
-                    );
-                    pushToast(
-                        `Fila: '${pid}' não confirmou (pendente cancelado).`,
-                        "warning"
-                    );
+                    addLog(t("addons.log.cancelled", { profile: pid }), false);
+                    pushToast(t("addons.toast.cancelled", { profile: pid }), "warning");
                     failures++;
                 }
             }
             await loadAddons();
         }
         pushToast(
-            failures ?
-                `Fila concluída com ${failures} problema(s) de ${total}.` :
-                `Instalação por diálogo concluída (${total}).`,
-            failures ? "warning" : "success"
+            failures
+                ? t("addons.toast.queueDone", { failures, total })
+                : t("addons.toast.queueSuccess", { total }),
+            failures ? "warning" : "success",
         );
         setActivity({
             running: false, phase: "", current: 0, total: 0, message: "",
@@ -1197,20 +1196,23 @@ export const useDashboardStore = defineStore("dashboard", () => {
                 targets,
                 mode: "silent",
             });
-            const word = { added: "entrada criada", "already-foreign": "entrada já existia (policy)", "already-managed": "registro atualizado" };
-            addLog(
-                `Policy: ${word[r.policy] || r.policy} para '${addonId}' ` +
-                `(${r.targets.length} alvo(s) aguardando abertura).`
-            );
-            pushToast(
-                `Instalação silenciosa registrada (${word[r.policy] || r.policy}) — abra os ${r.targets.length} PWA(s) para concluir.`,
-                "success"
-            );
+            const wordKey = {
+                added: "addons.policy.added",
+                "already-foreign": "addons.policy.alreadyForeign",
+                "already-managed": "addons.policy.alreadyManaged",
+            }[r.policy];
+            const status = wordKey ? t(wordKey) : r.policy;
+            addLog(t("addons.log.policyMessage", {
+                status, addon: addonId, count: r.targets.length,
+            }));
+            pushToast(t("addons.toast.policy", {
+                status, count: r.targets.length,
+            }), "success");
             await loadAddons();
             return r;
         } catch (e) {
-            addLog(`Falha na instalação silenciosa: ${e.message}`, false);
-            pushToast(`Falha na instalação silenciosa: ${e.message}`, "danger");
+            addLog(t("addons.log.silentFailed", { error: e.message }), false);
+            pushToast(t("addons.toast.silentFailed", { error: e.message }), "danger");
             return null;
         }
     }
@@ -1224,10 +1226,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
         if (r) {
             await loadAddons();
             if (r.policy_removed) {
-                pushToast(
-                    "Entrada da policy removida — instalação silenciosa" +
-                    " concluída.", "success"
-                );
+                pushToast(t("addons.toast.policyRemoved"), "success");
             }
         }
         return r;
@@ -1239,14 +1238,13 @@ export const useDashboardStore = defineStore("dashboard", () => {
             profile_id: profileId || null,
         });
         if (r) {
-            addLog(
-                `Instalação pendente cancelada (${r.cancelled.length} ` +
-                `cancelado(s), ${r.done.length} já instalado(s)).`
-            );
-            pushToast("Pendente de instalação cancelado.", "warning");
+            addLog(t("addons.log.pendingCancelled", {
+                cancelled: r.cancelled.length, done: r.done.length,
+            }));
+            pushToast(t("addons.toast.pendingCancelled"), "warning");
             await loadAddons();
         } else {
-            pushToast("Falha ao cancelar pendente.", "danger");
+            pushToast(t("addons.toast.cancelFailed"), "danger");
         }
         return r;
     }
@@ -1259,24 +1257,25 @@ export const useDashboardStore = defineStore("dashboard", () => {
             const r = await Api.post("/addons/policy-remove", {
                 addon_id: addonId,
             });
-            addLog(
-                `Policy removida para '${addonId}': ${r.policy_removed ? "entrada retirada" : "não era nossa (preservada)"}` +
-                ` — ${r.cancelled.length} pendente(s) cancelado(s),` +
-                ` ${r.done.length} já instalado(s) (intactos).`,
-                r.policy_removed,
-            );
+            addLog(t("addons.log.policyRemoved", {
+                addon: addonId,
+                entry: t(r.policy_removed
+                    ? "addons.policy.entryRemoved"
+                    : "addons.policy.notOurs"),
+                cancelled: r.cancelled.length,
+                done: r.done.length,
+            }), r.policy_removed);
             pushToast(
-                r.policy_removed
-                    ? "Entrada da policy removida — add-ons instalados" +
-                        " permanecem instalados."
-                    : "Entrada da policy não é nossa (preservada).",
+                t(r.policy_removed
+                    ? "addons.toast.policyRemovedKeep"
+                    : "addons.toast.policyNotOurs"),
                 r.policy_removed ? "success" : "info",
             );
             await loadAddons();
             return r;
         } catch (e) {
-            addLog(`Falha ao remover policy: ${e.message}`, false);
-            pushToast(`Falha ao remover policy: ${e.message}`, "danger");
+            addLog(t("addons.log.policyRemoveFailed", { error: e.message }), false);
+            pushToast(t("addons.toast.policyRemoveFailed", { error: e.message }), "danger");
             return null;
         }
     }
@@ -1286,25 +1285,28 @@ export const useDashboardStore = defineStore("dashboard", () => {
         if (!targets.length || activity.value.running) return null;
         setActivity({
             running: true, phase: "addons", current: 0, total: targets.length,
-            message: "Desfazendo instalação do add-on...",
+            message: t("addons.log.uninstallMessage"),
         });
         try {
             const r = await Api.post("/addons/uninstall", {
                 addon_id: addonId,
                 targets,
             });
-            addLog(`Uninstall do addon: ${r.restored.length} restaurado(s).`);
-            r.failed.forEach(f =>
-                addLog(`Falha em '${f.profile_id}': ${f.error}`, false));
+            addLog(t("addons.log.uninstalled", { count: r.restored.length }));
+            r.failed.forEach(f => addLog(
+                t("addons.log.failedItem", {
+                    profile: f.profile_id, error: f.error,
+                }), false,
+            ));
             pushToast(
-                `Uninstall: ${r.restored.length} restaurado(s).`,
+                t("addons.toast.uninstalled", { count: r.restored.length }),
                 r.failed.length ? "warning" : "success",
             );
             await loadAddons();
             return r;
         } catch (e) {
-            addLog(`Falha no uninstall do addon: ${e.message}`, false);
-            pushToast(`Falha no uninstall do addon: ${e.message}`, "danger");
+            addLog(t("addons.log.uninstallFailed", { error: e.message }), false);
+            pushToast(t("addons.toast.uninstallFailed", { error: e.message }), "danger");
             return null;
         } finally {
             setActivity({ running: false, phase: "", current: 0, total: 0, message: "" });
@@ -1317,13 +1319,17 @@ export const useDashboardStore = defineStore("dashboard", () => {
                 addon_id: addonId,
                 profile_id: profileId,
             });
-            addLog(`Verify do addon em '${profileId}': ${r.state} (${r.keys} chave(s)).`);
-            pushToast(`Verify: ${r.state}.`, "success");
+            addLog(t("addons.log.verified", {
+                profile: profileId, state: r.state, keys: r.keys,
+            }));
+            pushToast(t("addons.toast.verify", { state: r.state }), "success");
             await loadAddons();
             return r;
         } catch (e) {
-            addLog(`Verify do addon em '${profileId}' falhou: ${e.message}`, false);
-            pushToast(`Verify falhou: ${e.message}`, "danger");
+            addLog(t("addons.log.verifyFailed", {
+                profile: profileId, error: e.message,
+            }), false);
+            pushToast(t("addons.toast.verifyFailed", { error: e.message }), "danger");
             await loadAddons();
             return null;
         }
@@ -1336,13 +1342,19 @@ export const useDashboardStore = defineStore("dashboard", () => {
                 profile_id: profileId,
                 ts: ts || null,
             });
-            addLog(`Rollback do addon em '${profileId}': ${r.restored_files} arquivo(s).`);
-            pushToast(`Rollback concluído (${r.restored_files} arquivo(s)).`, "success");
+            addLog(t("addons.log.rollback", {
+                profile: profileId, count: r.restored_files,
+            }));
+            pushToast(t("addons.toast.rollback", {
+                count: r.restored_files,
+            }), "success");
             await loadAddons();
             return r;
         } catch (e) {
-            addLog(`Rollback do addon em '${profileId}' falhou: ${e.message}`, false);
-            pushToast(`Rollback falhou: ${e.message}`, "danger");
+            addLog(t("addons.log.rollbackFailed", {
+                profile: profileId, error: e.message,
+            }), false);
+            pushToast(t("addons.toast.rollbackFailed", { error: e.message }), "danger");
             await loadAddons();
             return null;
         }
