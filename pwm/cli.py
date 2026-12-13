@@ -1,7 +1,6 @@
 import atexit
 import functools
 import os
-import re
 import sys
 from pathlib import Path
 
@@ -11,6 +10,7 @@ from rich.console import Console
 from pwm import firefoxpwa
 from pwm.cli_i18n import (
     bootstrap_argv_lang,
+    cli_lang,
     cli_tr,
     cli_tr_map,
     refresh_lang,
@@ -21,6 +21,7 @@ from pwm.crypto import decrypt_profile, encrypt_profile
 from pwm.db import initialize_db
 from pwm.errors import PwmError
 from pwm.logging_config import get_logger, setup_logging
+from pwm.progress import localize_progress
 from pwm.recovery import run_full_scan
 
 bootstrap_argv_lang()
@@ -33,23 +34,6 @@ _MAINTENANCE_HINT_KEYS = {
     "interrupted": "cli.maintenance.interrupted",
     "failed": "cli.maintenance.failed",
 }
-
-_LOCK_PROGRESS_KEYS = (
-    (re.compile(r"^Criptografando (.+)\.\.\.$"), "progress.encrypting"),
-    (re.compile(r"^Descriptografando (.+)\.\.\.$"), "progress.decrypting"),
-    (
-        re.compile(r"^Deadline atingido — pulando (.+)$"),
-        "progress.deadline_skipped",
-    ),
-)
-
-
-def _translate_progress(msg: str) -> str:
-    for pattern, key in _LOCK_PROGRESS_KEYS:
-        match = pattern.match(msg)
-        if match:
-            return cli_tr(key, label=match.group(1))
-    return msg
 
 
 def _print_error(exc: Exception) -> None:
@@ -688,7 +672,9 @@ def lock(
         key = derive_vault_key(pwd)
 
     def progress(current: int, total: int, msg: str) -> None:
-        console.print(f"[{current + 1}/{total}] {_translate_progress(msg)}")
+        console.print(
+            f"[{current + 1}/{total}] {localize_progress(msg, cli_lang())}"
+        )
 
     results = lock_all(key, progress_cb=progress, force=force, deadline_seconds=timeout)
 

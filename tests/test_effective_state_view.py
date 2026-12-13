@@ -345,6 +345,67 @@ async def test_status_exposes_apply_marker_and_last_apply(client, api_env):
     assert "last_apply" in body
 
 
+async def test_status_localizes_durable_apply_progress(client, api_env):
+    init_db()
+    await _auth(client)
+
+    set_runtime_state(
+        "apply_progress",
+        {
+            "running": True,
+            "current": 1,
+            "total": 3,
+            "message": "Criptografando Trabalho...",
+        },
+    )
+    en = (
+        await client.get(
+            "/api/status", headers={"Accept-Language": "en-US"}
+        )
+    ).json()
+    assert en["apply"]["message"] == "Encrypting Trabalho..."
+
+    pt = (
+        await client.get(
+            "/api/status", headers={"Accept-Language": "pt-BR"}
+        )
+    ).json()
+    assert pt["apply"]["message"] == "Criptografando Trabalho..."
+
+    set_runtime_state(
+        "apply_progress",
+        {"running": True, "message": "Iniciando reconciliação..."},
+    )
+    en = (
+        await client.get(
+            "/api/status", headers={"Accept-Language": "en-US"}
+        )
+    ).json()
+    assert en["apply"]["message"] == "Starting reconciliation..."
+
+    set_runtime_state(
+        "apply_progress",
+        {"running": True, "message": "Mudanças detectadas — replanejando..."},
+    )
+    en = (
+        await client.get(
+            "/api/status", headers={"Accept-Language": "en-US"}
+        )
+    ).json()
+    assert en["apply"]["message"] == "Changes detected — replanning..."
+
+    set_runtime_state(
+        "apply_progress",
+        {"running": True, "message": "custom progress"},
+    )
+    en = (
+        await client.get(
+            "/api/status", headers={"Accept-Language": "en-US"}
+        )
+    ).json()
+    assert en["apply"]["message"] == "custom progress"
+
+
 async def test_apply_sse_progress_carries_profile_identity(client, api_env):
     """Progresso estruturado: profile_id/action/label no payload do SSE."""
     init_db()

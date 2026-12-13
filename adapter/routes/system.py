@@ -4,14 +4,16 @@ import base64
 import json
 from pathlib import Path
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 
 from adapter.dependencies import get_aes_key, get_session_id
 from adapter.errors import ApiError
 from pwm.config import get_settings
 from pwm.db import get_connection, get_runtime_state, set_runtime_state
+from pwm.i18n import resolve_lang
 from pwm.logging_config import get_logger
+from pwm.progress import localize_progress
 from pwm.session import get_session_salt
 from pwm.sync import run_sync
 
@@ -416,7 +418,9 @@ async def sync_sites(
 
 
 @router.get("/status")
-async def get_status(_: bytes = Depends(get_aes_key)):
+async def get_status(
+    request: Request, _: bytes = Depends(get_aes_key)
+):
     """Estado resumido para a UI: reconciliação pendente + nº de pendências.
 
     `firefoxpwa_ok` expõe a dependência dura do manager (binário no PATH):
@@ -432,10 +436,18 @@ async def get_status(_: bytes = Depends(get_aes_key)):
     )
     from pwm.firefoxpwa import cli_path
 
+    apply = apply_progress()
+    if apply and apply.get("message"):
+        lang = resolve_lang(request.headers.get("accept-language"))
+        apply = {
+            **apply,
+            "message": localize_progress(apply["message"], lang),
+        }
+
     return {
         "reconcile_pending": reconcile_pending(),
         "pending": len(get_pending()),
         "firefoxpwa_ok": cli_path() is not None,
-        "apply": apply_progress(),
+        "apply": apply,
         "last_apply": last_apply(),
     }

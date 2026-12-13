@@ -131,6 +131,22 @@ def test_progress_payload_is_structured() -> None:
     assert pt["message_key"] == "progress.decrypting"
     assert pt["message"] == "Descriptografando Trabalho..."
 
+    starting = _progress_payload(
+        0, 0, "Iniciando reconciliação...", None, "en-US"
+    )
+    assert starting["message_key"] == "progress.starting"
+    assert starting["message"] == "Starting reconciliation..."
+
+    replanning = _progress_payload(
+        0, 0, "Mudanças detectadas — replanejando...", None, "en-US"
+    )
+    assert replanning["message_key"] == "progress.replanning_plain"
+    assert replanning["message"] == "Changes detected — replanning..."
+
+    unknown = _progress_payload(0, 0, "custom", None, "en-US")
+    assert "message_key" not in unknown
+    assert unknown["message"] == "custom"
+
 
 ROOT = Path(__file__).resolve().parents[1]
 

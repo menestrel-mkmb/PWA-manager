@@ -358,6 +358,10 @@ Adicionar ao `pwm/locales/en-us.json` e `pt-br.json`:
   crus por item (ids, `reason`, `error`, anomalias) permanecem técnicos.
 - Progresso do `lock` (`Criptografando ...`/`Deadline atingido ...`) é
   traduzido no callback do CLI via `progress.*`.
+- O progresso durável do `apply_progress` também é localizado na leitura:
+  `pwm/progress.py` centraliza o mapeamento e `/api/status` traduz
+  `apply.message` pelo `Accept-Language` (`progress.starting` e
+  `progress.replanning_plain` cobrem o marcador).
 - Testes de CLI usam fixture autouse `PWM_LANG=pt-BR` + `LANG=C.UTF-8`; os
   casos de `en-US`, cadeia de ambiente, JSON idêntico e guardas estáticos
   ficam em `tests/test_cli_i18n.py`.

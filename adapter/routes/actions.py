@@ -1,6 +1,5 @@
 import asyncio
 import json
-import re
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
@@ -13,6 +12,7 @@ from pwm import oplock
 from pwm.i18n import resolve_lang, tr, tr_map
 from pwm.logging_config import get_logger
 from pwm.oplock import OpLockTimeout
+from pwm.progress import progress_key
 from pwm.session import restore_all, restore_many
 
 log = get_logger("actions")
@@ -20,22 +20,6 @@ log = get_logger("actions")
 router = APIRouter(prefix="/api/actions", tags=["actions"])
 
 DELETE_COOKIE_HEADER = "pwm_session=; Max-Age=0; Path=/; HttpOnly; SameSite=strict"
-
-_PROGRESS_PATTERNS = (
-    (re.compile(r"^Criptografando (.+)\.\.\.$"), "progress.encrypting", "label"),
-    (re.compile(r"^Descriptografando (.+)\.\.\.$"), "progress.decrypting", "label"),
-    (
-        re.compile(r"^Deadline atingido — pulando (.+)$"),
-        "progress.deadline_skipped",
-        "label",
-    ),
-    (
-        re.compile(r"^Mudanças detectadas — replanejando \(rodada (\d+)\)\.\.\.$"),
-        "progress.replanning",
-        "round",
-    ),
-)
-
 
 def _progress_payload(
     current: int,
@@ -45,15 +29,9 @@ def _progress_payload(
     lang: str,
 ) -> dict:
     payload = {"current": current, "total": total}
-    key = None
-    params: dict = {}
-    for pattern, candidate, param_name in _PROGRESS_PATTERNS:
-        match = pattern.match(message)
-        if match:
-            key = candidate
-            params[param_name] = match.group(1)
-            break
-    if key:
+    mapped = progress_key(message)
+    if mapped:
+        key, params = mapped
         payload["message_key"] = key
         payload["params"] = params
         payload["message"] = tr_map(key, lang, params)

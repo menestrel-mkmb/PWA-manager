@@ -395,6 +395,8 @@
   "progress.decrypting": "Descriptografando {label}...",
   "progress.encrypting": "Criptografando {label}...",
   "progress.replanning": "Mudanças detectadas — replanejando (rodada {round})...",
+  "progress.replanning_plain": "Mudanças detectadas — replanejando...",
+  "progress.starting": "Iniciando reconciliação...",
   "recovery.not_found": "Item de recuperação não encontrado.",
   "recovery.oplock_timeout": "Outra operação está usando os perfis; tente novamente.",
   "recovery.permission_denied": "Sem permissão para resolver este item.",

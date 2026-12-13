@@ -395,6 +395,8 @@
   "progress.decrypting": "Decrypting {label}...",
   "progress.encrypting": "Encrypting {label}...",
   "progress.replanning": "Changes detected — replanning (round {round})...",
+  "progress.replanning_plain": "Changes detected — replanning...",
+  "progress.starting": "Starting reconciliation...",
   "recovery.not_found": "Recovery item not found.",
   "recovery.oplock_timeout": "Another operation is using the profiles; try again.",
   "recovery.permission_denied": "Permission denied to resolve this item.",

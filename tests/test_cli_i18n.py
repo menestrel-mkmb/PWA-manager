@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from pwm.cli import _print_error, _translate_progress, app
+from pwm.cli import _print_error, app
 from pwm.cli_i18n import (
     _env_lang,
     bootstrap_argv_lang,
@@ -20,6 +20,7 @@ from pwm.cli_i18n import (
 )
 from pwm.errors import PwmError
 from pwm.i18n import catalog
+from pwm.progress import localize_progress
 
 ROOT = Path(__file__).resolve().parents[1]
 _ENV_KEYS = ("PWM_LANG", "LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG")
@@ -229,11 +230,11 @@ def test_strength_codes_and_progress_keys() -> None:
 
     set_cli_lang("en-US")
     assert (
-        _translate_progress("Criptografando LABEL...")
+        localize_progress("Criptografando LABEL...", cli_lang())
         == "Encrypting LABEL..."
     )
     assert (
-        _translate_progress("Deadline atingido — pulando LABEL")
+        localize_progress("Deadline atingido — pulando LABEL", cli_lang())
         == "Deadline reached — skipping LABEL"
     )
 
