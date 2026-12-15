@@ -132,4 +132,6 @@ Diagnósticos crus (ids, detalhes de anomalia, erros por item) permanecem como
 detalhe técnico. Confirmações continuam exigindo `RESTAURAR`/`DESCARTAR`.
 
 Erros de uso gerados pelo Click/Typer permanecem em inglês e saem no stderr
-com o prefixo `[DEPS] CLICK ERROR:`. Logs internos não são traduzidos.
+com o prefixo `[DEPS] CLICK ERROR:`. Logs internos de `pwm/` e `adapter/` são
+sempre em inglês, independentes de `--lang`/`Accept-Language`, e não entram no
+catálogo.
