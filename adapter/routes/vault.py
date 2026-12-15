@@ -322,7 +322,7 @@ async def password_switch_backup(
             acknowledge_unlinked=body.acknowledge_unlinked,
         )
     except Exception as e:
-        log.exception("backup pré-troca falhou")
+        log.exception("pre-switch backup failed")
         raise ApiError(
             500,
             "vault.backup_failed",
@@ -438,7 +438,7 @@ async def admin_password_change(
         await asyncio.to_thread(overwrite_admin_hash, body.new_admin_password)
     except ValueError as e:
         raise _password_value_error(e) from e
-    log.info("senha de administrador trocada (ciclo v3)")
+    log.info("administrator password changed (v3 cycle)")
     return {"status": "ok"}
 
 
@@ -663,7 +663,7 @@ async def password_switch(
                 try:
                     await asyncio.to_thread(restore_admin_from_backup, backup_id)
                 except Exception:
-                    log.exception("rollback do env.bak falhou")
+                    log.exception("env.bak rollback failed")
             await asyncio.to_thread(maintenance.clear_marker)
             lock.release()
             raise
@@ -672,7 +672,7 @@ async def password_switch(
                 try:
                     await asyncio.to_thread(restore_admin_from_backup, backup_id)
                 except Exception:
-                    log.exception("rollback do env.bak falhou")
+                    log.exception("env.bak rollback failed")
             await asyncio.to_thread(
                 maintenance.write_marker,
                 "failed",
@@ -730,12 +730,12 @@ async def password_switch(
                     },
                 ))
             except Exception as e:
-                log.exception("password-switch falhou")
+                log.exception("password-switch failed")
                 try:
                     if admin_changed:
                         restore_admin_from_backup(backup_id)
                 except Exception:
-                    log.exception("rollback do env.bak falhou")
+                    log.exception("env.bak rollback failed")
                 phase_now = lock.metadata.get("phase") or "unknown"
                 maintenance.write_marker(
                     "failed",
@@ -791,7 +791,7 @@ async def password_switch(
             try:
                 lock.release()
             except Exception as e:  # noqa: BLE001 — fd já fechado
-                log.debug("release duplo do lock: %s", e)
+                log.debug("double lock release: %s", e)
         try:
             _switch_lock.release()
         except RuntimeError:
@@ -1011,7 +1011,7 @@ async def password_switch_discard(
             try:
                 await asyncio.to_thread(clear_vault_state)
             except Exception:  # noqa: BLE001 — DB pode estar locked/ausente
-                log.debug("discard sem DB: estado do cofre não foi limpo")
+                log.debug("discard without DB: vault state was not cleared")
             await asyncio.to_thread(maintenance.clear_marker)
         return {"status": "discarded"}
     except Exception as e:

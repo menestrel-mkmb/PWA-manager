@@ -299,7 +299,7 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
 
 @app.exception_handler(Exception)
 async def unexpected_error_handler(request: Request, exc: Exception):
-    log.exception("Erro não tratado em %s %s", request.method, request.url.path)
+    log.exception("Unhandled error in %s %s", request.method, request.url.path)
     return error_response(request, 500, "internal.unexpected")
 
 

@@ -107,7 +107,7 @@ async def setup_inspect(
         try:
             payload = await asyncio.to_thread(_peek_bundle, src)
         except (tarfile.TarError, ValueError, KeyError, OSError) as e:
-            log.warning("setup/inspect recusado: %s", e)
+            log.warning("setup/inspect refused: %s", e)
             raise ApiError(
                 400, "setup.bundle_invalid", params={"error": str(e)}
             ) from e
@@ -176,12 +176,12 @@ async def setup_restore(
         except PermissionError as e:
             raise ApiError(409, "setup.vault_mismatch") from e
         except (tarfile.TarError, ValueError, OSError) as e:
-            log.warning("setup/restore-backup recusado: %s", e)
+            log.warning("setup/restore-backup refused: %s", e)
             raise ApiError(
                 400, "setup.restore_failed", params={"error": str(e)}
             ) from e
     log.info(
-        "Backup restaurado via setup: aes_manager=%s aes_real=%s",
+        "Backup restored via setup: aes_manager=%s aes_real=%s",
         summary.get("aes_manager"), summary.get("aes_real"),
     )
 
@@ -253,7 +253,7 @@ async def setup_bootstrap(response: Response) -> dict:
     mode = _classify_bootstrap(state)
     if mode != "blocked":
         issue_session(response)
-        log.info("bootstrap onboarding: modo=%s", mode)
+        log.info("onboarding bootstrap: mode=%s", mode)
     return {"mode": mode, "state": state}
 
 
@@ -291,7 +291,7 @@ async def setup_initialize(
         raise ApiError(409, "setup.vault_mismatch") from e
     _write_admin_hash(body.admin_password)
     issue_session(response)
-    log.info("first-run initialize: vault + admin hash criados")
+    log.info("first-run initialize: vault + admin hash created")
     return {
         "status": "ok",
         "state": await asyncio.to_thread(_setup_state),
@@ -321,5 +321,5 @@ async def setup_admin_password(
         # S5: `.aes` sem sentinela = estado de restore incompleto.
         raise ApiError(409, "setup.vault_mismatch")
     _write_admin_hash(body.admin_password)
-    log.info("admin password bootstrap (vault já existente)")
+    log.info("admin password bootstrap (existing vault)")
     return {"status": "ok"}

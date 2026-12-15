@@ -333,7 +333,7 @@ async def secure_lock_sse(
 
             meta.seal_all(aes_key)
         except Exception:
-            log.exception("seal dos metadados no lock falhou")
+            log.exception("metadata seal on lock failed")
 
         # Wipe imediato após conclusão + invalidação do cookie de sessão
         store.wipe(session_id)

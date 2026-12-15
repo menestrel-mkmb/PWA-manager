@@ -96,9 +96,9 @@ async def _config_watcher_loop():
                     _last_size = stat.st_size
                     await asyncio.to_thread(_import_sites_from_config)
                     await asyncio.to_thread(_sync_live_config)
-                    log.info("Watcher: config.json atualizado, sites importados")
+                    log.info("Watcher: config.json updated, sites imported")
         except Exception:
-            log.exception("Watcher: erro ao verificar config.json")
+            log.exception("Watcher: error checking config.json")
         await asyncio.sleep(_WATCH_INTERVAL)
 
 
@@ -110,17 +110,17 @@ def _start_watcher():
         asyncio.get_running_loop()
     except RuntimeError:
         # Sem event loop (ex.: teste sync/CLI): watcher é best-effort
-        log.debug("Watcher não iniciado: sem event loop ativo")
+        log.debug("Watcher not started: no active event loop")
         return
     _watcher_task = asyncio.create_task(_config_watcher_loop())
-    log.info("Watcher iniciado (intervalo %ds)", _WATCH_INTERVAL)
+    log.info("Watcher started (interval %ds)", _WATCH_INTERVAL)
 
 
 def _stop_watcher():
     global _watcher_task
     if _watcher_task and not _watcher_task.done():
         _watcher_task.cancel()
-        log.info("Watcher parado")
+        log.info("Watcher stopped")
     _watcher_task = None
 
 
@@ -352,7 +352,7 @@ def _import_sites_from_config() -> dict:
             import shutil
             if not any(persona_dir.iterdir()):  # diretório vazio
                 shutil.rmtree(persona_dir)
-                log.info("Removido diretório vazio conflitante: %s", persona_dir)
+                log.info("Removed conflicting empty directory: %s", persona_dir)
 
     # F12-D1: publica snapshot + config vivo junto com o import, para o site
     # recém-mapeado já nascer no config.complete.json (e não só no DB).
@@ -362,7 +362,7 @@ def _import_sites_from_config() -> dict:
 
             publish_config()
         except Exception as e:  # noqa: BLE001 — nunca derruba o import
-            log.warning("Falha ao publicar config.complete.json: %s", e)
+            log.warning("Failed to publish config.complete.json: %s", e)
 
     return {
         "imported": imported,
