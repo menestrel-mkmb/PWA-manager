@@ -179,7 +179,7 @@ CREATE TABLE IF NOT EXISTS desktop_files (
 );
 """
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 # Migrações ordenadas: cada entrada eleva o schema à versão do seu índice (1-based).
 # Evolução futura: adicionar novas entradas ao final; nunca editar as já aplicadas.
 MIGRATIONS: list[str] = [
@@ -213,6 +213,22 @@ INSERT OR IGNORE INTO scripts (id, title, description, prefs, sort_order) VALUES
     '[{"key":"browser.cache.disk.capacity","value":51200}]',
     2
 );
+""",
+    # v3 — seeds em inglês (default en-US): atualiza apenas os títulos/descrições
+    # originais ainda intactos; scripts editados pelo usuário ficam como estão.
+    """
+UPDATE scripts SET title = 'Block permissions (location, camera, microphone, notifications)'
+WHERE id = 'seed-permissoes'
+  AND title = 'Bloquear permissões (localização, câmera, microfone, notificações)';
+UPDATE scripts SET description = 'Default for site permissions to BLOCK: 2 = DENY_ACTION (nsIPermissionManager); 0 = ask. Covers geolocation, camera, microphone, notifications and XR. To allow a specific PWA, reset its permission or remove its script.'
+WHERE id = 'seed-permissoes'
+  AND description = 'Padrão das permissões de site para BLOQUEAR: 2 = DENY_ACTION (nsIPermissionManager); 0 = perguntar. Cobre geolocalização, câmera, microfone, notificações e XR. Para liberar um PWA específico, redefina a permissão nele ou remova o script dele.';
+UPDATE scripts SET title = 'Disk cache limited to 50 MB'
+WHERE id = 'seed-cache-50mb'
+  AND title = 'Cache de disco limitado a 50 MB';
+UPDATE scripts SET description = 'Single-site PWAs store little media: limits browser.cache.disk.capacity to 51200 KB (50 MB) - keeps the cache2 folder from growing to 1 GB.'
+WHERE id = 'seed-cache-50mb'
+  AND description = 'PWA de site único guarda pouca mídia: limita browser.cache.disk.capacity a 51200 KB (50 MB) — segura a pasta cache2 que chega a 1 GB.';
 """,
 ]
 

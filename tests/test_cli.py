@@ -236,7 +236,7 @@ def test_script_apply_remove_cli(app_env):
     # alvo desconhecido é pulado com razão, sem derrubar o lote
     result = runner.invoke(app, ["script", "apply", sid, "--site", "ghost"])
     assert result.exit_code == 0, result.output
-    assert "site desconhecido" in result.output
+    assert "unknown site" in result.output
 
     result = runner.invoke(app, ["script", "remove", sid, "--all"])
     assert result.exit_code == 0, result.output

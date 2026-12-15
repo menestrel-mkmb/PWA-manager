@@ -230,12 +230,21 @@ def test_strength_codes_and_progress_keys() -> None:
 
     set_cli_lang("en-US")
     assert (
-        localize_progress("Criptografando LABEL...", cli_lang())
+        localize_progress("Encrypting LABEL...", cli_lang())
         == "Encrypting LABEL..."
     )
     assert (
-        localize_progress("Deadline atingido — pulando LABEL", cli_lang())
+        localize_progress("Deadline reached — skipping LABEL", cli_lang())
         == "Deadline reached — skipping LABEL"
+    )
+    set_cli_lang("pt-BR")
+    assert (
+        localize_progress("Encrypting LABEL...", cli_lang())
+        == "Criptografando LABEL..."
+    )
+    assert (
+        localize_progress("Deadline reached — skipping LABEL", cli_lang())
+        == "Deadline atingido — pulando LABEL"
     )
 
 

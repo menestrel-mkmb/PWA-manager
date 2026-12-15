@@ -488,11 +488,6 @@ export default {
         function labelFor(p) {
             if (p.in_use) return t("addons.inUse");
             if (p.archived) return t("addons.encrypted");
-            if (p.reason === "em uso" || p.reason === "criptografado") {
-                return p.reason === "em uso"
-                    ? t("addons.inUse")
-                    : t("addons.encrypted");
-            }
             return STATUS_LABEL[p.state] ? t(STATUS_LABEL[p.state]) : p.state;
         }
 

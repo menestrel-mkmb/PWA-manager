@@ -141,3 +141,81 @@ def test_pwm_error_str_is_english() -> None:
     assert str(ScriptError(code="scripts.title_required")) == (
         "Title is required."
     )
+
+
+def _iter_print_messages() -> Iterator[tuple[Path, int, str]]:
+    for root in ("pwm", "adapter"):
+        for path in sorted((ROOT / root).rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == "print"
+                ):
+                    continue
+                for arg in node.args:
+                    for message in _strings_in(arg):
+                        if len(message) > 1:
+                            yield path, node.lineno, message
+
+
+def test_print_messages_are_english() -> None:
+    messages = list(_iter_print_messages())
+    assert len(messages) >= 20
+    bad = []
+    for path, lineno, message in messages:
+        if _ACCENT.search(message) or _PT_WORDS.search(message):
+            bad.append(f"{path.relative_to(ROOT)}:{lineno}: {message}")
+    assert not bad, "print messages must be in English:\n" + "\n".join(bad)
+
+
+# SQL das migrações v2/v3 carrega os seeds antigos para comparação; o
+# dicionário de senhas fracas tem a palavra "senha" de propósito.
+_HARDCODED_PT_ALLOWLIST = {"pwm/db.py", "pwm/strength.py"}
+
+
+def test_no_hardcoded_portuguese_string_literals() -> None:
+    bad = []
+    for root in ("pwm", "adapter"):
+        for path in sorted((ROOT / root).rglob("*.py")):
+            rel = path.relative_to(ROOT).as_posix()
+            if rel in _HARDCODED_PT_ALLOWLIST:
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            doc_nodes: set[int] = set()
+            for node in ast.walk(tree):
+                if isinstance(
+                    node,
+                    (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef),
+                ) and node.body:
+                    first = node.body[0]
+                    if (
+                        isinstance(first, ast.Expr)
+                        and isinstance(first.value, ast.Constant)
+                        and isinstance(first.value.value, str)
+                    ):
+                        doc_nodes.add(id(first.value))
+            for node in ast.walk(tree):
+                messages: list[str] = []
+                if (
+                    isinstance(node, ast.Constant)
+                    and isinstance(node.value, str)
+                    and id(node) not in doc_nodes
+                ):
+                    messages = [node.value]
+                elif isinstance(node, ast.JoinedStr):
+                    messages = [
+                        "".join(
+                            value.value
+                            for value in node.values
+                            if isinstance(value, ast.Constant)
+                            and isinstance(value.value, str)
+                        )
+                    ]
+                for message in messages:
+                    if _ACCENT.search(message) or _PT_WORDS.search(message):
+                        bad.append(
+                            f"{rel}:{node.lineno}: {message[:120]}"
+                        )
+    assert not bad, "hardcoded pt-BR outside catalogs:\n" + "\n".join(bad)

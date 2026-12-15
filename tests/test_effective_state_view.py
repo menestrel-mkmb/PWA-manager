@@ -346,6 +346,14 @@ async def test_status_exposes_apply_marker_and_last_apply(client, api_env):
 
 
 async def test_status_localizes_durable_apply_progress(client, api_env):
+    async def status(lang: str) -> str:
+        body = (
+            await client.get(
+                "/api/status", headers={"Accept-Language": lang}
+            )
+        ).json()
+        return body["apply"]["message"]
+
     init_db()
     await _auth(client)
 
@@ -355,55 +363,31 @@ async def test_status_localizes_durable_apply_progress(client, api_env):
             "running": True,
             "current": 1,
             "total": 3,
-            "message": "Criptografando Trabalho...",
+            "message": "Encrypting Trabalho...",
         },
     )
-    en = (
-        await client.get(
-            "/api/status", headers={"Accept-Language": "en-US"}
-        )
-    ).json()
-    assert en["apply"]["message"] == "Encrypting Trabalho..."
-
-    pt = (
-        await client.get(
-            "/api/status", headers={"Accept-Language": "pt-BR"}
-        )
-    ).json()
-    assert pt["apply"]["message"] == "Criptografando Trabalho..."
+    assert await status("en-US") == "Encrypting Trabalho..."
+    assert await status("pt-BR") == "Criptografando Trabalho..."
 
     set_runtime_state(
         "apply_progress",
-        {"running": True, "message": "Iniciando reconciliação..."},
+        {"running": True, "message": "Starting reconciliation..."},
     )
-    en = (
-        await client.get(
-            "/api/status", headers={"Accept-Language": "en-US"}
-        )
-    ).json()
-    assert en["apply"]["message"] == "Starting reconciliation..."
+    assert await status("en-US") == "Starting reconciliation..."
+    assert await status("pt-BR") == "Iniciando reconciliação..."
 
     set_runtime_state(
         "apply_progress",
-        {"running": True, "message": "Mudanças detectadas — replanejando..."},
+        {"running": True, "message": "Changes detected — replanning..."},
     )
-    en = (
-        await client.get(
-            "/api/status", headers={"Accept-Language": "en-US"}
-        )
-    ).json()
-    assert en["apply"]["message"] == "Changes detected — replanning..."
+    assert await status("en-US") == "Changes detected — replanning..."
+    assert await status("pt-BR") == "Mudanças detectadas — replanejando..."
 
     set_runtime_state(
         "apply_progress",
         {"running": True, "message": "custom progress"},
     )
-    en = (
-        await client.get(
-            "/api/status", headers={"Accept-Language": "en-US"}
-        )
-    ).json()
-    assert en["apply"]["message"] == "custom progress"
+    assert await status("en-US") == "custom progress"
 
 
 async def test_apply_sse_progress_carries_profile_identity(client, api_env):

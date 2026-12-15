@@ -240,7 +240,7 @@ def _import_sites_from_config() -> dict:
 
     config_path = _find_firefoxpwa_config()
     if not config_path or not config_path.exists():
-        return {"error": "config.json do firefoxpwa não encontrado", "imported": 0}
+        return {"error": "firefoxpwa config.json not found", "imported": 0}
 
     raw_sites = firefoxpwa.read_sites(config_path)
     imported = 0
@@ -256,7 +256,7 @@ def _import_sites_from_config() -> dict:
                 config_block.get("name")
                 or manifest_block.get("name")
                 or manifest_block.get("short_name")
-                or "Sem nome"
+                or "Unnamed"
             )
             url = (
                 config_block.get("document_url")

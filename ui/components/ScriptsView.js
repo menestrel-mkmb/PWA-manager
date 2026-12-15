@@ -10,10 +10,10 @@ import { t } from "../lib/i18n.js";
 import CatalogView from "./CatalogView.js";
 
 const UNAVAILABLE_LABEL = {
-    criptografado: "scripts.reason.encrypted",
-    "perfil ausente": "scripts.reason.missingProfile",
-    "sem profile": "scripts.reason.noProfile",
-    "sem template": "scripts.reason.noTemplate",
+    encrypted: "scripts.reason.encrypted",
+    "profile missing": "scripts.reason.missingProfile",
+    "no profile": "scripts.reason.noProfile",
+    "no template": "scripts.reason.noTemplate",
 };
 
 const STATUS_LABEL = {
@@ -27,7 +27,7 @@ function toRow(p) {
     const isInt = typeof p.value === "number";
     return {
         key: p.key,
-        type: isBool ? "booleano" : isInt ? "inteiro" : "texto",
+        type: isBool ? "boolean" : isInt ? "integer" : "text",
         raw: String(p.value),
     };
 }
@@ -87,7 +87,7 @@ export default {
                 case "divergent": return "bg-warning text-dark";
                 case "missing": return "bg-secondary";
                 default:
-                    if (it.reason === "criptografado") return "bg-dark";
+                    if (it.reason === "encrypted") return "bg-dark";
                     return "bg-secondary";
             }
         }
@@ -128,7 +128,7 @@ export default {
                 mode: "create",
                 title: "",
                 description: "",
-                rows: [{ key: "", type: "texto", raw: "" }],
+                rows: [{ key: "", type: "text", raw: "" }],
             };
         }
 
@@ -144,7 +144,7 @@ export default {
         }
 
         function addRow() {
-            modal.value.rows.push({ key: "", type: "texto", raw: "" });
+            modal.value.rows.push({ key: "", type: "text", raw: "" });
         }
 
         function removeRow(i) {
@@ -163,9 +163,9 @@ export default {
                     return { error: t("scripts.validate.missingKey", { line: i + 1 }) };
                 }
                 let value;
-                if (r.type === "booleano") {
+                if (r.type === "boolean") {
                     value = r.raw === "true";
-                } else if (r.type === "inteiro") {
+                } else if (r.type === "integer") {
                     if (!/^[+-]?\d+$/.test((r.raw || "").trim())) {
                         return {
                             error: t("scripts.validate.invalidInteger", { line: i + 1 }),
@@ -443,7 +443,9 @@ export default {
                     :title="t('scripts.inUseTitle')">{{ t("scripts.inUse") }}</span>
               <span v-if="it.reason && it.status === 'unavailable'"
                     class="small text-secondary">
-                {{ it.reason }}
+                {{ UNAVAILABLE_LABEL[it.reason]
+                    ? t(UNAVAILABLE_LABEL[it.reason])
+                    : it.reason }}
               </span>
             </div>
           </div>
@@ -485,17 +487,17 @@ export default {
                        style="flex:2; min-width:0;" />
                 <select class="form-select form-select-sm" v-model="r.type"
                         style="flex:1; min-width:0;">
-                  <option value="texto">{{ t("scripts.type.text") }}</option>
-                  <option value="inteiro">{{ t("scripts.type.integer") }}</option>
-                  <option value="booleano">{{ t("scripts.type.boolean") }}</option>
+                  <option value="text">{{ t("scripts.type.text") }}</option>
+                  <option value="integer">{{ t("scripts.type.integer") }}</option>
+                  <option value="boolean">{{ t("scripts.type.boolean") }}</option>
                 </select>
-                <select v-if="r.type === 'booleano'" class="form-select form-select-sm"
+                <select v-if="r.type === 'boolean'" class="form-select form-select-sm"
                         v-model="r.raw" style="flex:1; min-width:0;">
                   <option value="true">true</option>
                   <option value="false">false</option>
                 </select>
                 <input v-else class="form-control form-control-sm" v-model="r.raw"
-                       :placeholder="r.type === 'inteiro'
+                       :placeholder="r.type === 'integer'
                            ? t('scripts.modal.integerPlaceholder')
                            : t('scripts.modal.valuePlaceholder')"
                        style="flex:2; min-width:0;" />

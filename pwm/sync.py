@@ -148,12 +148,12 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
             if current != expected:
                 report.add_anomaly(
                     AnomalyType.CONFIG_DRIFT, live_cfg.name,
-                    {"diff_summary": "Conteúdo diverge do DB"},
+                    {"diff_summary": "Content differs from DB"},
                 )
         except json.JSONDecodeError:
             report.add_anomaly(
                 AnomalyType.CONFIG_DRIFT, live_cfg.name,
-                {"error": "JSON inválido"},
+                {"error": "Invalid JSON"},
             )
 
     # 5. Desktop: `.desktop` recriado externamente (firefoxpwa site update)
@@ -162,7 +162,7 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
     for app_id in detect_visibility_drift():
         report.add_anomaly(
             AnomalyType.DESKTOP_VISIBILITY_DRIFT, app_id,
-            {"hint": "rode 'pwm resolve --type desktop_visibility_drift "
+            {"hint": "run 'pwm resolve --type desktop_visibility_drift "
                      f"--id {app_id} --action reapply'"},
         )
 
@@ -180,7 +180,7 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
             {
                 "count": len(drifts),
                 "sites": drifts[:20],
-                "hint": "rode 'pwm resolve --type catalog_drift --id * "
+                "hint": "run 'pwm resolve --type catalog_drift --id * "
                         "--action reapply'",
             },
         )
@@ -201,7 +201,7 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
         elif not has_dir and not has_aes:
             report.add_anomaly(
                 AnomalyType.REAL_MISSING_PROFILE, pid,
-                {"hint": "profile real ausente: restaure de um bundle (.aes)"},
+                {"hint": "real profile missing: restore from a bundle (.aes)"},
             )
 
     return report

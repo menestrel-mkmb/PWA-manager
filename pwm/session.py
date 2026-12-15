@@ -500,7 +500,7 @@ def lock_profile(
     with profile_ops(timeout=ops_timeout):
         src = profiles_io.profile_path(profile_id)
         if not src.is_dir():
-            return ProfileActionResult("noop", profile_id, "sem diretório")
+            return ProfileActionResult("noop", profile_id, "no directory")
 
         if not force and profiles_io.is_profile_in_use(profile_id):
             log.warning("Lock deferred (in use): %s", profile_id)
@@ -577,11 +577,11 @@ def unlock_profile(
     with profile_ops(timeout=ops_timeout):
         aes_path = profiles_io.archive_path(profile_id)
         if not aes_path.exists():
-            return ProfileActionResult("noop", profile_id, "sem arquivo .aes")
+            return ProfileActionResult("noop", profile_id, "no .aes file")
 
         dest = profiles_io.profile_path(profile_id)
         if dest.exists():
-            return ProfileActionResult("noop", profile_id, "destino já existe")
+            return ProfileActionResult("noop", profile_id, "destination already exists")
 
         tmp = profiles_io.REAL_PROFILES_DIR / f".restore-{profile_id}"
         plain_tar = profiles_io.REAL_PROFILES_DIR / f".unpack-{profile_id}.tar"
@@ -662,14 +662,14 @@ def secure_lock(
 
             if deadline_seconds is not None and time.monotonic() - start > deadline_seconds:
                 if progress_cb:
-                    progress_cb(i, total, f"Deadline atingido — pulando {profile_id}")
+                    progress_cb(i, total, f"Deadline reached — skipping {profile_id}")
                 results["skipped"].append({
                     "id": profile_id,
                     "reason": "deadline",
                 })
                 continue
 
-            msg = f"Criptografando {profile_id}..."
+            msg = f"Encrypting {profile_id}..."
             if progress_cb:
                 progress_cb(i, total, msg)
 
@@ -678,7 +678,7 @@ def secure_lock(
                 if not force and _has_lock_marker(profile_dir):
                     results["skipped"].append({
                         "id": profile_id,
-                        "reason": "Perfil em uso (lock presente)",
+                        "reason": "profile in use (lock present)",
                     })
                     continue
 

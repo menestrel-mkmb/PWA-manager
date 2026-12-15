@@ -27,30 +27,30 @@ log = get_logger("vault")
 VAULT_VERSION = 1
 SALT_SIZE = 16
 DEFAULT_ITERATIONS = 600_000
-_README = """PWA Manager — bundle de recuperação
-====================================
+_README = """PWA Manager - recovery bundle
+==============================
 
-Este arquivo contém:
-  profiles/*.aes        -> cópias do manager (persona)
-  real-profiles/*.aes   -> profiles REAIS do firefoxpwa (cifrados)
-  vault.json            -> descritor de derivação (salt/KDF, NÃO é segredo)
-  scripts.json          -> lista de scripts declarativos (prefs em lote)
-  addons/<addon>.json   -> último envelope de config de add-on capturado
-                          (docs/addon-tab.md; import manual via
+This file contains:
+  profiles/*.aes        -> manager copies (persona)
+  real-profiles/*.aes   -> REAL firefoxpwa profiles (encrypted)
+  vault.json            -> derivation descriptor (salt/KDF, NOT a secret)
+  scripts.json          -> declarative scripts list (batch prefs)
+  addons/<addon>.json   -> last captured add-on config envelope
+                          (docs/addon-tab.md; manual import via
                           `pwm addon import`)
 
-Para restaurar em outra máquina (ou após formatar):
-  1. Instale o PWA Manager e rode `pwm init` (define a senha de admin).
-  2. `pwm vault import <este-arquivo.tar.gz>` (arquivos + scripts, merge por id)
-  3. `pwm restore --all`  (pede a master password)
-  4. `pwm sync` para reconciliar o estado.
+To restore on another machine (or after formatting):
+  1. Install PWA Manager and run `pwm init` (sets the admin password).
+  2. `pwm vault import <this-file.tar.gz>` (files + scripts, merge by id)
+  3. `pwm restore --all`  (prompts for the master password)
+  4. `pwm sync` to reconcile the state.
 
-Os envelopes de add-on (addons/*.json) saem em claro (leitura pós-unlock,
-R1) e aterrissam em `data/addon-envelopes/` na importação; se o cofre estiver
-selado, eles são SELADOS no próximo ciclo de lock (transição documentada do
-selo dos metadados — v3).
+Add-on envelopes (addons/*.json) are exported in plaintext (post-unlock read,
+R1) and land in `data/addon-envelopes/` on import; if the vault is sealed,
+they are SEALED on the next lock cycle (documented metadata seal transition -
+v3).
 
-A senha mestra NÃO está neste bundle e nunca é armazenada.
+The master password is NOT in this bundle and is never stored.
 """
 
 
@@ -431,20 +431,20 @@ def switch_precondition(
         return (
             "encrypted_profiles",
             (
-                "Existem perfis criptografados (.aes) — desbloqueie/restaure "
-                "todos os perfis (os reais do firefoxpwa e as cópias do "
-                "manager, de volta a diretórios) antes de trocar a senha."
+                "There are encrypted profiles (.aes) - unlock/restore all "
+                "profiles (the real firefoxpwa ones and the manager copies, "
+                "back to directories) before changing the password."
             ),
         )
     if profiles_io.running_profile_dirs():
         return (
             "profiles_in_use",
-            "Feche os apps (PWAs/Firefox) que estão usando perfis e tente de novo.",
+            "Close the apps (PWAs/Firefox) using profiles and try again.",
         )
     if effective.reconcile_pending() or effective.get_pending():
         return (
             "pending",
-            "Rode 'pwm sync' e garanta que 'pwm pending' esteja vazio antes da troca.",
+            "Run 'pwm sync' and make sure 'pwm pending' is empty before the change.",
         )
     try:
         state = read_vault_state() or {}
@@ -457,18 +457,21 @@ def switch_precondition(
             return (
                 "no_sentinel",
                 (
-                    "O cofre nunca foi confirmado nesta instalação — "
-                    "desbloqueie na tela de unlock."
+                    "The vault has never been confirmed in this installation - "
+                    "unlock on the unlock screen."
                 ),
             )
     if state.get("mode") == "db_migration":
-        return ("db_migration", "Migração do cofre em andamento — conclua-a antes.")
+        return (
+            "db_migration",
+            "Vault migration in progress - finish it first.",
+        )
     if meta.conflicts():
         return (
             "meta_conflict",
             (
-                "Plaintext e .aes dos metadados coexistem — desbloqueie o cofre "
-                "para resolver."
+                "Metadata plaintext and .aes coexist - unlock the vault "
+                "to resolve."
             ),
         )
     return None, None
@@ -1006,7 +1009,7 @@ def compare_backup_to_current(
         return {
             "ok": False,
             "reason": "backup_not_current",
-            "hint": "Este backup não é o mais recente; verifique o último.",
+            "hint": "This backup is not the latest; check the latest one.",
             "latest": latest_backup(),
             **{k: report[k] for k in (
                 "backup_id", "operation_id", "created_at", "salt_fp",
@@ -1025,7 +1028,7 @@ def compare_backup_to_current(
         return {
             "ok": False,
             "reason": "backup_wrong_installation",
-            "hint": "O backup veio de outra instalação (salt divergente).",
+            "hint": "The backup came from another installation (salt mismatch).",
             "backup_counts": snapshot_counts(backup_snapshot),
             "current_counts": snapshot_counts(current),
             "unlinked_sites": current_unlinked,
@@ -1046,7 +1049,7 @@ def compare_backup_to_current(
     return {
         "ok": False,
         "reason": "backup_stale",
-        "hint": "O estado atual mudou depois do backup; crie um novo backup.",
+        "hint": "The current state changed after the backup; create a new backup.",
         "backup_counts": snapshot_counts(backup_snapshot),
         "current_counts": snapshot_counts(current),
         "differences": _diff_snapshot(backup_snapshot, current),

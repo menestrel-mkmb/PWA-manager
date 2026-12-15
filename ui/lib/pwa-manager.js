@@ -14,7 +14,7 @@
 export function createPwmClient({ transport, isLoginPath } = {}) {
     if (!transport || typeof transport.resolve !== "function"
         || typeof transport.fetch !== "function") {
-        throw new Error("transport inválido: esperado { resolve, fetch }");
+        throw new Error("invalid transport: expected { resolve, fetch }");
     }
     const isLogin = isLoginPath
         || ((path) => path.startsWith("/auth/login") || path.startsWith("/auth/unlock"));

@@ -74,7 +74,7 @@ export async function initI18n() {
             const [loc, messages] = result.value;
             catalogs[loc] = messages;
         } else {
-            console.error("[i18n] falha ao carregar catálogo:", result.reason);
+            console.error("[i18n] failed to load catalog:", result.reason);
         }
     }
     const wanted = detectLocale();
@@ -89,7 +89,7 @@ export function t(key, params = {}) {
     if (message === undefined) {
         if (!missing.has(key)) {
             missing.add(key);
-            console.warn(`[i18n] chave ausente: ${key}`);
+            console.warn(`[i18n] missing key: ${key}`);
         }
         return key;
     }

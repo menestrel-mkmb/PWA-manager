@@ -122,23 +122,23 @@ async def test_api_validation_error_is_localized(api_env):
 
 
 def test_progress_payload_is_structured() -> None:
-    en = _progress_payload(1, 2, "Criptografando Trabalho...", None, "en-US")
+    en = _progress_payload(1, 2, "Encrypting Trabalho...", None, "en-US")
     assert en["message_key"] == "progress.encrypting"
     assert en["params"] == {"label": "Trabalho"}
     assert en["message"] == "Encrypting Trabalho..."
 
-    pt = _progress_payload(1, 2, "Descriptografando Trabalho...", None, "pt-BR")
+    pt = _progress_payload(1, 2, "Decrypting Trabalho...", None, "pt-BR")
     assert pt["message_key"] == "progress.decrypting"
     assert pt["message"] == "Descriptografando Trabalho..."
 
     starting = _progress_payload(
-        0, 0, "Iniciando reconciliação...", None, "en-US"
+        0, 0, "Starting reconciliation...", None, "en-US"
     )
     assert starting["message_key"] == "progress.starting"
     assert starting["message"] == "Starting reconciliation..."
 
     replanning = _progress_payload(
-        0, 0, "Mudanças detectadas — replanejando...", None, "en-US"
+        0, 0, "Changes detected — replanning...", None, "en-US"
     )
     assert replanning["message_key"] == "progress.replanning_plain"
     assert replanning["message"] == "Changes detected — replanning..."

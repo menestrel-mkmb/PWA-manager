@@ -591,7 +591,7 @@ def _render_shadow(text: str, source: Path) -> str:
         if not line.startswith(KDE_FIX_PREFIX)
     )
     header = (
-        f"{KDE_FIX_MARKER}: StartupWMClass removido pelo PWA Manager\n"
+        f"{KDE_FIX_MARKER}: StartupWMClass removed by PWA Manager\n"
         f"{KDE_FIX_PREFIX}source: {source}\n"
     )
     return header + body

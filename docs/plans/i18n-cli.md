@@ -371,6 +371,13 @@ Adicionar ao `pwm/locales/en-us.json` e `pt-br.json`:
 - Testes de CLI usam fixture autouse `PWM_LANG=pt-BR` + `LANG=C.UTF-8`; os
   casos de `en-US`, cadeia de ambiente, JSON idêntico e guardas estáticos
   ficam em `tests/test_cli_i18n.py`.
+- Resíduos pt-BR fora dos catálogos removidos: prints de serviço do
+  `adapter/main.py`, campos técnicos `reason`/`details`/`hints`, README do
+  bundle, override KDE, erros de console/transporte da UI e mensagens
+  internas de progresso (agora canônicas em en-US). Seeds de scripts ganharam
+  a migração v3 para inglês preservando edições do usuário. A guarda em
+  `tests/test_logs_en_us.py` também cobre `print` e literais fora de
+  catálogo.
 
 ## 11 · Próximo passo
 

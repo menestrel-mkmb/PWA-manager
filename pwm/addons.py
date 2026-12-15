@@ -1015,12 +1015,12 @@ def import_addon(
                 con.close()
             bad = _verify_keys(db_path, store_id, wanted)
         except (sqlite3.Error, OSError) as e:
-            err = AddonError(f"Escrita no store falhou: {e}")
+            err = AddonError(f"Store write failed: {e}")
             err.backup_ts = backup_dir.name  # p/ UI oferecer rollback (F… stage 0)
             raise err from e
         if bad:
             restore_backup(backup_dir, profile_dir)
-            reason = "verificação falhou nas chaves: " + ", ".join(bad)
+            reason = "key verification failed: " + ", ".join(bad)
             record_state(
                 profile_id,
                 addon_id,
@@ -1029,8 +1029,8 @@ def import_addon(
                 backup=str(backup_dir),
             )
             err = AddonError(
-                f"Import de '{addon_id}' divergiu da re-leitura"
-                f" ({', '.join(bad)}) — backup restaurado"
+                f"Import of '{addon_id}' diverged from re-read"
+                f" ({', '.join(bad)}) - backup restored"
             )
             err.backup_ts = backup_dir.name
             raise err
@@ -1102,7 +1102,7 @@ def verify_addon(
     db_path, store_id = resolve_store(profile_dir, addon_id)
     bad = _verify_keys(db_path, store_id, env["keys"])
     if bad:
-        reason = "chaves divergentes: " + ", ".join(bad)
+        reason = "divergent keys: " + ", ".join(bad)
         record_state(
             profile_id,
             addon_id,
@@ -1583,9 +1583,9 @@ def launch_dialog_install(profile_id: str, addon_id: str) -> dict:
     }
     _save_install_state(pending)
     why = (
-        "aguardando confirmação no PWA"
+        "awaiting confirmation in the PWA"
         if "launch" in via
-        else "janela não abriu — abra o PWA manualmente (start_url trocado)"
+        else "window did not open - open the PWA manually (start_url swapped)"
     )
     record_state(profile_id, addon_id, "awaiting", reason=why, via=via)
     log.info(
@@ -1631,7 +1631,7 @@ def install_silent(addon_id: str, targets: list[str]) -> dict:
             pid,
             addon_id,
             "awaiting",
-            reason="registrado na policy — abra o PWA nas próximo abertura",
+            reason="registered in policy - open the PWA on next launch",
             via="policy",
         )
     sec["ts"] = datetime.now(UTC).isoformat(timespec="seconds")
@@ -1661,7 +1661,7 @@ def install_status(addon_id: str) -> dict:
         installed = installed_uuid(pid, addon_id) is not None
         in_use = profiles_io.is_profile_in_use(pid)
         if installed:
-            record_state(pid, addon_id, "installed", reason="confirmado no PWA")
+            record_state(pid, addon_id, "installed", reason="confirmed in the PWA")
             original = info.get("original_start_url")
             if "start-url" in (info.get("via") or "") and info.get("site_id"):
                 _restore_start_url(info["site_id"], original)
@@ -1675,7 +1675,7 @@ def install_status(addon_id: str) -> dict:
                 pid,
                 addon_id,
                 "awaiting",
-                reason="PWA aberto — confirme o diálogo",
+                reason="PWA open - confirm the dialog",
                 via="dialog",
             )
         elif info.get("seen_open"):
@@ -1685,7 +1685,7 @@ def install_status(addon_id: str) -> dict:
                 pid,
                 addon_id,
                 "cancelled",
-                reason="PWA fechado sem confirmar a instalação",
+                reason="PWA closed without confirming installation",
             )
             if "start-url" in (info.get("via") or "") and info.get("site_id"):
                 _restore_start_url(info["site_id"], info.get("original_start_url"))
@@ -1699,7 +1699,7 @@ def install_status(addon_id: str) -> dict:
         installed = installed_uuid(pid, addon_id) is not None
         in_use = profiles_io.is_profile_in_use(pid)
         if installed:
-            record_state(pid, addon_id, "installed", reason="policy aplicada")
+            record_state(pid, addon_id, "installed", reason="policy applied")
             sil["targets"].remove(pid)
             changed = True
         sres.append({"profile_id": pid, "installed": installed, "in_use": in_use})
@@ -1737,14 +1737,14 @@ def remove_policy_entry(addon_id: str) -> dict:
     if sil:
         for pid in list(sil.get("targets", [])):
             if installed_uuid(pid, addon_id) is not None:
-                record_state(pid, addon_id, "installed", reason="policy aplicada")
+                record_state(pid, addon_id, "installed", reason="policy applied")
                 done.append(pid)
             else:
                 record_state(
                     pid,
                     addon_id,
                     "cancelled",
-                    reason="policy removida pelo usuário (sem desinstalar)",
+                    reason="policy removed by the user (not uninstalled)",
                 )
                 cancelled.append(pid)
         data["silent"].pop(addon_id, None)
@@ -1779,10 +1779,10 @@ def install_cancel(profile_id: str, addon_id: str) -> dict:
         if installed_uuid(profile_id, addon_id) is None:
             if "start-url" in (info.get("via") or "") and info.get("site_id"):
                 _restore_start_url(info["site_id"], info.get("original_start_url"))
-            record_state(profile_id, addon_id, "cancelled", reason="cancelado")
+            record_state(profile_id, addon_id, "cancelled", reason="cancelled")
             cancelled.append(profile_id)
         else:
-            record_state(profile_id, addon_id, "installed", reason="confirmado no PWA")
+            record_state(profile_id, addon_id, "installed", reason="confirmed in the PWA")
             done.append(profile_id)
         del dlg[profile_id]
         _save_install_state(data)
@@ -1793,10 +1793,10 @@ def install_cancel(profile_id: str, addon_id: str) -> dict:
                 continue
             sil["targets"].remove(pid)
             if installed_uuid(pid, addon_id) is None:
-                record_state(pid, addon_id, "cancelled", reason="cancelado")
+                record_state(pid, addon_id, "cancelled", reason="cancelled")
                 cancelled.append(pid)
             else:
-                record_state(pid, addon_id, "installed", reason="policy aplicada")
+                record_state(pid, addon_id, "installed", reason="policy applied")
                 done.append(pid)
         if not sil.get("targets"):
             policy.remove_extension_setting(addon_id)

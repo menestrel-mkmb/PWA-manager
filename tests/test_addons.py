@@ -233,7 +233,7 @@ def test_import_failed_rolls_back(app_env, monkeypatch):
         return real_write(con, store_id, wanted)
 
     monkeypatch.setattr(addons, "_write_keys", corrupt_write)
-    with pytest.raises(addons.AddonError, match="backup restaurado"):
+    with pytest.raises(addons.AddonError, match="backup restored"):
         addons.import_addon(envelope, PROFILE)
     entry = addons.get_state(PROFILE, ADDON)
     assert entry["state"] == "failed"
@@ -599,7 +599,7 @@ def test_import_failed_carries_backup_ts(app_env, monkeypatch):
         return real_write(con, store_id, wanted)
 
     monkeypatch.setattr(addons, "_write_keys", corrupt_write)
-    with pytest.raises(addons.AddonError, match="backup restaurado") as ei:
+    with pytest.raises(addons.AddonError, match="backup restored") as ei:
         addons.import_addon(envelope, PROFILE)
     ts = getattr(ei.value, "backup_ts", None)
     assert ts

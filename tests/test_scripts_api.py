@@ -158,9 +158,9 @@ async def test_status_per_site_and_template(client, api_env, monkeypatch):
     assert by_id["missing"]["status"] == "missing"
     assert by_id["div"]["status"] == "divergent"
     assert by_id["encrypted"]["status"] == "unavailable"
-    assert by_id["encrypted"]["reason"] == "criptografado"
+    assert by_id["encrypted"]["reason"] == "encrypted"
     assert by_id["gone"]["status"] == "unavailable"
-    assert by_id["gone"]["reason"] == "perfil ausente"
+    assert by_id["gone"]["reason"] == "profile missing"
     # fora do lock o perfil aparece normal; em uso é detectado via flock
     assert by_id["inuse"]["status"] == "missing"
     assert by_id["inuse"]["in_use"] is False
@@ -179,7 +179,7 @@ async def test_status_per_site_and_template(client, api_env, monkeypatch):
     monkeypatch.delenv("PWM_TEMPLATE_DIR")
     monkeypatch.setattr("pwm.external.template_dir", lambda: None)
     body = (await client.get(f"/api/scripts/{sid}/status")).json()
-    assert body["template"] == {"status": "unavailable", "reason": "sem template"}
+    assert body["template"] == {"status": "unavailable", "reason": "no template"}
 
 
 # ------------------------------------------------------------------ mutação
@@ -223,8 +223,8 @@ async def test_apply_batch_skips_unavailable_and_is_idempotent(
     assert body["applied"] == ["ok", "inuse"]
     reasons = {s["id"]: s["reason"] for s in body["skipped"]}
     assert reasons == {
-        "enc": "criptografado",
-        "ghost": "site desconhecido",
+        "enc": "encrypted",
+        "ghost": "unknown site",
     }
     assert body["template"]["status"] == "ok"
 
@@ -316,13 +316,13 @@ async def test_status_ignores_site_without_profile(client):
     body = (await client.get(f"/api/scripts/{sid}/status")).json()
     item = body["items"][0]
     assert item["status"] == "unavailable"
-    assert item["reason"] == "sem profile"
+    assert item["reason"] == "no profile"
 
     resp = await client.post(
         f"/api/scripts/{sid}/apply", json={"targets": ["noprov"]}
     )
     assert resp.json()["applied"] == []
-    assert resp.json()["skipped"] == [{"id": "noprov", "reason": "sem profile"}]
+    assert resp.json()["skipped"] == [{"id": "noprov", "reason": "no profile"}]
 
 
 # ------------------------------------------------------- export/import (v1.1)
@@ -380,7 +380,7 @@ async def test_import_merge_upserts_without_touching_others(client):
     assert scripts["novoid"]["prefs"] == [{"key": "a.b", "value": 1}]
     # merge não toca nos demais
     assert scripts[created]["title"] == "Meu script"
-    assert scripts["seed-permissoes"]["title"].startswith("Bloquear")
+    assert scripts["seed-permissoes"]["title"].startswith("Block")
 
 
 async def test_import_merge_is_idempotent(client):

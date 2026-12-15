@@ -346,18 +346,18 @@ def import_scripts(payload: Any, *, replace: bool = False) -> dict:
 
 
 def site_status(profile_id: str, prefs: dict[str, Any]) -> tuple[str, str]:
-    """`(status, reason)` de um site. Motivo de indisponível em pt-BR.
+    """`(status, reason)` de um site. Motivo de indisponível em inglês.
 
     Perfil em uso NÃO é indisponível (docs/refactor-async-life-cycles.md,
     §2.3): a escrita em `user.js` é segura com o PWA aberto.
     """
     if not profile_id:
-        return "unavailable", "sem profile"
+        return "unavailable", "no profile"
     d = profiles_io.profile_path(profile_id)
     if not d.is_dir():
         if profiles_io.archive_path(profile_id).exists():
-            return "unavailable", "criptografado"
-        return "unavailable", "perfil ausente"
+            return "unavailable", "encrypted"
+        return "unavailable", "profile missing"
     st = status_prefs(d / "user.js", prefs)
     return (STATUS_MISSING if st == STATUS_NO_FILE else st), ""
 
@@ -365,7 +365,7 @@ def site_status(profile_id: str, prefs: dict[str, Any]) -> tuple[str, str]:
 def template_status(prefs: dict[str, Any]) -> dict:
     t = external.template_dir()
     if t is None:
-        return {"status": "unavailable", "reason": "sem template"}
+        return {"status": "unavailable", "reason": "no template"}
     st = status_prefs(t / "user.js", prefs)
     return {"status": STATUS_MISSING if st == STATUS_NO_FILE else st, "reason": ""}
 
@@ -408,7 +408,7 @@ def _mutate(
     """Aplica (ou remove) as prefs do script nos alvos selecionados.
 
     Retorna `{applied, skipped, failed, template}` — cada skipped tem o
-    motivo em pt-BR (cifrado/ausente/…). Idempotente: alvo já no estado
+    motivo em inglês (encrypted/missing/...). Idempotente: alvo já no estado
     desejado é contado como aplicado sem tocar nos bytes.
     """
     prefs = _prefs_map(script)
@@ -434,7 +434,7 @@ def _mutate(
         for app_id in app_ids:
             row = rows.get(app_id)
             if row is None:
-                result["skipped"].append({"id": app_id, "reason": "site desconhecido"})
+                result["skipped"].append({"id": app_id, "reason": "unknown site"})
                 continue
             status, reason = site_status(row["profile_id"], prefs)
             if status == "unavailable":
@@ -454,7 +454,7 @@ def _mutate(
         if include_template:
             t = external.template_dir()
             if t is None:
-                result["template"] = {"status": "skipped", "reason": "sem template"}
+                result["template"] = {"status": "skipped", "reason": "no template"}
             else:
                 try:
                     external.assert_writable(t)

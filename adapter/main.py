@@ -34,7 +34,7 @@ async def lifespan(app: FastAPI):
     from pwm.logging_config import setup_logging
 
     setup_logging()
-    print("🔐 PWA Manager Adapter iniciando...")
+    print("🔐 PWA Manager Adapter starting...")
     # v4: marker `active` com lock livre = serviço reiniciou no meio da
     # manutenção; vira `interrupted` (não apaga o marker). O lock órfão é
     # limpo pelo próprio flock (processo morto).
@@ -43,20 +43,20 @@ async def lifespan(app: FastAPI):
 
         maintenance.reconcile_startup()
     except Exception as e:  # noqa: BLE001 — nunca derrubar o boot
-        print(f"⚠️  Reconcile do lock de manutenção falhou: {e}")
+        print(f"⚠️  Maintenance lock reconcile failed: {e}")
     # F2.2 (FS-mode): DB em repouso cifrado sem chave = BOOT SEM DB. O
     # initialize_db é idempotente — roda de novo pós-unlock (adapter/warmup).
     try:
         initialize_db()
     except DatabaseLockedError:
-        print("🔒 DB cifrado em repouso: boot FS-mode (trabalho DB pós-unlock)")
+        print("🔒 Encrypted DB at rest: FS-mode boot (DB work after unlock)")
 
     if _db_openable():
         # Fase 10 (F10-D4): sem chave não dá para descriptografar; sinaliza que há
         # perfis ativos criptografados para a UI reconciliar no unlock.
         _lifespan_db_work()
     else:
-        print("⏳ Passos de DB adiados ao primeiro unlock (warm-up)")
+        print("⏳ DB steps deferred to first unlock (warm-up)")
         yield
         _lifespan_shutdown()
         return
@@ -79,17 +79,17 @@ def _lifespan_db_work() -> None:
         result = _import_sites_from_config()
         imported = result.get("imported", 0)
         if imported:
-            print(f"📦 {imported} sites importados do firefoxpwa")
+            print(f"📦 {imported} sites imported from firefoxpwa")
     except Exception as e:  # noqa: BLE001 — importação nunca deve derrubar o server
-        print(f"⚠️  Importação de sites falhou: {e}")
+        print(f"⚠️  Site import failed: {e}")
 
     # Sincroniza config vivo com o DB (evita config_drift no primeiro boot)
     try:
         from adapter.routes.system import _sync_live_config
         _sync_live_config()
-        print("🔄 Config vivo sincronizado")
+        print("🔄 Live config synchronized")
     except Exception as e:  # noqa: BLE001 — sincronização nunca deve derrubar o boot
-        print(f"⚠️  Sincronização de config falhou: {e}")
+        print(f"⚠️  Config sync failed: {e}")
 
     # Fase 10 (F10-D4): sem chave não dá para descriptografar; sinaliza que há
     # perfis ativos criptografados para a UI reconciliar no unlock.
@@ -98,9 +98,9 @@ def _lifespan_db_work() -> None:
         pending = has_encrypted_active_profiles()
         set_reconcile_pending(pending)
         if pending:
-            print("🔐 Perfis ativos criptografados: reconciliação pendente no unlock")
+            print("🔐 Active profiles encrypted: reconciliation pending on unlock")
     except Exception as e:  # noqa: BLE001 — nunca bloquear o boot
-        print(f"⚠️  Checagem de reconciliação falhou: {e}")
+        print(f"⚠️  Reconciliation check failed: {e}")
 
     # docs/uxui-enhance-loading-state.md §2.3: a task do apply morre com o
     # processo — sem isto o marcador ficaria "em uso" eterno e a UI só
@@ -110,16 +110,16 @@ def _lifespan_db_work() -> None:
         from pwm.effective import APPLY_PROGRESS_KEY
         set_runtime_state(APPLY_PROGRESS_KEY, {"running": False})
     except Exception as e:  # noqa: BLE001 — nunca bloquear o boot
-        print(f"⚠️  Reset do marcador de apply falhou: {e}")
+        print(f"⚠️  Apply marker reset failed: {e}")
 
     # Inicia watcher se modo instalação estava ativo no último boot
     try:
         from adapter.routes.system import _read_install_mode, _start_watcher
         if _read_install_mode():
             _start_watcher()
-            print("👁️  Watcher de sites iniciado (modo instalação ativo)")
+            print("👁️  Site watcher started (install mode active)")
     except Exception as e:  # noqa: BLE001 — watcher é otimização, nunca bloqueia boot
-        print(f"⚠️  Watcher falhou ao iniciar: {e}")
+        print(f"⚠️  Watcher failed to start: {e}")
 
 
 def _lifespan_shutdown() -> None:
@@ -151,8 +151,8 @@ def _lifespan_shutdown() -> None:
                 or marker.get("state") in maintenance.BLOCKING_STATES
             ):
                 print(
-                    "⏸️  Manutenção pendente: lock de shutdown pulado "
-                    "(perfis seguem como estão)"
+                    "⏸️  Maintenance pending: shutdown lock skipped "
+                    "(profiles remain as they are)"
                 )
                 store.wipe()
                 from adapter.warmup import post_lock_cleanup
@@ -160,7 +160,7 @@ def _lifespan_shutdown() -> None:
                 post_lock_cleanup()
                 return
         except Exception as e:  # noqa: BLE001 — nunca segurar o shutdown
-            print(f"⚠️  Checagem de manutenção no shutdown falhou: {e}")
+            print(f"⚠️  Maintenance check on shutdown failed: {e}")
         # Fase 11 (F11-E1): "criptografar tudo ao encerrar" é opcional.
         # Sem estado gravado (ou se a leitura falhar) -> criptografa (padrão).
         try:
@@ -168,22 +168,22 @@ def _lifespan_shutdown() -> None:
 
             encrypt_on_logout = _read_lock_on_logout()
         except Exception as e:  # noqa: BLE001 — default seguro = cifrar
-            print(f"⚠️  lock_on_logout ilegível ({e}): criptografando por padrão")
+            print(f"⚠️  unreadable lock_on_logout ({e}): encrypting by default")
             encrypt_on_logout = True
 
         if not encrypt_on_logout:
-            print("🔓 lock_on_logout desligado: profiles mantidos em disco em claro")
+            print("🔓 lock_on_logout disabled: profiles left on disk in plaintext")
         else:
-            print("🔒 Shutdown com sessão aberta: lock global de emergência (25s)...")
+            print("🔒 Shutdown with open session: emergency global lock (25s)...")
             try:
                 from pwm.effective import lock_all
 
                 results = lock_all(key, force=False, deadline_seconds=25)
-                print(f"   {len(results['encrypted'])} perfis, "
-                      f"{len(results['failed'])} falhas, "
-                      f"{len(results['skipped'])} pendentes")
+                print(f"   {len(results['encrypted'])} profiles, "
+                      f"{len(results['failed'])} failed, "
+                      f"{len(results['skipped'])} pending")
             except Exception as e:  # noqa: BLE001 — nunca segurar o shutdown da máquina
-                print(f"⚠️  Lock de emergência falhou: {e}")
+                print(f"⚠️  Emergency lock failed: {e}")
 
         # v3/D5: selo dos metadados é INCONDICIONAL (fora do condicional
         # lock_on_logout — política de metadados é separada da de perfis).
@@ -191,13 +191,13 @@ def _lifespan_shutdown() -> None:
             from pwm import meta
 
             seal = meta.seal_all(key)
-            print(f"🔐 Selo de metadados: {len(seal['sealed'])} selado(s), "
-                  f"{len(seal['skipped'])} conflito(s), {len(seal['failed'])} falha(s)")
+            print(f"🔐 Metadata seal: {len(seal['sealed'])} sealed, "
+                  f"{len(seal['skipped'])} conflict(s), {len(seal['failed'])} failure(s)")
         except Exception as e:  # noqa: BLE001 — nunca segurar o shutdown da máquina
-            print(f"⚠️  Selo dos metadados falhou: {e}")
+            print(f"⚠️  Metadata seal failed: {e}")
 
     wiped = store.wipe()
-    print(f"🧹 Shutdown: {wiped} sessões wiped da RAM")
+    print(f"🧹 Shutdown: {wiped} sessions wiped from RAM")
 
     # F2.2: db_key sai da RAM — o arquivo em repouso fica seguro (cipher).
     try:
@@ -205,7 +205,7 @@ def _lifespan_shutdown() -> None:
 
         post_lock_cleanup()
     except Exception as e:  # noqa: BLE001 — não bloquear o shutdown
-        print(f"⚠️  Cleanup da db_key no shutdown falhou: {e}")
+        print(f"⚠️  db_key cleanup on shutdown failed: {e}")
 
 
 app = FastAPI(title="PWA Manager v2 API", lifespan=lifespan)

@@ -10,32 +10,30 @@ from typing import Any
 
 from pwm.i18n import tr_map
 
-# shortcut: mapeia o texto pt-BR que effective/session ainda emitem; trocar
+# shortcut: mapeia o texto canônico en-US que effective/session emitem; trocar
 # por eventos {key, params} quando os produtores forem refatorados.
 _PATTERNS: tuple[tuple[re.Pattern[str], str, str], ...] = (
-    (re.compile(r"^Criptografando (.+)\.\.\.$"), "progress.encrypting", "label"),
+    (re.compile(r"^Encrypting (.+)\.\.\.$"), "progress.encrypting", "label"),
     (
-        re.compile(r"^Descriptografando (.+)\.\.\.$"),
+        re.compile(r"^Decrypting (.+)\.\.\.$"),
         "progress.decrypting",
         "label",
     ),
     (
-        re.compile(r"^Deadline atingido — pulando (.+)$"),
+        re.compile(r"^Deadline reached — skipping (.+)$"),
         "progress.deadline_skipped",
         "label",
     ),
     (
-        re.compile(
-            r"^Mudanças detectadas — replanejando \(rodada (\d+)\)\.\.\.$"
-        ),
+        re.compile(r"^Changes detected — replanning \(round (\d+)\)\.\.\.$"),
         "progress.replanning",
         "round",
     ),
 )
 
 _EXACT = {
-    "Iniciando reconciliação...": ("progress.starting", {}),
-    "Mudanças detectadas — replanejando...": (
+    "Starting reconciliation...": ("progress.starting", {}),
+    "Changes detected — replanning...": (
         "progress.replanning_plain",
         {},
     ),
