@@ -213,18 +213,18 @@ def _link_profile(app_id: str, profile_id: str, key: bytes | None) -> bool:
     has_dir = profiles_io.profile_path(profile_id).is_dir()
     has_aes = profiles_io.archive_path(profile_id).exists()
     if not has_dir and not has_aes:
-        log.info("Vínculo pulado (sem dados locais): %s -> %s", app_id, profile_id)
+        log.info("Link skipped (no local data): %s -> %s", app_id, profile_id)
         return False
     if has_aes and not has_dir:
         if key is None:
             log.warning(
-                "Vínculo pulado (sem chave da sessão): %s -> %s", app_id, profile_id
+                "Link skipped (no session key): %s -> %s", app_id, profile_id
             )
             return False
         try:
             decrypt_check(profiles_io.archive_path(profile_id), key)
         except Exception as e:  # noqa: BLE001 — prova binária: abre ou não
-            log.warning("Vínculo pulado (chave não abre %s): %s", profile_id, e)
+            log.warning("Link skipped (key does not open %s): %s", profile_id, e)
             return False
     with get_connection() as conn:
         conn.execute(
@@ -419,8 +419,8 @@ def import_personas(
             unlinked += 1
 
     log.info(
-        "Import de personas (%s): %d criado(s), %d atualizado(s), %d removido(s),"
-        " %d site(s) novo(s), %d vínculo(s), %d sem vínculo",
+        "Persona import (%s): %d created, %d updated, %d removed,"
+        " %d new site(s), %d link(s), %d unlinked",
         "replace" if replace else "merge",
         created, updated, removed, sites_created, linked, unlinked,
     )

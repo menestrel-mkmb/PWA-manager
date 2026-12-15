@@ -336,7 +336,7 @@ def import_scripts(payload: Any, *, replace: bool = False) -> dict:
             removed = cur.rowcount
 
     log.info(
-        "Import de scripts (%s): %d criado(s), %d atualizado(s), %d removido(s)",
+        "Script import (%s): %d created, %d updated, %d removed",
         "replace" if replace else "merge", created, updated, removed,
     )
     return {"created": created, "updated": updated, "removed": removed}
@@ -412,7 +412,7 @@ def _mutate(
     desejado é contado como aplicado sem tocar nos bytes.
     """
     prefs = _prefs_map(script)
-    verb = "Aplicando" if add else "Removendo"
+    verb = "Applying" if add else "Removing"
     external.assert_writable(profiles_io.REAL_PROFILES_DIR)
 
     result: dict[str, Any] = {"applied": [], "skipped": [], "failed": [], "template": None}
@@ -448,7 +448,7 @@ def _mutate(
                     remove_prefs(path, set(prefs))
                 result["applied"].append(app_id)
             except Exception as e:  # noqa: BLE001 — batch: um falho não derruba os demais
-                log.warning("%s falhou em %s: %s", verb, row["app_id"], e)
+                log.warning("%s failed for %s: %s", verb, row["app_id"], e)
                 result["failed"].append({"id": app_id, "error": str(e)})
 
         if include_template:
@@ -464,11 +464,11 @@ def _mutate(
                         remove_prefs(t / "user.js", set(prefs))
                     result["template"] = {"status": "ok"}
                 except Exception as e:  # noqa: BLE001
-                    log.warning("%s falhou no template: %s", verb, e)
+                    log.warning("%s failed on template: %s", verb, e)
                     result["template"] = {"status": "failed", "reason": str(e)}
 
     log.info(
-        "%s script '%s': %d ok, %d pulado(s), %d falha(s)",
+        "%s script '%s': %d ok, %d skipped, %d failed",
         verb, script["title"], len(result["applied"]),
         len(result["skipped"]), len(result["failed"]),
     )

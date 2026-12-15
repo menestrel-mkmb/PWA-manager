@@ -463,7 +463,7 @@ def resolve_store(profile_dir: Path, addon_id: str) -> tuple[Path, int]:
             try:
                 stores = _stores_in_db(db_path)
             except sqlite3.Error as e:
-                log.debug("idb inacessível (%s): %s", db_path.name, e)
+                log.debug("unreachable idb (%s): %s", db_path.name, e)
                 continue
             for sid, name in stores.items():
                 if name == STORE_NAME:
@@ -623,7 +623,7 @@ def backup_store(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
     )
     _prune_addon_backups(profile_id, addon_id)
-    log.info("backup raw: %s (%d arquivo(s))", base, len(files_meta))
+    log.info("raw backup: %s (%d file(s))", base, len(files_meta))
     return base
 
 
@@ -665,7 +665,7 @@ def restore_backup(
         for f in sorted(root.rglob("*")):
             if f.is_file() and str(f.relative_to(profile_dir)) not in kept:
                 f.unlink()
-    log.info("backup restaurado: %s (%d arquivo(s))", backup_dir, len(files))
+    log.info("backup restored: %s (%d file(s))", backup_dir, len(files))
     return len(files)
 
 
@@ -684,7 +684,7 @@ def load_states() -> dict:
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except ValueError:
-        log.warning("addon-state.json inválido — recomeçando vazio")
+        log.warning("invalid addon-state.json - starting empty")
         data = None
     if not isinstance(data, dict) or not isinstance(data.get("entries"), dict):
         return {"version": 1, "entries": {}}
@@ -843,7 +843,7 @@ def export_addon(addon_id: str, profile_id: str | None = None) -> dict:
         envelope_path=str(persisted),
     )
     log.info(
-        "export addon %s de %s: %d chave(s), %d de cache",
+        "export addon %s from %s: %d key(s), %d from cache",
         addon_id,
         profile_id,
         len(keys),
@@ -1044,7 +1044,7 @@ def import_addon(
         kept=counts["kept"],
     )
     log.info(
-        "import addon %s em %s: %d escrita(s), %d intocada(s)",
+        "import addon %s into %s: %d written, %d kept",
         addon_id,
         profile_id,
         counts["written"],
@@ -1327,8 +1327,9 @@ def _copy_xpi(profile_dir: Path, addon_id: str, created: dict[str, bool]) -> boo
         src = resolve_xpi_source(addon_id)
     except AddonError:
         log.warning(
-            "XPI indisponível para '%s' (template e perfis conhecidos) —"
-            " seed sem XPI: a Gecko não adota (docs/addons-ui-v2.md §0 E3)",
+            "XPI unavailable for '%s' (template and known profiles) -"
+            " seeding without XPI: Gecko will not adopt it"
+            " (docs/addons-ui-v2.md §0 E3)",
             addon_id,
         )
         return False
@@ -1434,7 +1435,7 @@ def _spawn_launch(site_id: str, url: str) -> bool:
 
     exe = shutil.which("firefoxpwa")
     if not exe:
-        log.warning("firefoxpwa ausente — launch pulado")
+        log.warning("firefoxpwa missing - launch skipped")
         return False
     argv = [exe, "site", "launch", "--url", url, site_id]
     runner = shutil.which("systemd-run")
@@ -1447,17 +1448,17 @@ def _spawn_launch(site_id: str, url: str) -> bool:
                 capture_output=True, text=True, timeout=30, check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as e:
-            log.warning("systemd-run indisponível (%s) — Popen direto", e)
+            log.warning("systemd-run unavailable (%s) - direct Popen", e)
         else:
             if p.returncode == 0:
                 log.info("launch via systemd-run unit=%s (site %s)", unit, site_id)
                 return True
             log.warning(
-                "systemd-run falhou (%s): %s — Popen direto",
+                "systemd-run failed (%s): %s - direct Popen",
                 p.returncode, p.stderr.strip() or p.stdout.strip() or "-",
             )
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-        log.warning("launch direto pulado — sem DISPLAY no serviço")
+        log.warning("direct launch skipped - no DISPLAY in service")
         return False
     try:
         subprocess.Popen(
@@ -1467,9 +1468,9 @@ def _spawn_launch(site_id: str, url: str) -> bool:
             start_new_session=True,
         )
     except OSError as e:
-        log.warning("launch direto falhou (%s)", e)
+        log.warning("direct launch failed (%s)", e)
         return False
-    log.info("launch direto: %s", " ".join(argv))
+    log.info("direct launch: %s", " ".join(argv))
     return True
 
 
@@ -1491,7 +1492,7 @@ def _launch_site(site_id: str, url: str) -> str:
         _swap_start_url(site_id, url)
         swapped = True
     except AddonError as e:
-        log.warning("swap de start_url de '%s' falhou (%s)", site_id, e)
+        log.warning("start_url swap for '%s' failed (%s)", site_id, e)
     launched = _spawn_launch(site_id, url)
     if launched and swapped:
         return "launch+start-url"
@@ -1539,7 +1540,7 @@ def _restore_start_url(site_id: str, original: str | None) -> None:
 
     exe = shutil.which("firefoxpwa")
     if not exe:
-        log.warning("firefoxpwa ausente — start_url de '%s' não restaurado", site_id)
+        log.warning("firefoxpwa missing - start_url of '%s' not restored", site_id)
         return
     argv = [exe, "site", "update", site_id, "--start-url"]
     if original:
@@ -1547,7 +1548,7 @@ def _restore_start_url(site_id: str, original: str | None) -> None:
     p = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False)
     if p.returncode != 0:
         log.warning(
-            "restauro de start_url de '%s' falhou (%s)", site_id, p.returncode
+            "restoring start_url of '%s' failed (%s)", site_id, p.returncode
         )
 
 
@@ -1588,7 +1589,7 @@ def launch_dialog_install(profile_id: str, addon_id: str) -> dict:
     )
     record_state(profile_id, addon_id, "awaiting", reason=why, via=via)
     log.info(
-        "install-dialog: '%s' → '%s' via %s (xpi=%s)", addon_id, profile_id, via, url
+        "install-dialog: '%s' -> '%s' via %s (xpi=%s)", addon_id, profile_id, via, url
     )
     return {"profile_id": profile_id, "site_id": site_id, "url": url, "via": via}
 
@@ -1636,7 +1637,7 @@ def install_silent(addon_id: str, targets: list[str]) -> dict:
     sec["ts"] = datetime.now(UTC).isoformat(timespec="seconds")
     _save_install_state(pending)
     log.info(
-        "install-silent: '%s' policy=%s alvos=%d", addon_id, policy_state, len(targets)
+        "install-silent: '%s' policy=%s targets=%d", addon_id, policy_state, len(targets)
     )
     return {
         "policy": policy_state,
@@ -1801,7 +1802,7 @@ def install_cancel(profile_id: str, addon_id: str) -> dict:
             policy.remove_extension_setting(addon_id)
         _save_install_state(data)
     log.info(
-        "install-cancel: '%s' perfil=%s cancelado=%d done=%d",
+        "install-cancel: '%s' profile=%s cancelled=%d done=%d",
         addon_id, profile_id, len(cancelled), len(done),
     )
     return {"cancelled": cancelled, "done": done}
@@ -1988,7 +1989,7 @@ def uninstall_seed(profile_id: str, addon_id: str) -> dict:
                 ext.rmdir()
     prev = seeded.get("prev_entry")
     _restore_state_entry(profile_id, addon_id, prev)
-    log.info("uninstall seed addon %s em %s", addon_id, profile_id)
+    log.info("uninstall seed addon %s from %s", addon_id, profile_id)
     return {
         "profile_id": profile_id,
         "state": (prev or {}).get("state", "never"),

@@ -54,7 +54,7 @@ def load_catalog(path: Path | None = None) -> dict:
     try:
         return json.loads(path.read_text())
     except (json.JSONDecodeError, OSError) as e:
-        log.warning("catálogo do firefoxpwa ilegível: %s", e)
+        log.warning("Unreadable firefoxpwa catalog: %s", e)
         return {}
 
 
@@ -81,7 +81,7 @@ def backup_catalog(path: Path | None = None) -> Path | None:
     external.assert_writable(bak)  # ES-4: mesmo diretório do catálogo
     if not bak.exists():
         shutil.copy2(path, bak)
-        log.info("Catálogo do firefoxpwa salvo em %s", bak)
+        log.info("firefoxpwa catalog saved to %s", bak)
     # Fase 11 (F11-E3): o backup guarda TODOS os sites — inclusive os que a
     # suspensão tirou do catálogo. Restringe ao dono (o config vivo já é 0600).
     os.chmod(bak, 0o600)
@@ -220,7 +220,7 @@ def _extend_backup(
         merged["sites"] = sites
         merged["profiles"] = profiles
         save_catalog(merged, bak)
-        log.info("Catálogo backup ampliado: +%d entradas a suspender", added)
+        log.info("Catalog backup extended: +%d entries to suspend", added)
         return merged
     return full
 
@@ -286,7 +286,7 @@ def apply_catalog(inactive_sites) -> dict:
             restored_profiles.setdefault(profile_entry["ulid"], profile_entry)
             restored.append(app_id)
     except Exception as e:  # noqa: BLE001 — restauração é best-effort
-        log.warning("Restauração de entradas falhou: %s", e)
+        log.warning("Entry restoration failed: %s", e)
 
     # Metadados de profiles: união de backup + atual (sem a lista de sites)
     new_profiles: dict[str, dict] = {}
@@ -331,7 +331,7 @@ def apply_catalog(inactive_sites) -> dict:
     if not inactive and bak is not None and load_catalog(bak) != desired:
         save_catalog(desired, bak)
         log.info(
-            "Catálogo backup regenerado (%d sites) — nada suspenso",
+            "Catalog backup regenerated (%d sites) - nothing suspended",
             len(desired.get("sites", {})),
         )
 
@@ -339,8 +339,8 @@ def apply_catalog(inactive_sites) -> dict:
     if changed:
         save_catalog(desired, path)
         log.info(
-            "Catálogo atualizado: %d suspensos, %d restaurados,"
-            " %d profiles removidos",
+            "Catalog updated: %d suspended, %d restored,"
+            " %d profiles removed",
             len(suspended), len(restored), len(profiles_removed),
         )
     return {
@@ -361,7 +361,7 @@ def restore_catalog(path: Path | None = None) -> bool:
         return False
     external.assert_writable(path)  # ES-4: devolve o backup por cima do atual
     shutil.copy2(bak, path)
-    log.info("Catálogo do firefoxpwa restaurado de %s", bak)
+    log.info("firefoxpwa catalog restored from %s", bak)
     return True
 
 

@@ -121,7 +121,7 @@ def remove_extension_setting(addon_id: str) -> bool:
     """
     managed = _load_managed()
     if addon_id not in managed:
-        log.info("policy: '%s' não é gerenciado — entrada preservada", addon_id)
+        log.info("policy: '%s' is not managed - entry preserved", addon_id)
         return False
     path = policy_path()
     if path.is_file():
@@ -132,7 +132,7 @@ def remove_extension_setting(addon_id: str) -> bool:
             external.assert_writable(path)
             del ext[addon_id]
             _atomic_write(path, json.dumps(data, indent=4, sort_keys=False) + "\n")
-            log.info("policy: ExtensionSettings['%s'] removido", addon_id)
+            log.info("policy: ExtensionSettings['%s'] removed", addon_id)
     managed.pop(addon_id, None)
     _save_managed(managed)
     return True
