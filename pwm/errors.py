@@ -9,12 +9,12 @@ from pwm.i18n import tr_map
 class PwmError(Exception):
     """Erro de domínio com `code` estável e `params` de interpolação.
 
-    A mensagem padrão continua em pt-BR para não alterar o CLI atual; a API
-    ignora o texto e resolve o `code` no catálogo do idioma da requisição.
+    O texto padrão é sempre em inglês (usado em logs/tracebacks); a API e o
+    CLI localizam pela chave `code` no catálogo do idioma do pedido.
     """
 
     code = "internal.unexpected"
-    default_message = "Erro inesperado."
+    default_message = "Unexpected error."
 
     def __init__(
         self,
@@ -27,7 +27,7 @@ class PwmError(Exception):
         self.code = code or type(self).code
         self.params = params or {}
         self.extra = extra
-        resolved = message or tr_map(self.code, "pt-BR", self.params)
+        resolved = message or tr_map(self.code, "en-US", self.params)
         if resolved == self.code:
             resolved = type(self).default_message
         super().__init__(resolved)

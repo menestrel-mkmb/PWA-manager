@@ -68,7 +68,7 @@ class DatabaseLockedError(PwmError, PermissionError):
     """
 
     code = "vault.db_locked"
-    default_message = "Banco em repouso cifrado: unlock necessário antes de usar."
+    default_message = "Encrypted database at rest: unlock required before use."
 
     def __init__(self, message: str | None = None) -> None:
         super().__init__(message, code=type(self).code)
@@ -355,7 +355,7 @@ def migrate_db_to_cipher(vault_key: bytes) -> bool:
                 quick = check.execute("PRAGMA quick_check").fetchone()[0]
                 check.close()
                 if quick != "ok":
-                    raise OSError(f"quick_check do DB cifrado reprovou: {quick}")
+                    raise OSError(f"encrypted DB quick_check failed: {quick}")
 
                 # Laterais do plaintext não podem sobreviver ao replace (poderiam
                 # ser recolhidos por WAL-recovery sobre o arquivo cifrado)
@@ -407,7 +407,7 @@ def rekey_database(new_vault_key: bytes) -> bool:
                 if key_opens_database(new_db_key):
                     set_database_key(new_db_key)
                     return False
-                raise OSError("db_key em RAM não abre o DB (nem a nova)")
+                raise OSError("db_key in RAM does not open the DB (not even the new one)")
 
             new_key_hex = new_db_key.hex()
             dest_tmp = Path(str(DB_PATH) + ".rekey-tmp")
@@ -442,7 +442,7 @@ def rekey_database(new_vault_key: bytes) -> bool:
                 finally:
                     check.close()
                 if quick != "ok":
-                    raise OSError(f"quick_check do DB re-chaveado reprovou: {quick}")
+                    raise OSError(f"rekeyed DB quick_check failed: {quick}")
 
                 # Laterais da chave velha não sobrevivem ao replace
                 for side in (Path(str(DB_PATH) + "-wal"), Path(str(DB_PATH) + "-shm")):

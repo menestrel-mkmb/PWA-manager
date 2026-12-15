@@ -447,9 +447,9 @@ def test_import_scripts_service_rejects_unknown_envelope(app_env):
     from pwm.scripts import ScriptError, import_scripts
 
     init_db()
-    with pytest.raises(ScriptError, match="Formato desconhecido"):
+    with pytest.raises(ScriptError, match="Unknown format"):
         import_scripts({"format": "x", "version": 1, "scripts": []})
-    with pytest.raises(ScriptError, match="Versão não suportada"):
+    with pytest.raises(ScriptError, match="Unsupported version"):
         import_scripts({"format": "pwm-scripts", "version": 9, "scripts": []})
-    with pytest.raises(ScriptError, match="lista"):
+    with pytest.raises(ScriptError, match="scripts' list"):
         import_scripts({"format": "pwm-scripts", "version": 1})

@@ -64,7 +64,7 @@ def test_bad_version_rejected(aes_file):
     raw = bytearray(aes_file.read_bytes())
     raw[4] = 99
     aes_file.write_bytes(bytes(raw))
-    with pytest.raises(ValueError, match="Versão"):
+    with pytest.raises(ValueError, match="Unsupported version"):
         decrypt_profile(aes_file, b"pw")
 
 
@@ -80,7 +80,7 @@ def test_flipped_ciphertext_bit_detected(aes_file):
 def test_truncated_file_rejected(aes_file):
     encrypt_profile(b"data", b"pw", aes_file)
     aes_file.write_bytes(aes_file.read_bytes()[:HEADER_SIZE])
-    with pytest.raises(ValueError, match="tamanho"):
+    with pytest.raises(ValueError, match="insufficient size"):
         decrypt_profile(aes_file, b"pw")
 
 
@@ -154,7 +154,7 @@ def test_stream_truncated_file_rejected(tmp_path: Path, aes_file: Path):
     encrypt_profile(_multi_chunk_payload(), b"pw", aes_file)
     aes_file.write_bytes(aes_file.read_bytes()[:HEADER_SIZE])
     out = tmp_path / "plain.bin"
-    with pytest.raises(ValueError, match="tamanho"):
+    with pytest.raises(ValueError, match="insufficient size"):
         decrypt_profile_to_file(aes_file, b"pw", out)
     assert not out.exists()
 

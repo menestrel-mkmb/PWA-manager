@@ -85,3 +85,59 @@ def test_log_templates_are_english() -> None:
         if _ACCENT.search(message) or _PT_WORDS.search(message):
             bad.append(f"{path.relative_to(ROOT)}:{lineno}: {message}")
     assert not bad, "log messages must be in English:\n" + "\n".join(bad)
+
+
+def _strings_in(node: ast.AST) -> list[str]:
+    out = []
+    for child in ast.walk(node):
+        if isinstance(child, ast.Constant) and isinstance(child.value, str):
+            out.append(child.value)
+        elif isinstance(child, ast.JoinedStr):
+            out.append(
+                "".join(
+                    value.value
+                    for value in child.values
+                    if isinstance(value, ast.Constant)
+                    and isinstance(value.value, str)
+                )
+            )
+    return out
+
+
+def _iter_exception_messages() -> Iterator[tuple[Path, int, str]]:
+    for root in ("pwm", "adapter"):
+        for path in sorted((ROOT / root).rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call):
+                    for message in _strings_in(node.exc):
+                        if len(message) > 1:
+                            yield path, node.lineno, message
+                elif isinstance(node, ast.Assign) and any(
+                    isinstance(target, ast.Name)
+                    and target.id == "default_message"
+                    for target in node.targets
+                ):
+                    for message in _strings_in(node.value):
+                        if len(message) > 1:
+                            yield path, node.lineno, message
+
+
+def test_exception_messages_are_english() -> None:
+    messages = list(_iter_exception_messages())
+    assert len(messages) >= 80
+    bad = []
+    for path, lineno, message in messages:
+        if _ACCENT.search(message) or _PT_WORDS.search(message):
+            bad.append(f"{path.relative_to(ROOT)}:{lineno}: {message}")
+    assert not bad, "exception messages must be in English:\n" + "\n".join(bad)
+
+
+def test_pwm_error_str_is_english() -> None:
+    from pwm.errors import PwmError
+    from pwm.scripts import ScriptError
+
+    assert str(PwmError(code="internal.unexpected")) == "Unexpected error."
+    assert str(ScriptError(code="scripts.title_required")) == (
+        "Title is required."
+    )

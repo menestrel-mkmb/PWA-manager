@@ -48,10 +48,10 @@ class HostStoreBlockedError(PermissionError):
 def _block_hint() -> str:
     """As DUAS correções possíveis, na ordem preferida (ES-D6)."""
     return (
-        "Corrija com uma das duas:\n"
-        f"  1) declare a raiz única: {EXTERNAL_HOME_ENV}=$HOME\n"
-        f"  2) ou autorize os stores do host: {HOST_STORES_ENV}=1 "
-        "na Environment= da unit do systemd"
+        "Fix with one of the two options:\n"
+        f"  1) declare the single root: {EXTERNAL_HOME_ENV}=$HOME\n"
+        f"  2) or authorize host stores: {HOST_STORES_ENV}=1 "
+        "in the systemd unit Environment="
     )
 
 
@@ -198,7 +198,7 @@ def assert_writable(path: Path | str) -> None:
     """
     if can_write(path):
         return
-    message = f"Escrita bloqueada em store externo do host: {path}\n{_block_hint()}"
+    message = f"Write blocked on host external store: {path}\n{_block_hint()}"
     log.error("host store blocked: %s", path)
     raise HostStoreBlockedError(message)
 

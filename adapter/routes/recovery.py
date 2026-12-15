@@ -58,7 +58,7 @@ def _resolve(body: ResolveRequest, aes_key: bytes) -> dict:
                 ops_timeout=oplock.INTERACTIVE_OPS_TIMEOUT,
             )
             if result is None:
-                raise FileNotFoundError(f"Perfil {body.entity_id} ausente")
+                raise FileNotFoundError(f"Profile {body.entity_id} missing")
             return {"status": "archived", "path": str(result)}
         if body.action == "import":
             pid = body.target_persona_id or body.entity_id

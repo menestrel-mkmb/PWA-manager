@@ -55,8 +55,8 @@ class OpLockTimeout(TimeoutError):
 
     def __init__(self, timeout: float) -> None:
         super().__init__(
-            "Outra operação de perfis está em andamento (apply/lock em curso) — "
-            f"não foi possível entrar em {timeout:.1f}s. Tente novamente."
+            "Another profile operation is in progress (apply/lock running) - "
+            f"could not enter within {timeout:.1f}s. Try again."
         )
 
 

@@ -59,7 +59,7 @@ def test_decode_real_vector_double():
 def test_outside_subset_undefined():
     # par UNDEFINED na raiz: valor fora do subconjunto (A4)
     clone = addons._pair(3, addons._SCTAG_HEADER) + addons._pair(0, addons._SCTAG_UNDEF)
-    with pytest.raises(addons._SCError, match="subconjunto"):
+    with pytest.raises(addons._SCError, match="outside subset"):
         addons.decode_clone(clone)
 
 
@@ -134,7 +134,7 @@ def test_export_profile_in_use(app_env):
     orig = pio.is_profile_in_use
     pio.is_profile_in_use = lambda *a, **k: True
     try:
-        with pytest.raises(addons.AddonError, match="em uso"):
+        with pytest.raises(addons.AddonError, match="is in use"):
             addons.export_addon(ADDON)
     finally:
         pio.is_profile_in_use = orig
@@ -149,7 +149,7 @@ def test_export_ambiguous_profile(app_env):
         f'user_pref("extensions.webextensions.uuids",'
         f' "{{\\"{ADDON}\\":\\"{UUID}\\"}}");\n'
     )
-    with pytest.raises(addons.AddonError, match="--profile"):
+    with pytest.raises(addons.AddonError, match="specify the profile"):
         addons.export_addon(ADDON)
 
 
@@ -482,7 +482,7 @@ def test_seed_install_failure_cleans_up(app_env, monkeypatch):
         raise OSError("boom")
 
     monkeypatch.setattr(addons, "_copy_xpi", boom)
-    with pytest.raises(addons.AddonError, match="Seed de .* falhou"):
+    with pytest.raises(addons.AddonError, match="Seed of .* failed"):
         addons.seed_install(SEED_TARGET, ADDON)
     assert not list(target.glob("storage/default/moz-extension+++*"))
     assert not (target / "prefs.js").exists()
@@ -505,13 +505,13 @@ def test_seed_install_copies_xpi_from_template(app_env, monkeypatch, tmp_path):
 
 def test_seed_install_already_installed(app_env):
     _make_profile(app_env, rows=_rows_config())
-    with pytest.raises(addons.AddonError, match="já instalado"):
+    with pytest.raises(addons.AddonError, match="already installed"):
         addons.seed_install(PROFILE, ADDON)
 
 
 def test_uninstall_requires_seed_marker(app_env):
     _make_profile(app_env, rows=_rows_config())
-    with pytest.raises(addons.AddonError, match="não foi feita por este gerenciador"):
+    with pytest.raises(addons.AddonError, match="was not made by this manager"):
         addons.uninstall_seed(PROFILE, ADDON)
 
 

@@ -216,7 +216,7 @@ def resolve_orphan_archive(entity_id: str) -> Path:
     """Move .aes órfão para backups/ (arquivamento manual reversível)."""
     src = PROFILES_DIR / f"{entity_id}.aes"
     if not src.exists():
-        raise FileNotFoundError(f"Archive {entity_id}.aes não encontrado")
+        raise FileNotFoundError(f"Archive {entity_id}.aes not found")
     BACKUP_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     dest = BACKUP_DIR / f"{entity_id}.aes"
     shutil.move(str(src), str(dest))
@@ -243,7 +243,7 @@ def resolve_missing_forget(persona_id: str) -> None:
     with get_connection() as conn:
         cur = conn.execute("DELETE FROM personas WHERE id = ?", (persona_id,))
         if cur.rowcount == 0:
-            raise FileNotFoundError(f"Persona {persona_id} não encontrada")
+            raise FileNotFoundError(f"Persona {persona_id} not found")
         # Limpa as associações: persona órfã continua contando na tag de
         # persona_count enquanto o JOIN de nomes já não a devolve.
         conn.execute("DELETE FROM persona_sites WHERE persona_id = ?", (persona_id,))
@@ -279,7 +279,7 @@ def restore_snapshot() -> Path:
             shutil.copy2(candidate, LIVE_CONFIG_PATH)
             return candidate
     raise FileNotFoundError(
-        "Nenhum snapshot encontrado (config.complete.json / config.last_valid.json)"
+        "No snapshot found (config.complete.json / config.last_valid.json)"
     )
 
 
@@ -288,9 +288,9 @@ def resolve_missing_relink(persona_id: str, found_name: str) -> Path:
     src = PROFILES_DIR / found_name
     dest = PROFILES_DIR / persona_id
     if not src.is_dir():
-        raise FileNotFoundError(f"Diretório {src} não encontrado")
+        raise FileNotFoundError(f"Directory {src} not found")
     if dest.exists():
-        raise FileExistsError(f"Destino {dest} já existe")
+        raise FileExistsError(f"Destination {dest} already exists")
     src.rename(dest)
     return dest
 
@@ -301,7 +301,7 @@ def resolve_missing_restore_archive(persona_id: str) -> Path:
 
     src = BACKUP_DIR / f"{persona_id}.aes"
     if not src.exists():
-        raise FileNotFoundError(f"Backup {src} não encontrado")
+        raise FileNotFoundError(f"Backup {src} not found")
     dest = PROFILES_DIR / f"{persona_id}.aes"
     shutil.move(str(src), str(dest))
     return dest
@@ -321,7 +321,7 @@ def resolve_pending_complete(
 
     result = archive_profile(profile_id, master_password, ops_timeout=ops_timeout)
     if result is None:
-        raise FileNotFoundError(f"Perfil {profile_id} ausente")
+        raise FileNotFoundError(f"Profile {profile_id} missing")
     return result
 
 
@@ -331,7 +331,7 @@ def resolve_pending_discard(profile_id: str) -> Path:
 
     d = PROFILES_DIR / profile_id
     if not d.is_dir():
-        raise FileNotFoundError(f"Dir {d} não encontrado")
+        raise FileNotFoundError(f"Dir {d} not found")
     _shutil.rmtree(d)
     return PROFILES_DIR / f"{profile_id}.aes"
 
@@ -342,7 +342,7 @@ def resolve_stale_forget(site_id: str) -> None:
         conn.execute("DELETE FROM persona_sites WHERE app_id = ?", (site_id,))
         cur = conn.execute("DELETE FROM sites WHERE app_id = ?", (site_id,))
         if cur.rowcount == 0:
-            raise FileNotFoundError(f"Site {site_id} não encontrado no DB")
+            raise FileNotFoundError(f"Site {site_id} not found in the DB")
 
 
 def resolve_real_pending_complete(profile_id: str) -> Path:
@@ -351,7 +351,7 @@ def resolve_real_pending_complete(profile_id: str) -> Path:
 
     aes = profiles_io.archive_path(profile_id)
     if not aes.exists():
-        raise FileNotFoundError(f"Arquivo {aes} não encontrado")
+        raise FileNotFoundError(f"File {aes} not found")
     aes.unlink()
     return profiles_io.profile_path(profile_id)
 
@@ -367,10 +367,10 @@ def resolve_real_pending_discard(profile_id: str) -> Path:
     external.assert_writable(profiles_io.REAL_PROFILES_DIR)  # ES-3
     d = profiles_io.profile_path(profile_id)
     if not d.is_dir():
-        raise FileNotFoundError(f"Diretório {d} não encontrado")
+        raise FileNotFoundError(f"Directory {d} not found")
     if profiles_io.is_profile_in_use(profile_id):
         raise PermissionError(
-            f"Profile {profile_id} em uso: feche o app antes de descartar"
+            f"Profile {profile_id} in use: close the app before discarding"
         )
     import shutil as _shutil
 

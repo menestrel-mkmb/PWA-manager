@@ -43,14 +43,14 @@ class ScriptError(PwmError, ValueError):
     """Dados de script inválidos — o adapter converte em 400."""
 
     code = "scripts.invalid_request"
-    default_message = "Dados de script inválidos."
+    default_message = "Invalid script data."
 
 
 class ScriptNotFound(PwmError, LookupError):
     """Script inexistente — o adapter converte em 404."""
 
     code = "scripts.not_found"
-    default_message = "Script não encontrado."
+    default_message = "Script not found."
 
 
 # ------------------------------------------------------------------ CRUD

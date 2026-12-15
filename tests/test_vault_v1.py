@@ -160,7 +160,7 @@ def test_vault_missing_error_maps_to_409(app_env):
 
 
 def test_vault_missing_message_is_generic(app_env):
-    assert vault.VAULT_MISSING == "salt ou senha mestra incorreta ou ausente"
+    assert vault.VAULT_MISSING == "incorrect or missing salt or master password"
 
 
 def test_get_vault_salt_propagates_guard(app_env):

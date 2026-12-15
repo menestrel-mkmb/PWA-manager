@@ -56,7 +56,7 @@ def test_rollback_on_syntax_error(profile_dir):
 
     ops = [{"action": "replace", "line": 0, "content": 'pref("broken", (1);'}]
 
-    with pytest.raises(RuntimeError, match="rollback aplicado"):
+    with pytest.raises(RuntimeError, match="rollback applied"):
         edit_user_js("test-profile", ops)
 
     assert (profile_dir / "user.js").read_text() == original
@@ -66,7 +66,7 @@ def test_rollback_on_syntax_error(profile_dir):
 
 
 def test_rollback_on_remove_out_of_range(profile_dir):
-    with pytest.raises(RuntimeError, match="fora do intervalo"):
+    with pytest.raises(RuntimeError, match="out of range"):
         edit_user_js("test-profile", [{"action": "remove", "line": 99}])
 
     assert (profile_dir / "user.js").read_text() == INITIAL

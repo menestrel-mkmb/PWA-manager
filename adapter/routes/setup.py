@@ -23,7 +23,7 @@ log = get_logger("setup")
 
 router = APIRouter(prefix="/api/setup", tags=["setup"])
 
-VAULT_MISMATCH = "salt ou senha mestra incorreta ou ausente"
+VAULT_MISMATCH = "incorrect or missing salt or master password"
 
 
 def _setup_state() -> dict:

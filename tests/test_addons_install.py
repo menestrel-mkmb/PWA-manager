@@ -77,7 +77,7 @@ def test_resolve_xpi_template_first(app_env, tmp_path):
 
 def test_resolve_xpi_fallback_and_honest_error(app_env):
     # sem template e sem XPI em qualquer perfil → AddonError (sem mentira)
-    with pytest.raises(addons.AddonError, match="XPI indisponível"):
+    with pytest.raises(addons.AddonError, match="XPI unavailable"):
         addons.resolve_xpi_source(ADDON_ID)
     # XPI em perfil conhecido resolve (E7: redgifs/enhancer existem em
     # outros perfis no ambiente real)
@@ -257,7 +257,7 @@ def test_launch_site_combinations(app_env, monkeypatch):
     monkeypatch.setattr(addons, "_spawn_launch", lambda sid, url: True)
     assert addons._launch_site("01SITE", "file:///x.xpi") == "launch"
     monkeypatch.setattr(addons, "_spawn_launch", lambda sid, url: False)
-    with pytest.raises(addons.AddonError, match="nem consegui trocar"):
+    with pytest.raises(addons.AddonError, match="Could not open the PWA or swap start_url"):
         addons._launch_site("01SITE", "file:///x.xpi")
 
 

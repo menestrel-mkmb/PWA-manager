@@ -111,7 +111,7 @@ class AddonError(PwmError, ValueError):
     """Envelope/store inválido — mesmo espelho de ScriptError (400 na API)."""
 
     code = "addons.invalid_request"
-    default_message = "Dados de add-on inválidos."
+    default_message = "Invalid add-on data."
 
 
 def _pair(data: int, tag: int) -> bytes:
@@ -120,7 +120,7 @@ def _pair(data: int, tag: int) -> bytes:
 
 def _read_pair(d: bytes, pos: int) -> tuple[int, int, int]:
     if pos + 8 > len(d):
-        raise _SCError(f"par truncado @{pos}")
+        raise _SCError(f"truncated pair @{pos}")
     u = struct.unpack_from("<Q", d, pos)[0]
     return u & 0xFFFFFFFF, u >> 32, pos + 8
 
@@ -144,12 +144,12 @@ def _ms_from_iso(iso: str) -> float:
 def _read_string(data: int, d: bytes, pos: int) -> tuple[str, int]:
     """Par STRING decodificado (bit 31 = latin1, bit 30 = useBuffer)."""
     if data & 0x40000000:  # useBuffer só existe em clone in-memory
-        raise _SCError(f"string com useBuffer @{pos - 8}")
+        raise _SCError(f"string with useBuffer @{pos - 8}")
     latin1 = bool(data & 0x80000000)
     n = data & 0x3FFFFFFF
     nbytes = n if latin1 else 2 * n
     if pos + nbytes > len(d):
-        raise _SCError(f"string truncada @{pos}")
+        raise _SCError(f"truncated string @{pos}")
     try:
         if latin1:
             s = d[pos : pos + n].decode("latin1")
@@ -159,14 +159,14 @@ def _read_string(data: int, d: bytes, pos: int) -> tuple[str, int]:
             except UnicodeDecodeError:
                 s = d[pos : pos + nbytes].decode("utf-16-le", "surrogatepass")
     except Exception as e:
-        raise _SCError(f"string inválida @{pos}") from e
+        raise _SCError(f"invalid string @{pos}") from e
     return s, pos + nbytes + _pad8(nbytes)
 
 
 def decode_value(d: bytes, pos: int, depth: int = 0) -> tuple[Any, int]:
     """Lê UM valor do subconjunto a partir de `pos`; retorna (valor, fim)."""
     if depth > 64:
-        raise _SCError("profundidade")
+        raise _SCError("depth")
     data, tag, pos = _read_pair(d, pos)
     if tag < _SCTAG_FLOAT_MAX:
         # double: os 8 bytes do par são o próprio double
@@ -174,7 +174,7 @@ def decode_value(d: bytes, pos: int, depth: int = 0) -> tuple[Any, int]:
     if tag == _SCTAG_NULL:
         return None, pos
     if tag == _SCTAG_UNDEF:
-        raise _SCError(f"undefined fora do subconjunto @{pos - 8}")
+        raise _SCError(f"undefined outside subset @{pos - 8}")
     if tag == _SCTAG_BOOL:
         return bool(data), pos
     if tag == _SCTAG_INT32:
@@ -183,7 +183,7 @@ def decode_value(d: bytes, pos: int, depth: int = 0) -> tuple[Any, int]:
         return _read_string(data, d, pos)
     if tag == _SCTAG_DATE:
         if pos + 8 > len(d):
-            raise _SCError(f"date truncado @{pos}")
+            raise _SCError(f"truncated date @{pos}")
         ms = struct.unpack_from("<d", d, pos)[0]
         return {DATE_KEY: _iso_from_ms(ms)}, pos + 8
     if tag in (_SCTAG_ARRAY, _SCTAG_OBJECT):
@@ -199,25 +199,25 @@ def decode_value(d: bytes, pos: int, depth: int = 0) -> tuple[Any, int]:
             elif ktag == _SCTAG_STRING:
                 key, pos = _read_string(kdata, d, kpos)
             else:
-                raise _SCError(f"tag de chave {ktag:#010x} @{pos}")
+                raise _SCError(f"key tag {ktag:#010x} @{pos}")
             val, pos = decode_value(d, pos, depth + 1)
             items.append((key, val))
         if tag == _SCTAG_ARRAY:
             if data != len(items):
-                raise _SCError(f"array {data} != {len(items)} itens @{pos}")
+                raise _SCError(f"array {data} != {len(items)} items @{pos}")
             return [v for _, v in items], pos
         return {k: v for k, v in items}, pos
-    raise _SCError(f"tag fora do subconjunto {tag:#010x} @{pos - 8}")
+    raise _SCError(f"tag outside subset {tag:#010x} @{pos - 8}")
 
 
 def decode_clone(raw: bytes) -> Any:
     """Clone SM completo → valor (exige par HEADER inicial)."""
     _data, tag, pos = _read_pair(raw, 0)
     if tag != _SCTAG_HEADER:
-        raise _SCError(f"clone sem header (tag {tag:#010x})")
+        raise _SCError(f"clone without header (tag {tag:#010x})")
     val, end = decode_value(raw, pos)
     if end != len(raw):
-        raise _SCError(f"bytes restantes após o valor: {len(raw) - end}")
+        raise _SCError(f"bytes remaining after value: {len(raw) - end}")
     return val
 
 
@@ -261,7 +261,7 @@ def _encode(v: Any) -> bytes:
             out.append(_encode(val))
         out.append(_pair(0, _SCTAG_ENDKEYS))
         return b"".join(out)
-    raise _SCError(f"valor fora do subconjunto: {type(v).__name__}")
+    raise _SCError(f"value outside subset: {type(v).__name__}")
 
 
 def encode_clone(value: Any) -> bytes:
@@ -299,11 +299,11 @@ def snappy_decompress(blob: bytes) -> bytes:
             else:
                 extra = low5 - 59
                 if i + extra > n:
-                    raise _SCError("snappy: literal truncado")
+                    raise _SCError("snappy: truncated literal")
                 ln = int.from_bytes(blob[i : i + extra], "little") + 1
                 i += extra
             if i + ln > n:
-                raise _SCError("snappy: literal truncado")
+                raise _SCError("snappy: truncated literal")
             out += blob[i : i + ln]
             i += ln
         else:
@@ -321,14 +321,14 @@ def snappy_decompress(blob: bytes) -> bytes:
                 i += 4
             start = len(out) - off
             if start < 0:
-                raise _SCError("snappy: offset de cópia negativo")
+                raise _SCError("snappy: negative copy offset")
             if off >= ln:
                 out += out[start : start + ln]
             else:
                 for k in range(ln):
                     out.append(out[start + k])
     if len(out) != expected:
-        raise _SCError(f"snappy: tamanho {len(out)} != {expected}")
+        raise _SCError(f"snappy: size {len(out)} != {expected}")
     return bytes(out)
 
 

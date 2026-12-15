@@ -22,7 +22,7 @@ class SecureSessionStore:
     def set_key(self, session_id: str, aes_key: bytes) -> None:
         """Armazena chave com TTL. Valida tamanho da chave."""
         if len(aes_key) != 32:
-            raise ValueError(f"AES-256 requer 32 bytes, recebeu {len(aes_key)}")
+            raise ValueError(f"AES-256 requires 32 bytes, got {len(aes_key)}")
 
         with self._lock:
             expires = time.monotonic() + self._ttl

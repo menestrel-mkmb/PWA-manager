@@ -73,8 +73,8 @@ class MaintenanceLocked(MaintenanceError):
         state = self.metadata.get("state") or "active"
         phase = self.metadata.get("phase") or "?"
         super().__init__(
-            f"Manutenção em andamento ({state}, fase {phase}); "
-            "aguarde ou reinicie o serviço.",
+            f"Maintenance in progress ({state}, phase {phase}); "
+            "wait or restart the service.",
             code=type(self).code,
             params={"state": state, "phase": phase},
         )
@@ -263,15 +263,15 @@ def guard_mutation(*, allow_recovery: bool = False) -> None:
         if allow_recovery and state in RECOVERY_STATES:
             return
         hint = {
-            "active": "Manutenção de senha em andamento; aguarde a conclusão.",
+            "active": "Password maintenance in progress; wait for it to complete.",
             "interrupted": (
-                "Manutenção interrompida; retome ou cancele antes de mutar."
+                "Maintenance interrupted; resume or cancel before mutating."
             ),
             "failed": (
-                "Manutenção falhou; restaure ou descarte a falha antes de "
-                "qualquer mutação."
+                "Maintenance failed; restore or discard the failure before "
+                "any mutation."
             ),
-        }.get(str(state), "Manutenção pendente; resolva antes de mutar.")
+        }.get(str(state), "Maintenance pending; resolve it before mutating.")
         raise MaintenanceBlocked(str(state), hint, marker)
     if lock_is_held():
         raise MaintenanceLocked(read_lock())
@@ -282,7 +282,7 @@ def ensure_no_pending_marker() -> None:
     if marker and marker.get("state") in BLOCKING_STATES:
         raise MaintenanceBlocked(
             str(marker.get("state")),
-            "Manutenção pendente; resolva antes de iniciar outra.",
+            "Maintenance pending; resolve it before starting another.",
             marker,
         )
 
@@ -298,8 +298,8 @@ def reconcile_startup() -> dict | None:
             "interrupted",
             interrupted_at=_now(),
             hint=(
-                "O serviço reiniciou durante a manutenção. Retome ou cancele "
-                "antes de qualquer mutação."
+                "The service restarted during maintenance. Resume or cancel "
+                "before any mutation."
             ),
         )
         log.warning("interrupted maintenance detected on startup")
@@ -330,8 +330,8 @@ def status() -> dict:
             "interrupted",
             interrupted_at=_now(),
             hint=(
-                "O serviço reiniciou durante a manutenção. Retome ou cancele "
-                "antes de qualquer mutação."
+                "The service restarted during maintenance. Resume or cancel "
+                "before any mutation."
             ),
         )
     state = (marker or {}).get("state") or ("active" if held else "idle")
@@ -388,13 +388,13 @@ class MaintenanceLock:
         with self._lock:
             if self._lost or time.monotonic() - self._acquired > MAX_HOLD_SECONDS:
                 raise MaintenanceLost(
-                    "Manutenção excedeu o tempo máximo; o lock foi liberado."
+                    "Maintenance exceeded the maximum time; the lock was released."
                 )
             current = read_lock() or {}
             if current.get("cancel_requested") and phase in (
                 None, "prepared", "decrypt"
             ):
-                raise MaintenanceCancelled("Manutenção cancelada.")
+                raise MaintenanceCancelled("Maintenance cancelled.")
             # Depois do rekey, cancelar é inseguro: ignora o pedido e
             # conclui/recovery.
 

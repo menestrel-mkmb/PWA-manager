@@ -117,8 +117,8 @@ def _unpack_profile_legacy() -> None:
     em vez de corromper dados silenciosamente. Novos locks usam TAR.
     """
     raise ValueError(
-        "Formato .aes legado (pré-Fase 6) não é reconstruível com segurança. "
-        "Re-encripte o perfil com a versão atual."
+        "Legacy .aes format (pre-Phase 6) cannot be safely reconstructed. "
+        "Re-encrypt the profile with the current version."
     )
 
 
@@ -183,8 +183,8 @@ def _verify_pack(blob: bytes, expected: tuple[int, int], profile_id: str) -> Non
     got = _tar_manifest(blob)
     if got != expected:
         raise ProfileIntegrityError(
-            f"Pack de {profile_id} incompleto ou inconsistente: "
-            f"disco={expected} pack={got}"
+            f"Pack for {profile_id} is incomplete or inconsistent: "
+            f"disk={expected} pack={got}"
         )
 
 
@@ -195,8 +195,8 @@ def _verify_pack_file(
     got = _tar_manifest_from(tar_path)
     if got != expected:
         raise ProfileIntegrityError(
-            f"Pack de {profile_id} incompleto ou inconsistente: "
-            f"disco={expected} pack={got}"
+            f"Pack for {profile_id} is incomplete or inconsistent: "
+            f"disk={expected} pack={got}"
         )
 
 
@@ -253,10 +253,10 @@ def restore_profile(
     """
     aes_path = PROFILES_DIR / f"{profile_id}.aes"
     if not aes_path.exists():
-        raise FileNotFoundError(f"Arquivo {aes_path} não encontrado")
+        raise FileNotFoundError(f"File {aes_path} not found")
     dest = PROFILES_DIR / profile_id
     if dest.exists():
-        raise FileExistsError(f"Destino {dest} já existe")
+        raise FileExistsError(f"Destination {dest} already exists")
 
     with profile_ops(timeout=ops_timeout):
         tmp = PROFILES_DIR / f".restore-{profile_id}"
@@ -274,7 +274,7 @@ def restore_profile(
             got = _dir_manifest(tmp)
             if got != expected:
                 raise ProfileIntegrityError(
-                    f"Restore de {profile_id} incompleto: archive={expected} disco={got}"
+                    f"Restore for {profile_id} incomplete: archive={expected} disk={got}"
                 )
             tmp.replace(dest)  # rename atômico de diretório inteiro
         except Exception:
@@ -435,14 +435,14 @@ def archive_profile(
             _pack_profile_to(profile_dir, tar_tmp)
             if before != _snapshot_dir(profile_dir):
                 raise ProfileIntegrityError(
-                    f"Profile {profile_id} mudou durante o pack (em uso?)"
+                    f"Profile {profile_id} changed during pack (in use?)"
                 )
             _verify_pack_file(tar_tmp, before_pack, profile_id)
             encrypt_profile_from_file(tar_tmp, master_password, aes_path)
             if _snapshot_dir(profile_dir) != before:
                 aes_path.unlink(missing_ok=True)
                 raise ProfileIntegrityError(
-                    f"Profile {profile_id} mudou após a criptografia; archive descartado"
+                    f"Profile {profile_id} changed after encryption; archive discarded"
                 )
             shutil.rmtree(profile_dir)
             log.info(
@@ -524,7 +524,7 @@ def lock_profile(
             if not force:
                 if before != after:
                     raise ProfileIntegrityError(
-                        f"Profile {profile_id} mudou durante o pack (em uso?)"
+                        f"Profile {profile_id} changed during pack (in use?)"
                     )
                 _verify_pack_file(tar_tmp, before_pack, profile_id)
 
@@ -535,7 +535,7 @@ def lock_profile(
             if not force and _snapshot_dir(src) != before:
                 aes_path.unlink(missing_ok=True)
                 raise ProfileIntegrityError(
-                    f"Profile {profile_id} mudou após a criptografia; archive descartado"
+                    f"Profile {profile_id} changed after encryption; archive discarded"
                 )
         finally:
             tar_tmp.unlink(missing_ok=True)
@@ -601,7 +601,7 @@ def unlock_profile(
             got = _dir_manifest(tmp)
             if got != expected:
                 raise ProfileIntegrityError(
-                    f"Restore de {profile_id} incompleto: archive={expected} disco={got}"
+                    f"Restore for {profile_id} incomplete: archive={expected} disk={got}"
                 )
             tmp.replace(dest)
         except Exception:
@@ -692,7 +692,7 @@ def secure_lock(
                     if not force:
                         if before != _snapshot_dir(profile_dir):
                             raise ProfileIntegrityError(
-                                f"Profile {profile_id} mudou durante o pack (em uso?)"
+                                f"Profile {profile_id} changed during pack (in use?)"
                             )
                         _verify_pack_file(tar_tmp, before_pack, profile_id)
 
@@ -702,8 +702,8 @@ def secure_lock(
                     if not force and _snapshot_dir(profile_dir) != before:
                         aes_path.unlink(missing_ok=True)
                         raise ProfileIntegrityError(
-                            f"Profile {profile_id} mudou após a criptografia; "
-                            "archive descartado"
+                            f"Profile {profile_id} changed after encryption; "
+                            "archive discarded"
                         )
                 finally:
                     tar_tmp.unlink(missing_ok=True)

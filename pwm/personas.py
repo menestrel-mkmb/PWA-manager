@@ -34,7 +34,7 @@ class PersonaError(PwmError, ValueError):
     """Envelope de persona inválido — o adapter converte em 400."""
 
     code = "personas.invalid_request"
-    default_message = "Dados de persona inválidos."
+    default_message = "Invalid persona data."
 
 
 # --------------------------------------------------------------- export

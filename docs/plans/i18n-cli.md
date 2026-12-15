@@ -364,8 +364,10 @@ Adicionar ao `pwm/locales/en-us.json` e `pt-br.json`:
   `progress.replanning_plain` cobrem o marcador).
 - Todos os templates de log de `pwm/` e `adapter/` (176 chamadas) foram
   padronizados em inglês, sem catálogo e sem alterar níveis/formato; a guarda
-  AST em `tests/test_logs_en_us.py` impede o retorno de pt-BR. O texto de
-  exceções interpoladas (`str(e)`) segue como detalhe técnico.
+  AST em `tests/test_logs_en_us.py` impede o retorno de pt-BR. As mensagens de
+  exceção também são em inglês (`PwmError` resolve `en-US`; `raise`s e
+  `default_message` traduzidos), inclusive quando interpoladas em logs ou
+  tracebacks.
 - Testes de CLI usam fixture autouse `PWM_LANG=pt-BR` + `LANG=C.UTF-8`; os
   casos de `en-US`, cadeia de ambiente, JSON idêntico e guardas estáticos
   ficam em `tests/test_cli_i18n.py`.
