@@ -91,7 +91,7 @@ def encrypt_profile(data: bytes, password: bytes, dest_path: Path) -> None:
         temp_path.write_bytes(header + ciphertext)
         temp_path.replace(dest_path)  # Atômico no mesmo filesystem
         os.chmod(dest_path, 0o600)
-        log.info("Encrypted %s em %.0fms",
+        log.info("Encrypted %s in %.0fms",
                  dest_path.name, (time.monotonic() - started) * 1000)
     except Exception as e:
         if temp_path.exists():
@@ -127,7 +127,7 @@ def encrypt_profile_from_file(src: Path, password: bytes, dest_path: Path) -> No
             fout.write(encryptor.tag)
         temp_path.replace(dest_path)  # Atômico no mesmo filesystem
         os.chmod(dest_path, 0o600)
-        log.info("Encrypted %s em %.0fms",
+        log.info("Encrypted %s in %.0fms",
                  dest_path.name, (time.monotonic() - started) * 1000)
     except Exception as e:
         if temp_path.exists():
@@ -155,7 +155,7 @@ def decrypt_profile(file_path: Path, password: bytes) -> bytes:
     try:
         return aesgcm.decrypt(nonce, ciphertext, None)
     except InvalidTag as e:
-        log.warning("Decrypt failed para %s: senha incorreta ou corrompido",
+        log.warning("Decrypt failed for %s: incorrect password or corrupted data",
                     file_path.name)
         raise PermissionError("Senha incorreta ou arquivo corrompido") from e
 
@@ -197,7 +197,7 @@ def decrypt_profile_to_file(file_path: Path, password: bytes, dest_path: Path) -
                 fout.write(decryptor.finalize_with_tag(tail))
         except InvalidTag as e:
             dest_path.unlink(missing_ok=True)
-            log.warning("Decrypt failed para %s: senha incorreta ou corrompido",
+            log.warning("Decrypt failed for %s: incorrect password or corrupted data",
                         file_path.name)
             raise PermissionError("Senha incorreta ou arquivo corrompido") from e
         except Exception:
@@ -256,6 +256,6 @@ def _stream_decrypt(fin, password: bytes, sink, label: str) -> None:
             raise ValueError(f"Arquivo .aes corrompido: tag ausente ({label})")
         sink.write(decryptor.finalize_with_tag(tail))
     except InvalidTag as e:
-        log.warning("Decrypt failed para %s: senha incorreta ou corrompido", label)
+        log.warning("Decrypt failed for %s: incorrect password or corrupted data", label)
         raise PermissionError("Senha incorreta ou arquivo corrompido") from e
 

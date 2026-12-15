@@ -318,7 +318,7 @@ def test_wait_warnings_are_logged(app_env, monkeypatch, caplog):
         pass
     t.join(timeout=5)
     assert any(
-        "Aguardando profile_ops" in r.getMessage() for r in caplog.records
+        "Waiting for profile_ops" in r.getMessage() for r in caplog.records
     ), "espera longa do profile_ops não gerou WARNING"
 
     # _conn_guard
@@ -339,7 +339,7 @@ def test_wait_warnings_are_logged(app_env, monkeypatch, caplog):
         conn.execute("SELECT 1").fetchone()
     tc.join(timeout=5)
     assert any(
-        "Aguardando _conn_guard" in r.getMessage() for r in caplog.records
+        "Waiting for _conn_guard" in r.getMessage() for r in caplog.records
     ), "espera longa do _conn_guard não gerou WARNING"
 
 

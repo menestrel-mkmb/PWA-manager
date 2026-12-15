@@ -239,7 +239,9 @@ def get_connection() -> Generator[Any, None, None]:
     with _conn_guard:
         waited = time.monotonic() - wait_started
         if waited > _CONN_WAIT_WARN_S:
-            log.warning("Aguardando _conn_guard há %.1fs (conexão obtida)", waited)
+            log.warning(
+                "Waiting for _conn_guard for %.1fs (connection obtained)", waited
+            )
         key = get_database_key()
         conn: Any
         # DB AUSENTE com chave na RAM (init fresh) nasce CIPHER direto — nunca
@@ -370,7 +372,7 @@ def migrate_db_to_cipher(vault_key: bytes) -> bool:
                     leftover.unlink(missing_ok=True)
                 clear_vault_state()
                 raise
-            log.info("DB migrado para SQLCipher (em repouso cifrado)")
+            log.info("DB migrated to SQLCipher (encrypted at rest)")
             return True
 
 
@@ -448,7 +450,7 @@ def rekey_database(new_vault_key: bytes) -> bool:
                 dest_tmp.replace(DB_PATH)
                 os.chmod(DB_PATH, 0o600)
                 set_database_key(new_db_key)
-                log.info("DB re-chaveado para a nova senha (sqlcipher_export)")
+                log.info("DB rekeyed to the new password (sqlcipher_export)")
                 return True
             except Exception:
                 for leftover in leftovers:
@@ -527,7 +529,7 @@ def verify_integrity() -> dict:
                 fk = len(conn.execute("PRAGMA foreign_key_check").fetchall())
             version = _get_schema_version(conn)
     except Exception as e:  # noqa: BLE001 — ambos os drivers usam a mesma família de erro
-        log.error("DB ilegível: %s", e)
+        log.error("Unreadable DB: %s", e)
         return {"ok": False, "quick_check": f"error: {e}",
                 "fk_violations": -1, "path": str(DB_PATH)}
 
@@ -544,7 +546,7 @@ def verify_integrity() -> dict:
     if report["ok"]:
         log.info("DB integrity: OK (schema v%d)", version)
     else:
-        log.error("DB integrity FALHOU: %s", report)
+        log.error("DB integrity FAILED: %s", report)
     return report
 
 

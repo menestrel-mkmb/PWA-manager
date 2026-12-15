@@ -128,7 +128,7 @@ def _read_json(path: Path) -> dict | None:
             return None
         data = json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as e:
-        log.warning("arquivo de manutenção ilegível (%s): %s", path, e)
+        log.warning("unreadable maintenance file (%s): %s", path, e)
         return None
     return data if isinstance(data, dict) else None
 
@@ -195,7 +195,7 @@ def clear_marker() -> None:
     try:
         marker_path().unlink(missing_ok=True)
     except OSError as e:
-        log.warning("não foi possível remover o marker: %s", e)
+        log.warning("could not remove the marker: %s", e)
 
 
 def read_lock() -> dict | None:
@@ -302,7 +302,7 @@ def reconcile_startup() -> dict | None:
                 "antes de qualquer mutação."
             ),
         )
-        log.warning("manutenção interrompida detectada no start")
+        log.warning("interrupted maintenance detected on startup")
     return marker
 
 
@@ -415,14 +415,14 @@ class MaintenanceLock:
                     self._lost = True
                     self._metadata["state"] = "expired"
                     _write_lock_fd(self._fd, self._metadata)
-                    log.warning("lock de manutenção expirou (max hold)")
+                    log.warning("maintenance lock expired (max hold)")
                     return
                 self._metadata["heartbeat_at"] = _now()
                 self._metadata["expires_at"] = _iso_after(LEASE_SECONDS)
                 try:
                     _write_lock_fd(self._fd, self._metadata)
                 except OSError as e:
-                    log.warning("heartbeat do lock falhou: %s", e)
+                    log.warning("lock heartbeat failed: %s", e)
 
     def _start_heartbeat(self) -> None:
         self._thread = threading.Thread(
@@ -439,7 +439,7 @@ class MaintenanceLock:
                 try:
                     _write_lock_fd(self._fd, self._metadata)
                 except OSError as e:
-                    log.debug("não foi possível gravar o release do lock: %s", e)
+                    log.debug("could not write the lock release: %s", e)
         try:
             fcntl.flock(self._fd, fcntl.LOCK_UN)
         finally:
@@ -507,6 +507,6 @@ def acquire(
     lock = MaintenanceLock(fd, metadata)
     lock._start_heartbeat()
     log.info(
-        "lock de manutenção adquirido (op=%s, gen=%s)", operation_id, generation
+        "maintenance lock acquired (op=%s, gen=%s)", operation_id, generation
     )
     return lock

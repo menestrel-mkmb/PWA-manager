@@ -145,7 +145,7 @@ def _ensure_db_key(*, seal: bool = True) -> None:
     # não podem ter linhas antes do JSON; sinal vai ao log rotativo.
     from pwm.logging_config import get_logger
 
-    get_logger("cli").info("db_key carregada na RAM da sessão do comando")
+    get_logger("cli").info("db_key loaded into the command session RAM")
 
     _gate_seal_start(key, seal=seal)
 
@@ -178,11 +178,11 @@ def _gate_seal_start(key: bytes, *, seal: bool = True) -> None:
 
         report = meta.unseal_all(key)
     except Exception as e:  # noqa: BLE001 — falha de selo não derruba o comando
-        logger.warning("unseal dos metadados (v3) falhou: %s", e)
+        logger.warning("metadata unseal (v3) failed: %s", e)
         return
     _gate_unsealed = {Path(p) for p in report["sealed"]}
     for f in report["failed"]:
-        logger.warning("unseal de metadado falhou: %s: %s", f["id"], f["error"])
+        logger.warning("metadata unseal failed: %s: %s", f["id"], f["error"])
     if _gate_unsealed:
         atexit.register(_gate_seal_exit)
 
@@ -197,7 +197,7 @@ def _gate_seal_exit() -> None:
     except Exception as e:  # noqa: BLE001 — saída do CLI não pode falhar feio
         from pwm.logging_config import get_logger
 
-        get_logger("cli").warning("re-selo dos metadados na saída falhou: %s", e)
+        get_logger("cli").warning("metadata reseal on exit failed: %s", e)
 
 
 @app.callback()

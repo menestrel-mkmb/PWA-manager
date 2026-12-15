@@ -48,7 +48,7 @@ def read_config(path: Path | None = None) -> dict:
     try:
         return json.loads(path.read_text())
     except (json.JSONDecodeError, OSError) as e:
-        log.warning("config.json do firefoxpwa ilegível: %s", e)
+        log.warning("unreadable firefoxpwa config.json: %s", e)
         return {}
 
 
@@ -83,7 +83,7 @@ def list_profiles_cli() -> list[str] | None:
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as e:
-        log.warning("firefoxpwa profile list falhou: %s", e)
+        log.warning("firefoxpwa profile list failed: %s", e)
         return None
     if result.returncode != 0:
         return None

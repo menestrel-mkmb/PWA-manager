@@ -199,7 +199,7 @@ def assert_writable(path: Path | str) -> None:
     if can_write(path):
         return
     message = f"Escrita bloqueada em store externo do host: {path}\n{_block_hint()}"
-    log.error("host store bloqueado: %s", path)
+    log.error("host store blocked: %s", path)
     raise HostStoreBlockedError(message)
 
 
