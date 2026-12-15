@@ -416,7 +416,7 @@ cat > "$AUTOSTART_DST" <<EOF
 [Desktop Entry]
 Type=Application
 Name=PWA Manager
-Comment=Garante o serviço systemd --user no login
+Comment=Ensure systemd service --user during login
 Exec=$VENV_BIN/pwm service enable
 Terminal=false
 NoDisplay=true
