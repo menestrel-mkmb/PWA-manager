@@ -101,7 +101,7 @@ def write_config(output_path: Path, backup_path: Path | None = None) -> None:
     tmp.write_text(content, encoding="utf-8")
     os.chmod(tmp, 0o600)
     tmp.replace(output_path)
-    log.info("Config escrito: %s (%d personas)",
+    log.info("Config written: %s (%d personas)",
              output_path.name, len(config.get("personas", {})))
 
 
@@ -139,5 +139,5 @@ def publish_config(live_path: Path | None = None) -> Path:
 
         live.parent.mkdir(parents=True, exist_ok=True)
         _atomic_copy(out, live)
-    log.info("Config vivo publicado: %s", live)
+    log.info("Live config published: %s", live)
     return out

@@ -8,9 +8,10 @@ Hierarquia de dependências (corrige o deadlock do fluxo original):
   get_aes_key          → JWT válido + chave em bytes (endpoints protegidos)
 """
 import jwt
-from fastapi import Depends, HTTPException
+from fastapi import Depends
 from fastapi.security import APIKeyCookie
 
+from adapter.errors import ApiError
 from adapter.session_store import SecureSessionStore
 from pwm.config import get_settings
 
@@ -32,7 +33,7 @@ def get_session_payload(token: str = Depends(cookie_scheme)) -> dict:
     para informar o tempo restante à UI (expiração proativa).
     """
     if not token:
-        raise HTTPException(401, "Não autenticado")
+        raise ApiError(401, "auth.not_authenticated")
 
     # Fase 6: segredo dedicado; aceita o hash admin apenas como compat de
     # tokens emitidos antes da migração (até expirarem).
@@ -49,11 +50,11 @@ def get_session_payload(token: str = Depends(cookie_scheme)) -> dict:
             payload = jwt.decode(token, secret, algorithms=["HS256"])
             break
         except jwt.ExpiredSignatureError:
-            raise HTTPException(401, "Sessão expirada")
+            raise ApiError(401, "auth.session_expired")
         except jwt.InvalidTokenError:
             continue
     if payload is None:
-        raise HTTPException(401, "Token inválido")
+        raise ApiError(401, "auth.invalid_token")
     return payload
 
 
@@ -61,14 +62,14 @@ def get_session_id(payload: dict = Depends(get_session_payload)) -> str:
     """Valida apenas o JWT e retorna o session id (sub)."""
     session_id = payload.get("sub")
     if not session_id or not isinstance(session_id, str):
-        raise HTTPException(401, "Token inválido")
+        raise ApiError(401, "auth.invalid_token")
     return session_id
 
 
 def get_current_session(session_id: str = Depends(get_session_id)) -> str:
     """Sessão válida COM chave derivada já armazenada."""
     if get_session_store().get_key(session_id) is None:
-        raise HTTPException(401, "Chave não derivada para esta sessão")
+        raise ApiError(401, "auth.key_not_derived")
     return session_id
 
 
@@ -76,5 +77,5 @@ def get_aes_key(session_id: str = Depends(get_session_id)) -> bytes:
     """Dependência para endpoints que precisam da chave AES."""
     key = get_session_store().get_key(session_id)
     if key is None:
-        raise HTTPException(403, "Chave mestre não disponível. Faça unlock.")
+        raise ApiError(403, "auth.master_key_unavailable")
     return key

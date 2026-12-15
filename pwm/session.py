@@ -117,8 +117,8 @@ def _unpack_profile_legacy() -> None:
     em vez de corromper dados silenciosamente. Novos locks usam TAR.
     """
     raise ValueError(
-        "Formato .aes legado (pré-Fase 6) não é reconstruível com segurança. "
-        "Re-encripte o perfil com a versão atual."
+        "Legacy .aes format (pre-Phase 6) cannot be safely reconstructed. "
+        "Re-encrypt the profile with the current version."
     )
 
 
@@ -183,8 +183,8 @@ def _verify_pack(blob: bytes, expected: tuple[int, int], profile_id: str) -> Non
     got = _tar_manifest(blob)
     if got != expected:
         raise ProfileIntegrityError(
-            f"Pack de {profile_id} incompleto ou inconsistente: "
-            f"disco={expected} pack={got}"
+            f"Pack for {profile_id} is incomplete or inconsistent: "
+            f"disk={expected} pack={got}"
         )
 
 
@@ -195,8 +195,8 @@ def _verify_pack_file(
     got = _tar_manifest_from(tar_path)
     if got != expected:
         raise ProfileIntegrityError(
-            f"Pack de {profile_id} incompleto ou inconsistente: "
-            f"disco={expected} pack={got}"
+            f"Pack for {profile_id} is incomplete or inconsistent: "
+            f"disk={expected} pack={got}"
         )
 
 
@@ -228,7 +228,7 @@ def _log_pack_start(verb: str, profile_id: str, manifest: tuple[int, int]) -> No
     """
     count, size = manifest
     log.info(
-        "%s perfil %s: %d arquivos, %.1f MB…",
+        "%s profile %s: %d files, %.1f MB...",
         verb, profile_id, count, size / 1_000_000,
     )
 
@@ -253,10 +253,10 @@ def restore_profile(
     """
     aes_path = PROFILES_DIR / f"{profile_id}.aes"
     if not aes_path.exists():
-        raise FileNotFoundError(f"Arquivo {aes_path} não encontrado")
+        raise FileNotFoundError(f"File {aes_path} not found")
     dest = PROFILES_DIR / profile_id
     if dest.exists():
-        raise FileExistsError(f"Destino {dest} já existe")
+        raise FileExistsError(f"Destination {dest} already exists")
 
     with profile_ops(timeout=ops_timeout):
         tmp = PROFILES_DIR / f".restore-{profile_id}"
@@ -264,7 +264,7 @@ def restore_profile(
         if tmp.exists():
             shutil.rmtree(tmp)
         started = time.monotonic()
-        log.info("Extraindo perfil %s → %s…", profile_id, dest)
+        log.info("Extracting profile %s -> %s...", profile_id, dest)
         files = 0
         try:
             decrypt_profile_to_file(aes_path, vault_key, plain_tar)
@@ -274,7 +274,7 @@ def restore_profile(
             got = _dir_manifest(tmp)
             if got != expected:
                 raise ProfileIntegrityError(
-                    f"Restore de {profile_id} incompleto: archive={expected} disco={got}"
+                    f"Restore for {profile_id} incomplete: archive={expected} disk={got}"
                 )
             tmp.replace(dest)  # rename atômico de diretório inteiro
         except Exception:
@@ -287,7 +287,7 @@ def restore_profile(
         # unlock_profile; falha acima levantou ANTES, I3 preservado).
         aes_path.unlink()
     log.info(
-        "Perfil restaurado: %s (%d arquivos, %.1fs)",
+        "Profile restored: %s (%d files, %.1fs)",
         dest, files, time.monotonic() - started,
     )
     return dest
@@ -431,22 +431,22 @@ def archive_profile(
         try:
             before = _snapshot_dir(profile_dir)
             before_pack = _pack_manifest(profile_dir)
-            _log_pack_start("Arquivando", profile_id, before[0])
+            _log_pack_start("Archiving", profile_id, before[0])
             _pack_profile_to(profile_dir, tar_tmp)
             if before != _snapshot_dir(profile_dir):
                 raise ProfileIntegrityError(
-                    f"Profile {profile_id} mudou durante o pack (em uso?)"
+                    f"Profile {profile_id} changed during pack (in use?)"
                 )
             _verify_pack_file(tar_tmp, before_pack, profile_id)
             encrypt_profile_from_file(tar_tmp, master_password, aes_path)
             if _snapshot_dir(profile_dir) != before:
                 aes_path.unlink(missing_ok=True)
                 raise ProfileIntegrityError(
-                    f"Profile {profile_id} mudou após a criptografia; archive descartado"
+                    f"Profile {profile_id} changed after encryption; archive discarded"
                 )
             shutil.rmtree(profile_dir)
             log.info(
-                "Perfil %s arquivado → %s (%.1f MB, %.1fs)",
+                "Profile %s archived -> %s (%.1f MB, %.1fs)",
                 profile_id, aes_path,
                 aes_path.stat().st_size / 1_000_000,
                 time.monotonic() - started,
@@ -500,15 +500,15 @@ def lock_profile(
     with profile_ops(timeout=ops_timeout):
         src = profiles_io.profile_path(profile_id)
         if not src.is_dir():
-            return ProfileActionResult("noop", profile_id, "sem diretório")
+            return ProfileActionResult("noop", profile_id, "no directory")
 
         if not force and profiles_io.is_profile_in_use(profile_id):
-            log.warning("Lock adiado (em uso): %s", profile_id)
+            log.warning("Lock deferred (in use): %s", profile_id)
             return ProfileActionResult("pending", profile_id, "in_use")
 
         aes_path = profiles_io.archive_path(profile_id)
         if aes_path.exists() and not force:
-            log.warning("Lock recusado (archive existente): %s", profile_id)
+            log.warning("Lock refused (archive exists): %s", profile_id)
             return ProfileActionResult("conflict", profile_id, "archive_exists")
 
         aes_path.parent.mkdir(parents=True, exist_ok=True)
@@ -518,13 +518,13 @@ def lock_profile(
         try:
             before = _snapshot_dir(src)
             before_pack = _pack_manifest(src) if not force else (0, 0)
-            _log_pack_start("Empacotando", profile_id, before[0])
+            _log_pack_start("Packing", profile_id, before[0])
             _pack_profile_to(src, tar_tmp)
             after = _snapshot_dir(src)
             if not force:
                 if before != after:
                     raise ProfileIntegrityError(
-                        f"Profile {profile_id} mudou durante o pack (em uso?)"
+                        f"Profile {profile_id} changed during pack (in use?)"
                     )
                 _verify_pack_file(tar_tmp, before_pack, profile_id)
 
@@ -535,7 +535,7 @@ def lock_profile(
             if not force and _snapshot_dir(src) != before:
                 aes_path.unlink(missing_ok=True)
                 raise ProfileIntegrityError(
-                    f"Profile {profile_id} mudou após a criptografia; archive descartado"
+                    f"Profile {profile_id} changed after encryption; archive discarded"
                 )
         finally:
             tar_tmp.unlink(missing_ok=True)
@@ -545,11 +545,11 @@ def lock_profile(
         except OSError as e:
             # Archive completo e conferido existe; sobra só a limpeza.
             # Vira `conflict` para resolução explícita (F10-D1).
-            log.error("Falha ao remover plaintext de %s: %s", profile_id, e)
+            log.error("Failed to remove plaintext of %s: %s", profile_id, e)
             return ProfileActionResult("conflict", profile_id, "cleanup_failed")
 
         log.info(
-            "Profile real criptografado: %s (%.1f MB, %.1fs)",
+            "Real profile encrypted: %s (%.1f MB, %.1fs)",
             profile_id, aes_path.stat().st_size / 1_000_000,
             time.monotonic() - started,
         )
@@ -577,11 +577,11 @@ def unlock_profile(
     with profile_ops(timeout=ops_timeout):
         aes_path = profiles_io.archive_path(profile_id)
         if not aes_path.exists():
-            return ProfileActionResult("noop", profile_id, "sem arquivo .aes")
+            return ProfileActionResult("noop", profile_id, "no .aes file")
 
         dest = profiles_io.profile_path(profile_id)
         if dest.exists():
-            return ProfileActionResult("noop", profile_id, "destino já existe")
+            return ProfileActionResult("noop", profile_id, "destination already exists")
 
         tmp = profiles_io.REAL_PROFILES_DIR / f".restore-{profile_id}"
         plain_tar = profiles_io.REAL_PROFILES_DIR / f".unpack-{profile_id}.tar"
@@ -589,7 +589,7 @@ def unlock_profile(
             shutil.rmtree(tmp)
         started = time.monotonic()
         log.info(
-            "Extraindo perfil %s (%.1f MB)…",
+            "Extracting profile %s (%.1f MB)...",
             profile_id, aes_path.stat().st_size / 1_000_000,
         )
         files = 0
@@ -601,7 +601,7 @@ def unlock_profile(
             got = _dir_manifest(tmp)
             if got != expected:
                 raise ProfileIntegrityError(
-                    f"Restore de {profile_id} incompleto: archive={expected} disco={got}"
+                    f"Restore for {profile_id} incomplete: archive={expected} disk={got}"
                 )
             tmp.replace(dest)
         except Exception:
@@ -612,7 +612,7 @@ def unlock_profile(
             plain_tar.unlink(missing_ok=True)
         aes_path.unlink()
         log.info(
-            "Profile real descriptografado: %s (%d arquivos extraídos, %.1fs)",
+            "Real profile decrypted: %s (%d files extracted, %.1fs)",
             profile_id, files, time.monotonic() - started,
         )
         return ProfileActionResult("unlocked", profile_id)
@@ -650,26 +650,26 @@ def secure_lock(
         try:
             assert_key_matches_archives(master_password)
         except VaultKeyMismatch as e:
-            log.warning("Secure lock abortado (chave divergente): %s", e)
+            log.warning("Secure lock aborted (key mismatch): %s", e)
             results["failed"].append({"id": "vault_key", "error": str(e)})
             return results
 
     total = len(decrypted_dirs)
-    log.info("Secure lock iniciado: %d perfis a criptografar", total)
+    log.info("Secure lock started: %d profiles to encrypt", total)
     with profile_ops():
         for i, profile_dir in enumerate(decrypted_dirs):
             profile_id = profile_dir.name
 
             if deadline_seconds is not None and time.monotonic() - start > deadline_seconds:
                 if progress_cb:
-                    progress_cb(i, total, f"Deadline atingido — pulando {profile_id}")
+                    progress_cb(i, total, f"Deadline reached — skipping {profile_id}")
                 results["skipped"].append({
                     "id": profile_id,
                     "reason": "deadline",
                 })
                 continue
 
-            msg = f"Criptografando {profile_id}..."
+            msg = f"Encrypting {profile_id}..."
             if progress_cb:
                 progress_cb(i, total, msg)
 
@@ -678,7 +678,7 @@ def secure_lock(
                 if not force and _has_lock_marker(profile_dir):
                     results["skipped"].append({
                         "id": profile_id,
-                        "reason": "Perfil em uso (lock presente)",
+                        "reason": "profile in use (lock present)",
                     })
                     continue
 
@@ -692,7 +692,7 @@ def secure_lock(
                     if not force:
                         if before != _snapshot_dir(profile_dir):
                             raise ProfileIntegrityError(
-                                f"Profile {profile_id} mudou durante o pack (em uso?)"
+                                f"Profile {profile_id} changed during pack (in use?)"
                             )
                         _verify_pack_file(tar_tmp, before_pack, profile_id)
 
@@ -702,8 +702,8 @@ def secure_lock(
                     if not force and _snapshot_dir(profile_dir) != before:
                         aes_path.unlink(missing_ok=True)
                         raise ProfileIntegrityError(
-                            f"Profile {profile_id} mudou após a criptografia; "
-                            "archive descartado"
+                            f"Profile {profile_id} changed after encryption; "
+                            "archive discarded"
                         )
                 finally:
                     tar_tmp.unlink(missing_ok=True)

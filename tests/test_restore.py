@@ -193,7 +193,7 @@ def test_restore_profiles_batch_reports_failures(app_env):
 
 
 def test_legacy_format_rejected_with_clear_error(app_env):
-    with pytest.raises(ValueError, match="legado"):
+    with pytest.raises(ValueError, match="Legacy"):
         _unpack_profile(b"user.js\x00pref('x', 1);", app_env / "x")
 
 

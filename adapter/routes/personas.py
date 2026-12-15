@@ -1,11 +1,12 @@
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from adapter.dependencies import get_aes_key
+from adapter.errors import ApiError
 from pwm.db import get_connection
 from pwm.merge import publish_config
 from pwm.personas import (
@@ -126,7 +127,7 @@ async def import_personas_route(
     try:
         result = import_personas(payload, replace=body.replace, key=aes_key)
     except PersonaError as e:
-        raise HTTPException(400, str(e)) from e
+        raise ApiError(400, e.code, params=e.params) from e
     publish_config()
     result.update(_request_reconcile())
     return {"status": "imported", **result}
@@ -137,7 +138,7 @@ async def create_persona(body: CreatePersonaIn, _: bytes = Depends(get_aes_key))
     """Cria uma nova persona."""
     name = body.name.strip()
     if not name:
-        raise HTTPException(400, "Nome não pode ser vazio")
+        raise ApiError(400, "personas.name_empty")
     persona_id = uuid.uuid4().hex[:8]
     with get_connection() as conn:
         conn.execute(
@@ -158,17 +159,19 @@ async def create_persona(body: CreatePersonaIn, _: bytes = Depends(get_aes_key))
 async def rename_persona(persona_id: str, body: RenamePersonaIn, _: bytes = Depends(get_aes_key)):
     """Renomeia uma persona."""
     if persona_id == "all":
-        raise HTTPException(400, "A persona 'All' não pode ser renomeada")
+        raise ApiError(400, "personas.all_rename")
     name = body.name.strip()
     if not name:
-        raise HTTPException(400, "Nome não pode ser vazio")
+        raise ApiError(400, "personas.name_empty")
     with get_connection() as conn:
         cur = conn.execute(
             "UPDATE personas SET name = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
             (name, persona_id),
         )
         if cur.rowcount == 0:
-            raise HTTPException(404, f"Persona {persona_id} não encontrada")
+            raise ApiError(
+                404, "personas.not_found", params={"id": persona_id}
+            )
     return {"status": "renamed", "id": persona_id, "name": name}
 
 
@@ -176,11 +179,13 @@ async def rename_persona(persona_id: str, body: RenamePersonaIn, _: bytes = Depe
 async def delete_persona(persona_id: str, _: bytes = Depends(get_aes_key)):
     """Exclui uma persona e suas associações."""
     if persona_id == "all":
-        raise HTTPException(400, "A persona 'All' não pode ser excluída")
+        raise ApiError(400, "personas.all_delete")
     with get_connection() as conn:
         cur = conn.execute("DELETE FROM personas WHERE id = ?", (persona_id,))
         if cur.rowcount == 0:
-            raise HTTPException(404, f"Persona {persona_id} não encontrada")
+            raise ApiError(
+                404, "personas.not_found", params={"id": persona_id}
+            )
         # Sem isto sobram persona_sites órfãs: a tag de contagem passaria a
         # contar uma persona que já não existe (names vindo de JOIN = vazio).
         conn.execute("DELETE FROM persona_sites WHERE persona_id = ?", (persona_id,))
@@ -192,13 +197,15 @@ async def delete_persona(persona_id: str, _: bytes = Depends(get_aes_key)):
 async def set_persona_sites(persona_id: str, body: SetSitesIn, aes_key: bytes = Depends(get_aes_key)):
     """Substitui os sites atribuídos a uma persona."""
     if persona_id == "all":
-        raise HTTPException(400, "A persona 'All' é administrada automaticamente com todos os sites")
+        raise ApiError(400, "personas.all_sites_managed")
     with get_connection() as conn:
         exists = conn.execute(
             "SELECT id FROM personas WHERE id = ?", (persona_id,)
         ).fetchone()
         if not exists:
-            raise HTTPException(404, f"Persona {persona_id} não encontrada")
+            raise ApiError(
+                404, "personas.not_found", params={"id": persona_id}
+            )
         conn.execute("DELETE FROM persona_sites WHERE persona_id = ?", (persona_id,))
         for app_id in body.site_ids:
             conn.execute(
@@ -220,7 +227,9 @@ async def toggle_persona(persona_id: str, aes_key: bytes = Depends(get_aes_key))
             (persona_id,),
         )
         if cur.rowcount == 0:
-            raise HTTPException(404, f"Persona {persona_id} não encontrada")
+            raise ApiError(
+                404, "personas.not_found", params={"id": persona_id}
+            )
 
     publish_config()
 

@@ -978,7 +978,7 @@ async def test_restore_backup_refuses_when_local_seal_not_openable(
         data={"aes_key_b64": base64.b64encode(_key("bundle")).decode()},
     )
     assert resp.status_code == 409, resp.text
-    assert resp.json()["detail"] == "salt ou senha mestra incorreta ou ausente"
+    assert resp.json()["detail"]["message"] == "salt ou senha mestra incorreta ou ausente"
     assert _aes(env_dir / "ub.json").exists(), "selo local intacto"
     assert not (env_dir / "ub.json").exists()
 

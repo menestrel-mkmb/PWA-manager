@@ -43,6 +43,34 @@ def test_builtin_scripts_seeded_once(app_env):
             assert p["key"] and isinstance(p["value"], (bool, int, str))
 
 
+def test_seed_titles_are_english_and_migration_preserves_edits(app_env):
+    initialize_db()
+    with get_connection() as conn:
+        titles = {
+            r["id"]: r["title"]
+            for r in conn.execute("SELECT id, title FROM scripts")
+        }
+        assert titles["seed-permissoes"].startswith("Block permissions")
+        assert titles["seed-cache-50mb"] == "Disk cache limited to 50 MB"
+        conn.execute(
+            "UPDATE scripts SET title = 'My script' WHERE id = 'seed-permissoes'"
+        )
+        conn.execute(
+            "UPDATE scripts SET title = 'Cache de disco limitado a 50 MB' "
+            "WHERE id = 'seed-cache-50mb'"
+        )
+        conn.execute("PRAGMA user_version = 2")
+
+    initialize_db()
+    with get_connection() as conn:
+        titles = {
+            r["id"]: r["title"]
+            for r in conn.execute("SELECT id, title FROM scripts")
+        }
+    assert titles["seed-permissoes"] == "My script"
+    assert titles["seed-cache-50mb"] == "Disk cache limited to 50 MB"
+
+
 def test_schema_version_recorded(app_env):
     initialize_db()
     with get_connection() as conn:

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="pt-BR" data-bs-theme="dark">
+<html lang="en-US" data-bs-theme="dark">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -129,6 +129,14 @@
             :root { --sidebar-w: 240px; }
         }
 
+        /* i18n: seletor com bandeira + código curto */
+        .locale-auth { position: fixed; top: 0.75rem; right: 0.75rem; z-index: 1090; }
+        .locale-switch .btn { display: inline-flex; align-items: center; gap: 0.35rem;
+                              padding: 0.18rem 0.42rem; }
+        .locale-flag { width: 20px; height: 14px; border-radius: 1px;
+                       box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25); }
+        .locale-code { font-size: 0.68rem; line-height: 1; }
+
         .spin { animation: spin 1s linear infinite; }
         @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
     </style>
@@ -146,6 +154,7 @@
     <script type="module" src="./components/UnlockView.js"></script>
     <script type="module" src="./components/RecoveryView.js"></script>
     <script type="module" src="./components/Dashboard.js"></script>
+    <script type="module" src="./components/LocaleSwitch.js"></script>
     <script type="module" src="./components/CatalogView.js"></script>
     <script type="module" src="./components/EntitySidebar.js"></script>
     <script type="module" src="./components/PersonasView.js"></script>

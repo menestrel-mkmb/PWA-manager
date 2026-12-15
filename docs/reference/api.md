@@ -11,6 +11,27 @@ Superfície do `adapter/` (FastAPI). Base `/api`, mesmo domínio; CORS apenas `h
 
 Mapeamento de erros de domínio: `ScriptError`→400, `AddonError`→400, `LookupError`→404, `PermissionError` (incl. `VaultKeyMismatch`)→409, `HostStoreBlockedError`→403, `DatabaseLockedError`→**403 handler global** (FS-mode).
 
+## Erros e idioma
+
+Toda resposta de erro humana usa `detail` como **objeto**:
+
+```json
+{
+  "detail": {
+    "code": "auth.invalid_password",
+    "message": "Incorrect password",
+    "params": {}
+  }
+}
+```
+
+- `code` é inglês, slug-safe e estável (`auth.*`, `vault.*`, `personas.*`…).
+- `message` é localizada pelo header `Accept-Language`; sem header ou idioma desconhecido, `en-US`.
+- `params` contém os valores de interpolação; extras existentes (`reason`, `hint`, `replacable`, `state`, `errors`) são preservados.
+- `pt-BR` é suportado; idioma/código ausente cai silenciosamente para `en-US`.
+- 422/404/405/500 também passam pelo envelope (`request.*` / `internal.*`); os `errors[]` técnicos do Pydantic continuam em inglês.
+- Logs internos e detalhes de diagnóstico não são traduzidos.
+
 ## Auth — `/api/auth`
 
 | Rota | Req | Res | Erros |

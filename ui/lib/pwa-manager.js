@@ -14,7 +14,7 @@
 export function createPwmClient({ transport, isLoginPath } = {}) {
     if (!transport || typeof transport.resolve !== "function"
         || typeof transport.fetch !== "function") {
-        throw new Error("transport inválido: esperado { resolve, fetch }");
+        throw new Error("invalid transport: expected { resolve, fetch }");
     }
     const isLogin = isLoginPath
         || ((path) => path.startsWith("/auth/login") || path.startsWith("/auth/unlock"));
@@ -91,10 +91,13 @@ export function createPwmClient({ transport, isLoginPath } = {}) {
      *
      * @returns {Promise<void>} resolve quando o stream termina
      */
-    async function streamSSE(path, body, handlers) {
+    async function streamSSE(path, body, handlers, options = {}) {
         const resp = await transport.fetch(transport.resolve(path), {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+                "Content-Type": "application/json",
+                ...(options.headers || {}),
+            },
             body: JSON.stringify(body ?? {}),
         });
 

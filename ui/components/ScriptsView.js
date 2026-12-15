@@ -6,19 +6,20 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
 import { useDialogStore } from "../stores/dialog.js";
+import { t } from "../lib/i18n.js";
 import CatalogView from "./CatalogView.js";
 
 const UNAVAILABLE_LABEL = {
-    criptografado: "cifrado",
-    "perfil ausente": "sem perfil",
-    "sem profile": "sem profile",
-    "sem template": "sem template",
+    encrypted: "scripts.reason.encrypted",
+    "profile missing": "scripts.reason.missingProfile",
+    "no profile": "scripts.reason.noProfile",
+    "no template": "scripts.reason.noTemplate",
 };
 
 const STATUS_LABEL = {
-    applied: "aplicado",
-    missing: "ausente",
-    divergent: "conflito",
+    applied: "scripts.status.applied",
+    missing: "scripts.status.missing",
+    divergent: "scripts.status.divergent",
 };
 
 function toRow(p) {
@@ -26,7 +27,7 @@ function toRow(p) {
     const isInt = typeof p.value === "number";
     return {
         key: p.key,
-        type: isBool ? "booleano" : isInt ? "inteiro" : "texto",
+        type: isBool ? "boolean" : isInt ? "integer" : "text",
         raw: String(p.value),
     };
 }
@@ -86,29 +87,37 @@ export default {
                 case "divergent": return "bg-warning text-dark";
                 case "missing": return "bg-secondary";
                 default:
-                    if (it.reason === "criptografado") return "bg-dark";
+                    if (it.reason === "encrypted") return "bg-dark";
                     return "bg-secondary";
             }
         }
 
         function labelFor(it) {
-            if (it.status !== "unavailable") return STATUS_LABEL[it.status] || it.status;
-            return UNAVAILABLE_LABEL[it.reason] || it.reason || "indisponível";
+            if (it.status !== "unavailable") {
+                return STATUS_LABEL[it.status] ? t(STATUS_LABEL[it.status]) : it.status;
+            }
+            return UNAVAILABLE_LABEL[it.reason]
+                ? t(UNAVAILABLE_LABEL[it.reason])
+                : it.reason || t("scripts.reason.unavailable");
         }
 
         function templateLabel() {
-            const t = template.value;
-            if (!t) return "…";
-            if (t.status === "unavailable") return t.reason || "indisponível";
-            return STATUS_LABEL[t.status] || t.status;
+            const item = template.value;
+            if (!item) return "…";
+            if (item.status === "unavailable") {
+                return UNAVAILABLE_LABEL[item.reason]
+                    ? t(UNAVAILABLE_LABEL[item.reason])
+                    : item.reason || t("scripts.reason.unavailable");
+            }
+            return STATUS_LABEL[item.status] ? t(STATUS_LABEL[item.status]) : item.status;
         }
 
         function templateBadge() {
-            const t = template.value;
-            if (!t) return "bg-secondary";
-            if (t.status === "applied") return "bg-success";
-            if (t.status === "divergent") return "bg-warning text-dark";
-            if (t.status === "unavailable") return "bg-dark";
+            const item = template.value;
+            if (!item) return "bg-secondary";
+            if (item.status === "applied") return "bg-success";
+            if (item.status === "divergent") return "bg-warning text-dark";
+            if (item.status === "unavailable") return "bg-dark";
             return "bg-secondary";
         }
 
@@ -119,7 +128,7 @@ export default {
                 mode: "create",
                 title: "",
                 description: "",
-                rows: [{ key: "", type: "texto", raw: "" }],
+                rows: [{ key: "", type: "text", raw: "" }],
             };
         }
 
@@ -135,7 +144,7 @@ export default {
         }
 
         function addRow() {
-            modal.value.rows.push({ key: "", type: "texto", raw: "" });
+            modal.value.rows.push({ key: "", type: "text", raw: "" });
         }
 
         function removeRow(i) {
@@ -150,13 +159,17 @@ export default {
                 const key = (r.key || "").trim();
                 const hasValue = (r.raw || "").length > 0;
                 if (!key && !hasValue) continue; // linha vazia: ignora
-                if (!key) return { error: `Linha ${i + 1}: informe a chave da pref.` };
+                if (!key) {
+                    return { error: t("scripts.validate.missingKey", { line: i + 1 }) };
+                }
                 let value;
-                if (r.type === "booleano") {
+                if (r.type === "boolean") {
                     value = r.raw === "true";
-                } else if (r.type === "inteiro") {
+                } else if (r.type === "integer") {
                     if (!/^[+-]?\d+$/.test((r.raw || "").trim())) {
-                        return { error: `Linha ${i + 1}: o valor não é um inteiro.` };
+                        return {
+                            error: t("scripts.validate.invalidInteger", { line: i + 1 }),
+                        };
                     }
                     value = Number(r.raw.trim());
                 } else {
@@ -164,14 +177,14 @@ export default {
                 }
                 prefs.push({ key, value });
             }
-            if (!prefs.length) return { error: "Informe ao menos uma pref." };
+            if (!prefs.length) return { error: t("scripts.validate.noPrefs") };
             return { prefs };
         }
 
         async function save() {
             const title = (modal.value.title || "").trim();
             if (!title) {
-                await dialog.alert("Informe o título do script.");
+                await dialog.alert(t("scripts.titleRequired"));
                 return;
             }
             const { prefs, error } = buildPrefs();
@@ -212,24 +225,20 @@ export default {
                 try {
                     data = JSON.parse(String(reader.result));
                 } catch {
-                    await dialog.alert("Arquivo JSON inválido.");
+                    await dialog.alert(t("scripts.invalidJson"));
                     return;
                 }
                 if (!data || !Array.isArray(data.scripts)) {
-                    await dialog.alert(
-                        "Arquivo não parece um export de scripts (falta a lista 'scripts').",
-                    );
+                    await dialog.alert(t("scripts.invalidExport"));
                     return;
                 }
                 const ok = await dialog.confirm(
-                    `Importar ${data.scripts.length} script(s)? ` +
-                    "Mesclando por ID — scripts existentes com o mesmo ID " +
-                    "serão sobrescritos. Nada é aplicado aos sites agora.",
+                    t("scripts.importConfirm", { count: data.scripts.length }),
                 );
                 if (!ok) return;
                 await store.importScripts(data);
             };
-            reader.onerror = () => dialog.alert("Falha ao ler o arquivo.");
+            reader.onerror = () => dialog.alert(t("scripts.readFailed"));
             reader.readAsText(file);
         }
 
@@ -270,7 +279,7 @@ export default {
             openCreate, openEdit, addRow, removeRow,
             save, removeScript, pickImport, onImportFile,
             applyToSelected, removeFromSelected,
-            applyToTemplate, removeFromTemplate,
+            applyToTemplate, removeFromTemplate, t,
         };
     },
     template: `
@@ -282,32 +291,32 @@ export default {
 
         <!-- ================================ Catálogo (normalize-ui, D5) -->
         <template v-if="!current">
-          <CatalogView title="Scripts" icon="bi-code-square"
+          <CatalogView :title="t('scripts.catalogTitle')" icon="bi-code-square"
                        :count="store.scripts.length"
                        :empty="!store.scripts.length"
                        empty-icon="bi-code-square"
-                       empty-text="Nenhum script cadastrado.">
+                       :empty-text="t('scripts.empty')">
             <template #actions>
               <button class="btn btn-sm btn-outline-success"
                       :disabled="running" @click="store.exportScripts()">
-                <i class="bi bi-download me-1"></i>Exportar
+                <i class="bi bi-download me-1"></i>{{ t("scripts.export") }}
               </button>
               <button class="btn btn-sm btn-outline-primary"
                       :disabled="running" @click="pickImport">
-                <i class="bi bi-upload me-1"></i>Importar
+                <i class="bi bi-upload me-1"></i>{{ t("scripts.import") }}
               </button>
               <button class="btn btn-sm btn-primary"
                       :disabled="running" @click="openCreate">
-                <i class="bi bi-plus-lg me-1"></i>Novo
+                <i class="bi bi-plus-lg me-1"></i>{{ t("scripts.new") }}
               </button>
             </template>
 
             <template #empty>
               <button class="btn btn-sm btn-primary" @click="openCreate">
-                <i class="bi bi-plus-lg me-1"></i>Criar o primeiro script
+                <i class="bi bi-plus-lg me-1"></i>{{ t("scripts.createFirst") }}
               </button>
               <button class="btn btn-sm btn-outline-primary" @click="pickImport">
-                <i class="bi bi-upload me-1"></i>Importar JSON
+                <i class="bi bi-upload me-1"></i>{{ t("scripts.importJson") }}
               </button>
             </template>
 
@@ -325,7 +334,7 @@ export default {
                       </span>
                     </div>
                     <p class="card-text small text-secondary script-desc mb-0">
-                      {{ s.description || "Sem descrição." }}
+                      {{ s.description || t("scripts.noDescription") }}
                     </p>
                   </div>
                 </button>
@@ -341,7 +350,7 @@ export default {
               <div class="d-flex align-items-center gap-2 min-w-0">
                 <button class="btn btn-sm btn-outline-secondary flex-shrink-0"
                         :disabled="running" @click="closeDetail">
-                  <i class="bi bi-arrow-left me-1"></i>Voltar
+                  <i class="bi bi-arrow-left me-1"></i>{{ t("common.back") }}
                 </button>
                 <div class="min-w-0">
                   <h6 class="mb-0 text-truncate">{{ current.title }}</h6>
@@ -354,11 +363,11 @@ export default {
               <div class="d-flex gap-2">
                 <button class="btn btn-sm btn-outline-secondary"
                         @click="openEdit" :disabled="running">
-                  <i class="bi bi-pencil me-1"></i>Editar
+                  <i class="bi bi-pencil me-1"></i>{{ t("scripts.edit") }}
                 </button>
                 <button class="btn btn-sm btn-outline-danger"
                         @click="removeScript" :disabled="running">
-                  <i class="bi bi-trash me-1"></i>Excluir
+                  <i class="bi bi-trash me-1"></i>{{ t("scripts.delete") }}
                 </button>
               </div>
             </div>
@@ -368,7 +377,7 @@ export default {
             <!-- Linha fixa do template (D1: fora do checkbox em lote) -->
             <div class="app-row">
               <span class="app-name">
-                <i class="bi bi-window me-1"></i>Template — perfis novos
+                <i class="bi bi-window me-1"></i>{{ t("scripts.templateTitle") }}
               </span>
               <span class="badge" :class="templateBadge()"
                     style="font-size:0.65rem;">{{ templateLabel() }}</span>
@@ -376,18 +385,17 @@ export default {
                 <button class="btn btn-sm btn-outline-primary"
                         :disabled="running || !template"
                         @click="applyToTemplate">
-                  Adicionar ao template
+                  {{ t("scripts.templateAdd") }}
                 </button>
                 <button class="btn btn-sm btn-outline-danger"
                         :disabled="running || !template"
                         @click="removeFromTemplate">
-                  Remover do template
+                  {{ t("scripts.templateRemove") }}
                 </button>
               </span>
             </div>
             <div class="small text-secondary mb-3">
-              Perfis criados a partir do template herdam este user.js
-              (o template participa sozinho, fora da seleção em lote).
+              {{ t("scripts.templateHint") }}
             </div>
 
             <!-- Sites -->
@@ -395,21 +403,21 @@ export default {
               <label class="small mb-0 text-secondary">
                 <input type="checkbox" v-model="allSelected"
                        :disabled="running || !selectable.length" />
-                Selecionar todos ({{ selectable.length }})
+                {{ t("scripts.selectAll", { count: selectable.length }) }}
               </label>
               <div class="d-flex gap-2 align-items-center">
                 <span v-if="conflictSelected" class="badge bg-warning text-dark">
-                  conflito detectado
+                  {{ t("scripts.conflictDetected") }}
                 </span>
                 <button class="btn btn-sm btn-primary"
                         :disabled="running || !selected.length"
                         @click="applyToSelected">
-                  Adicionar aos selecionados ({{ selected.length }})
+                  {{ t("scripts.addSelected", { count: selected.length }) }}
                 </button>
                 <button class="btn btn-sm btn-outline-danger"
                         :disabled="running || !selected.length"
                         @click="removeFromSelected">
-                  Remover dos selecionados ({{ selected.length }})
+                  {{ t("scripts.removeSelected", { count: selected.length }) }}
                 </button>
               </div>
             </div>
@@ -418,12 +426,11 @@ export default {
                  inicialização (docs/refactor-async-life-cycles.md, §2.3) -->
             <div v-if="inUseItems.length" class="alert alert-info py-2 small mb-2">
               <i class="bi bi-info-circle-fill me-1"></i>
-              {{ inUseItems.length }} site(s) estão com o PWA aberto — as prefs
-              serão gravadas e terão efeito ao reiniciar o app.
+              {{ t("scripts.inUseWarning", { count: inUseItems.length }) }}
             </div>
 
             <div v-if="!items.length" class="text-center text-secondary py-5">
-              Nenhum site disponível.
+              {{ t("scripts.noneAvailable") }}
             </div>
             <div v-for="it in items" :key="it.app_id" class="app-row">
               <input type="checkbox" :value="it.app_id" v-model="selected"
@@ -433,10 +440,12 @@ export default {
                     style="font-size:0.65rem;">{{ labelFor(it) }}</span>
               <span v-if="it.in_use" class="badge bg-info text-dark"
                     style="font-size:0.65rem;"
-                    title="Perfil em uso: efeito ao reiniciar o app">em uso</span>
+                    :title="t('scripts.inUseTitle')">{{ t("scripts.inUse") }}</span>
               <span v-if="it.reason && it.status === 'unavailable'"
                     class="small text-secondary">
-                {{ it.reason }}
+                {{ UNAVAILABLE_LABEL[it.reason]
+                    ? t(UNAVAILABLE_LABEL[it.reason])
+                    : it.reason }}
               </span>
             </div>
           </div>
@@ -448,7 +457,7 @@ export default {
             <div class="pwm-modal-header">
               <span>
                 <i class="bi bi-code-square me-2"></i>
-                {{ modal.mode === 'create' ? 'Novo script' : 'Editar script' }}
+                {{ modal.mode === 'create' ? t("scripts.modal.newTitle") : t("scripts.modal.editTitle") }}
               </span>
               <button class="btn btn-sm btn-outline-secondary" @click="modal = null">
                 <i class="bi bi-x-lg"></i>
@@ -456,40 +465,44 @@ export default {
             </div>
             <div class="pwm-modal-body">
               <div class="mb-2">
-                <label class="form-label small mb-1">Título</label>
+                <label class="form-label small mb-1">{{ t("scripts.modal.title") }}</label>
                 <input class="form-control form-control-sm" v-model="modal.title"
-                       placeholder="Ex.: Bloquear permissões" />
+                       :placeholder="t('scripts.modal.titlePlaceholder')" />
               </div>
               <div class="mb-3">
-                <label class="form-label small mb-1">Descrição</label>
+                <label class="form-label small mb-1">{{ t("scripts.modal.description") }}</label>
                 <input class="form-control form-control-sm" v-model="modal.description"
-                       placeholder="O que este script faz" />
+                       :placeholder="t('scripts.modal.descriptionPlaceholder')" />
               </div>
               <div class="d-flex justify-content-between align-items-center mb-1">
-                <label class="form-label small mb-0">Prefs (about:config)</label>
+                <label class="form-label small mb-0">{{ t("scripts.modal.prefs") }}</label>
                 <button class="btn btn-sm btn-outline-secondary" @click="addRow">
-                  <i class="bi bi-plus-lg me-1"></i>Linha
+                  <i class="bi bi-plus-lg me-1"></i>{{ t("scripts.modal.addRow") }}
                 </button>
               </div>
               <div v-for="(r, i) in modal.rows" :key="i"
                    class="d-flex gap-2 mb-2 align-items-center">
                 <input class="form-control form-control-sm" v-model="r.key"
-                       placeholder="chave" style="flex:2; min-width:0;" />
+                       :placeholder="t('scripts.modal.keyPlaceholder')"
+                       style="flex:2; min-width:0;" />
                 <select class="form-select form-select-sm" v-model="r.type"
                         style="flex:1; min-width:0;">
-                  <option value="texto">texto</option>
-                  <option value="inteiro">inteiro</option>
-                  <option value="booleano">booleano</option>
+                  <option value="text">{{ t("scripts.type.text") }}</option>
+                  <option value="integer">{{ t("scripts.type.integer") }}</option>
+                  <option value="boolean">{{ t("scripts.type.boolean") }}</option>
                 </select>
-                <select v-if="r.type === 'booleano'" class="form-select form-select-sm"
+                <select v-if="r.type === 'boolean'" class="form-select form-select-sm"
                         v-model="r.raw" style="flex:1; min-width:0;">
                   <option value="true">true</option>
                   <option value="false">false</option>
                 </select>
                 <input v-else class="form-control form-control-sm" v-model="r.raw"
-                       :placeholder="r.type === 'inteiro' ? 'número' : 'valor'"
+                       :placeholder="r.type === 'integer'
+                           ? t('scripts.modal.integerPlaceholder')
+                           : t('scripts.modal.valuePlaceholder')"
                        style="flex:2; min-width:0;" />
-                <button class="btn btn-sm btn-outline-danger" title="Remover linha"
+                <button class="btn btn-sm btn-outline-danger"
+                        :title="t('scripts.modal.removeRow')"
                         @click="removeRow(i)">
                   <i class="bi bi-x-lg"></i>
                 </button>
@@ -498,10 +511,10 @@ export default {
             <div class="pwm-modal-footer">
               <button class="btn btn-sm btn-outline-secondary me-2"
                       @click="modal = null">
-                Cancelar
+                {{ t("common.cancel") }}
               </button>
               <button class="btn btn-sm btn-primary" :disabled="running" @click="save">
-                <i class="bi bi-check-lg me-1"></i>Salvar
+                <i class="bi bi-check-lg me-1"></i>{{ t("common.save") }}
               </button>
             </div>
           </div>

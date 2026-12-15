@@ -55,8 +55,8 @@ class OpLockTimeout(TimeoutError):
 
     def __init__(self, timeout: float) -> None:
         super().__init__(
-            "Outra operação de perfis está em andamento (apply/lock em curso) — "
-            f"não foi possível entrar em {timeout:.1f}s. Tente novamente."
+            "Another profile operation is in progress (apply/lock running) - "
+            f"could not enter within {timeout:.1f}s. Try again."
         )
 
 
@@ -142,7 +142,7 @@ def profile_ops(*, timeout: float | None = None) -> Iterator[None]:
         waited = time.monotonic() - started
         if waited > _WAIT_WARN_S:
             log.warning(
-                "Aguardando profile_ops há %.1fs (%s)", waited, _caller_name()
+                "Waiting for profile_ops for %.1fs (%s)", waited, _caller_name()
             )
         held_start = time.monotonic()
         try:
@@ -152,7 +152,7 @@ def profile_ops(*, timeout: float | None = None) -> Iterator[None]:
             held = time.monotonic() - held_start
             if held > _HOLD_WARN_S:
                 log.warning(
-                    "profile_ops segurou %.1fs (%s)", held, _caller_name()
+                    "profile_ops held for %.1fs (%s)", held, _caller_name()
                 )
     finally:
         if acquired_guard:

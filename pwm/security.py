@@ -30,7 +30,7 @@ def get_jwt_secret() -> str:
         settings = get_settings()
         if not settings.admin_password_hash:
             raise
-        log.debug("DB em repouso: JWT usa hash admin (pré-unlock)")
+        log.debug("DB at rest: JWT uses admin hash (pre-unlock)")
         return settings.admin_password_hash
 
     if state and state.get("value"):
@@ -38,5 +38,5 @@ def get_jwt_secret() -> str:
 
     secret = base64.b64encode(os.urandom(32)).decode()
     set_runtime_state(JWT_SECRET_KEY, {"value": secret})
-    log.info("Novo segredo JWT gerado")
+    log.info("New JWT secret generated")
     return secret

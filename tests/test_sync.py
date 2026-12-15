@@ -79,7 +79,7 @@ def test_invalid_live_json_detected_as_drift(app_env):
 
     assert AnomalyType.CONFIG_DRIFT.value in _types(report)
     drift = next(a for a in report.anomalies if a["type"] == "config_drift")
-    assert "JSON inválido" in drift["details"]["error"]
+    assert "Invalid JSON" in drift["details"]["error"]
 
 
 def test_absent_live_config_means_no_drift(app_env):

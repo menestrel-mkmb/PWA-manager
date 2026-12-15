@@ -20,7 +20,7 @@ def test_init_fresh_bootstraps_everything(app_env):
         input="master-pass\nmaster-pass\nadmin-pass\nadmin-pass\n",
     )
     assert result.exit_code == 0, result.output
-    assert "Vault created, database encrypted at rest" in result.output
+    assert "Cofre criado" in result.output
     env_file = app_env.parent / ".env"
     assert "ADMIN_PASSWORD_HASH=$2b$" in env_file.read_text()
     assert (app_env / "persona_manager.db").exists()
@@ -50,7 +50,7 @@ def test_init_hardens_preexisting_loose_env(app_env):
     # Senha mestra é novidade da Fase 2 (cofre novo) — a de admin NÃO é pedida
     result = runner.invoke(app, ["init"], input="master-pass\nmaster-pass\n")
     assert result.exit_code == 0, result.output
-    assert "Set the admin password" not in result.output
+    assert "Defina a senha de administrador" not in result.output
     assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
     assert env_file.read_text() == "ADMIN_PASSWORD_HASH=$2b$12$fixedhash\n"
 
@@ -62,7 +62,7 @@ def test_init_second_run_preserves_hash(app_env):
 
     result = runner.invoke(app, ["init"], input="master-pass\nmaster-pass\n")
     assert result.exit_code == 0, result.output
-    assert "Set the admin password" not in result.output
+    assert "Defina a senha de administrador" not in result.output
     assert env_file.read_text() == "ADMIN_PASSWORD_HASH=$2b$12$fixedhash\n"
 
 
@@ -236,7 +236,7 @@ def test_script_apply_remove_cli(app_env):
     # alvo desconhecido é pulado com razão, sem derrubar o lote
     result = runner.invoke(app, ["script", "apply", sid, "--site", "ghost"])
     assert result.exit_code == 0, result.output
-    assert "site desconhecido" in result.output
+    assert "unknown site" in result.output
 
     result = runner.invoke(app, ["script", "remove", sid, "--all"])
     assert result.exit_code == 0, result.output

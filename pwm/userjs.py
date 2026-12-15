@@ -45,7 +45,7 @@ def render_pref_value(value: Any) -> str:
         return str(value)
     if isinstance(value, str):
         return json.dumps(value, ensure_ascii=False)
-    raise TypeError(f"Valor de pref não suportado: {value!r}")
+    raise TypeError(f"Unsupported pref value: {value!r}")
 
 
 def _decode_js_string(quoted: str) -> str:

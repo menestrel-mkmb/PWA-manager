@@ -16,13 +16,15 @@ import threading
 import uuid
 
 import bcrypt
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from adapter.dependencies import get_aes_key, get_session_id, get_session_store
+from adapter.errors import ApiError
 from adapter.session_store import SecureSessionStore
 from pwm import maintenance
+from pwm.i18n import resolve_lang, tr
 from pwm.logging_config import get_logger
 
 log = get_logger("vault-route")
@@ -32,34 +34,35 @@ router = APIRouter(prefix="/api/vault", tags=["vault"])
 # Uma troca por vez: a fase é estado global do cofre (runtime_state).
 _switch_lock = threading.Lock()
 
-_REAUTH_MESSAGE = (
-    "Senha mestre alterada — entre de novo para uma nova sessão "
-    "(a sessão anterior guarda a chave antiga)."
-)
-
-_ADMIN_HASH_ABSENT = {
-    "reason": "admin_hash_absent",
-    "hint": "Nenhuma senha de administrador está configurada nesta instalação.",
+# Códigos/hints usados pelo wizard; mensagens vivem em pwm/locales.
+_REASON_CODES = {
+    "backup_stale": "vault.backup_stale",
+    "backup_not_current": "vault.backup_not_current",
+    "backup_invalid": "vault.backup_invalid",
+    "unlinked_sites_required": "vault.unlinked_sites_required",
+    "unlinked_sites_changed": "vault.unlinked_sites_changed",
 }
 
-_ADMIN_INCORRECT = {
-    "reason": "admin_password_incorrect",
-    "hint": "Senha de administrador incorreta.",
-}
 
-_MASTER_INCORRECT = {
-    "reason": "master_password_incorrect",
-    "hint": "Senha mestra incorreta.",
-}
+def _reason_code(reason: str | None) -> str:
+    return _REASON_CODES.get(reason or "", "vault.precondition_failed")
+
+
+def _reason_hint_code(reason: str | None) -> str:
+    if not reason:
+        return "vault.precondition_failed.hint"
+    if reason in _REASON_CODES:
+        return f"{_REASON_CODES[reason]}.hint"
+    return f"vault.precondition.{reason}.hint"
 
 
 def _validate_aes_key_b64(v: str) -> str:
     try:
         key = base64.b64decode(v, validate=True)
     except Exception as e:
-        raise ValueError("Chave AES inválida: deve ser base64 de 32 bytes") from e
+        raise ValueError("Invalid AES key: must be base64 of 32 bytes") from e
     if len(key) != 32:
-        raise ValueError("Chave AES inválida: deve ser base64 de 32 bytes")
+        raise ValueError("Invalid AES key: must be base64 of 32 bytes")
     return v
 
 
@@ -137,21 +140,37 @@ def _check_admin_password(password: str, hashed: str | None) -> bool:
         return False
 
 
-def _backup_http_error(e: Exception, *, unknown_status: int) -> HTTPException:
+def _password_value_error(e: ValueError) -> ApiError:
+    if "72 bytes" in str(e):
+        return ApiError(400, "vault.admin_password_too_long")
+    return ApiError(400, "vault.admin_password_invalid")
+
+
+def _backup_http_error(e: Exception, *, unknown_status: int) -> ApiError:
     """Mapeia falhas do backup pré-troca em 409/404 estruturados."""
     if isinstance(e, ValueError):
-        return HTTPException(
-            400, {"reason": "backup_invalid", "hint": "backup_id malformado."}
+        return ApiError(
+            400,
+            "vault.backup_invalid",
+            reason="backup_invalid",
+            hint_code="vault.backup_invalid.hint",
         )
     if isinstance(e, FileNotFoundError):
-        return HTTPException(
+        return ApiError(
             unknown_status,
-            {"reason": "backup_unknown", "hint": "Crie o backup (step 1) e verifique (step 2)."},
+            "vault.backup_unknown",
+            reason="backup_unknown",
+            hint_code="vault.backup_unknown.hint",
         )
-    hint = "Refaça o backup (step 1) e verifique (step 2) antes de trocar."
-    if isinstance(e, json.JSONDecodeError):
-        hint = "Backup ilegível (JSON corrompido) — refaça o backup (step 1)."
-    return HTTPException(409, {"reason": "backup_corrupt", "hint": hint})
+    hint = "vault.backup_corrupt.json.hint" if isinstance(
+        e, json.JSONDecodeError
+    ) else "vault.backup_corrupt.hint"
+    return ApiError(
+        409,
+        "vault.backup_corrupt",
+        reason="backup_corrupt",
+        hint_code=hint,
+    )
 
 
 def _switch_stage() -> str | None:
@@ -171,13 +190,11 @@ async def _verified_backup(backup_id: str | None, *, unknown_status: int) -> dic
     from pwm.vault import verify_pre_switch_backup
 
     if not backup_id:
-        raise HTTPException(
+        raise ApiError(
             409,
-            {
-                "reason": "backup_required",
-                "hint": "Crie o backup de personas e scripts (step 1) e "
-                "verifique-o (step 2) antes de trocar a senha.",
-            },
+            "vault.backup_required",
+            reason="backup_required",
+            hint_code="vault.backup_required.hint",
         )
     try:
         return await asyncio.to_thread(verify_pre_switch_backup, backup_id)
@@ -195,53 +212,55 @@ def _check_unlinked(
     if not unlinked:
         return
     if not acknowledged:
-        raise HTTPException(
+        raise ApiError(
             409,
-            {
-                "reason": "unlinked_sites_required",
-                "hint": (
-                    "Há sites sem persona vinculada que não entram no backup. "
-                    "Vincule-os ou marque 'Continuar sem vincular'."
-                ),
-                "unlinked_sites": unlinked,
-            },
+            "vault.unlinked_sites_required",
+            reason="unlinked_sites_required",
+            hint_code="vault.unlinked_sites_required.hint",
+            unlinked_sites=unlinked,
         )
     if acknowledged_ids:
         current = {str(s.get("app_id")) for s in unlinked}
         if set(acknowledged_ids) != current:
-            raise HTTPException(
+            raise ApiError(
                 409,
-                {
-                    "reason": "unlinked_sites_changed",
-                    "hint": (
-                        "A lista de sites sem persona mudou; revise e "
-                        "confirme novamente."
-                    ),
-                    "unlinked_sites": unlinked,
-                },
+                "vault.unlinked_sites_changed",
+                reason="unlinked_sites_changed",
+                hint_code="vault.unlinked_sites_changed.hint",
+                unlinked_sites=unlinked,
             )
 
 
-def _maintenance_error(e: Exception) -> HTTPException:
+def _maintenance_error(e: Exception) -> ApiError:
     if isinstance(e, maintenance.MaintenanceBlocked):
-        return HTTPException(
+        return ApiError(
             409,
-            {"reason": "maintenance_blocked", "hint": e.hint, "state": e.state},
+            "vault.maintenance_blocked",
+            reason="maintenance_blocked",
+            state=e.state,
+            hint_code="vault.maintenance_blocked.hint",
         )
     if isinstance(e, maintenance.MaintenanceLocked):
-        return HTTPException(
+        return ApiError(
             409,
-            {
-                "reason": "maintenance_locked",
-                "hint": str(e),
-                "state": e.metadata.get("state"),
-            },
+            "vault.maintenance_locked",
+            reason="maintenance_locked",
+            state=e.metadata.get("state"),
+            hint_code="vault.maintenance_locked.hint",
         )
-    return HTTPException(409, {"reason": "maintenance_error", "hint": str(e)})
+    return ApiError(
+        409,
+        "vault.maintenance_error",
+        reason="maintenance_error",
+        hint_code="vault.maintenance_error.hint",
+    )
 
 
 @router.get("/password-switch/status")
-async def password_switch_status(aes_key: bytes = Depends(get_aes_key)):
+async def password_switch_status(
+    request: Request,
+    aes_key: bytes = Depends(get_aes_key),
+):
     """Estado + precondições + remédios para o wizard (pós-unlock; 403 sem chave)."""
     from pwm.vault import (
         latest_backup,
@@ -261,10 +280,16 @@ async def password_switch_status(aes_key: bytes = Depends(get_aes_key)):
         unlinked = await asyncio.to_thread(unlinked_sites)
     except Exception:  # noqa: BLE001 — DB pode estar em transição
         unlinked = []
+    lang = resolve_lang(request.headers.get("accept-language"))
+    localized_hint = tr(_reason_hint_code(reason), lang) if reason else ""
     return {
         "active": stage is not None,
         "stage": stage,
-        "preconditions": {"ok": reason is None, "reason": reason, "hint": hint},
+        "preconditions": {
+            "ok": reason is None,
+            "reason": reason,
+            "hint": localized_hint or hint,
+        },
         "remediation": remediation,
         "maintenance": marker,
         "unlinked_sites": unlinked,
@@ -297,9 +322,12 @@ async def password_switch_backup(
             acknowledge_unlinked=body.acknowledge_unlinked,
         )
     except Exception as e:
-        log.exception("backup pré-troca falhou")
-        raise HTTPException(
-            500, {"reason": "backup_failed", "hint": str(e)}
+        log.exception("pre-switch backup failed")
+        raise ApiError(
+            500,
+            "vault.backup_failed",
+            reason="backup_failed",
+            hint_code="vault.backup_failed.hint",
         ) from e
 
 
@@ -317,16 +345,16 @@ async def password_switch_verify_backup(
             json.JSONDecodeError) as e:
         raise _backup_http_error(e, unknown_status=404) from e
     if not report.get("ok"):
-        raise HTTPException(
+        reason = report.get("reason") or "backup_invalid"
+        raise ApiError(
             409,
-            {
-                "reason": report.get("reason") or "backup_invalid",
-                "hint": report.get("hint") or "Backup inválido.",
-                **{k: report[k] for k in (
-                    "backup_counts", "current_counts", "differences",
-                    "unlinked_sites", "latest",
-                ) if k in report},
-            },
+            _reason_code(reason),
+            reason=reason,
+            hint_code=_reason_hint_code(reason),
+            **{k: report[k] for k in (
+                "backup_counts", "current_counts", "differences",
+                "unlinked_sites", "latest",
+            ) if k in report},
         )
     return report
 
@@ -347,11 +375,19 @@ async def password_switch_verify_admin(
 
     hashed = get_settings().admin_password_hash
     if not hashed:
-        raise HTTPException(409, _ADMIN_HASH_ABSENT)
+        raise ApiError(
+                409,
+                "vault.admin_hash_absent",
+                reason="admin_hash_absent",
+            )
     if not await asyncio.to_thread(
         _check_admin_password, body.admin_password, hashed
     ):
-        raise HTTPException(401, _ADMIN_INCORRECT)
+        raise ApiError(
+                401,
+                "vault.admin_password_incorrect",
+                reason="admin_password_incorrect",
+            )
     return {"ok": True}
 
 
@@ -365,7 +401,11 @@ async def password_switch_verify_master(
 
     key = base64.b64decode(body.aes_key_b64)
     if not await asyncio.to_thread(verify_sentinel, key):
-        raise HTTPException(401, _MASTER_INCORRECT)
+        raise ApiError(
+                401,
+                "vault.master_password_incorrect",
+                reason="master_password_incorrect",
+            )
     return {"ok": True}
 
 
@@ -381,16 +421,24 @@ async def admin_password_change(
 
     hashed = get_settings().admin_password_hash
     if not hashed:
-        raise HTTPException(409, _ADMIN_HASH_ABSENT)
+        raise ApiError(
+                409,
+                "vault.admin_hash_absent",
+                reason="admin_hash_absent",
+            )
     if not await asyncio.to_thread(
         _check_admin_password, body.current_admin_password, hashed
     ):
-        raise HTTPException(401, _ADMIN_INCORRECT)
+        raise ApiError(
+                401,
+                "vault.admin_password_incorrect",
+                reason="admin_password_incorrect",
+            )
     try:
         await asyncio.to_thread(overwrite_admin_hash, body.new_admin_password)
     except ValueError as e:
-        raise HTTPException(400, str(e)) from e
-    log.info("senha de administrador trocada (ciclo v3)")
+        raise _password_value_error(e) from e
+    log.info("administrator password changed (v3 cycle)")
     return {"status": "ok"}
 
 
@@ -401,24 +449,26 @@ def _verify_old_key(old_key: bytes, *, resume: bool) -> None:
 
     if sentinel_exists():
         if not verify_sentinel(old_key):
-            raise HTTPException(
+            raise ApiError(
                 401,
-                {
-                    "reason": "old_password_incorrect",
-                    "hint": "A senha mestra ATUAL não confere com o cofre.",
-                },
+                "vault.old_password_incorrect",
+                reason="old_password_incorrect",
+                hint_code="vault.old_password_incorrect.hint",
             )
         return
     if not resume:
-        raise HTTPException(
+        raise ApiError(
             409,
-            {
-                "reason": "no_sentinel",
-                "hint": "Sentinel ausente; faça unlock para recriá-lo.",
-            },
+            "vault.no_sentinel",
+            reason="no_sentinel",
+            hint_code="vault.no_sentinel.hint",
         )
     if not db.key_opens_database(db.derive_db_key(old_key)):
-        raise HTTPException(401, _MASTER_INCORRECT)
+        raise ApiError(
+                401,
+                "vault.master_password_incorrect",
+                reason="master_password_incorrect",
+            )
 
 
 def _admin_change(body: PasswordSwitchBody) -> bool:
@@ -428,36 +478,44 @@ def _admin_change(body: PasswordSwitchBody) -> bool:
     hashed = get_settings().admin_password_hash
     if not hashed:
         if body.include_admin:
-            raise HTTPException(409, _ADMIN_HASH_ABSENT)
+            raise ApiError(
+                409,
+                "vault.admin_hash_absent",
+                reason="admin_hash_absent",
+            )
         return False
     # Compatibilidade: chamadas antigas de master-only sem admin continuam
     # válidas; a UI/CLI v4 sempre enviam a prova e o caminho com admin exige.
     if body.current_admin_password is None and not body.include_admin:
         return False
     if body.current_admin_password is None:
-        raise HTTPException(
+        raise ApiError(
             401,
-            {
-                "reason": "admin_password_required",
-                "hint": "Informe a senha de administrador atual.",
-            },
+            "vault.admin_password_required",
+            reason="admin_password_required",
+            hint_code="vault.admin_password_required.hint",
         )
     if not _check_admin_password(body.current_admin_password, hashed):
-        raise HTTPException(401, _ADMIN_INCORRECT)
+        raise ApiError(
+                401,
+                "vault.admin_password_incorrect",
+                reason="admin_password_incorrect",
+            )
     if not body.include_admin:
         return False
     if not body.new_admin_password:
-        raise HTTPException(400, "Nova senha de administrador ausente.")
+        raise ApiError(400, "vault.new_admin_password_missing")
     try:
         overwrite_admin_hash(body.new_admin_password)
     except ValueError as e:
-        raise HTTPException(400, str(e)) from e
+        raise _password_value_error(e) from e
     return True
 
 
 @router.post("/password-switch")
 async def password_switch(
     body: PasswordSwitchBody,
+    request: Request,
     aes_key: bytes = Depends(get_aes_key),
     store: SecureSessionStore = Depends(get_session_store),
 ):
@@ -470,15 +528,15 @@ async def password_switch(
         unlinked_sites,
     )
 
+    lang = resolve_lang(request.headers.get("accept-language"))
     marker = await asyncio.to_thread(maintenance.read_marker)
     marker_state = (marker or {}).get("state")
     if marker_state == "failed":
-        raise HTTPException(
+        raise ApiError(
             409,
-            {
-                "reason": "maintenance_failed",
-                "hint": "Manutenção falhou; restaure ou descarte antes de trocar.",
-            },
+            "vault.maintenance_failed",
+            reason="maintenance_failed",
+            hint_code="vault.maintenance_failed.hint",
         )
     db_stage = await asyncio.to_thread(_switch_stage)
     resume = bool(
@@ -487,13 +545,19 @@ async def password_switch(
         or db_stage == "reconfirm"
     )
     if marker_state == "active":
-        raise HTTPException(
-            409, {"reason": "already_running", "hint": "Outra troca está em andamento."}
+        raise ApiError(
+            409,
+            "vault.already_running",
+            reason="already_running",
+            hint_code="vault.already_running.hint",
         )
 
     if not _switch_lock.acquire(blocking=False):
-        raise HTTPException(
-            409, {"reason": "already_running", "hint": "Outra troca está em andamento."}
+        raise ApiError(
+            409,
+            "vault.already_running",
+            reason="already_running",
+            hint_code="vault.already_running.hint",
         )
     lock = None
     try:
@@ -519,11 +583,16 @@ async def password_switch(
 
         admin_changed = False
         try:
-            reason, hint = await asyncio.to_thread(
+            reason, _hint = await asyncio.to_thread(
                 switch_precondition, allow_resume=resume
             )
             if reason:
-                raise HTTPException(409, {"reason": reason, "hint": hint})
+                raise ApiError(
+                    409,
+                    _reason_code(reason),
+                    reason=reason,
+                    hint_code=_reason_hint_code(reason),
+                )
 
             backup = await _verified_backup(body.backup_id, unknown_status=409)
             backup_id = str(backup["backup_id"])
@@ -533,12 +602,11 @@ async def password_switch(
                 and manifest_operation
                 and body.operation_id != manifest_operation
             ):
-                raise HTTPException(
+                raise ApiError(
                     409,
-                    {
-                        "reason": "backup_not_current",
-                        "hint": "O backup pertence a outra operação.",
-                    },
+                    "vault.backup_not_current",
+                    reason="backup_not_current",
+                    hint_code="vault.backup_not_current.hint",
                 )
             comparison = await asyncio.to_thread(
                 compare_backup_to_current,
@@ -546,16 +614,16 @@ async def password_switch(
                 require_latest=not resume,
             )
             if not comparison.get("ok"):
-                raise HTTPException(
+                reason = comparison.get("reason") or "backup_stale"
+                raise ApiError(
                     409,
-                    {
-                        "reason": comparison.get("reason") or "backup_stale",
-                        "hint": comparison.get("hint") or "Backup inválido.",
-                        **{k: comparison[k] for k in (
-                            "backup_counts", "current_counts", "differences",
-                            "unlinked_sites", "latest",
-                        ) if k in comparison},
-                    },
+                    _reason_code(reason),
+                    reason=reason,
+                    hint_code=_reason_hint_code(reason),
+                    **{k: comparison[k] for k in (
+                        "backup_counts", "current_counts", "differences",
+                        "unlinked_sites", "latest",
+                    ) if k in comparison},
                 )
             unlinked = await asyncio.to_thread(unlinked_sites)
             _check_unlinked(
@@ -568,15 +636,14 @@ async def password_switch(
             new_key = base64.b64decode(body.new_aes_key_b64)
             if resume:
                 if new_key != old_key:
-                    raise HTTPException(
+                    raise ApiError(
                         400,
-                        {
-                            "reason": "resume_needs_current_password",
-                            "hint": "Na retomada, informe a mestra que abre o banco.",
-                        },
+                        "vault.resume_needs_current_password",
+                        reason="resume_needs_current_password",
+                        hint_code="vault.resume_needs_current_password.hint",
                     )
             elif new_key == old_key:
-                raise HTTPException(400, "A nova senha é idêntica à atual — nada a fazer.")
+                raise ApiError(400, "vault.new_password_same")
 
             await asyncio.to_thread(_verify_old_key, old_key, resume=resume)
 
@@ -591,12 +658,12 @@ async def password_switch(
                     admin_changed=True,
                 )
                 lock.update(phase="admin", admin_changed=True)
-        except HTTPException:
+        except ApiError:
             if admin_changed:
                 try:
                     await asyncio.to_thread(restore_admin_from_backup, backup_id)
                 except Exception:
-                    log.exception("rollback do env.bak falhou")
+                    log.exception("env.bak rollback failed")
             await asyncio.to_thread(maintenance.clear_marker)
             lock.release()
             raise
@@ -605,7 +672,7 @@ async def password_switch(
                 try:
                     await asyncio.to_thread(restore_admin_from_backup, backup_id)
                 except Exception:
-                    log.exception("rollback do env.bak falhou")
+                    log.exception("env.bak rollback failed")
             await asyncio.to_thread(
                 maintenance.write_marker,
                 "failed",
@@ -631,7 +698,7 @@ async def password_switch(
                     result = {
                         **result,
                         "reauth_required": True,
-                        "message": _REAUTH_MESSAGE,
+                        "message": tr("vault.reauth_required", lang),
                     }
                     maintenance.clear_marker()
                 else:
@@ -651,16 +718,24 @@ async def password_switch(
                     "backup_id": backup["backup_id"], "dir": backup["dir"],
                 }}
                 queue.put_nowait(("complete", result))
-            except maintenance.MaintenanceCancelled as e:
+            except maintenance.MaintenanceCancelled:
                 maintenance.clear_marker()
-                queue.put_nowait(("error", {"error": str(e), "cancelled": True}))
+                queue.put_nowait((
+                    "error",
+                    {
+                        "code": "vault.switch_cancelled",
+                        "message": tr("vault.switch_cancelled", lang),
+                        "error": tr("vault.switch_cancelled", lang),
+                        "cancelled": True,
+                    },
+                ))
             except Exception as e:
-                log.exception("password-switch falhou")
+                log.exception("password-switch failed")
                 try:
                     if admin_changed:
                         restore_admin_from_backup(backup_id)
                 except Exception:
-                    log.exception("rollback do env.bak falhou")
+                    log.exception("env.bak rollback failed")
                 phase_now = lock.metadata.get("phase") or "unknown"
                 maintenance.write_marker(
                     "failed",
@@ -671,7 +746,14 @@ async def password_switch(
                     admin_changed=admin_changed,
                     failure={"phase": phase_now, "error": str(e)},
                 )
-                queue.put_nowait(("error", {"error": str(e)}))
+                queue.put_nowait((
+                    "error",
+                    {
+                        "code": "vault.switch_failed",
+                        "message": tr("vault.switch_failed", lang),
+                        "error": tr("vault.switch_failed", lang),
+                    },
+                ))
             finally:
                 lock.release()
                 _switch_lock.release()
@@ -709,7 +791,7 @@ async def password_switch(
             try:
                 lock.release()
             except Exception as e:  # noqa: BLE001 — fd já fechado
-                log.debug("release duplo do lock: %s", e)
+                log.debug("double lock release: %s", e)
         try:
             _switch_lock.release()
         except RuntimeError:
@@ -724,8 +806,11 @@ async def password_switch_cancel(
 ) -> dict:
     ok = await asyncio.to_thread(maintenance.request_cancel, body.operation_id)
     if not ok:
-        raise HTTPException(
-            409, {"reason": "not_running", "hint": "Manutenção não está ativa."}
+        raise ApiError(
+            409,
+            "vault.not_running",
+            reason="not_running",
+            hint_code="vault.not_running.hint",
         )
     return {"status": "cancel_requested"}
 
@@ -746,15 +831,25 @@ async def password_switch_resume(
 
     marker = await asyncio.to_thread(maintenance.read_marker)
     if not marker or marker.get("state") != "interrupted":
-        raise HTTPException(
-            409, {"reason": "not_interrupted", "hint": "Nada para retomar."}
+        raise ApiError(
+            409,
+            "vault.not_interrupted",
+            reason="not_interrupted",
+            hint_code="vault.not_interrupted.hint",
         )
     if marker.get("operation_id") != body.operation_id:
-        raise HTTPException(
-            409, {"reason": "operation_mismatch", "hint": "Operação diferente."}
+        raise ApiError(
+            409,
+            "vault.operation_mismatch",
+            reason="operation_mismatch",
+            hint_code="vault.operation_mismatch.hint",
         )
     if not db.key_opens_database(db.derive_db_key(aes_key)):
-        raise HTTPException(401, _MASTER_INCORRECT)
+        raise ApiError(
+                401,
+                "vault.master_password_incorrect",
+                reason="master_password_incorrect",
+            )
     lock = None
     try:
         lock = await asyncio.to_thread(
@@ -791,12 +886,20 @@ async def password_switch_restore_preview(
 
     marker = await asyncio.to_thread(maintenance.read_marker)
     if not marker or marker.get("state") != "failed":
-        raise HTTPException(
-            409, {"reason": "not_failed", "hint": "Não há falha para restaurar."}
+        raise ApiError(
+            409,
+            "vault.not_failed",
+            reason="not_failed",
+            hint_code="vault.not_failed.hint",
         )
     backup_id = marker.get("backup_id")
     if not backup_id:
-        raise HTTPException(409, {"reason": "backup_unknown", "hint": "Marker sem backup."})
+        raise ApiError(
+            409,
+            "vault.backup_unknown",
+            reason="backup_unknown",
+            hint_code="vault.backup_unknown.hint",
+        )
     try:
         report = await asyncio.to_thread(
             compare_backup_to_current, backup_id, require_latest=False
@@ -825,14 +928,29 @@ async def password_switch_restore(
     )
 
     if body.confirm != "RESTAURAR":
-        raise HTTPException(400, "Digite RESTAURAR para confirmar.")
+        raise ApiError(400, "vault.confirm_restore")
     marker = await asyncio.to_thread(maintenance.read_marker)
     if not marker or marker.get("state") != "failed":
-        raise HTTPException(409, {"reason": "not_failed", "hint": "Nada para restaurar."})
+        raise ApiError(
+            409,
+            "vault.not_failed",
+            reason="not_failed",
+            hint_code="vault.not_failed.hint",
+        )
     if marker.get("operation_id") != body.operation_id:
-        raise HTTPException(409, {"reason": "operation_mismatch", "hint": "Operação diferente."})
+        raise ApiError(
+            409,
+            "vault.operation_mismatch",
+            reason="operation_mismatch",
+            hint_code="vault.operation_mismatch.hint",
+        )
     if marker.get("backup_id") != body.backup_id:
-        raise HTTPException(409, {"reason": "backup_mismatch", "hint": "Backup diferente."})
+        raise ApiError(
+            409,
+            "vault.backup_mismatch",
+            reason="backup_mismatch",
+            hint_code="vault.backup_mismatch.hint",
+        )
     lock = None
     try:
         lock = await asyncio.to_thread(
@@ -863,12 +981,22 @@ async def password_switch_discard(
     session_id: str = Depends(get_session_id),
 ) -> dict:
     if body.confirm != "DESCARTAR":
-        raise HTTPException(400, "Digite DESCARTAR para confirmar.")
+        raise ApiError(400, "vault.confirm_discard")
     marker = await asyncio.to_thread(maintenance.read_marker)
     if not marker or marker.get("state") not in ("failed", "interrupted"):
-        raise HTTPException(409, {"reason": "nothing_to_discard", "hint": "Nada para descartar."})
+        raise ApiError(
+            409,
+            "vault.nothing_to_discard",
+            reason="nothing_to_discard",
+            hint_code="vault.nothing_to_discard.hint",
+        )
     if marker.get("operation_id") != body.operation_id:
-        raise HTTPException(409, {"reason": "operation_mismatch", "hint": "Operação diferente."})
+        raise ApiError(
+            409,
+            "vault.operation_mismatch",
+            reason="operation_mismatch",
+            hint_code="vault.operation_mismatch.hint",
+        )
     lock = None
     try:
         lock = await asyncio.to_thread(
@@ -883,7 +1011,7 @@ async def password_switch_discard(
             try:
                 await asyncio.to_thread(clear_vault_state)
             except Exception:  # noqa: BLE001 — DB pode estar locked/ausente
-                log.debug("discard sem DB: estado do cofre não foi limpo")
+                log.debug("discard without DB: vault state was not cleared")
             await asyncio.to_thread(maintenance.clear_marker)
         return {"status": "discarded"}
     except Exception as e:

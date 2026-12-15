@@ -2,6 +2,7 @@
 import { computed, onUnmounted, ref } from "vue";
 import { useAuthStore } from "../stores/auth.js";
 import { useDashboardStore } from "../stores/dashboard.js";
+import { t } from "../lib/i18n.js";
 
 export default {
     name: "SecureLockBtn",
@@ -37,7 +38,7 @@ export default {
 
         onUnmounted(() => { cancelled = true; });
 
-        return { store, isLocking, pct, counter, startLock };
+        return { store, isLocking, pct, counter, startLock, t };
     },
     template: `
       <div>
@@ -45,7 +46,7 @@ export default {
                 :class="isLocking ? 'btn-outline-light' : 'btn-outline-danger'"
                 :disabled="isLocking">
           <i class="bi me-1" :class="isLocking ? 'bi-hourglass-split' : 'bi-lock'"></i>
-          {{ isLocking ? 'Criptografando...' : 'Encerrar sessão' }}
+          {{ isLocking ? t("secureLock.locking") : t("secureLock.lock") }}
         </button>
         <div v-if="store.activity.running && store.activity.phase === 'lock'"
              class="mt-2" style="width:200px;">

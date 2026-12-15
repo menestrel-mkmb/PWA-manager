@@ -52,14 +52,14 @@ def _parse_header(raw: bytes) -> tuple[bytes, bytes]:
     (`MIN_FILE_SIZE`) é checado pelo chamador, antes.
     """
     if len(raw) < HEADER_SIZE:
-        raise ValueError("Arquivo .aes corrompido: tamanho insuficiente")
+        raise ValueError("Corrupted .aes file: insufficient size")
 
     if raw[:len(MAGIC_BYTES)] != MAGIC_BYTES:
-        raise ValueError("Arquivo .aes inválido: magic bytes não reconhecidos")
+        raise ValueError("Invalid .aes file: unrecognized magic bytes")
 
     version = raw[len(MAGIC_BYTES)]
     if version != HEADER_VERSION:
-        raise ValueError(f"Versão não suportada: {version}")
+        raise ValueError(f"Unsupported version: {version}")
 
     offset = len(MAGIC_BYTES) + 1
     salt = raw[offset:offset+SALT_SIZE]
@@ -91,12 +91,12 @@ def encrypt_profile(data: bytes, password: bytes, dest_path: Path) -> None:
         temp_path.write_bytes(header + ciphertext)
         temp_path.replace(dest_path)  # Atômico no mesmo filesystem
         os.chmod(dest_path, 0o600)
-        log.info("Encrypted %s em %.0fms",
+        log.info("Encrypted %s in %.0fms",
                  dest_path.name, (time.monotonic() - started) * 1000)
     except Exception as e:
         if temp_path.exists():
             temp_path.unlink()
-        raise OSError(f"Falha na escrita atômica: {e}") from e
+        raise OSError(f"Atomic write failed: {e}") from e
 
 
 def encrypt_profile_from_file(src: Path, password: bytes, dest_path: Path) -> None:
@@ -127,12 +127,12 @@ def encrypt_profile_from_file(src: Path, password: bytes, dest_path: Path) -> No
             fout.write(encryptor.tag)
         temp_path.replace(dest_path)  # Atômico no mesmo filesystem
         os.chmod(dest_path, 0o600)
-        log.info("Encrypted %s em %.0fms",
+        log.info("Encrypted %s in %.0fms",
                  dest_path.name, (time.monotonic() - started) * 1000)
     except Exception as e:
         if temp_path.exists():
             temp_path.unlink()
-        raise OSError(f"Falha na escrita atômica: {e}") from e
+        raise OSError(f"Atomic write failed: {e}") from e
 
 
 def decrypt_profile(file_path: Path, password: bytes) -> bytes:
@@ -144,7 +144,7 @@ def decrypt_profile(file_path: Path, password: bytes) -> bytes:
     raw = file_path.read_bytes()
 
     if len(raw) < MIN_FILE_SIZE:
-        raise ValueError("Arquivo .aes corrompido: tamanho insuficiente")
+        raise ValueError("Corrupted .aes file: insufficient size")
 
     salt, nonce = _parse_header(raw[:HEADER_SIZE])
     ciphertext = raw[HEADER_SIZE:]
@@ -155,9 +155,9 @@ def decrypt_profile(file_path: Path, password: bytes) -> bytes:
     try:
         return aesgcm.decrypt(nonce, ciphertext, None)
     except InvalidTag as e:
-        log.warning("Decrypt failed para %s: senha incorreta ou corrompido",
+        log.warning("Decrypt failed for %s: incorrect password or corrupted data",
                     file_path.name)
-        raise PermissionError("Senha incorreta ou arquivo corrompido") from e
+        raise PermissionError("Incorrect password or corrupted file") from e
 
 
 def decrypt_profile_to_file(file_path: Path, password: bytes, dest_path: Path) -> None:
@@ -172,7 +172,7 @@ def decrypt_profile_to_file(file_path: Path, password: bytes, dest_path: Path) -
     """
     size = file_path.stat().st_size
     if size < MIN_FILE_SIZE:
-        raise ValueError("Arquivo .aes corrompido: tamanho insuficiente")
+        raise ValueError("Corrupted .aes file: insufficient size")
 
     with file_path.open('rb') as fin:
         salt, nonce = _parse_header(fin.read(HEADER_SIZE))
@@ -193,13 +193,13 @@ def decrypt_profile_to_file(file_path: Path, password: bytes, dest_path: Path) -
                     else:
                         tail = buf
                 if len(tail) != GCM_TAG_SIZE:
-                    raise ValueError("Arquivo .aes corrompido: tag ausente")
+                    raise ValueError("Corrupted .aes file: missing tag")
                 fout.write(decryptor.finalize_with_tag(tail))
         except InvalidTag as e:
             dest_path.unlink(missing_ok=True)
-            log.warning("Decrypt failed para %s: senha incorreta ou corrompido",
+            log.warning("Decrypt failed for %s: incorrect password or corrupted data",
                         file_path.name)
-            raise PermissionError("Senha incorreta ou arquivo corrompido") from e
+            raise PermissionError("Incorrect password or corrupted file") from e
         except Exception:
             dest_path.unlink(missing_ok=True)
             raise
@@ -215,7 +215,7 @@ def decrypt_check(file_path: Path, password: bytes) -> None:
     """
     size = file_path.stat().st_size
     if size < MIN_FILE_SIZE:
-        raise ValueError("Arquivo .aes corrompido: tamanho insuficiente")
+        raise ValueError("Corrupted .aes file: insufficient size")
 
     with file_path.open('rb') as fin, open(os.devnull, 'wb') as sink:
         _stream_decrypt(fin, password, sink, file_path.name)
@@ -236,7 +236,7 @@ def _stream_decrypt(fin, password: bytes, sink, label: str) -> None:
     """Núcleo do streaming de decrypt compartilhado pelas três variações."""
     header = fin.read(HEADER_SIZE)
     if len(header) < HEADER_SIZE:
-        raise ValueError(f"Arquivo .aes corrompido: tamanho insuficiente ({label})")
+        raise ValueError(f"Corrupted .aes file: insufficient size ({label})")
 
     salt, nonce = _parse_header(header)
     key = derive_key(password, salt)
@@ -253,9 +253,9 @@ def _stream_decrypt(fin, password: bytes, sink, label: str) -> None:
             else:
                 tail = buf
         if len(tail) != GCM_TAG_SIZE:
-            raise ValueError(f"Arquivo .aes corrompido: tag ausente ({label})")
+            raise ValueError(f"Corrupted .aes file: missing tag ({label})")
         sink.write(decryptor.finalize_with_tag(tail))
     except InvalidTag as e:
-        log.warning("Decrypt failed para %s: senha incorreta ou corrompido", label)
-        raise PermissionError("Senha incorreta ou arquivo corrompido") from e
+        log.warning("Decrypt failed for %s: incorrect password or corrupted data", label)
+        raise PermissionError("Incorrect password or corrupted file") from e
 

@@ -254,7 +254,7 @@ async def test_interactive_resolve_returns_409_on_lock_timeout(
         t.join(timeout=5)
 
     assert resp.status_code == 409
-    assert "tente novamente" in resp.json()["detail"].lower()
+    assert "tente novamente" in resp.json()["detail"]["message"].lower()
 
 
 async def test_interactive_restore_returns_409_on_lock_timeout(
@@ -294,7 +294,7 @@ async def test_interactive_restore_returns_409_on_lock_timeout(
         t.join(timeout=5)
 
     assert resp.status_code == 409
-    assert "tente novamente" in resp.json()["detail"].lower()
+    assert "tente novamente" in resp.json()["detail"]["message"].lower()
 
 
 def test_wait_warnings_are_logged(app_env, monkeypatch, caplog):
@@ -318,7 +318,7 @@ def test_wait_warnings_are_logged(app_env, monkeypatch, caplog):
         pass
     t.join(timeout=5)
     assert any(
-        "Aguardando profile_ops" in r.getMessage() for r in caplog.records
+        "Waiting for profile_ops" in r.getMessage() for r in caplog.records
     ), "espera longa do profile_ops não gerou WARNING"
 
     # _conn_guard
@@ -339,7 +339,7 @@ def test_wait_warnings_are_logged(app_env, monkeypatch, caplog):
         conn.execute("SELECT 1").fetchone()
     tc.join(timeout=5)
     assert any(
-        "Aguardando _conn_guard" in r.getMessage() for r in caplog.records
+        "Waiting for _conn_guard" in r.getMessage() for r in caplog.records
     ), "espera longa do _conn_guard não gerou WARNING"
 
 
@@ -373,14 +373,14 @@ def test_phase_logs_of_profile_ops(app_env, caplog):
     def has(*parts: str) -> bool:
         return any(all(p in m for p in parts) for m in messages)
 
-    assert has("Arquivando perfil stray:", "arquivos", "MB")
-    assert has("Perfil stray arquivado", "MB", "s)")
-    assert has("Extraindo perfil stray")
-    assert has("Perfil restaurado:", "arquivos", "s)")
-    assert has("Empacotando perfil P1:", "arquivos", "MB")
-    assert has("Profile real criptografado: P1 (", "MB", "s)")
-    assert has("Extraindo perfil P1 (", "MB")
-    assert has("Profile real descriptografado: P1 (", "arquivos extraídos", "s)")
+    assert has("Archiving profile stray:", "files", "MB")
+    assert has("Profile stray archived", "MB", "s)")
+    assert has("Extracting profile stray")
+    assert has("Profile restored:", "files", "s)")
+    assert has("Packing profile P1:", "files", "MB")
+    assert has("Real profile encrypted: P1 (", "MB", "s)")
+    assert has("Extracting profile P1 (", "MB")
+    assert has("Real profile decrypted: P1 (", "files extracted", "s)")
 
 
 # ------------------------------------------------------------------ Fase 5

@@ -181,7 +181,11 @@ async def test_lifespan_shutdown_applies_emergency_lock(client, api_env):
     from adapter.main import app, lifespan
 
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as c:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"Accept-Language": "pt-BR"},
+    ) as c:
         await c.post("/api/auth/login", json={"password": "testpw"})
         await c.post("/api/auth/unlock", json={"aes_key_b64": KEY_B64})
 

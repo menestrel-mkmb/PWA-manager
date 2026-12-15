@@ -4,13 +4,16 @@ import base64
 import json
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 
 from adapter.dependencies import get_aes_key, get_session_id
+from adapter.errors import ApiError
 from pwm.config import get_settings
 from pwm.db import get_connection, get_runtime_state, set_runtime_state
+from pwm.i18n import resolve_lang
 from pwm.logging_config import get_logger
+from pwm.progress import localize_progress
 from pwm.session import get_session_salt
 from pwm.sync import run_sync
 
@@ -49,7 +52,7 @@ async def crypto_params(_: str = Depends(get_session_id)):
         salt = get_session_salt()
         iterations = get_vault_iterations()
     except VaultMissingError as e:
-        raise HTTPException(409, str(e)) from e
+        raise ApiError(409, e.code, params=e.params) from e
     return {
         "iterations": iterations,
         "hash": "SHA-256",
@@ -93,9 +96,9 @@ async def _config_watcher_loop():
                     _last_size = stat.st_size
                     await asyncio.to_thread(_import_sites_from_config)
                     await asyncio.to_thread(_sync_live_config)
-                    log.info("Watcher: config.json atualizado, sites importados")
+                    log.info("Watcher: config.json updated, sites imported")
         except Exception:
-            log.exception("Watcher: erro ao verificar config.json")
+            log.exception("Watcher: error checking config.json")
         await asyncio.sleep(_WATCH_INTERVAL)
 
 
@@ -107,17 +110,17 @@ def _start_watcher():
         asyncio.get_running_loop()
     except RuntimeError:
         # Sem event loop (ex.: teste sync/CLI): watcher é best-effort
-        log.debug("Watcher não iniciado: sem event loop ativo")
+        log.debug("Watcher not started: no active event loop")
         return
     _watcher_task = asyncio.create_task(_config_watcher_loop())
-    log.info("Watcher iniciado (intervalo %ds)", _WATCH_INTERVAL)
+    log.info("Watcher started (interval %ds)", _WATCH_INTERVAL)
 
 
 def _stop_watcher():
     global _watcher_task
     if _watcher_task and not _watcher_task.done():
         _watcher_task.cancel()
-        log.info("Watcher parado")
+        log.info("Watcher stopped")
     _watcher_task = None
 
 
@@ -237,7 +240,7 @@ def _import_sites_from_config() -> dict:
 
     config_path = _find_firefoxpwa_config()
     if not config_path or not config_path.exists():
-        return {"error": "config.json do firefoxpwa não encontrado", "imported": 0}
+        return {"error": "firefoxpwa config.json not found", "imported": 0}
 
     raw_sites = firefoxpwa.read_sites(config_path)
     imported = 0
@@ -253,7 +256,7 @@ def _import_sites_from_config() -> dict:
                 config_block.get("name")
                 or manifest_block.get("name")
                 or manifest_block.get("short_name")
-                or "Sem nome"
+                or "Unnamed"
             )
             url = (
                 config_block.get("document_url")
@@ -349,7 +352,7 @@ def _import_sites_from_config() -> dict:
             import shutil
             if not any(persona_dir.iterdir()):  # diretório vazio
                 shutil.rmtree(persona_dir)
-                log.info("Removido diretório vazio conflitante: %s", persona_dir)
+                log.info("Removed conflicting empty directory: %s", persona_dir)
 
     # F12-D1: publica snapshot + config vivo junto com o import, para o site
     # recém-mapeado já nascer no config.complete.json (e não só no DB).
@@ -359,7 +362,7 @@ def _import_sites_from_config() -> dict:
 
             publish_config()
         except Exception as e:  # noqa: BLE001 — nunca derruba o import
-            log.warning("Falha ao publicar config.complete.json: %s", e)
+            log.warning("Failed to publish config.complete.json: %s", e)
 
     return {
         "imported": imported,
@@ -415,7 +418,9 @@ async def sync_sites(
 
 
 @router.get("/status")
-async def get_status(_: bytes = Depends(get_aes_key)):
+async def get_status(
+    request: Request, _: bytes = Depends(get_aes_key)
+):
     """Estado resumido para a UI: reconciliação pendente + nº de pendências.
 
     `firefoxpwa_ok` expõe a dependência dura do manager (binário no PATH):
@@ -431,10 +436,18 @@ async def get_status(_: bytes = Depends(get_aes_key)):
     )
     from pwm.firefoxpwa import cli_path
 
+    apply = apply_progress()
+    if apply and apply.get("message"):
+        lang = resolve_lang(request.headers.get("accept-language"))
+        apply = {
+            **apply,
+            "message": localize_progress(apply["message"], lang),
+        }
+
     return {
         "reconcile_pending": reconcile_pending(),
         "pending": len(get_pending()),
         "firefoxpwa_ok": cli_path() is not None,
-        "apply": apply_progress(),
+        "apply": apply,
         "last_apply": last_apply(),
     }

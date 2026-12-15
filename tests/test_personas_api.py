@@ -109,13 +109,13 @@ async def test_import_bad_envelope_is_400(client):
         json={"personas": [{"name": ""}], "sites": []},
     )
     assert resp.status_code == 400
-    assert "Entrada #1" in resp.json()["detail"]
+    assert "Entrada #1" in resp.json()["detail"]["message"]
     resp = await client.post(
         "/api/personas/import",
         json={"personas": [{"id": "all", "name": "X"}], "sites": []},
     )
     assert resp.status_code == 400
-    assert "sintética" in resp.json()["detail"]
+    assert "sintética" in resp.json()["detail"]["message"]
 
 
 async def test_import_default_merge_keeps_others(client):

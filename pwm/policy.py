@@ -37,11 +37,11 @@ def _managed_path() -> Path:
 def _load_policy() -> dict:
     p = policy_path()
     if not p.is_file():
-        raise PolicyError(f"policies.json não encontrado: {p}")
+        raise PolicyError(f"policies.json not found: {p}")
     try:
         return json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
-        raise PolicyError(f"policies.json ilegível/corrompido: {p} ({e})") from e
+        raise PolicyError(f"unreadable/corrupted policies.json: {p} ({e})") from e
 
 
 def _backup_policy() -> Path | None:
@@ -121,7 +121,7 @@ def remove_extension_setting(addon_id: str) -> bool:
     """
     managed = _load_managed()
     if addon_id not in managed:
-        log.info("policy: '%s' não é gerenciado — entrada preservada", addon_id)
+        log.info("policy: '%s' is not managed - entry preserved", addon_id)
         return False
     path = policy_path()
     if path.is_file():
@@ -132,7 +132,7 @@ def remove_extension_setting(addon_id: str) -> bool:
             external.assert_writable(path)
             del ext[addon_id]
             _atomic_write(path, json.dumps(data, indent=4, sort_keys=False) + "\n")
-            log.info("policy: ExtensionSettings['%s'] removido", addon_id)
+            log.info("policy: ExtensionSettings['%s'] removed", addon_id)
     managed.pop(addon_id, None)
     _save_managed(managed)
     return True

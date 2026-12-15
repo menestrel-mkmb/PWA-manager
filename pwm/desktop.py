@@ -69,7 +69,7 @@ def _get_desktop_path(app_id: str) -> Path:
     """Retorna caminho atual do .desktop ou .deskcrypt."""
     found = find_desktop(app_id)
     if found is None:
-        raise FileNotFoundError(f"Nenhum arquivo encontrado para {app_id}")
+        raise FileNotFoundError(f"No file found for {app_id}")
     return found
 
 
@@ -153,7 +153,7 @@ def reapply_visibility(app_id: str) -> Path:
             "SELECT is_hidden FROM desktop_files WHERE app_id = ?", (app_id,)
         ).fetchone()
     if row is None:
-        raise FileNotFoundError(f"{app_id} não registrado em desktop_files")
+        raise FileNotFoundError(f"{app_id} not registered in desktop_files")
 
     return toggle_visibility(app_id, hide=bool(row["is_hidden"]))
 
@@ -395,9 +395,9 @@ def fix_kde_grouping(
     if report.runtime_name is None:
         root = runtime_dir or external.runtime_dir()
         raise KdeGroupingError(
-            "runtime do firefoxpwa não encontrado "
+            "firefoxpwa runtime not found "
             f"({root}/application.ini); "
-            "rode 'firefoxpwa runtime install' primeiro"
+            "run 'firefoxpwa runtime install' first"
         )
 
     result = KdeFixResult(dry_run=dry_run)
@@ -591,7 +591,7 @@ def _render_shadow(text: str, source: Path) -> str:
         if not line.startswith(KDE_FIX_PREFIX)
     )
     header = (
-        f"{KDE_FIX_MARKER}: StartupWMClass removido pelo PWA Manager\n"
+        f"{KDE_FIX_MARKER}: StartupWMClass removed by PWA Manager\n"
         f"{KDE_FIX_PREFIX}source: {source}\n"
     )
     return header + body

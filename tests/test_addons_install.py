@@ -77,7 +77,7 @@ def test_resolve_xpi_template_first(app_env, tmp_path):
 
 def test_resolve_xpi_fallback_and_honest_error(app_env):
     # sem template e sem XPI em qualquer perfil → AddonError (sem mentira)
-    with pytest.raises(addons.AddonError, match="XPI indisponível"):
+    with pytest.raises(addons.AddonError, match="XPI unavailable"):
         addons.resolve_xpi_source(ADDON_ID)
     # XPI em perfil conhecido resolve (E7: redgifs/enhancer existem em
     # outros perfis no ambiente real)
@@ -150,7 +150,7 @@ def test_dialog_launch_pending_and_cancel(app_env, monkeypatch):
     st = addons.get_state(OTHER, ADDON_ID)
     assert st["state"] == "awaiting"
     # launch falhou ⇒ motivo honesto (janela não abriu; só a reserva)
-    assert "abra o PWA manualmente" in st["reason"]
+    assert "open the PWA manually" in st["reason"]
 
     restored = []
     monkeypatch.setattr(
@@ -202,7 +202,7 @@ def test_dialog_install_restores_start_url_when_launch_and_swap(
     )
     addons.launch_dialog_install(OTHER, ADDON_ID)
     assert addons.get_state(OTHER, ADDON_ID)["reason"] == (
-        "aguardando confirmação no PWA"
+        "awaiting confirmation in the PWA"
     )
     restored = []
     monkeypatch.setattr(
@@ -257,7 +257,7 @@ def test_launch_site_combinations(app_env, monkeypatch):
     monkeypatch.setattr(addons, "_spawn_launch", lambda sid, url: True)
     assert addons._launch_site("01SITE", "file:///x.xpi") == "launch"
     monkeypatch.setattr(addons, "_spawn_launch", lambda sid, url: False)
-    with pytest.raises(addons.AddonError, match="nem consegui trocar"):
+    with pytest.raises(addons.AddonError, match="Could not open the PWA or swap start_url"):
         addons._launch_site("01SITE", "file:///x.xpi")
 
 
@@ -384,7 +384,7 @@ def test_remove_policy_entry_only_removes_managed(app_env):
     # pendente cancelado com motivo honesto; nada escrito no perfil
     stt = addons.get_state(OTHER, ADDON_ID)
     assert stt["state"] == "cancelled"
-    assert "policy removida" in stt["reason"]
+    assert "policy removed" in stt["reason"]
     assert addons.installed_uuid(OTHER, ADDON_ID) is None
     assert ADDON_ID not in addons._load_install_state()["silent"]
     after = addons.install_status(ADDON_ID)

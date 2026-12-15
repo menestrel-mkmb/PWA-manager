@@ -35,7 +35,7 @@ def _edit_at(user_js: Path, operations: list[Operation], *, create: bool = False
     created = False
     if not user_js.exists():
         if not create:
-            raise FileNotFoundError(f"user.js não encontrado: {user_js}")
+            raise FileNotFoundError(f"user.js not found: {user_js}")
         user_js.parent.mkdir(parents=True, exist_ok=True)
         created = True
 
@@ -63,7 +63,7 @@ def _edit_at(user_js: Path, operations: list[Operation], *, create: bool = False
         # Valida todas as operações ANTES de modificar
         for op in operations:
             if op["action"] == "remove" and not (0 <= int(op["line"]) < len(lines)):
-                raise IndexError(f"Linha {op['line']} fora do intervalo (0-{len(lines)-1})")
+                raise IndexError(f"Line {op['line']} out of range (0-{len(lines)-1})")
 
         # Aplica bottom-up (ordem decrescente de linha)
         sorted_ops = sorted(operations, key=lambda x: int(x["line"]), reverse=True)
@@ -90,7 +90,7 @@ def _edit_at(user_js: Path, operations: list[Operation], *, create: bool = False
         # Validação sintática básica (parênteses balanceados)
         final = "".join(lines)
         if final.count("(") != final.count(")"):
-            raise SyntaxError("Parênteses desbalanceados após edição")
+            raise SyntaxError("Unbalanced parentheses after edit")
 
         user_js.write_bytes(final.encode("utf-8"))
         return user_js
@@ -101,14 +101,14 @@ def _edit_at(user_js: Path, operations: list[Operation], *, create: bool = False
             user_js.unlink(missing_ok=True)
         elif backup_path is not None:
             shutil.copy2(backup_path, user_js)
-        raise RuntimeError(f"Edição falhou, rollback aplicado: {e}") from e
+        raise RuntimeError(f"Edit failed, rollback applied: {e}") from e
 
 
 def edit_user_js(profile_id: str, operations: list[Operation]) -> Path:
     """Edita o user.js de uma cópia gerenciada (namespace `data/profiles/`)."""
     user_js = PROFILES_DIR / profile_id / "user.js"
     if not user_js.exists():
-        raise FileNotFoundError(f"user.js não encontrado para {profile_id}")
+        raise FileNotFoundError(f"user.js not found for {profile_id}")
     return _edit_at(user_js, operations)
 
 
@@ -117,7 +117,7 @@ def set_pref(profile_id: str, key: str, value: str) -> Path:
     adiciona ao fim. Reusa edit_user_js (backup + rollback garantidos)."""
     user_js = PROFILES_DIR / profile_id / "user.js"
     if not user_js.exists():
-        raise FileNotFoundError(f"user.js não encontrado para {profile_id}")
+        raise FileNotFoundError(f"user.js not found for {profile_id}")
 
     lines = user_js.read_text().splitlines()
     target: int | None = None

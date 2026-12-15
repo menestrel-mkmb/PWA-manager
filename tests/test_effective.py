@@ -245,7 +245,7 @@ def test_apply_state_aborts_encryption_when_key_opens_nothing(app_env):
     assert report.locked == []
     assert report.pending == []
     assert [f["id"] for f in report.failed] == ["vault_key"]
-    assert "não abre os perfis já criptografados" in report.failed[0]["error"]
+    assert "does not open the already encrypted profiles" in report.failed[0]["error"]
     assert profiles_io.profile_path("P1").is_dir()
 
 
