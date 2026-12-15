@@ -373,14 +373,14 @@ def test_phase_logs_of_profile_ops(app_env, caplog):
     def has(*parts: str) -> bool:
         return any(all(p in m for p in parts) for m in messages)
 
-    assert has("Arquivando perfil stray:", "arquivos", "MB")
-    assert has("Perfil stray arquivado", "MB", "s)")
-    assert has("Extraindo perfil stray")
-    assert has("Perfil restaurado:", "arquivos", "s)")
-    assert has("Empacotando perfil P1:", "arquivos", "MB")
-    assert has("Profile real criptografado: P1 (", "MB", "s)")
-    assert has("Extraindo perfil P1 (", "MB")
-    assert has("Profile real descriptografado: P1 (", "arquivos extraídos", "s)")
+    assert has("Archiving profile stray:", "files", "MB")
+    assert has("Profile stray archived", "MB", "s)")
+    assert has("Extracting profile stray")
+    assert has("Profile restored:", "files", "s)")
+    assert has("Packing profile P1:", "files", "MB")
+    assert has("Real profile encrypted: P1 (", "MB", "s)")
+    assert has("Extracting profile P1 (", "MB")
+    assert has("Real profile decrypted: P1 (", "files extracted", "s)")
 
 
 # ------------------------------------------------------------------ Fase 5

@@ -508,7 +508,7 @@ def apply_state(
                     except VaultKeyMismatch as e:
                         encrypt_ok = False
                         report.failed.append({"id": "vault_key", "error": str(e)})
-                        log.warning("Cifragem abortada (chave divergente): %s", e)
+                        log.warning("Encryption aborted (key mismatch): %s", e)
 
                 for pid in inactive_ids if encrypt_ok else ():
                     # Aborto cooperativo (plano §2.3): plano já virou —
@@ -668,7 +668,7 @@ def converge_state(
                         {"action": "replan", "iter": rounds + 1})
     merged.rounds = rounds
     _write_last_apply(merged, True)
-    log.info("converge_state: %d rodada(s), locked=%d, unlocked=%d",
+    log.info("converge_state: %d round(s), locked=%d, unlocked=%d",
              rounds, len(merged.locked), len(merged.unlocked))
     return merged
 
@@ -717,7 +717,7 @@ def lock_all(
         try:
             assert_key_matches_archives(vault_key)
         except VaultKeyMismatch as e:
-            log.warning("Lock global abortado (chave divergente): %s", e)
+            log.warning("Global lock aborted (key mismatch): %s", e)
             return {
                 "encrypted": [],
                 "failed": [{"id": "vault_key", "error": str(e)}],
@@ -796,7 +796,7 @@ def _lock_all_locked(
         results["failed"].append({"id": "catalog", "error": str(e)})
 
     log.info(
-        "lock_all: %d criptografados, %d falhas, %d pulados",
+        "lock_all: %d encrypted, %d failed, %d skipped",
         len(results["encrypted"]), len(results["failed"]), len(results["skipped"]),
     )
     return results
