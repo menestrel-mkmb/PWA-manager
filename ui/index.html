@@ -2,7 +2,7 @@
 <html lang="en-US" data-bs-theme="dark">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>PWA Manager v2</title>
 
     <script type="importmap">
@@ -20,12 +20,124 @@
     <link href="./vendor/bootstrap-icons/bootstrap-icons.min.css" rel="stylesheet">
 
     <style>
-        :root { --header-h: 52px; --log-h: 180px; --sidebar-w: 280px; }
+        :root {
+            --header-h: 52px;
+            --log-h: 180px;
+            --sidebar-w: 280px;
+            --pwm-text-secondary: #adb5bd;
+            --pwm-danger-text: #ff8a92;
+            --pwm-field-border: #7c858f;
+            --pwm-disabled-text: #9aa4ae;
+            --pwm-focus: #8ab4f8;
+            --pwm-safe-top: env(safe-area-inset-top, 0px);
+            --pwm-safe-right: env(safe-area-inset-right, 0px);
+            --pwm-safe-bottom: env(safe-area-inset-bottom, 0px);
+            --pwm-safe-left: env(safe-area-inset-left, 0px);
+        }
         * { box-sizing: border-box; }
         html, body { height: 100%; margin: 0; overflow: hidden; }
-        #app { height: 100vh; display: flex; flex-direction: column; }
+        #app { height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
 
-        .header { height: var(--header-h); flex-shrink: 0; }
+        /* Contraste e alvos (responsive-ui D10) */
+        .text-secondary, .form-text, small.text-secondary {
+            color: var(--pwm-text-secondary) !important;
+        }
+        .text-danger { color: var(--pwm-danger-text) !important; }
+        .btn-outline-secondary {
+            color: #dee2e6;
+            border-color: var(--pwm-field-border);
+        }
+        .btn-outline-secondary:hover:not(:disabled) {
+            color: #fff;
+            background: var(--bs-secondary-bg);
+            border-color: #aeb7c1;
+        }
+        .btn-outline-danger {
+            color: var(--pwm-danger-text);
+            border-color: var(--pwm-danger-text);
+        }
+        .form-control, .form-select {
+            border-color: var(--pwm-field-border);
+            color: var(--bs-body-color);
+        }
+        .form-control::placeholder { color: #9aa4ae; opacity: 1; }
+        .form-control:focus, .form-select:focus {
+            border-color: var(--pwm-focus);
+            box-shadow: 0 0 0 2px rgba(138, 180, 248, 0.3);
+        }
+        .btn:disabled, .btn.disabled, fieldset:disabled .btn {
+            color: var(--pwm-disabled-text) !important;
+            border-color: #4b535c !important;
+            background-color: transparent !important;
+            opacity: 1 !important;
+        }
+        .btn {
+            min-height: 44px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 0.35rem;
+        }
+        .btn-sm { min-height: 44px; }
+        .btn:not(.btn-sm) { min-height: 44px; }
+        .form-control, .form-select,
+        .form-control-sm, .form-select-sm { min-height: 44px; }
+        .form-check { min-height: 44px; display: flex; align-items: center; gap: 0.5rem; }
+        .form-check-input[type="checkbox"] {
+            width: 1.25rem;
+            height: 1.25rem;
+            margin-top: 0;
+            flex-shrink: 0;
+        }
+        .form-check-input[type="checkbox"]:hover { cursor: pointer; }
+        label:has(> input[type="checkbox"]),
+        label:has(> input[type="radio"]),
+        label:has(> .form-check-input) {
+            min-height: 44px;
+            display: inline-flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+        .nav-link { min-height: 44px; display: inline-flex; align-items: center; }
+        .dropdown-item { min-height: 44px; display: flex; align-items: center; gap: 0.5rem; }
+        summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
+        .persona-item { min-height: 44px; }
+        .app-row input[type="checkbox"] {
+            width: 22px;
+            height: 22px;
+            flex-shrink: 0;
+            cursor: pointer;
+        }
+        input[type="checkbox"]:disabled { cursor: not-allowed; }
+
+        :where(button, a, input, select, textarea, summary, [tabindex],
+               .persona-item, .nav-link, .dropdown-item):focus-visible {
+            outline: 2px solid var(--pwm-focus);
+            outline-offset: 2px;
+        }
+
+        /* Safe-area helpers (responsive-ui D11) */
+        .safe-top { padding-top: var(--pwm-safe-top); }
+        .safe-bottom { padding-bottom: var(--pwm-safe-bottom); }
+        .safe-x {
+            padding-left: var(--pwm-safe-left);
+            padding-right: var(--pwm-safe-right);
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            *, *::before, *::after {
+                animation-duration: 0.01ms !important;
+                animation-iteration-count: 1 !important;
+                transition-duration: 0.01ms !important;
+                scroll-behavior: auto !important;
+            }
+        }
+
+        .header {
+            height: calc(var(--header-h) + var(--pwm-safe-top));
+            padding-top: var(--pwm-safe-top);
+            flex-shrink: 0;
+        }
         .body { flex: 1; display: flex; overflow: hidden; }
 
         .sidebar { width: var(--sidebar-w); flex-shrink: 0; overflow-y: auto;

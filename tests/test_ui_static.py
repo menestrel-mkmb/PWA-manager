@@ -1339,6 +1339,33 @@ def test_auth_honest_login_and_trim() -> None:
     )
 
 
+def test_responsive_tokens_targets_safe_area_and_motion() -> None:
+    """responsive-ui D10/D11: viewport-fit, tokens de contraste, alvos ≥44px,
+    foco visível, reduced motion e helpers de safe-area."""
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    assert "viewport-fit=cover" in html
+    for token in (
+        "--pwm-text-secondary: #adb5bd",
+        "--pwm-danger-text: #ff8a92",
+        "--pwm-field-border: #7c858f",
+        "--pwm-disabled-text: #9aa4ae",
+        "env(safe-area-inset-top",
+        "env(safe-area-inset-bottom",
+        "env(safe-area-inset-left",
+    ):
+        assert token in html, f"token ausente: {token}"
+    assert ":focus-visible" in html and "outline: 2px solid" in html
+    assert "outline-offset: 2px" in html
+    assert "prefers-reduced-motion: reduce" in html
+    assert "transition-duration: 0.01ms !important" in html
+    assert ".btn:disabled" in html and "background-color: transparent !important" in html
+    assert ".form-control, .form-select" in html
+    assert "min-height: 44px" in html
+    assert ".persona-item { min-height: 44px; }" in html
+    assert ".safe-bottom" in html
+
+
 def test_ui_index_has_no_remote_assets() -> None:
     """A UI abre offline e não executa código de CDN (senha mestra)."""
     html = (UI / "index.html").read_text(encoding="utf-8")
