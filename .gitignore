@@ -1,6 +1,7 @@
 # Regra de Ouro da Fase 1: nunca commitar estado runtime ou segredos
 .env
 data/
+.demo/
 
 # Python
 __pycache__/
