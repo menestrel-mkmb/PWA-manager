@@ -59,9 +59,13 @@ export default {
           <div v-if="all" class="persona-item"
                :class="{ active: store.personaPage === 'lista' && store.activePersonaId === all.id }"
                @click="store.selectPersona(all.id)">
-            <input v-if="store.currentMode === 'runtime'" class="form-check-input"
-                   type="checkbox" :checked="all.enabled"
-                   @click.stop @change="store.togglePersona(all.id)">
+            <label v-if="store.currentMode === 'runtime'" class="row-check-hit"
+                   :aria-label="all.name" @click.stop>
+              <input class="form-check-input" type="checkbox"
+                     :checked="all.enabled"
+                     :aria-label="all.name"
+                     @click.stop @change="store.togglePersona(all.id)">
+            </label>
             <i class="bi bi-infinity"></i>
             <span class="persona-name">{{ all.name }}</span>
           </div>
@@ -71,9 +75,13 @@ export default {
              :class="{ active: store.personaPage === 'lista' && store.activePersonaId === p.id,
                        disabled: !p.enabled && store.currentMode === 'runtime' }"
              @click="store.selectPersona(p.id)">
-          <input v-if="store.currentMode === 'runtime'" class="form-check-input"
-                 type="checkbox" :checked="p.enabled"
-                 @click.stop @change="store.togglePersona(p.id)">
+          <label v-if="store.currentMode === 'runtime'" class="row-check-hit"
+                 :aria-label="p.name" @click.stop>
+            <input class="form-check-input" type="checkbox"
+                   :checked="p.enabled"
+                   :aria-label="p.name"
+                   @click.stop @change="store.togglePersona(p.id)">
+          </label>
           <span class="persona-name">{{ p.name }}</span>
           <span class="badge bg-secondary">{{ (p.site_ids || []).length }}</span>
         </div>

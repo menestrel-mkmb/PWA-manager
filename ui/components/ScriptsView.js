@@ -490,8 +490,11 @@ export default {
               {{ t("scripts.noneAvailable") }}
             </div>
             <div v-for="it in items" :key="it.app_id" class="app-row">
-              <input type="checkbox" :value="it.app_id" v-model="selected"
-                     :disabled="running || it.status === 'unavailable'" />
+              <label class="row-check-hit" :aria-label="it.name">
+                <input type="checkbox" :value="it.app_id" v-model="selected"
+                       :aria-label="it.name"
+                       :disabled="running || it.status === 'unavailable'" />
+              </label>
               <span class="app-name">{{ it.name }}</span>
               <span class="badge" :class="badgeFor(it)"
                     style="font-size:0.65rem;">{{ labelFor(it) }}</span>

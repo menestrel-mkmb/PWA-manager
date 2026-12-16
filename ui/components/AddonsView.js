@@ -694,9 +694,13 @@ export default {
 
             <div v-for="p in groupInstalled" :key="p.profile_id" class="app-row"
                  :title="rowHint(p)">
-              <input v-if="!isStorageless" type="checkbox" :value="p.profile_id"
-                     v-model="selInstalled"
-                     :disabled="running || p.in_use || p.archived || !p.has_store" />
+              <label v-if="!isStorageless" class="row-check-hit"
+                     :aria-label="profileLabel(p)">
+                <input type="checkbox" :value="p.profile_id"
+                       v-model="selInstalled"
+                       :aria-label="profileLabel(p)"
+                       :disabled="running || p.in_use || p.archived || !p.has_store" />
+              </label>
               <span class="app-name" :title="p.profile_id">{{ profileLabel(p) }}</span>
               <span class="badge" :class="badgeFor(p)"
                     style="font-size:0.65rem;">{{ labelFor(p) }}</span>
@@ -785,9 +789,12 @@ export default {
 
             <div v-for="p in groupNew" :key="p.profile_id" class="app-row"
                  :title="rowHint(p)">
-              <input type="checkbox" :value="p.profile_id" v-model="selNew"
-                     :disabled="running || p.in_use || p.archived
-                         || p.state === 'awaiting'" />
+              <label class="row-check-hit" :aria-label="profileLabel(p)">
+                <input type="checkbox" :value="p.profile_id" v-model="selNew"
+                       :aria-label="profileLabel(p)"
+                       :disabled="running || p.in_use || p.archived
+                           || p.state === 'awaiting'" />
+              </label>
               <span class="app-name" :title="p.profile_id">{{ profileLabel(p) }}</span>
               <span class="badge" :class="badgeFor(p)"
                     style="font-size:0.65rem;">{{ labelFor(p) }}</span>

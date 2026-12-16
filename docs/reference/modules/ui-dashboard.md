@@ -26,7 +26,7 @@ Store Pinia (setup style) do dashboard: personas, sites, modos, atividade (apply
 | `reconcilePending` | `Ref<boolean>` | `false` | Espelho da bandeira do backend (`GET /status`). |
 | `firefoxpwaOk` | `Ref<boolean>` | `true` | Binário firefoxpwa no PATH; `false` ⇒ banner. |
 | `resultante` | `Ref<object\|null>` | `null` | Cache da `GET /effective/state`, atualizado a cada progresso SSE/complete. |
-| `log` | `Ref<array>` | `[]` | Últimos 50 registros (novos entram no início via `unshift`); também recebe entradas via callback `onLog`. |
+| `log` | `Ref<array>` | `[]` | Últimos 50 registros (novos entram no início via `unshift`); também recebe entradas via callback `onLog`; limpo só localmente por `clearLog()`. |
 
 ### Máquina de modos e navegação
 
@@ -139,6 +139,10 @@ Store Pinia (setup style) do dashboard: personas, sites, modos, atividade (apply
   - **sideEffects** Log com estado ("encerrado" \| "ainda aberto", com contagem de ações); `pending.value = r.pending || []`; `loadResultante()` dispara sem await.
 
 ## Helpers internos (contrato referencial)
+
+### `clearLog()`
+- **@purpose** Limpa o log de atividade da UI.
+- **@contract** `log.value = []`; não faz requisição nem altera o log do backend; exportado no retorno da store e usado pelo botão `Limpar` do painel da aba Segurança.
 
 ### `setActivity(patch)`
 - **@contract** Mescla `patch` em `activity` (spread sem mutação de keys, versão íntegra substitui a anterior).

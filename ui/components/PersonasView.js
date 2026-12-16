@@ -147,10 +147,13 @@ export default {
                   </h6>
                   <div class="d-flex align-items-center gap-2 flex-shrink-0">
                     <span class="badge bg-secondary">{{ siteCount(all) }}</span>
-                    <input class="form-check-input" type="checkbox"
-                           :checked="all.enabled"
-                           :title="t('personas.allTitle')"
-                           @click.stop @change="store.togglePersona(all.id)" />
+                    <label class="card-check-hit" :title="t('personas.allTitle')"
+                           @click.stop>
+                      <input class="form-check-input" type="checkbox"
+                             :checked="all.enabled"
+                             :aria-label="t('personas.allTitle')"
+                             @click.stop @change="store.togglePersona(all.id)" />
+                    </label>
                   </div>
                 </div>
                 <p class="card-text small text-secondary mb-0">
@@ -169,12 +172,18 @@ export default {
                   <h6 class="card-title mb-1 text-truncate">{{ p.name }}</h6>
                   <div class="d-flex align-items-center gap-2 flex-shrink-0">
                     <span class="badge bg-secondary">{{ siteCount(p) }}</span>
-                    <input class="form-check-input" type="checkbox"
-                           :checked="p.enabled"
+                    <label class="card-check-hit"
                            :title="p.enabled
                                ? t('personas.toggleEnable')
                                : t('personas.toggleDisable')"
-                           @click.stop @change="store.togglePersona(p.id)" />
+                           @click.stop>
+                      <input class="form-check-input" type="checkbox"
+                             :checked="p.enabled"
+                             :aria-label="p.enabled
+                                 ? t('personas.toggleEnable')
+                                 : t('personas.toggleDisable')"
+                             @click.stop @change="store.togglePersona(p.id)" />
+                    </label>
                   </div>
                 </div>
                 <p class="card-text small text-secondary mb-0">

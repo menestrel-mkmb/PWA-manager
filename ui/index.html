@@ -107,6 +107,11 @@
             flex-shrink: 0;
             cursor: pointer;
         }
+        .card-check-hit, .row-check-hit {
+            min-width: 44px; min-height: 44px;
+            display: inline-flex; align-items: center; justify-content: center;
+            cursor: pointer; margin: 0; flex-shrink: 0;
+        }
         input[type="checkbox"]:disabled { cursor: not-allowed; }
 
         :where(button, a, input, select, textarea, summary, [tabindex],
@@ -260,7 +265,7 @@
 
         /* Fase 9: pendências — banner limitado + modal acionável */
         .pending-banner { max-height: 30vh; overflow-y: auto; }
-        .pwm-modal-backdrop { position: fixed; inset: 0; z-index: 1050;
+        .pwm-modal-backdrop { position: fixed; inset: 0; z-index: 1070;
                               background: rgba(0, 0, 0, 0.6); display: flex;
                               align-items: center; justify-content: center; }
         .pwm-modal { width: min(720px, 92vw); max-height: 80vh; display: flex;

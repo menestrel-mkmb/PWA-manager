@@ -1,6 +1,7 @@
 # Responsive UI — shell compacto, ações, detalhes, editor de scripts e log
 
-> **Status: PLANO APROVADO (2026-12-16)** — branch `refactor/responsive-ui`.
+> **Status: IMPLEMENTADO (2026-12-16)** — branch `refactor/responsive-ui`
+> (commits locais por objetivo; D12/follow-ups mantidos fora de escopo).
 > Base visual validada nas prévias inline `tmp/preview-v4-*.png` (artefatos
 > locais não versionados; não commitar `tmp/`) e nas revisões dos bots
 > Designer - UX e Designer - UI. Execução pelo bot **Code Implementer**.

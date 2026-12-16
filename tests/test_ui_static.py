@@ -1364,6 +1364,8 @@ def test_responsive_tokens_targets_safe_area_and_motion() -> None:
     assert ".form-control, .form-select" in html
     assert "min-height: 44px" in html
     assert ".persona-item { min-height: 44px; }" in html
+    assert ".card-check-hit, .row-check-hit" in html
+    assert "min-width: 44px; min-height: 44px;" in html
     assert ".safe-bottom" in html
 
 
