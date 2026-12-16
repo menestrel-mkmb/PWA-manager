@@ -1,0 +1,269 @@
+{
+  "format": "pwm-personas",
+  "version": 1,
+  "personas": [
+    {
+      "id": "familiar",
+      "name": "Familiar",
+      "enabled": true,
+      "sort_order": 1,
+      "site_ids": [
+        "demo-govbr",
+        "demo-gmail",
+        "demo-notion",
+        "demo-irpf",
+        "demo-bancodobrasil",
+        "demo-whatsapp"
+      ]
+    },
+    {
+      "id": "empresa1",
+      "name": "Empresa 1",
+      "enabled": true,
+      "sort_order": 2,
+      "site_ids": [
+        "demo-teams",
+        "demo-slack",
+        "demo-jira",
+        "demo-github",
+        "demo-whatsapp2"
+      ]
+    },
+    {
+      "id": "freelance",
+      "name": "Freelance",
+      "enabled": true,
+      "sort_order": 3,
+      "site_ids": [
+        "demo-linear",
+        "demo-doop",
+        "demo-gitlab"
+      ]
+    },
+    {
+      "id": "gamer",
+      "name": "Gamer",
+      "enabled": true,
+      "sort_order": 4,
+      "site_ids": [
+        "demo-steam",
+        "demo-humblebundle",
+        "demo-ea",
+        "demo-ubisoft"
+      ]
+    },
+    {
+      "id": "compras",
+      "name": "Compras",
+      "enabled": true,
+      "sort_order": 5,
+      "site_ids": [
+        "demo-mercadolivre",
+        "demo-aliexpress",
+        "demo-shopee",
+        "demo-shein",
+        "demo-magalu"
+      ]
+    },
+    {
+      "id": "igreja",
+      "name": "Igreja",
+      "enabled": true,
+      "sort_order": 6,
+      "site_ids": [
+        "demo-bibliaonline",
+        "demo-cancaonova"
+      ]
+    },
+    {
+      "id": "redes",
+      "name": "Redes Sociais",
+      "enabled": true,
+      "sort_order": 7,
+      "site_ids": [
+        "demo-instagram",
+        "demo-twitter",
+        "demo-facebook",
+        "demo-tiktok",
+        "demo-whatsapp"
+      ]
+    }
+  ],
+  "sites": [
+    {
+      "app_id": "demo-govbr",
+      "name": "gov.br",
+      "url": "https://www.gov.br/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-gmail",
+      "name": "Gmail",
+      "url": "https://mail.google.com/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-notion",
+      "name": "Notion",
+      "url": "https://www.notion.so/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-irpf",
+      "name": "IRPF",
+      "url": "https://www.gov.br/receitafederal/pt-br/assuntos/meu-imposto-de-renda",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-bancodobrasil",
+      "name": "Banco do Brasil",
+      "url": "https://www.bb.com.br/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-whatsapp",
+      "name": "WhatsApp",
+      "url": "https://web.whatsapp.com/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-whatsapp2",
+      "name": "WhatsApp 2",
+      "url": "https://web.whatsapp.com/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-teams",
+      "name": "Microsoft Teams",
+      "url": "https://teams.microsoft.com/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-slack",
+      "name": "Slack",
+      "url": "https://app.slack.com/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-jira",
+      "name": "Jira",
+      "url": "https://www.atlassian.com/software/jira",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-github",
+      "name": "GitHub",
+      "url": "https://github.com/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-linear",
+      "name": "Linear",
+      "url": "https://linear.app/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-doop",
+      "name": "Doop",
+      "url": "https://doop.design/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-gitlab",
+      "name": "GitLab",
+      "url": "https://gitlab.com/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-steam",
+      "name": "Steam",
+      "url": "https://store.steampowered.com/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-humblebundle",
+      "name": "Humble Bundle",
+      "url": "https://www.humblebundle.com/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-ea",
+      "name": "EA",
+      "url": "https://www.ea.com/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-ubisoft",
+      "name": "Ubisoft",
+      "url": "https://www.ubisoft.com/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-mercadolivre",
+      "name": "Mercado Livre",
+      "url": "https://www.mercadolivre.com.br/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-aliexpress",
+      "name": "AliExpress",
+      "url": "https://www.aliexpress.com/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-shopee",
+      "name": "Shopee",
+      "url": "https://shopee.com.br/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-shein",
+      "name": "Shein",
+      "url": "https://www.shein.com/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-magalu",
+      "name": "Magalu",
+      "url": "https://www.magazineluiza.com.br/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-bibliaonline",
+      "name": "Bíblia Online",
+      "url": "https://www.bibliaonline.com.br/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-cancaonova",
+      "name": "Canção Nova",
+      "url": "https://www.cancaonova.com/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-instagram",
+      "name": "Instagram",
+      "url": "https://www.instagram.com/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-twitter",
+      "name": "Twitter",
+      "url": "https://twitter.com/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-facebook",
+      "name": "Facebook",
+      "url": "https://www.facebook.com/",
+      "icon_url": ""
+    },
+    {
+      "app_id": "demo-tiktok",
+      "name": "TikTok",
+      "url": "https://www.tiktok.com/",
+      "icon_url": ""
+    }
+  ],
+  "all_enabled": true
+}
