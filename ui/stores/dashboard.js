@@ -107,6 +107,9 @@ export const useDashboardStore = defineStore("dashboard", () => {
         });
         if (log.value.length > 50) log.value.pop();
     }
+    function clearLog() {
+        log.value = [];
+    }
 
     // Computed
     const sortedPersonas = computed(() =>
@@ -1387,7 +1390,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
         addonsList, sortedAddons, addonCapture, selectedAddonId,
         addonInstallMode, silentConsent, syncAddonInstallMode,
         setAddonInstallMode, setSilentConsent,
-        load, addLog, togglePersona, createPersona, renamePersona, deletePersona,
+        load, addLog, clearLog, togglePersona, createPersona, renamePersona, deletePersona,
         reset,
         exportPersonas, importPersonas,
         enterEditMode, exitEditMode, savePersonaSites,

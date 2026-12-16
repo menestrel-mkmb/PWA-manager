@@ -37,6 +37,7 @@ export default {
         const syncing = ref(false);
         const isCompact = ref(false);
         const actionsOpen = ref(false);
+        const logOpen = ref(false);
         const detailContext = ref(null);
         const detailMenuOpen = ref(false);
         const detailMenu = ref(null);
@@ -163,8 +164,37 @@ export default {
             }
         }
 
+        function logText() {
+            return store.log.map(entry => entry.message
+                ? `[${entry.time}] ${entry.message}`
+                : `[${entry.time}] ${entry.method} ${entry.path} → ${entry.status || "..."}`
+            ).join("\n");
+        }
+
+        async function copyLog() {
+            const text = logText();
+            try {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    await navigator.clipboard.writeText(text);
+                    return;
+                }
+            } catch { /* fallback abaixo */ }
+            try {
+                const area = document.createElement("textarea");
+                area.value = text;
+                area.setAttribute("readonly", "");
+                area.style.position = "fixed";
+                area.style.opacity = "0";
+                document.body.appendChild(area);
+                area.select();
+                document.execCommand("copy");
+                area.remove();
+            } catch { /* fallback silencioso */ }
+        }
+
         return {
             auth, store, sidebarOpen, syncing, isCompact, actionsOpen,
+            logOpen, copyLog,
             detailContext, detailMenuOpen, detailMenu, detailMenuBtn,
             rootActionsBtn, toggleDetailMenu, closeDetailMenu, runDetailAction,
             onDetailMenuKeydown, syncSites, selectTab, t,
@@ -371,6 +401,37 @@ export default {
                 <ScriptsView v-else-if="store.mainTab === 'scripts'" />
                 <AddonsView v-else-if="store.mainTab === 'addons'" />
                 <ChangePasswordWizard v-else-if="store.mainTab === 'seguranca'" />
+              </div>
+
+              <!-- Log de atividade embutido na aba Segurança (D9) -->
+              <div v-if="store.mainTab === 'seguranca'" class="security-log-panel">
+                <div class="security-log-bar">
+                  <button type="button" class="security-log-toggle"
+                          :aria-expanded="logOpen ? 'true' : 'false'"
+                          aria-controls="security-log-body"
+                          @click="logOpen = !logOpen">
+                    <i class="bi bi-terminal-fill"></i>
+                    <span class="text-truncate">{{ t("actionLog.debugTitle") }}</span>
+                    <i class="bi" :class="logOpen ? 'bi-chevron-down' : 'bi-chevron-up'"></i>
+                  </button>
+                  <div class="security-log-actions">
+                    <button type="button" class="btn btn-sm btn-outline-secondary"
+                            :aria-label="t('actionLog.copy')" :title="t('actionLog.copy')"
+                            @click="copyLog">
+                      <i class="bi bi-clipboard"></i>
+                      <span class="d-none d-sm-inline">{{ t("actionLog.copy") }}</span>
+                    </button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary"
+                            :aria-label="t('actionLog.clear')" :title="t('actionLog.clear')"
+                            @click="store.clearLog()">
+                      <i class="bi bi-trash"></i>
+                      <span class="d-none d-sm-inline">{{ t("actionLog.clear") }}</span>
+                    </button>
+                  </div>
+                </div>
+                <div v-show="logOpen" id="security-log-body" class="security-log-body">
+                  <ActionLog embedded />
+                </div>
               </div>
             </div>
           </div>

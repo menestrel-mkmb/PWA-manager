@@ -700,5 +700,8 @@
   "scripts.modal.addPref": "Adicionar preferência",
   "scripts.modal.removePref": "Remover preferência",
   "scripts.modal.enabled": "Ativado",
-  "scripts.modal.disabled": "Desativado"
+  "scripts.modal.disabled": "Desativado",
+  "actionLog.debugTitle": "Log de atividade (debug)",
+  "actionLog.copy": "Copiar",
+  "actionLog.clear": "Limpar"
 }

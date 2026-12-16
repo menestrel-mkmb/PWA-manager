@@ -51,6 +51,7 @@ APP_JS = UI / "app.js"
 EXPIRED_MODAL = UI / "components" / "SessionExpiredModal.js"
 DASHBOARD_JS = UI / "components" / "Dashboard.js"
 DASHBOARD_STORE = UI / "stores" / "dashboard.js"
+ACTION_LOG = UI / "components" / "ActionLog.js"
 
 
 def test_api_js_emits_session_expired_signal() -> None:
@@ -1517,6 +1518,44 @@ def test_script_modal_sheet_and_preference_editor() -> None:
     assert ".script-modal-footer .btn { flex: 1 1 0; min-height: 48px; }" in html
     assert "var(--pwm-safe-bottom)" in html
     assert "var(--pwm-vvh" in html
+
+
+def test_log_lives_in_security_tab_only() -> None:
+    """responsive-ui D9: sem log-panel global; painel recolhível na aba
+    Segurança, empurrando o conteúdo, com copiar/limpar e clearLog local."""
+    dash = DASHBOARD_JS.read_text(encoding="utf-8")
+    log = ACTION_LOG.read_text(encoding="utf-8")
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    assert '<div class="log-panel">' not in dash
+    assert ".log-panel" not in html and "log-panel " not in dash
+    assert "--log-h" not in html
+    assert 'v-if="store.mainTab === \'seguranca\'" class="security-log-panel"' in dash
+    assert '<ActionLog embedded />' in dash
+    assert "logOpen = ref(false)" in dash
+    assert 'aria-controls="security-log-body"' in dash
+    assert ":aria-expanded=\"logOpen" in dash
+    assert "copyLog" in dash and "navigator.clipboard" in dash
+    assert "document.execCommand(\"copy\")" in dash
+    assert "store.clearLog()" in dash
+    assert 't("actionLog.debugTitle")' in dash
+    assert 't("actionLog.copy")' in dash and 't("actionLog.clear")' in dash
+
+    assert "embedded" in log
+    assert 'v-if="!embedded"' in log
+    assert "actionLog.title" in log
+
+    assert "function clearLog()" in store and "log.value = []" in store
+    assert "clearLog," in store
+    assert 'Api.delete("/logs' not in store and '"/log"' not in store
+
+    assert ".security-log-panel" in html
+    assert ".security-log-body" in html and "min(220px, 35dvh)" in html
+    assert "min(120px, 30dvh)" in html
+    assert "overflow-wrap: anywhere" in html
+    assert "font-size: 12px" in html and "line-height: 1.5" in html
+    assert "min-height: 48px" in html
 
 
 def test_ui_index_has_no_remote_assets() -> None:
