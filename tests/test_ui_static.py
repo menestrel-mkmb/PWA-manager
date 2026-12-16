@@ -1532,11 +1532,11 @@ def test_responsive_shell_two_modes_and_actions_sheet() -> None:
     assert "width: calc(72px + var(--pwm-safe-left))" in html
     assert ".persona-subnav" in html and ".pwm-segmented" in html
     assert ".persona-grid > .col" in html
-    # wrapper .container do app não limita a largura no modo compacto
-    # (classe reativa no app.js, sem depender de :has())
+    # wrapper do Dashboard não herda .container do Bootstrap (sem :has())
     app = APP_JS.read_text(encoding="utf-8")
-    assert "'pwm-shell-container': auth.currentView === 'Dashboard'" in app
-    assert "main.container.flow-container.pwm-shell-container" in html
+    assert '<main class="flow-container"' in app
+    assert ":class=\"auth.currentView === 'Dashboard' ? 'pwm-shell-container' : 'container'\"" in app
+    assert "main.pwm-shell-container" in html
     assert "flow-container:has(" not in html and ":has(> .pwm-shell" not in html
     assert "max-width: none;" in html
     assert "padding-left: 0;" in html and "padding-right: 0;" in html
@@ -1708,6 +1708,39 @@ def test_log_lives_in_security_tab_only() -> None:
     assert "overflow-wrap: anywhere" in html
     assert "font-size: 12px" in html and "line-height: 1.5" in html
     assert "min-height: 48px" in html
+
+
+def test_compact_container_sync_breakpoint_and_defensive_css() -> None:
+    """Container do Dashboard sem .container, isCompact síncrono no primeiro
+    paint e CSS defensivo contra overflow em 320–700px."""
+    app = APP_JS.read_text(encoding="utf-8")
+    dash = DASHBOARD_JS.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    assert "class=\"container flow-container\"" not in app
+    assert "class=\"flow-container\"" in app
+    assert "'pwm-shell-container' : 'container'" in app
+    assert 'const compactQuery = window.matchMedia("(max-width: 1023.98px)");' in dash
+    assert "const isCompact = ref(compactQuery.matches);" in dash
+    assert "const isCompact = ref(false);" not in dash
+    assert 'compactQuery.addEventListener("change", onCompactChange)' in dash
+    assert 'compactQuery.removeEventListener("change", onCompactChange)' in dash
+    assert "onUnmounted" in dash
+
+    # desktop ≥1024 preserva larguras do container Bootstrap
+    assert "main.pwm-shell-container {" in html
+    assert "@media (min-width: 1024px)" in html
+    assert "main.pwm-shell-container { max-width: 960px; }" in html
+    assert "main.pwm-shell-container { max-width: 1140px; }" in html
+    assert "main.pwm-shell-container { max-width: 1320px; }" in html
+    assert "main.container.flow-container" not in html
+
+    # compacto full-width defensivo
+    assert ".pwm-shell {\n            width: 100%; max-width: 100%; min-width: 0;\n        }" in html
+    assert "width: 100%; max-width: 100%; min-width: 0;" in html
+    assert ".compact-brand > span {" in html
+    assert "text-overflow: ellipsis; white-space: nowrap;" in html
+    assert "overflow-x: hidden" not in html
 
 
 def test_catalog_export_import_icons_convention() -> None:

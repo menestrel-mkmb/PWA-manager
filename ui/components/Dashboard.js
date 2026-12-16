@@ -35,7 +35,8 @@ export default {
         const store = useDashboardStore();
         const sidebarOpen = ref(true);
         const syncing = ref(false);
-        const isCompact = ref(false);
+        const compactQuery = window.matchMedia("(max-width: 1023.98px)");
+        const isCompact = ref(compactQuery.matches);
         const actionsOpen = ref(false);
         const logOpen = ref(false);
         const detailContext = ref(null);
@@ -43,7 +44,6 @@ export default {
         const detailMenu = ref(null);
         const detailMenuBtn = ref(null);
         const rootActionsBtn = ref(null);
-        let compactQuery = null;
         provide("pwmDetailContext", detailContext);
 
         function onDetailMenuKeydown(e) {
@@ -111,8 +111,6 @@ export default {
         }
 
         onMounted(async () => {
-            compactQuery = window.matchMedia("(max-width: 1023.98px)");
-            isCompact.value = compactQuery.matches;
             if (compactQuery.addEventListener) {
                 compactQuery.addEventListener("change", onCompactChange);
             } else if (compactQuery.addListener) {
