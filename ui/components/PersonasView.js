@@ -106,24 +106,24 @@ export default {
             <button class="btn btn-sm btn-outline-secondary dropdown-toggle"
                     :class="{ show: showExportMenu }"
                     type="button" @click="toggleExportMenu">
-              {{ t("personas.export") }}
+              <i class="bi bi-upload me-1"></i>{{ t("personas.export") }}
             </button>
             <div class="dropdown-menu dropdown-menu-end"
                  :class="{ show: showExportMenu }">
               <button class="dropdown-item" type="button"
                       @click="exportPersonas(false)">
-                <i class="bi bi-download me-1"></i>{{ t("personas.exportOnly") }}
+                <i class="bi bi-upload me-1"></i>{{ t("personas.exportOnly") }}
               </button>
               <button class="dropdown-item" type="button"
                       @click="exportPersonas(true)">
-                <i class="bi bi-download me-1"></i>{{ t("personas.exportFull") }}
+                <i class="bi bi-upload me-1"></i>{{ t("personas.exportFull") }}
               </button>
             </div>
           </div>
           <button class="btn btn-sm btn-outline-secondary" type="button"
                   :title="t('personas.importTitle')"
                   @click="pickImportFile">
-            <i class="bi bi-upload me-1"></i>{{ t("personas.import") }}
+            <i class="bi bi-download me-1"></i>{{ t("personas.import") }}
           </button>
           <input ref="fileInput" type="file" accept="application/json,.json"
                  style="display: none" @change="onImportFile" />

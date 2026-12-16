@@ -520,11 +520,28 @@ export default {
 
         const detail = computed(() => {
             if (!item.value) return null;
+            const actions = [];
+            if (!isStorageless.value) {
+                actions.push({
+                    id: "download",
+                    label: t("addons.downloadJson"),
+                    icon: "bi-download",
+                    disabled: running.value || !configSource.value,
+                    onClick: () => store.downloadAddonEnvelope(configSource.value),
+                });
+                actions.push({
+                    id: "load",
+                    label: t("addons.loadJson"),
+                    icon: "bi-upload",
+                    disabled: running.value,
+                    onClick: pickImport,
+                });
+            }
             return {
                 title: item.value.addon_name,
                 description: "",
                 onBack: closeDetail,
-                actions: [],
+                actions,
                 edit: { active: false },
             };
         });
@@ -564,6 +581,29 @@ export default {
                      :empty="!store.addonsList.length"
                      empty-icon="bi-puzzle"
                      :empty-text="t('addons.empty')">
+          <template #tools>
+            <!-- Modo global de instalação vive no catálogo, como os toggles
+                 globais de Personas (evita duplicata no detalhe). -->
+            <div class="btn-group btn-group-sm" role="group"
+                 :aria-label="t('addons.mode.aria')">
+              <button type="button"
+                      class="btn"
+                      :class="store.addonInstallMode === 'dialog'
+                          ? 'btn-success' : 'btn-outline-success'"
+                      :title="t('addons.mode.dialogTitle')"
+                      @click="toggleMode('dialog')">
+                <i class="bi bi-window-dock me-1"></i>{{ t("addons.mode.dialog") }}
+              </button>
+              <button type="button"
+                      class="btn"
+                      :class="store.addonInstallMode === 'silent'
+                          ? 'btn-warning' : 'btn-outline-warning'"
+                      :title="t('addons.mode.silentTitle')"
+                      @click="toggleMode('silent')">
+                <i class="bi bi-shield-lock me-1"></i>{{ t("addons.mode.silent") }}
+              </button>
+            </div>
+          </template>
           <div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3">
             <div class="col" v-for="a in store.sortedAddons" :key="a.addon_id">
               <button type="button"
@@ -589,38 +629,18 @@ export default {
 
       <!-- ========================================================== Detalhe -->
       <template v-else>
-        <div class="px-3 pt-2 border-bottom flex-shrink-0">
-          <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-1">
-            <div class="detail-header-title d-flex align-items-center gap-2 min-w-0">
+        <div class="detail-header px-3 pt-2 border-bottom flex-shrink-0">
+          <div class="detail-header-row mb-1">
+            <div class="detail-header-left">
               <button class="btn btn-sm btn-outline-secondary flex-shrink-0"
                       :disabled="running" @click="closeDetail">
                 <i class="bi bi-arrow-left me-1"></i>{{ t("common.back") }}
               </button>
-              <span class="small fw-semibold text-truncate">
-                <i class="bi bi-puzzle me-1"></i>{{ item.addon_name }}
-              </span>
-            </div>
-            <div class="d-flex gap-2 flex-wrap align-items-center">
-              <!-- Instalação: modo padrão (diálogo 1-a-1) × silencioso (policy) -->
-              <div class="btn-group btn-group-sm" role="group"
-                   :aria-label="t('addons.mode.aria')">
-                <button type="button"
-                        class="btn"
-                        :class="store.addonInstallMode === 'dialog'
-                            ? 'btn-success' : 'btn-outline-success'"
-                        :title="t('addons.mode.dialogTitle')"
-                        @click="toggleMode('dialog')">
-                  <i class="bi bi-window-dock me-1"></i>{{ t("addons.mode.dialog") }}
-                </button>
-                <button type="button"
-                        class="btn"
-                        :class="store.addonInstallMode === 'silent'
-                            ? 'btn-warning' : 'btn-outline-warning'"
-                        :title="t('addons.mode.silentTitle')"
-                        @click="toggleMode('silent')">
-                  <i class="bi bi-shield-lock me-1"></i>{{ t("addons.mode.silent") }}
-                </button>
+              <div class="detail-header-main">
+                <h6 class="detail-title">{{ item.addon_name }}</h6>
               </div>
+            </div>
+            <div class="detail-header-actions">
               <button v-if="!isStorageless" class="btn btn-sm btn-outline-success"
                       :disabled="running || !configSource"
                       :title="configSource
@@ -634,6 +654,12 @@ export default {
                 <i class="bi bi-upload me-1"></i>{{ t("addons.loadJson") }}
               </button>
             </div>
+          </div>
+        </div>
+
+        <div class="flex-grow-1 overflow-auto p-3" style="min-height:0;">
+          <div class="detail-compact-heading">
+            <h1 class="h5 mb-2">{{ item.addon_name }}</h1>
           </div>
           <div v-if="configSource" class="small text-secondary mb-2">
             <span v-if="importedEnvelope">
@@ -649,12 +675,6 @@ export default {
                 {{ t("addons.cacheIgnored") }}
               </span>
             </span>
-          </div>
-        </div>
-
-        <div class="flex-grow-1 overflow-auto p-3" style="min-height:0;">
-          <div class="detail-compact-heading">
-            <h1 class="h5 mb-2">{{ item.addon_name }}</h1>
           </div>
           <div v-if="rows.filter(p => p.in_use).length"
                class="alert alert-warning py-2 small mb-2">

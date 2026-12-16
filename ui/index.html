@@ -324,9 +324,10 @@
         }
 
         /* O wrapper do app é um .container Bootstrap; no compacto o shell
-           precisa ocupar a largura toda (D2: sem laterais mortas). */
+           precisa ocupar a largura toda (D2: sem laterais mortas). A classe
+           vem do app.js quando a view é Dashboard (sem depender de :has()). */
         @media (max-width: 1023.98px) {
-            main.container.flow-container:has(> .pwm-shell.is-compact) {
+            main.container.flow-container.pwm-shell-container {
                 max-width: none;
                 width: 100%;
                 margin-left: 0;
@@ -514,6 +515,35 @@
         }
         .script-modal-footer .btn { flex: 1 1 0; min-height: 48px; }
 
+        /* Cabeçalho compartilhado de detalhe (desktop uniforme) */
+        .detail-header-row {
+            display: flex; align-items: center; justify-content: space-between;
+            gap: 0.75rem; flex-wrap: nowrap;
+        }
+        .detail-header-left {
+            flex: 1 1 auto; min-width: 0;
+            display: flex; align-items: center; gap: 0.5rem;
+        }
+        .detail-header-main { flex: 1 1 auto; min-width: 0; }
+        .detail-title {
+            margin: 0;
+            font-size: 1rem; font-weight: 600;
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .detail-description {
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .detail-header-actions {
+            flex: 0 0 auto; flex-shrink: 0;
+            display: flex; align-items: center; justify-content: flex-end;
+            gap: 0.5rem; flex-wrap: nowrap;
+        }
+
+        /* Catálogo: evita overflow do chrome em larguras compactas */
+        .catalog-header { row-gap: 0.5rem; }
+        .catalog-header > * { min-width: 0; }
+        .catalog-tools, .catalog-actions { flex-wrap: wrap; max-width: 100%; }
+
         /* Detalhe compacto: app bar contextual + H1 no corpo (D6/D7) */
         .detail-compact-heading { display: none; }
         .detail-compact-heading h1 {
@@ -566,8 +596,7 @@
         }
 
         @media (max-width: 1023.98px) {
-            .pwm-shell.is-compact .detail-header,
-            .pwm-shell.is-compact .detail-header-title {
+            .pwm-shell.is-compact .detail-header {
                 display: none !important;
             }
             .pwm-shell.is-compact .detail-compact-heading { display: block; }

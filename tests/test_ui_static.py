@@ -1417,9 +1417,14 @@ def test_responsive_shell_two_modes_and_actions_sheet() -> None:
     assert ".persona-subnav" in html and ".pwm-segmented" in html
     assert ".persona-grid > .col" in html
     # wrapper .container do app não limita a largura no modo compacto
-    assert "main.container.flow-container:has(> .pwm-shell.is-compact)" in html
+    # (classe reativa no app.js, sem depender de :has())
+    app = APP_JS.read_text(encoding="utf-8")
+    assert "'pwm-shell-container': auth.currentView === 'Dashboard'" in app
+    assert "main.container.flow-container.pwm-shell-container" in html
+    assert "flow-container:has(" not in html and ":has(> .pwm-shell" not in html
     assert "max-width: none;" in html
     assert "padding-left: 0;" in html and "padding-right: 0;" in html
+    assert ".catalog-tools, .catalog-actions { flex-wrap: wrap; max-width: 100%; }" in html
 
 
 def test_detail_context_compact_appbar_and_script_hierarchy() -> None:
@@ -1439,8 +1444,25 @@ def test_detail_context_compact_appbar_and_script_hierarchy() -> None:
     assert "detail-compact-heading" in scripts
     assert "detail-compact-heading" in addons
     assert "detail-compact-heading" in checklist
-    assert "detail-header" in scripts and "detail-header" in checklist
-    assert "detail-header-title" in addons
+    for src in (scripts, addons, checklist):
+        assert "detail-header" in src
+        assert "detail-header-row" in src
+        assert "detail-header-left" in src
+        assert "detail-header-main" in src
+        assert "detail-header-actions" in src
+    assert "detail-header-title" not in addons
+    assert '<i class="bi bi-puzzle me-1"></i>' not in addons
+
+    # Addons: modo global no catálogo (#tools), não no detalhe; ações no
+    # overflow compacto via detailContext
+    assert '<template #tools>' in addons
+    assert addons.index('<template #tools>') < addons.index('toggleMode(\'dialog\')')
+    assert addons.count('@click="toggleMode(') == 2
+    assert "store.downloadAddonEnvelope(configSource.value)" in addons
+    assert "configSource.value)" in addons
+    assert "pickImport" in addons
+    assert 'id: "download"' in addons and 'id: "load"' in addons
+    assert "bi-download" in addons and "bi-upload" in addons
 
     # app bar contextual
     assert "detailContext" in dash
@@ -1459,6 +1481,14 @@ def test_detail_context_compact_appbar_and_script_hierarchy() -> None:
     # menu/foco/escape
     assert "e.key === \"Escape\"" in dash and "closeDetailMenu(true)" in dash
     assert '[role="menuitem"]:not(:disabled)' in dash
+
+    # CSS compartilhado de header: esquerda flexível/truncada, ações fixas
+    assert ".detail-header-row" in html
+    assert "flex: 1 1 auto; min-width: 0;" in html
+    assert ".detail-header-actions" in html
+    assert "flex: 0 0 auto; flex-shrink: 0;" in html
+    assert ".detail-title" in html and "text-overflow: ellipsis;" in html
+    assert ".pwm-shell.is-compact .detail-header {" in html
 
     # D7: template rebaixado, seleção e lote compactos
     assert "scripts-template-row" in scripts
@@ -1562,6 +1592,22 @@ def test_log_lives_in_security_tab_only() -> None:
     assert "overflow-wrap: anywhere" in html
     assert "font-size: 12px" in html and "line-height: 1.5" in html
     assert "min-height: 48px" in html
+
+
+def test_catalog_export_import_icons_convention() -> None:
+    """Convenção do owner: Exportar = bi-upload; Importar = bi-download."""
+    personas = PERSONAS_VIEW.read_text(encoding="utf-8")
+    scripts = SCRIPTS_VIEW.read_text(encoding="utf-8")
+
+    assert '<i class="bi bi-upload me-1"></i>{{ t("personas.export") }}' in personas
+    assert 'bi-upload me-1"></i>{{ t("personas.exportOnly") }}' in personas
+    assert 'bi-upload me-1"></i>{{ t("personas.exportFull") }}' in personas
+    assert 'bi-download me-1"></i>{{ t("personas.import") }}' in personas
+    assert personas.count("bi-download") == 1
+
+    assert 'bi-upload me-1"></i>{{ t("scripts.export") }}' in scripts
+    assert 'bi-download me-1"></i>{{ t("scripts.import") }}' in scripts
+    assert 'bi-download me-1"></i>{{ t("scripts.importJson") }}' in scripts
 
 
 def test_ui_index_has_no_remote_assets() -> None:

@@ -26,7 +26,8 @@ const AppRoot = {
         return { auth };
     },
     template: `
-      <main class="container flow-container">
+      <main class="container flow-container"
+            :class="{ 'pwm-shell-container': auth.currentView === 'Dashboard' }">
         <div v-if="auth.currentView && auth.currentView !== 'Dashboard'"
              class="locale-auth">
           <LocaleSwitch />

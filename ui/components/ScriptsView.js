@@ -346,11 +346,11 @@ export default {
             <template #actions>
               <button class="btn btn-sm btn-outline-success"
                       :disabled="running" @click="store.exportScripts()">
-                <i class="bi bi-download me-1"></i>{{ t("scripts.export") }}
+                <i class="bi bi-upload me-1"></i>{{ t("scripts.export") }}
               </button>
               <button class="btn btn-sm btn-outline-primary"
                       :disabled="running" @click="pickImport">
-                <i class="bi bi-upload me-1"></i>{{ t("scripts.import") }}
+                <i class="bi bi-download me-1"></i>{{ t("scripts.import") }}
               </button>
               <button class="btn btn-sm btn-primary"
                       :disabled="running" @click="openCreate">
@@ -363,7 +363,7 @@ export default {
                 <i class="bi bi-plus-lg me-1"></i>{{ t("scripts.createFirst") }}
               </button>
               <button class="btn btn-sm btn-outline-primary" @click="pickImport">
-                <i class="bi bi-upload me-1"></i>{{ t("scripts.importJson") }}
+                <i class="bi bi-download me-1"></i>{{ t("scripts.importJson") }}
               </button>
             </template>
 
@@ -393,21 +393,21 @@ export default {
         <!-- ========================================================== Detalhe -->
         <template v-else>
           <div class="detail-header px-3 pt-2 border-bottom flex-shrink-0">
-            <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-1">
-              <div class="d-flex align-items-center gap-2 min-w-0">
+            <div class="detail-header-row mb-1">
+              <div class="detail-header-left">
                 <button class="btn btn-sm btn-outline-secondary flex-shrink-0"
                         :disabled="running" @click="closeDetail">
                   <i class="bi bi-arrow-left me-1"></i>{{ t("common.back") }}
                 </button>
-                <div class="min-w-0">
-                  <h6 class="mb-0 text-truncate">{{ current.title }}</h6>
+                <div class="detail-header-main">
+                  <h6 class="detail-title">{{ current.title }}</h6>
                   <div v-if="current.description"
-                       class="small text-secondary text-truncate">
+                       class="detail-description small text-secondary">
                     {{ current.description }}
                   </div>
                 </div>
               </div>
-              <div class="d-flex gap-2">
+              <div class="detail-header-actions">
                 <button class="btn btn-sm btn-outline-secondary"
                         @click="openEdit" :disabled="running">
                   <i class="bi bi-pencil me-1"></i>{{ t("scripts.edit") }}
