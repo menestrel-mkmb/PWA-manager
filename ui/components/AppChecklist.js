@@ -123,13 +123,13 @@ export default {
                 actions.push({
                     id: "rename",
                     label: t("appChecklist.rename"),
-                    icon: "bi-pencil",
+                    icon: "pwm-icon-rename",
                     onClick: renameCurrent,
                 });
                 actions.push({
                     id: "edit",
                     label: t("appChecklist.editSites"),
-                    icon: "bi-list-check",
+                    icon: "bi-pencil-square",
                     onClick: () => store.enterEditMode(current.value.id),
                 });
                 actions.push({
@@ -203,11 +203,11 @@ export default {
               <template v-else-if="current && !isAll">
                 <button class="btn btn-sm btn-outline-secondary"
                         :title="t('appChecklist.rename')" @click="renameCurrent">
-                  <i class="bi bi-pencil"></i>
+                  <i class="bi pwm-icon-rename"></i>
                 </button>
                 <button class="btn btn-sm btn-outline-primary"
                         :title="t('appChecklist.editSites')" @click="store.enterEditMode(current.id)">
-                  <i class="bi bi-list-check"></i>
+                  <i class="bi bi-pencil-square"></i>
                 </button>
                 <button class="btn btn-sm btn-outline-danger"
                         :title="t('appChecklist.delete')" @click="store.deletePersona(current.id)">

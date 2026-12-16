@@ -280,7 +280,7 @@ export default {
                     {
                         id: "edit",
                         label: t("scripts.edit"),
-                        icon: "bi-pencil",
+                        icon: "bi-pencil-square",
                         disabled: running.value,
                         onClick: openEdit,
                     },
@@ -410,7 +410,7 @@ export default {
               <div class="detail-header-actions">
                 <button class="btn btn-sm btn-outline-secondary"
                         @click="openEdit" :disabled="running">
-                  <i class="bi bi-pencil me-1"></i>{{ t("scripts.edit") }}
+                  <i class="bi bi-pencil-square me-1"></i>{{ t("scripts.edit") }}
                 </button>
                 <button class="btn btn-sm btn-outline-danger"
                         @click="removeScript" :disabled="running">

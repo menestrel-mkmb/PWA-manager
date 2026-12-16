@@ -1726,6 +1726,32 @@ def test_catalog_export_import_icons_convention() -> None:
     assert 'bi-download me-1"></i>{{ t("scripts.importJson") }}' in scripts
 
 
+def test_edit_and_rename_icons_convention() -> None:
+    """Editar = lápis em papel (bi-pencil-square); Renomear = glifo local
+    'a' + cursor de texto (pwm-icon-rename), inclusive no overflow compacto."""
+    checklist = APP_CHECKLIST.read_text(encoding="utf-8")
+    scripts = SCRIPTS_VIEW.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    assert ".pwm-icon-rename" in html
+    assert '.pwm-icon-rename::before' in html
+    assert 'content: "a";' in html
+    assert '.pwm-icon-rename::after' in html
+    assert 'content: "\\f2e2";' in html
+    assert "font-family: bootstrap-icons !important;" in html
+
+    assert checklist.count('icon: "pwm-icon-rename"') == 1
+    assert checklist.count('icon: "bi-pencil-square"') == 1
+    assert checklist.count('<i class="bi pwm-icon-rename"></i>') == 1
+    assert checklist.count('<i class="bi bi-pencil-square"></i>') == 1
+    assert "bi-list-check" not in checklist
+    assert 'class="bi bi-pencil"' not in checklist
+    assert "pwm-icon-rename" not in scripts
+    assert scripts.count('icon: "bi-pencil-square"') == 1
+    assert '<i class="bi bi-pencil-square me-1"></i>' in scripts
+    assert 'class="bi bi-pencil me-1"' not in scripts
+
+
 def test_ui_index_has_no_remote_assets() -> None:
     """A UI abre offline e não executa código de CDN (senha mestra)."""
     html = (UI / "index.html").read_text(encoding="utf-8")
