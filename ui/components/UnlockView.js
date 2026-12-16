@@ -101,7 +101,8 @@ export default {
                       @click="submit(true)">
                 <i class="bi bi-arrow-repeat me-1"></i>{{ t("unlock.sentinelButton") }}
               </button>
-              <div v-if="auth.errorMessage" class="alert alert-danger mt-3 py-2 mb-0">
+              <div v-if="auth.errorMessage" class="alert mt-3 py-2 mb-0"
+                   :class="auth.errorTone === 'warning' ? 'alert-warning' : 'alert-danger'">
                 {{ auth.errorMessage }}
               </div>
               <p v-if="auth.errorMessage && attemptedLen"

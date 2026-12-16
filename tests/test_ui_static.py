@@ -1426,6 +1426,36 @@ def test_auth_honest_login_and_trim() -> None:
     )
 
 
+def test_auth_error_tone_warning_for_divergent_master() -> None:
+    """Aviso laranja no login quando admin OK e mestra diferente; senha de
+    admin errada/outros erros continuam vermelhos."""
+    auth = AUTH_JS.read_text(encoding="utf-8")
+    unlock = UNLOCK_VIEW.read_text(encoding="utf-8")
+    login = (UI / "components" / "LoginView.js").read_text(encoding="utf-8")
+
+    assert 'const errorTone = ref("danger")' in auth
+    assert "errorTone, currentView" in auth
+    login_block = auth.split("async function login(password)", 1)[1].split(
+        "async function postDerivedKey", 1
+    )[0]
+    assert "errorTone.value = \"warning\"" in login_block
+    assert "errorTone.value = \"danger\"" in login_block
+    assert "if (e.status === 401)" in login_block
+    assert 't("login.masterDifferent")' in login_block
+    # resets relevantes
+    for fn in ("backToLogin", "ackSessionExpired", "onLockComplete"):
+        block = auth.split(f"function {fn}()", 1)[1].split("}", 1)[0]
+        assert 'errorTone.value = "danger"' in block, f"{fn} não resetou o tom"
+    unlock_block = auth.split("async function unlock(", 1)[1].split(
+        "function enterLockingMode", 1
+    )[0]
+    assert unlock_block.count('errorTone.value = "danger"') >= 2
+
+    assert "auth.errorTone === 'warning' ? 'alert-warning' : 'alert-danger'" in unlock
+    assert "auth.errorTone === 'warning' ? 'alert-warning' : 'alert-danger'" in login
+    assert "attemptHint" in unlock
+
+
 def test_responsive_tokens_targets_safe_area_and_motion() -> None:
     """responsive-ui D10/D11: viewport-fit, tokens de contraste, alvos ≥44px,
     foco visível, reduced motion e helpers de safe-area."""
