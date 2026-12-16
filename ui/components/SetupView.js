@@ -5,10 +5,9 @@ import { computed, ref, watch } from "vue";
 import { useAuthStore } from "../stores/auth.js";
 import { Api } from "../lib/api.js";
 import { CryptoUtil, trimPasswordEdges } from "../lib/crypto.js";
+import { t } from "../lib/i18n.js";
 import { scorePassword } from "../lib/strength.js";
 import PasswordPairFields from "./PasswordPairFields.js";
-
-const ENCRYPTED_PROFILES = "Perfis criptografados detectados — a migração de chaves anteriores deve ser feita.";
 
 // Mesmo helper do CLI (pwm/vault.py: salt[:8].hex()) — "cara-crachá"
 function saltFp(saltB64) {
@@ -75,24 +74,13 @@ export default {
             if (mode.value !== "blocked") return null;
             if (!vaultPresent.value && aesTotal.value > 0) {
                 return {
-                    title: "Bloqueio: cofre ausente com arquivos protegidos",
-                    body: "O vault.json está ausente, mas existem arquivos "
-                        + ".aes criptografados neste diretório de dados. "
-                        + ENCRYPTED_PROFILES + " "
-                        + "Avançar causaria perda irrecuperável dos dados. "
-                        + "Escape: recolocar vault.json e key-sentinel.aes "
-                        + "(do backup dos dados) ou recomeçar manualmente — "
-                        + "apague os .aes e recrie o cofre do zero.",
+                    title: t("setup.blocked.vaultMissing.title"),
+                    body: t("setup.blocked.vaultMissing.body"),
                 };
             }
             return {
-                title: "Bloqueio: backup incompleto",
-                body: "Existem arquivos .aes, mas a sentinela nunca foi "
-                    + "confirmada nesta instalação (backup restaurado pela "
-                    + "metade ou cofre divergente). " + ENCRYPTED_PROFILES
-                    + " Não avance às cegas: "
-                    + "restaure também vault.json/key-sentinel.aes, ou "
-                    + "recomece manualmente.",
+                title: t("setup.blocked.incomplete.title"),
+                body: t("setup.blocked.incomplete.body"),
             };
         });
 
@@ -112,17 +100,17 @@ export default {
                 );
                 let params;
                 if (!vaultPresent.value) {
-                    phase.value = "Criando cofre e senha de administrador…";
+                    phase.value = t("setup.phase.creatingVault");
                     const res = await Api.post("/setup/initialize", {
                         admin_password: admin,
                     });
                     params = res.crypto_params;
                 } else {
-                    phase.value = "Gravando nova senha de administrador…";
+                    phase.value = t("setup.phase.writingAdmin");
                     await Api.post("/setup/admin-password", { admin_password: admin });
                     params = await Api.get("/config/crypto-params");
                 }
-                phase.value = "Derivando chave (PBKDF2, neste navegador)…";
+                phase.value = t("setup.phase.deriving");
                 const aesKey = await CryptoUtil.deriveKey(
                     master, params.salt_b64, params.iterations,
                 );
@@ -147,7 +135,7 @@ export default {
                 await Api.post("/setup/admin-password", {
                     admin_password: trimPasswordEdges(pwd.value),
                 });
-                successMsg.value = "Senha de administrador atualizada.";
+                successMsg.value = t("setup.adminReset.success");
             } catch (e) {
                 errorMsg.value = e.message;
             }
@@ -188,7 +176,7 @@ export default {
             restoreError.value = "";
             restoreSuccess.value = "";
             try {
-                phase.value = "Derivando chave do backup (neste navegador)…";
+                phase.value = t("setup.phase.derivingBackup");
                 const aesKey = await CryptoUtil.deriveKey(
                     trimPasswordEdges(restorePwd.value),
                     bundleInfo.value.salt_b64,
@@ -200,8 +188,7 @@ export default {
                 await Api.request("/setup/restore-backup", {
                     method: "POST", body: fd, headers: {},
                 });
-                restoreSuccess.value = "Backup restaurado. Agora defina a senha "
-                    + "(a MESMA do backup, para os dados continuar abrindo).";
+                restoreSuccess.value = t("setup.restoreSuccess");
                 // Recarrega a matriz: com vault restaurado o próximo passo é
                 // admin-password (S4), não initialize.
                 const st = await Api.get("/setup/state");
@@ -210,8 +197,7 @@ export default {
             } catch (e) {
                 restoreError.value = e.message
                     + (e.message.includes("senha") || e.message.includes("salt")
-                        ? " — se você restaurou um backup antigo, as senhas não "
-                          + "coincidem: é preciso a senha ANTIGA do backup."
+                        ? t("setup.restoreErrorHint")
                         : "");
             }
             restoreBusy.value = false;
@@ -230,9 +216,9 @@ export default {
             bundleInfo, localSaltFp, restorePwd, restoreBusy, restoreError,
             restoreSuccess, mode, vaultPresent, aesTotal, encryptedProfiles,
             meter, meterAdmin, meterMaster, passwordFormOk, guide,
-            saltMismatch, ENCRYPTED_PROFILES,
+            saltMismatch,
             submitPassword, submitAdminReset, onBundlePicked, submitRestore,
-            saltFp,
+            saltFp, t,
         };
     },
     template: `
@@ -252,23 +238,20 @@ export default {
             <!-- Reset de admin (S3/S4) -->
             <template v-else-if="mode === 'admin_reset' && !successMsg">
               <h4 class="card-title text-center mb-2">
-                <i class="bi bi-person-lock me-2"></i>Redefinir senha de administrador
+                <i class="bi bi-person-lock me-2"></i>{{ t("setup.adminReset.title") }}
               </h4>
-              <p class="text-secondary small mb-3">
-                O cofre está íntegro — falta só a senha de administrador.
-                A senha mestre NÃO muda aqui.
-              </p>
+              <p class="text-secondary small mb-3">{{ t("setup.adminReset.description") }}</p>
               <div v-if="encryptedProfiles" class="alert alert-warning py-2 small">
-                {{ ENCRYPTED_PROFILES }}
-                <div class="mt-1">O reset grava só o hash — não toca no cofre.</div>
+                {{ t("setup.encryptedProfiles") }}
+                <div class="mt-1">{{ t("setup.adminReset.hashOnly") }}</div>
               </div>
               <form @submit.prevent="submitAdminReset">
                 <PasswordPairFields v-model="pwd" v-model:second="pwd2"
-                                    label="Nova senha de administrador"
+                                    :label="t('setup.adminReset.newPassword')"
                                     class="mb-3" :disabled="busy" />
                 <button type="submit" class="btn btn-primary w-100"
                         :disabled="busy || !meter.ok || pwd !== pwd2 || !pwd">
-                  {{ busy ? 'Gravando…' : 'Definir senha' }}
+                  {{ busy ? t("setup.adminReset.saving") : t("setup.adminReset.submit") }}
                 </button>
               </form>
               <div v-if="errorMsg" class="alert alert-danger mt-3 py-2 mb-0">
@@ -279,41 +262,32 @@ export default {
             <template v-else-if="mode === 'admin_reset' && successMsg">
               <div class="alert alert-success">{{ successMsg }}</div>
               <button class="btn btn-primary w-100" @click="auth.backToLogin()">
-                Ir para o login
+                {{ t("setup.goToLogin") }}
               </button>
             </template>
 
             <!-- Onboarding (S1, ou S4 pós-restore) -->
             <template v-else>
               <h4 class="card-title text-center mb-2">
-                <i class="bi bi-shield-lock me-2"></i>Configuração inicial
+                <i class="bi bi-shield-lock me-2"></i>{{ t("setup.title") }}
               </h4>
-              <p class="text-secondary small text-center mb-3">
-                A senha <strong>mestre</strong> é derivada <em>neste navegador</em>
-                (zero-knowledge): <strong>não pode ser recuperada</strong> —
-                guarde também <code>vault.json</code> e <code>key-sentinel.aes</code>
-                (backup dos dados) além de lembrar a senha.
-              </p>
+              <p class="text-secondary small text-center mb-3">{{ t("setup.intro") }}</p>
 
               <ul class="nav nav-pills nav-fill mb-3">
                 <li class="nav-item">
                   <button class="nav-link py-1" :class="{ active: tab === 'password' }"
-                          @click="tab = 'password'">Criar senha</button>
+                          @click="tab = 'password'">{{ t("setup.tab.createPassword") }}</button>
                 </li>
                 <li class="nav-item">
                   <button class="nav-link py-1" :class="{ active: tab === 'restore' }"
-                          @click="tab = 'restore'">Restaurar backup</button>
+                          @click="tab = 'restore'">{{ t("setup.tab.restoreBackup") }}</button>
                 </li>
               </ul>
 
               <div v-if="tab === 'password' && encryptedProfiles"
                    class="alert alert-warning">
-                <div><strong>{{ ENCRYPTED_PROFILES }}</strong></div>
-                <div class="small mt-1">
-                  Restaure o backup ou abra os <code>.aes</code> com a senha
-                  mestra antiga (CLI). Criar uma mestra nova agora deixaria
-                  esses perfis inacessíveis.
-                </div>
+                <div><strong>{{ t("setup.encryptedProfiles") }}</strong></div>
+                <div class="small mt-1">{{ t("setup.encrypted.warning") }}</div>
               </div>
 
               <form v-if="tab === 'password' && !encryptedProfiles"
@@ -322,70 +296,65 @@ export default {
                   <input class="form-check-input" type="checkbox"
                          id="same-pwd" v-model="samePassword">
                   <label class="form-check-label" for="same-pwd">
-                    Usar a mesma senha para administrador e mestre
-                    <span class="badge bg-primary">recomendado</span>
+                    {{ t("setup.samePassword") }}
+                    <span class="badge bg-primary">{{ t("setup.recommended") }}</span>
                   </label>
                 </div>
 
                 <PasswordPairFields v-if="samePassword"
                                     v-model="pwd" v-model:second="pwd2"
-                                    label="Senha única"
+                                    :label="t('setup.singlePassword')"
                                     class="mb-3" :disabled="busy" />
 
                 <template v-else>
                   <PasswordPairFields v-model="adminPwd"
                                       v-model:second="adminPwd2"
-                                      label="Senha de administrador (login)"
-                                      confirm-label="Confirmar senha de administrador"
+                                      :label="t('setup.adminPassword')"
+                                      :confirm-label="t('setup.confirmAdminPassword')"
                                       class="mb-2" :disabled="busy" />
                   <PasswordPairFields v-model="masterPwd"
                                       v-model:second="masterPwd2"
-                                      label="Senha mestre (cofre)"
-                                      confirm-label="Confirmar senha mestre"
+                                      :label="t('setup.masterPassword')"
+                                      :confirm-label="t('setup.confirmMasterPassword')"
                                       class="mb-3" :disabled="busy" />
                 </template>
 
                 <button type="submit" class="btn btn-primary w-100"
                         :disabled="busy || !passwordFormOk">
-                  {{ busy ? (phase || 'Processando…') : 'Criar e entrar' }}
+                  {{ busy ? (phase || t("common.processing")) : t("setup.createAndEnter") }}
                 </button>
               </form>
 
               <div v-if="tab === 'restore'">
                 <div class="mb-2">
-                  <label class="form-label">Arquivo do backup (.tar.gz)</label>
+                  <label class="form-label">{{ t("setup.backupFile") }}</label>
                   <input type="file" class="form-control" accept=".gz,.tar.gz"
                          :disabled="restoreBusy" @change="onBundlePicked">
                 </div>
 
                 <div v-if="bundleInfo" class="alert alert-info py-2 small">
-                  <div><strong>Cara-crachá do backup:</strong>
+                  <div><strong>{{ t("setup.backupFingerprint") }}</strong>
                     <code>{{ saltFp(bundleInfo.salt_b64) }}</code></div>
                   <div v-if="localSaltFp">
-                    <strong>Cara-crachá local:</strong> <code>{{ localSaltFp }}</code>
+                    <strong>{{ t("setup.localFingerprint") }}</strong> <code>{{ localSaltFp }}</code>
                   </div>
                   <div v-if="saltMismatch" class="text-warning mt-1">
                     <i class="bi bi-exclamation-triangle me-1"></i>
-                    Salt divergente — este backup veio de OUTRA instalação.
-                    Restaurar é possível, mas os dados só abrem com a senha
-                    ANTIGA deste backup.
+                    {{ t("setup.saltMismatch") }}
                   </div>
                 </div>
 
                 <div class="mb-2">
-                  <label class="form-label">Senha do backup (a mesma de quando exportou)</label>
+                  <label class="form-label">{{ t("setup.backupPassword") }}</label>
                   <input type="password" class="form-control" v-model="restorePwd"
                          autocomplete="off" :disabled="restoreBusy"
                          placeholder="********" required>
                 </div>
-                <p class="form-text mb-3">
-                  Trocar a senha NÃO acontece aqui — depois do login, em
-                  <strong>Segurança</strong>.
-                </p>
+                <p class="form-text mb-3">{{ t("setup.changePasswordHint") }}</p>
                 <button class="btn btn-primary w-100"
                         :disabled="restoreBusy || !bundleInfo || !restorePwd"
                         @click="submitRestore">
-                  {{ restoreBusy ? 'Restaurando…' : 'Restaurar backup' }}
+                  {{ restoreBusy ? t("setup.restoring") : t("setup.restoreBackup") }}
                 </button>
               </div>
 

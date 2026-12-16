@@ -5,6 +5,7 @@
 // recarrega /effective/state a cada progresso/complete do apply.
 import { computed, onMounted, ref, watch } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
+import { t } from "../lib/i18n.js";
 import PendingActions from "./PendingActions.js";
 
 export default {
@@ -31,26 +32,26 @@ export default {
         const chips = computed(() => {
             const s = summary.value;
             return [
-                { label: "ativos", n: s.active, cls: "bg-success" },
-                { label: "inativos", n: s.inactive, cls: "bg-secondary" },
-                { label: "descifrados", n: s.decrypted, cls: "bg-primary" },
-                { label: "cifrados", n: s.encrypted, cls: "bg-dark" },
-                { label: "faltantes", n: s.missing, cls: "bg-danger" },
+                { label: t("resultante.active"), n: s.active, cls: "bg-success" },
+                { label: t("resultante.inactive"), n: s.inactive, cls: "bg-secondary" },
+                { label: t("resultante.decrypted"), n: s.decrypted, cls: "bg-primary" },
+                { label: t("resultante.encrypted"), n: s.encrypted, cls: "bg-dark" },
+                { label: t("resultante.missing"), n: s.missing, cls: "bg-danger" },
             ];
         });
 
         function stateBadge(site) {
             switch (site.profile_state) {
                 case "decrypted":
-                    return { cls: "bg-success", text: "Descifrada \u2713" };
+                    return { cls: "bg-success", text: t("resultante.decryptedBadge") };
                 case "encrypted":
                     return site.active
-                        ? { cls: "bg-warning text-dark", text: "Cifrada \u2192 pendente" }
-                        : { cls: "bg-secondary", text: "Cifrada" };
+                        ? { cls: "bg-warning text-dark", text: t("resultante.encryptedPending") }
+                        : { cls: "bg-secondary", text: t("resultante.encryptedBadge") };
                 case "both":
-                    return { cls: "bg-danger", text: "Conflito (dir + .aes)" };
+                    return { cls: "bg-danger", text: t("resultante.conflict") };
                 default:
-                    return { cls: "bg-secondary", text: "Sem perfil" };
+                    return { cls: "bg-secondary", text: t("resultante.noProfile") };
             }
         }
 
@@ -59,7 +60,7 @@ export default {
         }
 
         function status(item) {
-            return item.in_use ? "em uso" : "obsoleto";
+            return item.in_use ? t("pending.inUse") : t("pending.stale");
         }
 
         onMounted(async () => {
@@ -75,7 +76,7 @@ export default {
 
         return {
             store, sub, v, encryptRows, decryptRows, pendingCount,
-            activeSites, summary, chips, stateBadge, appNames, status,
+            activeSites, summary, chips, stateBadge, appNames, status, t,
         };
     },
     template: `
@@ -86,13 +87,13 @@ export default {
             <li class="nav-item" v-if="!store.installMode">
               <button class="nav-link py-1 px-2"
                       :class="{ active: sub === 'estado' }"
-                      @click="sub = 'estado'">Estado atual</button>
+                      @click="sub = 'estado'">{{ t("resultante.currentState") }}</button>
             </li>
             <li class="nav-item">
               <button class="nav-link py-1 px-2"
                       :class="{ active: sub === 'pendentes' }"
                       @click="sub = 'pendentes'">
-                Pendentes ({{ pendingCount }})
+                {{ t("resultante.pendingTab", { count: pendingCount }) }}
               </button>
             </li>
           </ul>
@@ -108,10 +109,10 @@ export default {
             </div>
 
             <div v-if="v.last_apply" class="small text-secondary mb-3">
-              Última reconciliação:
-              <strong>{{ v.last_apply.ok ? 'concluída' : 'com falha' }}</strong>
+              {{ t("resultante.lastApply") }}
+              <strong>{{ v.last_apply.ok ? t("resultante.completed") : t("resultante.failed") }}</strong>
               <span v-if="summary.failed_last">
-                — {{ summary.failed_last }} falha(s)
+                — {{ t("resultante.failures", { count: summary.failed_last }) }}
               </span>
             </div>
 
@@ -119,10 +120,12 @@ export default {
               <div v-for="s in activeSites" :key="s.app_id" class="app-row">
                 <span class="app-name">{{ s.name }}</span>
                 <span v-if="s.orphan" class="badge bg-warning text-dark"
-                      style="font-size:0.65rem;">sem persona</span>
+                      style="font-size:0.65rem;">{{ t("resultante.noPersona") }}</span>
                 <span v-else class="badge bg-secondary" style="font-size:0.65rem;"
                       :title="s.personas.join(', ')">
-                  {{ s.personas.length }} {{ s.personas.length === 1 ? 'persona' : 'personas' }}
+                  {{ s.personas.length === 1
+                      ? t("resultante.siteCount", { count: s.personas.length })
+                      : t("resultante.siteCountPlural", { count: s.personas.length }) }}
                 </span>
                 <span class="badge ms-1" :class="stateBadge(s).cls"
                       style="font-size:0.65rem;">
@@ -131,7 +134,7 @@ export default {
               </div>
             </div>
             <div v-else class="text-center text-secondary py-5">
-              Nenhum site ativo.
+              {{ t("resultante.noActiveSites") }}
             </div>
           </template>
 
@@ -139,14 +142,14 @@ export default {
           <template v-else>
             <div v-if="pendingCount === 0" class="text-center text-secondary py-5">
               <i class="bi bi-check2-circle display-4 d-block mb-3"></i>
-              Nada pendente — estado convergido
+              {{ t("resultante.nonePending") }}
             </div>
 
             <template v-else>
               <div v-if="encryptRows.length" class="mb-4">
                 <h6 class="border-bottom pb-1">
                   <i class="bi bi-shield-lock-fill me-1"></i>
-                  Pendentes de criptografia ({{ encryptRows.length }})
+                  {{ t("resultante.pendingEncrypt", { count: encryptRows.length }) }}
                 </h6>
                 <div v-for="it in encryptRows" :key="it.id" class="app-row">
                   <div class="flex-grow-1">
@@ -166,12 +169,12 @@ export default {
               <div v-if="decryptRows.length">
                 <h6 class="border-bottom pb-1">
                   <i class="bi bi-unlock me-1"></i>
-                  Pendentes de descriptografia ({{ decryptRows.length }})
+                  {{ t("resultante.pendingDecrypt", { count: decryptRows.length }) }}
                 </h6>
                 <div v-for="it in decryptRows" :key="it.profile_id" class="app-row">
                   <div class="flex-grow-1">
                     <strong>{{ it.label }}</strong>
-                    <span class="badge bg-info text-dark ms-1">aguardando descriptografar</span>
+                    <span class="badge bg-info text-dark ms-1">{{ t("resultante.awaitingDecrypt") }}</span>
                     <div v-if="appNames(it)" class="text-muted small">
                       {{ appNames(it) }}
                     </div>

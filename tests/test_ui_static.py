@@ -5,6 +5,7 @@ qualquer `PWM_PORT` (multi-user / porta alternativa). Um fallback fixo para
 `127.0.0.1:8765` faria a UI de um usuário falar com a instância de OUTRO
 usuário na 8765.
 """
+import json
 import re
 from pathlib import Path
 
@@ -156,14 +157,16 @@ def test_session_expired_modal_is_mounted_at_root() -> None:
 
 
 def test_session_expired_modal_texts() -> None:
-    """Texto pedido pelo usuário (2026-09-29)."""
+    """Textos pedidos pelo usuário (2026-09-29), agora via catálogo."""
     src = EXPIRED_MODAL.read_text(encoding="utf-8")
 
-    assert "Sua sessão expirou" in src
-    assert "Por favor, entre novamente" in src
+    assert 't("sessionExpired.message")' in src
+    assert 't("sessionExpired.pleaseLogin")' in src
     assert "ackSessionExpired()" in src
     # sem dismiss no backdrop: só o OK fecha
     assert "@click.self" not in src
+    assert _locale("pt-br.json")["sessionExpired.message"] == "Sua sessão expirou"
+    assert _locale("en-us.json")["sessionExpired.message"] == "Your session expired"
 
 
 def test_firefoxpwa_banner_on_dashboard() -> None:
@@ -202,7 +205,7 @@ def test_login_view_focuses_input_on_mount() -> None:
     assert '@submit.prevent="submit"' in src
     assert 'type="submit"' in src
     # o ref precisa ser exposto pelo setup para o binding do template funcionar
-    assert "return { auth, password, busy, submit, field, attemptedLen };" in src
+    assert "return { auth, password, busy, submit, field, attemptedLen, t };" in src
 
 
 def test_unlock_view_focuses_input_on_mount() -> None:
@@ -214,7 +217,7 @@ def test_unlock_view_focuses_input_on_mount() -> None:
     assert '@submit.prevent="submit"' in src
     assert 'type="submit"' in src
     # o ref precisa ser exposto pelo setup para o binding do template funcionar
-    assert "return { auth, masterPassword, busy, phase, submit, field" in src
+    assert "auth, masterPassword, busy, phase, submit, field," in src
 
 
 # ------------- indicadores de reconciliação + aba Resultante (plano UX) ------
@@ -259,14 +262,14 @@ def test_resultante_view_sections_and_install_mode_hidden() -> None:
     """Sub-abas e labels da conferência (decisão 1: oculta em instalação)."""
     src = RESULTANTE_VIEW.read_text(encoding="utf-8")
 
-    assert "Estado atual" in src
-    assert "Pendentes de criptografia" in src
-    assert "Pendentes de descriptografia" in src
+    assert 't("resultante.currentState")' in src
+    assert 't("resultante.pendingEncrypt"' in src
+    assert 't("resultante.pendingDecrypt"' in src
     assert "v-if=\"!store.installMode\"" in src, (
         "sub-aba 'Estado atual' não some no modo instalação"
     )
-    assert "Nada pendente — estado convergido" in src
-    assert "sem persona" in src, "badge de órfão ausente"
+    assert 't("resultante.nonePending")' in src
+    assert 't("resultante.noPersona")' in src, "badge de órfão ausente"
 
 
 def test_pending_actions_extracted_and_shared() -> None:
@@ -294,7 +297,7 @@ def test_dashboard_has_personas_resultante_tabs() -> None:
     side = (UI / "components" / "PersonaSidebar.js").read_text(encoding="utf-8")
 
     assert "ResultanteView" in src, "página Resultante não montada"
-    assert ">Personas</button>" in src, "aba Personas ausente"
+    assert 't("nav.personas")' in src, "aba Personas ausente"
     assert ">Estado Atual</button>" not in src, (
         "a aba Estado Atual deveria virar página de Personas"
     )
@@ -310,7 +313,7 @@ def test_dashboard_has_personas_resultante_tabs() -> None:
     )
     # entrada fixa "Estado atual" no menu lateral de personas
     assert "selectEstadoAtual" in side, "entrada 'Estado atual' ausente na sidebar"
-    assert "Estado atual" in side
+    assert 't("nav.currentState")' in side
 
 
 def test_store_polls_status_and_loads_effective_state() -> None:
@@ -325,7 +328,7 @@ def test_store_polls_status_and_loads_effective_state() -> None:
     # POST rápido + runApply com título customizado (toggle/persona/sites)
     assert "function runApply(opts = {})" in store
     assert "await runApply({" in store
-    assert "Modo instalação ATIVADO — descriptografando perfis" in store
+    assert "dashboard.install.applyEnabled" in store
     # marcador lido no load()
     assert "st.apply" in store
 
@@ -427,7 +430,7 @@ def test_dashboard_has_scripts_tab() -> None:
     src = DASHBOARD_JS.read_text(encoding="utf-8")
 
     assert "ScriptsView" in src, "aba Scripts não montada"
-    assert ">Scripts</button>" in src, "aba Scripts ausente no nav-tabs"
+    assert 't("nav.scripts")' in src, "aba Scripts ausente no nav-tabs"
     assert "selectTab('scripts')" in src
     assert "store.loadScripts()" in src, "refresh ao abrir a aba ausente"
     # guarda de modo edição preservada
@@ -453,10 +456,10 @@ def test_scripts_view_wired_to_store() -> None:
         assert fn in store, f"{fn} ausente na store"
     assert 'Api.get("/scripts")' in store
     # D1: linha fixa do template fora do checkbox em lote
-    assert "Template — perfis novos" in view
-    assert "Adicionar ao template" in view
-    assert "Adicionar aos selecionados" in view
-    assert "Remover dos selecionados" in view
+    assert 't("scripts.templateTitle")' in view
+    assert 't("scripts.templateAdd")' in view
+    assert 't("scripts.addSelected"' in view
+    assert 't("scripts.removeSelected"' in view
     # modal próprio, sem diálogo nativo
     assert "pwm-modal" in view
     assert not NATIVE_DIALOG.search(view), "diálogo nativo em ScriptsView.js"
@@ -469,8 +472,8 @@ def test_scripts_view_orients_unavailable_targets() -> None:
     de que o efeito chega no reinício (docs/refactor-async-life-cycles.md, §2.3)."""
     view = SCRIPTS_VIEW.read_text(encoding="utf-8")
 
-    assert "em uso" in view
-    assert "ao reiniciar o app" in view
+    assert 't("scripts.inUse")' in view
+    assert 't("scripts.inUseWarning"' in view
     assert "serão pulados" not in view, "em uso voltou a ser skip"
     # guarda anti-reentrada: botões travam com activity em andamento
     assert ':disabled="running' in view
@@ -485,11 +488,11 @@ def test_scripts_v11_cards_and_portability_ui() -> None:
     # grid de cards (E6): sem seleção = catálogo, clique = detalhe
     assert "script-card" in view, "card de script ausente"
     assert "row-cols" in view, "grid responsivo ausente"
-    assert "Voltar" in view, "volta do detalhe ausente"
+    assert 't("common.back")' in view, "volta do detalhe ausente"
     assert "closeScriptDetail" in view and "function closeScriptDetail" in store
 
     # export/import JSON (E4/E5)
-    assert "Exportar" in view and "Importar" in view
+    assert 't("scripts.export")' in view and 't("scripts.import")' in view
     assert 'type="file"' in view, "input de arquivo do import ausente"
     for fn in ("function exportScripts", "function importScripts"):
         assert fn in store, f"{fn} ausente na store"
@@ -510,8 +513,8 @@ def test_scripts_v2_conflict_indication() -> None:
     """v2/B: badge 'conflito' por site + 'conflito detectado' no aplicar."""
     view = SCRIPTS_VIEW.read_text(encoding="utf-8")
 
-    assert "conflito detectado" in view, "aviso junto do aplicar ausente"
-    assert 'divergent: "conflito"' in view, "label do badge por site ausente"
+    assert 't("scripts.conflictDetected")' in view, "aviso junto do aplicar ausente"
+    assert 'divergent: "scripts.status.divergent"' in view, "label do badge por site ausente"
     assert "conflictSelected" in view, "computed conflictSelected ausente"
     # seleção em lote (marcar todos) passa pelo mesmo computed
     assert "conflictSelected" in view.split("Adicionar aos selecionados")[0]
@@ -528,7 +531,7 @@ def test_dashboard_has_addons_tab() -> None:
     src = DASHBOARD_JS.read_text(encoding="utf-8")
 
     assert "AddonsView" in src, "aba Add-ons não montada"
-    assert ">Add-ons</button>" in src, "aba Add-ons ausente no nav-tabs"
+    assert 't("nav.addons")' in src, "aba Add-ons ausente no nav-tabs"
     assert "selectTab('addons')" in src
     assert "store.loadAddons()" in src, "refresh ao abrir a aba ausente"
     html = (UI / "index.html").read_text(encoding="utf-8")
@@ -563,17 +566,17 @@ def test_addons_view_wired_to_store() -> None:
     assert "addonCapture.value = null" in store
 
     # captura (D2: POR LINHA no grupo 1) + download/upload do envelope
-    assert "Capturar config" in view
-    assert "Baixar JSON" in view
-    assert "Carregar JSON" in view
+    assert 't("addons.capture")' in view
+    assert 't("addons.downloadJson")' in view
+    assert 't("addons.loadJson")' in view
     assert "pwm-addon-" in store  # nome do arquivo baixado
 
     # hover explicativo (pedido do usuário 2026-10-13): linha inteira +
     # botão de download sem config
-    assert "Capture a configuração de um site para exportá-la" in view
-    assert "Store ausente — abra o PWA uma vez" in view
-    assert "Perfil em uso — feche o PWA" in view
-    assert "add-on sem storage" in view
+    assert "addons.downloadJsonEmpty" in view
+    assert 't("addons.hint.storeMissingRow")' in view
+    assert 't("addons.hint.inUseRow")' in view
+    assert 't("addons.hint.storagelessRow")' in view
     assert "storageless" in view
 
     # add-on sem storage vira controlo só de instalação (2026-10-13):
@@ -582,7 +585,8 @@ def test_addons_view_wired_to_store() -> None:
 
     # docs/addons-ui-v2.md: dois grupos + ações condicionais (D1/D4/D7)
     assert "groupInstalled" in view and "groupNew" in view
-    assert "Instalado (" in view and "Não instalado (" in view
+    assert 't("addons.groupInstalled"' in view
+    assert 't("addons.groupNew"' in view
 
     # docs/addons-ui-v2.md §0/D14: os dois modos de instalação (o seed sai
     # da UI; "Injetar add-on com config" fica escondido até a fase config)
@@ -597,10 +601,10 @@ def test_addons_view_wired_to_store() -> None:
         'localStorage.getItem("pwm.addons.installMode")' in store
     )  # Q4: modo/consent persistem em localStorage
     assert 'mode: "dialog"' in store and 'mode: "silent"' in store
-    assert "Instalar nos selecionados (fila 1-a-1" in view
-    assert "Registrar na policy" in view
-    assert "Cancelar pendente" in view
-    assert "Injetar config nos selecionados" in view
+    assert 't("addons.installSelected"' in view
+    assert 't("addons.dialog.registerPolicy")' in view
+    assert 't("addons.cancelPending")' in view
+    assert 't("addons.injectSelected"' in view
     assert (
         "Injetar add-on com config" not in view.replace(
             "Injetar add-on com config", ""
@@ -610,14 +614,16 @@ def test_addons_view_wired_to_store() -> None:
     )  # escondido até a fase de config (D14; comentário §0 é aceitável)
 
     # modal de consentimento do modo silencioso (texto do usuário, verbatim)
-    for txt in (
-        "bloatware",
-        "Eu entendo e quero continuar",
-        "Cancelar, voltar a autorização individual",
+    pt = _locale("pt-br.json")
+    for key in (
+        "addons.silentWarning",
+        "addons.consent.understand",
+        "addons.consent.cancel",
     ):
-        assert txt in view, f"texto do modal ausente: {txt}"
+        assert key in view, f"texto do modal ausente: {key}"
+    assert "bloatware" in pt["addons.silentWarning"].lower()
 
-    assert "Config capturada de:" in view  # indicador (D3)
+    assert 't("addons.configCaptured"' in view  # indicador (D3)
     assert "Importar nos selecionados" not in view  # lote único removido
     assert "stage0Backup" in view and "seededInSession" in view  # stage 0 (D8)
     assert "verifyAddon(item" not in view and "doVerify" not in view  # D9
@@ -658,7 +664,7 @@ def test_addons_cards_catalog_ui() -> None:
     assert "addon-card" in view, "card de add-on ausente"
     assert "row-cols" in view, "grid responsivo ausente"
     assert "cardSummary" in view, "linha de resumo do card ausente"
-    assert "Voltar" in view, "volta do detalhe ausente"
+    assert 't("common.back")' in view, "volta do detalhe ausente"
     assert "closeAddonDetail" in view and "function closeAddonDetail" in store
 
     # seleção vive na store (espelho de selectedScriptId/closeScriptDetail)
@@ -669,7 +675,7 @@ def test_addons_cards_catalog_ui() -> None:
     assert "form-select" not in view, "dropdown secundário do detalhe voltou"
 
     # estado vazio + CSS do card
-    assert "Nenhum add-on com storage encontrado" in view
+    assert "addons.empty" in view
     assert ".addon-card" in html
 
     assert not NATIVE_DIALOG.search(view), "diálogo nativo em AddonsView.js"
@@ -766,8 +772,8 @@ def test_dialog_install_manual_fallback_toast() -> None:
     assert 'r.via || "").includes("start-url")' in src.replace("(", "").replace(
         '(r.via || "").includes', '(r.via || "").includes'
     ) or 'includes("start-url")' in src, "branch de reserva ausente"
-    assert "abra o PWA pelo atalho" in src, "toast do fallback manual ausente"
-    assert "start_url como reserva" in src, "log do launch+start-url ausente"
+    assert "addons.toast.openedManual" in src, "toast do fallback manual ausente"
+    assert "addons.log.openedReserve" in src, "log do launch+start-url ausente"
     # mensagem antiga (prejudicada pelo incidente) não deve voltar
     assert "Sem display no serviço" not in src
 
@@ -865,19 +871,19 @@ def test_remove_policy_button_and_action() -> None:
     # cabeçalho do grupo 1 (lote) vem antes da primeira linha
     # (template p/ ignorar o label do confirm no setup)
     tmpl = view.split("template: `", 1)[1]
-    g1_header = tmpl.index("Injetar config nos selecionados")
-    assert g1_header < tmpl.index("Remover policy AMO"), (
+    g1_header = tmpl.index('t("addons.injectSelected"')
+    assert g1_header < tmpl.index('t("addons.dialog.removePolicy")'), (
         "botão de lote do grupo instalado ausente"
     )
     # ação é global — confirmação avisa (policy é por runtime, não por perfil)
-    assert "AÇÃO GLOBAL" in view
+    assert "AÇÃO GLOBAL" in _locale("pt-br.json")["addons.confirm.removePolicy"]
     # detalhe sempre sincroniza policy_active (abre sem row awaiting também)
     assert "policyActive.value = !!(r && r.policy_active)" in view
 
     store = _dashboard_store_src()
     assert "async function removeAddonPolicy(" in store
     assert '"/addons/policy-remove"' in store
-    assert "permanecem" in store  # toast honesto: não desinstala
+    assert "addons.toast.policyRemovedKeep" in store  # toast honesto: não desinstala
 
 
 # ------------- normalização de UI entre entidades (normalize-ui) --------------
@@ -1013,12 +1019,15 @@ def test_persona_detail_page_actions() -> None:
     assert "dialog.prompt(" in src, "renomear não passa pelo prompt"
     assert "enterEditMode" in src, "ação editar ausente"
     assert "deletePersona" in src, "ação excluir ausente"
-    assert "Salvar e Sair" in src and "Cancelar" in src, "fluxo de edição incompleto"
+    assert 't("common.save")' in src and 't("common.cancel")' in src, (
+        "fluxo de edição incompleto"
+    )
 
     # D8: seções explícitas com botões, em vez de checkboxes
-    assert "Na persona" in src and "Fora da persona" in src, "seções da edição ausentes"
-    assert "Adicionar à persona" in src, "botão adicionar ausente"
-    assert "Remover da persona" in src, "botão remover ausente"
+    assert 't("appChecklist.inPersona")' in src
+    assert 't("appChecklist.outPersona")' in src, "seções da edição ausentes"
+    assert 't("appChecklist.addToPersona")' in src, "botão adicionar ausente"
+    assert 't("appChecklist.removeFromPersona")' in src, "botão remover ausente"
     assert "inPersona" in src and "outPersona" in src, "computeds das seções ausentes"
 
     # D2: persistência só no salvar (buffer local)
@@ -1051,8 +1060,8 @@ def test_scripts_and_addons_share_catalog_view() -> None:
     assert "const sortedAddons = computed(" in store
     # ações continuam no header (slot actions) — D5
     assert 'name="actions"' in CATALOG_VIEW.read_text(encoding="utf-8")
-    for action in ("Exportar", "Importar", "Novo"):
-        assert action in scripts, f"ação '{action}' sumiu do catálogo de scripts"
+    for key in ("scripts.export", "scripts.import", "scripts.new"):
+        assert key in scripts, f"ação '{key}' sumiu do catálogo de scripts"
 
 
 def test_persona_toggles_toolbar_only_in_edit_mode() -> None:
@@ -1099,14 +1108,11 @@ def test_setup_view_contract() -> None:
     # salt_fp = 8 primeiros bytes em hex (pwm/vault.py) — "cara-crachá"
     assert "slice(0, 8)" in setup, "cara-crachá de salt ausente"
     # bloqueio S5/S6 nunca oferece continuação
-    assert "Bloqueio" in setup and "guide" in setup
+    assert "setup.blocked" in setup and "guide" in setup
 
     # §4.4: qualquer .aes bloqueia a criação da mestra; admin_reset só avisa.
-    copy = (
-        "Perfis criptografados detectados — a migração de chaves "
-        "anteriores deve ser feita."
-    )
-    assert copy in setup, "copy de perfis criptografados ausente"
+    pt = _locale("pt-br.json")
+    assert "Perfis criptografados detectados" in pt["setup.encryptedProfiles"]
     assert "encryptedProfiles" in setup and "aesTotal" in setup, (
         "detecção de .aes fora da SetupView"
     )
@@ -1114,7 +1120,7 @@ def test_setup_view_contract() -> None:
         "formulário de criação não é bloqueado pelos .aes"
     )
     assert "mode === 'admin_reset'" in setup, "reset de admin sumiu"
-    assert "O reset grava só o hash" in setup, (
+    assert "setup.adminReset.hashOnly" in setup, (
         "admin_reset não avisa que só mexe no hash"
     )
 
@@ -1151,11 +1157,12 @@ def test_security_tab_hosts_password_switch_wizard() -> None:
     )
     assert "/vault/admin-password" in wizard, "troca do admin ausente"
     assert "old_aes_key_b64" in wizard, "prompt da mestra antiga não vai no POST"
-    assert "senha única detectada" in wizard.lower(), (
-        "banner de senha única ausente"
-    )
-    assert "DIFERENTE" in wizard, "aviso de divergência ausente"
-    assert "obrigatórias nesta troca" in wizard, (
+    pt = _locale("pt-br.json")
+    assert "security.replicated" in wizard, "banner de senha única ausente"
+    assert "senha única detectada" in pt["security.replicated"].lower()
+    assert "security.divergent" in wizard, "aviso de divergência ausente"
+    assert "DIFERENTE" in pt["security.divergent"]
+    assert "obrigatórias nesta troca" in pt["security.divergent"], (
         "estado divergente não exige as duas atuais"
     )
     assert "decision" not in wizard and "chooseScope" not in wizard, (
@@ -1165,13 +1172,11 @@ def test_security_tab_hosts_password_switch_wizard() -> None:
     assert "continueFlow" in wizard and "startAdminOnly" in wizard, (
         "caminho principal/atalho só-admin ausentes"
     )
-    assert "Trocar só a senha de administrador" in wizard, (
-        "atalho só-admin ausente"
-    )
+    assert "security.adminOnly" in wizard, "atalho só-admin ausente"
     assert "samePassword" in wizard and "sameAsCurrent" in wizard, (
         "checkbox/estado atual do par novo ausentes"
     )
-    assert "Usar a mesma senha para administrador e mestre" in wizard, (
+    assert "security.new.samePassword" in wizard, (
         "checkbox fora do formulário da troca"
     )
     assert "trimPasswordEdges" in wizard, "trim de \\r\\n ausente (F2)"
@@ -1179,8 +1184,8 @@ def test_security_tab_hosts_password_switch_wizard() -> None:
     # §11 (plano change-master-password-cycle-v2): remediação NO painel de
     # bloqueio — 2 botões com gating do status, sem CLI nem console.
     assert "encrypted_profiles" in wizard, "âncora do bloco de remediação ausente"
-    assert "Descriptografar tudo" in wizard, "botão A ausente"
-    assert "Restaurar AES legados" in wizard, "botão B ausente"
+    assert "security.remedy.decryptAll" in wizard, "botão A ausente"
+    assert "security.remedy.restoreLegacy" in wizard, "botão B ausente"
     assert "/personas/enable-all" in wizard, "enable-all (backend do A) ausente"
     assert "/actions/restore" in wizard, "restore-all (backend do B) ausente"
     assert "rem?.can_decrypt_all" in wizard, "gating do botão A ausente"
@@ -1209,9 +1214,10 @@ def test_password_switch_derives_from_new_and_proves_replicated_admin() -> None:
     assert "JÁ foi trocada" not in wizard, (
         "copy antiga de falha parcial ainda afirma admin trocada"
     )
-    assert "admin foi restaurada" in wizard, (
+    assert "security.failure.notComplete" in wizard, (
         "falha v4 não informa que a admin foi restaurada"
     )
+    assert "admin foi restaurada" in _locale("pt-br.json")["security.failure.notComplete"]
     assert "resetCurrentProof" in wizard, (
         "reset do wizard ausente"
     )
@@ -1252,8 +1258,8 @@ def test_v4_maintenance_session_backup_and_recovery_ui() -> None:
         assert token in auth, f"renovação de sessão ausente: {token}"
     for token in (
         "renewalRequired",
-        "Renove a sessão para continuar a troca",
-        "10 min",
+        "security.renewal.title",
+        "security.renewal.remaining",
         "unlinkedSites",
         "acknowledgeUnlinked",
         "acknowledged_unlinked_ids",
@@ -1294,8 +1300,14 @@ def test_password_form_shared_by_setup_and_switch() -> None:
     assert 'v-model="masterPwd"' in setup and 'v-model:second="masterPwd2"' in setup
     assert 'v-model="newA"' in wizard and 'v-model:second="newA2"' in wizard
     assert 'v-model="newM"' in wizard and 'v-model:second="newM2"' in wizard
-    label = "Usar a mesma senha para administrador e mestre"
-    assert label in setup and label in wizard, "checkbox divergente entre os fluxos"
+    assert "setup.samePassword" in setup, "label do setup fora do catálogo"
+    assert "security.new.samePassword" in wizard, (
+        "checkbox divergente entre os fluxos"
+    )
+    pt = _locale("pt-br.json")
+    assert pt["security.new.samePassword"] == pt["setup.samePassword"], (
+        "checkbox divergente entre os fluxos"
+    )
 
 
 def test_auth_honest_login_and_trim() -> None:
@@ -1316,9 +1328,10 @@ def test_auth_honest_login_and_trim() -> None:
     assert "trimPasswordEdges(masterPassword.value)" in unlock, "unlock sem trim (F2)"
     assert "trimPasswordEdges" in setup, "setup sem trim (F2)"
 
-    assert "senha mestre é " in auth and "informe-a" in auth, (
+    assert "login.masterDifferent" in auth, (
         "login honesto (F1): admin ok + mestra divergente tem que dizer"
     )
+    assert "senha mestre é diferente" in _locale("pt-br.json")["login.masterDifferent"]
     assert "e.status === 401" in auth, "F1 deve distinguir 401 de outras falhas"
 
     assert "attemptedLen" in login and "attemptedLen" in unlock, (
@@ -1378,3 +1391,111 @@ def test_all_ui_js_parse_as_esm(tmp_path) -> None:
             first_err = proc.stderr.strip().splitlines()[-1]
             broken.append(f"{src.relative_to(UI.parent)}: {first_err}")
     assert not broken, "JS inválido como ESM:\n" + "\n".join(broken)
+
+
+# ------------------------------------------------ i18n: JSON e fallback ----
+
+I18N_JS = UI / "lib" / "i18n.js"
+LOCALES = UI / "locales"
+LOCALE_SWITCH = UI / "components" / "LocaleSwitch.js"
+
+
+def _locale(name: str) -> dict:
+    return json.loads((LOCALES / name).read_text(encoding="utf-8"))
+
+
+def test_i18n_json_parse_and_terms() -> None:
+    pt = _locale("pt-br.json")
+    en = _locale("en-us.json")
+    for catalog in (pt, en):
+        for key in ("terms.persona", "terms.script", "terms.addon",
+                    "terms.pwaManager"):
+            assert key in catalog, f"termo canônico ausente: {key}"
+        assert catalog["terms.pwaManager"] == "PWA Manager"
+
+
+def test_i18n_catalog_parity() -> None:
+    pt = _locale("pt-br.json")
+    en = _locale("en-us.json")
+    assert set(pt) == set(en), (
+        f"chaves divergentes: só pt={sorted(set(pt) - set(en))}, "
+        f"só en={sorted(set(en) - set(pt))}"
+    )
+
+
+def test_i18n_used_keys_exist() -> None:
+    keys = set()
+    for path in sorted(UI.rglob("*.js")):
+        src = path.read_text(encoding="utf-8")
+        keys.update(re.findall(
+            r"""(?<![A-Za-z0-9_$])\$?t\(\s*["']([^"']+)["']""", src
+        ))
+    catalogs = [_locale("pt-br.json"), _locale("en-us.json")]
+    for key in sorted(keys):
+        for catalog in catalogs:
+            assert key in catalog, f"chave usada sem tradução: {key}"
+
+
+def test_i18n_fallback_is_en_us() -> None:
+    src = I18N_JS.read_text(encoding="utf-8")
+    assert 'const FALLBACK = "en-US"' in src
+    assert "catalogs[FALLBACK]" in src, "fallback de catálogo ausente"
+    assert "?? fallback[key]" in src, "fallback de chave ausente"
+
+
+def test_i18n_locale_persistence() -> None:
+    src = I18N_JS.read_text(encoding="utf-8")
+    assert 'const STORAGE_KEY = "pwm.locale"' in src
+    assert "localStorage.setItem(STORAGE_KEY, value)" in src
+    assert "document.documentElement.lang = locale.value" in src
+
+
+def test_locale_switch_mounted() -> None:
+    app = APP_JS.read_text(encoding="utf-8")
+    dash = DASHBOARD_JS.read_text(encoding="utf-8")
+    switch = LOCALE_SWITCH.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    assert "LocaleSwitch" in app and "<LocaleSwitch />" in app
+    assert "LocaleSwitch" in dash and "<LocaleSwitch />" in dash
+    assert "./components/LocaleSwitch.js" in html
+    assert "aria-pressed" in switch and "<svg" in switch
+    assert "setLocale('pt-BR')" in switch and "setLocale('en-US')" in switch
+
+
+def test_i18n_no_html_values() -> None:
+    tag = re.compile(r"</?[a-z][^>]*>", re.IGNORECASE)
+    for name in ("pt-br.json", "en-us.json"):
+        for key, value in _locale(name).items():
+            assert not tag.search(value), f"HTML no catálogo em {name}: {key}"
+
+
+def test_no_hardcoded_ui_text() -> None:
+    """Guard focado: texto visível em templates fora do catálogo.
+
+    Allowlist: nomes próprios/códigos técnicos que não são tradução de IU.
+    """
+    text_node = re.compile(r">\s*([A-Za-zÀ-ÿ][^<>{}\n]*?)\s*<")
+    allowed = {
+        "PWA Manager", "PT", "EN", "true", "false", "firefoxpwa",
+    }
+    offenders = []
+    for path in sorted((UI / "components").glob("*.js")):
+        src = path.read_text(encoding="utf-8")
+        if "template: `" not in src:
+            continue
+        template = src.split("template: `", 1)[1]
+        template = re.sub(r"<!--.*?-->", "", template, flags=re.DOTALL)
+        for match in text_node.finditer(template):
+            text = match.group(1).strip()
+            if text and text not in allowed and "{{" not in text:
+                offenders.append(f"{path.name}: {text!r}")
+    assert not offenders, "texto sem tradução no template:\n" + "\n".join(offenders)
+
+    for path in sorted((UI / "stores").glob("*.js")):
+        src = path.read_text(encoding="utf-8")
+        for match in re.finditer(r"(?:addLog|pushToast)\(\s*[\"']([^\"']+)", src):
+            text = match.group(1)
+            if re.search(r"[A-Za-zÀ-ÿ]{3,}", text):
+                offenders.append(f"{path.name}: {text!r}")
+    assert not offenders, "mensagem sem tradução na store:\n" + "\n".join(offenders)

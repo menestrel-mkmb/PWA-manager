@@ -84,7 +84,7 @@ def validate_admin_password(password: str) -> None:
     """bcrypt só aceita 72 BYTES (não caracteres); multibyte estoura."""
     if len(password.encode("utf-8")) > MAX_BCRYPT_BYTES:
         raise ValueError(
-            "Senha muito longa: o máximo é 72 bytes (não caracteres)."
+            "Password too long: the maximum is 72 bytes (not characters)."
         )
 
 
@@ -105,7 +105,7 @@ def restore_admin_hash(hashed: str) -> None:
     ambiente/cache para o processo atual.
     """
     if not hashed or not hashed.startswith(("$2a$", "$2b$", "$2y$")):
-        raise ValueError("Hash de admin inválido no env.bak.")
+        raise ValueError("Invalid admin hash in env.bak.")
     lines: list[str] = []
     if ENV_FILE.exists():
         try:

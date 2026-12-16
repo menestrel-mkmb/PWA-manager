@@ -176,7 +176,7 @@ def unseal_all(vault_key: bytes) -> dict[str, list[Any]]:
                 _unseal_file(plain, aes, meta_key)
             except Exception as e:  # noqa: BLE001 — falha individual não derruba o passe
                 results["failed"].append({"id": str(plain), "error": str(e)})
-                log.warning("unseal falhou em %s: %s", plain.name, e)
+                log.warning("unseal failed for %s: %s", plain.name, e)
                 continue
             results["conflicts" if coexisted else "sealed"].append(plain)
         for plain_dir, tar_aes in _dir_pairs():
@@ -187,12 +187,12 @@ def unseal_all(vault_key: bytes) -> dict[str, list[Any]]:
                 _unseal_dir(plain_dir, tar_aes, meta_key)
             except Exception as e:  # noqa: BLE001
                 results["failed"].append({"id": str(plain_dir), "error": str(e)})
-                log.warning("unseal falhou em %s: %s", plain_dir.name, e)
+                log.warning("unseal failed for %s: %s", plain_dir.name, e)
                 continue
             results["conflicts" if coexisted else "sealed"].append(plain_dir)
     if results["sealed"] or results["failed"] or results["conflicts"]:
         log.info(
-            "unseal: %d aberto(s), %d conflito(s), %d falha(s)",
+            "unseal: %d opened, %d conflict(s), %d failure(s)",
             len(results["sealed"]),
             len(results["conflicts"]),
             len(results["failed"]),
@@ -217,7 +217,7 @@ def _unseal_file(plain: Path, aes: Path, meta_key: bytes) -> None:
     finally:
         tmp.unlink(missing_ok=True)
     aes.unlink()
-    log.info("Metadado deselado: %s", plain.name)
+    log.info("Metadata unsealed: %s", plain.name)
 
 
 def _unseal_dir(plain_dir: Path, tar_aes: Path, meta_key: bytes) -> None:
@@ -237,7 +237,7 @@ def _unseal_dir(plain_dir: Path, tar_aes: Path, meta_key: bytes) -> None:
     finally:
         tmp_tar.unlink(missing_ok=True)
     tar_aes.unlink()
-    log.info("Backup de add-on deselado: %s", plain_dir.name)
+    log.info("Add-on backup unsealed: %s", plain_dir.name)
 
 
 # ------------------------------------------------------------------ seal
@@ -267,7 +267,7 @@ def seal_all(vault_key: bytes, only: set[Path] | None = None) -> dict[str, list[
     try:
         assert_key_matches_archives(vault_key)
     except VaultKeyMismatch as e:
-        log.warning("Selo abortado (chave divergente): %s", e)
+        log.warning("Seal aborted (key mismatch): %s", e)
         return {
             "sealed": [],
             "skipped": [],
@@ -286,14 +286,14 @@ def seal_all(vault_key: bytes, only: set[Path] | None = None) -> dict[str, list[
             if aes.exists():
                 results["skipped"].append(plain)
                 log.warning(
-                    "Selo recusado (plaintext e .aes coexistem): %s", plain.name
+                    "Seal refused (plaintext and .aes coexist): %s", plain.name
                 )
                 continue
             try:
                 _seal_file(plain, aes, meta_key)
             except Exception as e:  # noqa: BLE001 — falha individual não derruba o passe
                 results["failed"].append({"id": str(plain), "error": str(e)})
-                log.warning("seal falhou em %s: %s", plain.name, e)
+                log.warning("seal failed for %s: %s", plain.name, e)
                 continue
             results["sealed"].append(plain)
         for plain_dir, tar_aes in _dir_pairs():
@@ -304,19 +304,19 @@ def seal_all(vault_key: bytes, only: set[Path] | None = None) -> dict[str, list[
             if tar_aes.exists():
                 results["skipped"].append(plain_dir)
                 log.warning(
-                    "Selo recusado (dir e .tar.aes coexistem): %s", plain_dir.name
+                    "Seal refused (dir and .tar.aes coexist): %s", plain_dir.name
                 )
                 continue
             try:
                 _seal_dir(plain_dir, tar_aes, meta_key)
             except Exception as e:  # noqa: BLE001
                 results["failed"].append({"id": str(plain_dir), "error": str(e)})
-                log.warning("seal falhou em %s: %s", plain_dir.name, e)
+                log.warning("seal failed for %s: %s", plain_dir.name, e)
                 continue
             results["sealed"].append(plain_dir)
     if results["sealed"] or results["skipped"] or results["failed"]:
         log.info(
-            "seal: %d selado(s), %d conflito(s), %d falha(s)",
+            "seal: %d sealed, %d conflict(s), %d failure(s)",
             len(results["sealed"]),
             len(results["skipped"]),
             len(results["failed"]),
@@ -335,7 +335,7 @@ def _seal_file(plain: Path, aes: Path, meta_key: bytes) -> None:
         aes.unlink(missing_ok=True)  # output próprio falho — plaintext intacto
         raise
     plain.unlink()
-    log.info("Metadado selado: %s", plain.name)
+    log.info("Metadata sealed: %s", plain.name)
 
 
 def _seal_dir(plain_dir: Path, tar_aes: Path, meta_key: bytes) -> None:
@@ -357,7 +357,7 @@ def _seal_dir(plain_dir: Path, tar_aes: Path, meta_key: bytes) -> None:
         tar_plain.unlink(missing_ok=True)
         tar_aes.unlink(missing_ok=True)  # output próprio falho — diretório intacto
         raise
-    log.info("Backup de add-on selado: %s", tar_aes.name)
+    log.info("Add-on backup sealed: %s", tar_aes.name)
 
 
 def _cleanup_tmp(plain: Path) -> None:
@@ -372,4 +372,4 @@ def _cleanup_tmp(plain: Path) -> None:
         try:
             tmp.unlink(missing_ok=True)
         except OSError as e:
-            log.warning("resíduo .tmp não removido (%s): %s", tmp.name, e)
+            log.warning("leftover .tmp not removed (%s): %s", tmp.name, e)

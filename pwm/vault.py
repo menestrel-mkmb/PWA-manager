@@ -19,6 +19,7 @@ from typing import Any
 
 from pwm import config
 from pwm.crypto import decrypt_check, decrypt_profile, derive_key, encrypt_profile
+from pwm.errors import PwmError
 from pwm.logging_config import get_logger
 
 log = get_logger("vault")
@@ -26,30 +27,30 @@ log = get_logger("vault")
 VAULT_VERSION = 1
 SALT_SIZE = 16
 DEFAULT_ITERATIONS = 600_000
-_README = """PWA Manager — bundle de recuperação
-====================================
+_README = """PWA Manager - recovery bundle
+==============================
 
-Este arquivo contém:
-  profiles/*.aes        -> cópias do manager (persona)
-  real-profiles/*.aes   -> profiles REAIS do firefoxpwa (cifrados)
-  vault.json            -> descritor de derivação (salt/KDF, NÃO é segredo)
-  scripts.json          -> lista de scripts declarativos (prefs em lote)
-  addons/<addon>.json   -> último envelope de config de add-on capturado
-                          (docs/addon-tab.md; import manual via
+This file contains:
+  profiles/*.aes        -> manager copies (persona)
+  real-profiles/*.aes   -> REAL firefoxpwa profiles (encrypted)
+  vault.json            -> derivation descriptor (salt/KDF, NOT a secret)
+  scripts.json          -> declarative scripts list (batch prefs)
+  addons/<addon>.json   -> last captured add-on config envelope
+                          (docs/addon-tab.md; manual import via
                           `pwm addon import`)
 
-Para restaurar em outra máquina (ou após formatar):
-  1. Instale o PWA Manager e rode `pwm init` (define a senha de admin).
-  2. `pwm vault import <este-arquivo.tar.gz>` (arquivos + scripts, merge por id)
-  3. `pwm restore --all`  (pede a master password)
-  4. `pwm sync` para reconciliar o estado.
+To restore on another machine (or after formatting):
+  1. Install PWA Manager and run `pwm init` (sets the admin password).
+  2. `pwm vault import <this-file.tar.gz>` (files + scripts, merge by id)
+  3. `pwm restore --all`  (prompts for the master password)
+  4. `pwm sync` to reconcile the state.
 
-Os envelopes de add-on (addons/*.json) saem em claro (leitura pós-unlock,
-R1) e aterrissam em `data/addon-envelopes/` na importação; se o cofre estiver
-selado, eles são SELADOS no próximo ciclo de lock (transição documentada do
-selo dos metadados — v3).
+Add-on envelopes (addons/*.json) are exported in plaintext (post-unlock read,
+R1) and land in `data/addon-envelopes/` on import; if the vault is sealed,
+they are SEALED on the next lock cycle (documented metadata seal transition -
+v3).
 
-A senha mestra NÃO está neste bundle e nunca é armazenada.
+The master password is NOT in this bundle and is never stored.
 """
 
 
@@ -72,7 +73,7 @@ def load_vault() -> dict | None:
     try:
         return json.loads(path.read_text())
     except (json.JSONDecodeError, OSError) as e:
-        log.error("vault.json ilegível: %s", e)
+        log.error("Unreadable vault.json: %s", e)
         return None
 
 
@@ -108,7 +109,7 @@ def _migrate_from_db() -> dict | None:
         "migrated_from": "runtime_state.crypto_salt",
     }
     _write_vault(data)
-    log.info("vault.json migrado de runtime_state.crypto_salt")
+    log.info("vault.json migrated from runtime_state.crypto_salt")
     return data
 
 
@@ -139,19 +140,19 @@ def load_or_create_vault() -> dict:
 
     if _vault_path().exists():
         raise VaultMissingError(
-            f"{VAULT_MISSING} — vault.json existe mas está ilegível; "
-            "restaure-o do backup antes de continuar."
+            f"{VAULT_MISSING} - vault.json exists but is unreadable; "
+            "restore it from backup before continuing."
         )
     if _local_db_is_encrypted():
         raise VaultMissingError(
-            f"{VAULT_MISSING} — DB cifrado sem vault.json; "
-            "restaure o vault.json do backup antes de continuar."
+            f"{VAULT_MISSING} - encrypted DB without vault.json; "
+            "restore vault.json from backup before continuing."
         )
 
     if archived_profiles():
         raise VaultMissingError(
-            f"{VAULT_MISSING} — restaure `vault.json` do backup "
-            "(ou `pwm vault import`) antes de continuar."
+            f"{VAULT_MISSING} - restore `vault.json` from the backup "
+            "(or `pwm vault import`) before continuing."
         )
 
     salt = os.urandom(SALT_SIZE)
@@ -163,7 +164,7 @@ def load_or_create_vault() -> dict:
         "created_at": datetime.now(UTC).isoformat(),
     }
     _write_vault(data)
-    log.info("vault.json criado")
+    log.info("vault.json created")
     return data
 
 
@@ -207,7 +208,7 @@ def create_sentinel(vault_key: bytes) -> None:
     path = _sentinel_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     encrypt_profile(_SENTINEL_PLAINTEXT, vault_key, path)
-    log.info("sentinel da chave criado")
+    log.info("key sentinel created")
 
 
 def verify_sentinel(vault_key: bytes) -> bool:
@@ -224,7 +225,7 @@ def invalidate_sentinel() -> None:
     try:
         _sentinel_path().unlink(missing_ok=True)
     except OSError as e:
-        log.warning("não foi possível remover o sentinel: %s", e)
+        log.warning("could not remove the sentinel: %s", e)
 
 
 # ------------------------------------------------------------------
@@ -238,41 +239,46 @@ def invalidate_sentinel() -> None:
 # menor arquivo, ~0,35 s) é aceitável.
 
 ARCHIVE_KEY_MISMATCH = (
-    "Essa senha não abre os perfis já criptografados. Para trocar a senha "
-    "mestre, é preciso descriptografar todos os perfis antes (ative todas as "
-    "personas e rode o Sync até não restar nenhum arquivo `.aes`) e então "
-    "confirmar a nova senha."
+    "This password does not open the already encrypted profiles. To change "
+    "the master password, decrypt all profiles first (enable all personas and "
+    "run Sync until no `.aes` file remains) and then confirm the new password."
 )
 
 SENTINEL_MISMATCH = (
-    "A chave desta sessão não é a que está no sentinel da primeira execução. "
-    "Se você não trocou de senha, feche e abra a sessão de novo. Se trocou, "
-    "remova `key-sentinel.aes` do diretório de dados e confirme a nova senha "
-    "no próximo login."
+    "This session key does not match the first-run sentinel. If you did not "
+    "change the password, close and reopen the session. If you did, remove "
+    "`key-sentinel.aes` from the data directory and confirm the new password "
+    "on the next login."
 )
 
 
-class VaultKeyMismatch(PermissionError):
+class VaultKeyMismatch(PwmError, PermissionError):
     """A chave não corresponde ao cofre existente.
 
     Herda de PermissionError: `adapter/routes/recovery.py:136` já converte
     essa exceção em 409 na rota de resolução de anomalias.
     """
 
+    code = "vault.key_mismatch"
+    default_message = "The key does not match the existing vault."
+
 
 # Mensagem genérica do guard de vault ausente (plano v1 §4.2, decisão #3 do
 # §7): não discrimina a causa (salt novo sob `.aes` órfã vs cofre perdido) —
 # a dica de enumeração não deve nascer aqui.
-VAULT_MISSING = "salt ou senha mestra incorreta ou ausente"
+VAULT_MISSING = "incorrect or missing salt or master password"
 
 
-class VaultMissingError(PermissionError):
+class VaultMissingError(PwmError, PermissionError):
     """Cofre ausente/ilegível com `.aes` já existentes (plano v1 §4.2).
 
     Nunca há geração de salt novo sob `.aes` órfãos: o salt antigo é a única
     coisa que abre eles — criar cofre novo não é recuperação, é perda. Herda
     de PermissionError para herdar o mapeamento 409 das superfícies HTTP.
     """
+
+    code = "vault.missing"
+    default_message = "incorrect or missing salt or master password"
 
 
 def archived_profiles() -> list[Path]:
@@ -309,7 +315,7 @@ def key_opens_any_archive(
             decrypt_check(path, vault_key)
             return True
         except Exception as e:  # noqa: BLE001 — prova binária: abre ou não
-            log.debug("Prova de abertura não passou em %s: %s", path.name, e)
+            log.debug("Open proof failed for %s: %s", path.name, e)
     return False
 
 
@@ -325,10 +331,14 @@ def assert_key_matches_archives(vault_key: bytes) -> None:
     archives = archived_profiles()
     if archives:
         if not key_opens_any_archive(vault_key, archives):
-            raise VaultKeyMismatch(ARCHIVE_KEY_MISMATCH)
+            raise VaultKeyMismatch(
+                ARCHIVE_KEY_MISMATCH, code="vault.archive_key_mismatch"
+            )
         return
     if sentinel_exists() and not verify_sentinel(vault_key):
-        raise VaultKeyMismatch(SENTINEL_MISMATCH)
+        raise VaultKeyMismatch(
+            SENTINEL_MISMATCH, code="vault.sentinel_mismatch"
+        )
 
 
 def key_opens_all_archives(vault_key: bytes, paths: list[Path]) -> bool:
@@ -346,7 +356,7 @@ def key_opens_all_archives(vault_key: bytes, paths: list[Path]) -> bool:
         try:
             decrypt_check(path, vault_key)
         except Exception as e:  # noqa: BLE001 — binário: todos abrem ou não
-            log.debug("Prova completa não passou em %s: %s", path.name, e)
+            log.debug("Full proof failed for %s: %s", path.name, e)
             return False
     return True
 
@@ -421,20 +431,20 @@ def switch_precondition(
         return (
             "encrypted_profiles",
             (
-                "Existem perfis criptografados (.aes) — desbloqueie/restaure "
-                "todos os perfis (os reais do firefoxpwa e as cópias do "
-                "manager, de volta a diretórios) antes de trocar a senha."
+                "There are encrypted profiles (.aes) - unlock/restore all "
+                "profiles (the real firefoxpwa ones and the manager copies, "
+                "back to directories) before changing the password."
             ),
         )
     if profiles_io.running_profile_dirs():
         return (
             "profiles_in_use",
-            "Feche os apps (PWAs/Firefox) que estão usando perfis e tente de novo.",
+            "Close the apps (PWAs/Firefox) using profiles and try again.",
         )
     if effective.reconcile_pending() or effective.get_pending():
         return (
             "pending",
-            "Rode 'pwm sync' e garanta que 'pwm pending' esteja vazio antes da troca.",
+            "Run 'pwm sync' and make sure 'pwm pending' is empty before the change.",
         )
     try:
         state = read_vault_state() or {}
@@ -447,18 +457,21 @@ def switch_precondition(
             return (
                 "no_sentinel",
                 (
-                    "O cofre nunca foi confirmado nesta instalação — "
-                    "desbloqueie na tela de unlock."
+                    "The vault has never been confirmed in this installation - "
+                    "unlock on the unlock screen."
                 ),
             )
     if state.get("mode") == "db_migration":
-        return ("db_migration", "Migração do cofre em andamento — conclua-a antes.")
+        return (
+            "db_migration",
+            "Vault migration in progress - finish it first.",
+        )
     if meta.conflicts():
         return (
             "meta_conflict",
             (
-                "Plaintext e .aes dos metadados coexistem — desbloqueie o cofre "
-                "para resolver."
+                "Metadata plaintext and .aes coexist - unlock the vault "
+                "to resolve."
             ),
         )
     return None, None
@@ -512,7 +525,7 @@ def password_switch_backup_path(backup_id: str) -> Path:
     """Resolve o dir do backup pré-troca; ValueError = id inválido (traversal)."""
     name = backup_id.removeprefix(_PRE_SWITCH_PREFIX)
     if backup_id == name or not _BACKUP_ID_RE.fullmatch(name):
-        raise ValueError(f"backup_id inválido: {backup_id!r}")
+        raise ValueError(f"invalid backup_id: {backup_id!r}")
     return config.BACKUP_DIR / backup_id
 
 
@@ -776,7 +789,7 @@ def backup_personas_scripts(
         backup_id = candidate
         break
     if backup_dir is None:
-        raise RuntimeError("Não foi possível reservar o diretório do backup.")
+        raise RuntimeError("Could not reserve the backup directory.")
     os.chmod(backup_dir, 0o700)
 
     personas_payload = {
@@ -821,7 +834,7 @@ def backup_personas_scripts(
         manifest["env_bak"] = env_bak
     _write_backup_file(backup_dir / "manifest.json", manifest)
     _write_latest(backup_id, operation_id, created_at)
-    log.info("backup pré-troca criado: %s", backup_dir)
+    log.info("pre-switch backup created: %s", backup_dir)
     return {
         "backup_id": backup_id,
         "operation_id": operation_id,
@@ -845,7 +858,7 @@ def _load_backup_payloads(backup_dir: Path) -> tuple[dict, dict]:
     if not isinstance(personas_payload, dict) or not isinstance(
         scripts_payload, dict
     ):
-        raise TypeError("Payload de backup inválido.")
+        raise TypeError("Invalid backup payload.")
     return personas_payload, scripts_payload
 
 
@@ -868,18 +881,18 @@ def verify_pre_switch_backup(backup_id: str) -> dict:
     backup_dir = password_switch_backup_path(backup_id)
     manifest_path = backup_dir / "manifest.json"
     if not manifest_path.is_file():
-        raise FileNotFoundError(f"Backup inexistente: {backup_id}")
+        raise FileNotFoundError(f"Backup not found: {backup_id}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(manifest, dict):
-        raise TypeError("Manifest do backup inválido.")
+        raise TypeError("Invalid backup manifest.")
     if manifest.get("backup_id") not in (None, backup_id):
-        raise RuntimeError("Manifest de outro backup.")
+        raise RuntimeError("Manifest belongs to another backup.")
     files = manifest.get("files")
     if not isinstance(files, dict):
-        raise TypeError("Manifest sem mapa de arquivos.")
+        raise TypeError("Manifest has no file map.")
     missing = [name for name in _BACKUP_REQUIRED_FILES if name not in files]
     if missing:
-        raise RuntimeError(f"Manifest sem arquivo obrigatório: {missing[0]}")
+        raise RuntimeError(f"Manifest missing required file: {missing[0]}")
     report: dict = {
         "backup_id": backup_id,
         "operation_id": manifest.get("operation_id"),
@@ -894,28 +907,28 @@ def verify_pre_switch_backup(backup_id: str) -> dict:
     for filename in _BACKUP_REQUIRED_FILES:
         entry = files.get(filename)
         if not isinstance(entry, dict):
-            raise TypeError(f"Entrada de arquivo inválida: {filename}")
+            raise TypeError(f"Invalid file entry: {filename}")
         target = backup_dir / filename
         if not target.is_file():
-            raise RuntimeError(f"Arquivo ausente no backup: {filename}")
+            raise RuntimeError(f"File missing from backup: {filename}")
         digest = hashlib.sha256(target.read_bytes()).hexdigest()
         if digest != entry.get("sha256"):
-            raise RuntimeError(f"Checksum divergente: {filename}")
+            raise RuntimeError(f"Checksum mismatch: {filename}")
         payload = json.loads(target.read_text(encoding="utf-8"))
         if not isinstance(payload, dict):
-            raise TypeError(f"Payload inválido: {filename}")
+            raise TypeError(f"Invalid payload: {filename}")
         key = filename.removesuffix(".json")
         items = payload.get(key)
         if not isinstance(items, list):
-            raise TypeError(f"Lista inválida: {filename}")
+            raise TypeError(f"Invalid list: {filename}")
         if len(items) != entry.get("count"):
-            raise RuntimeError(f"Contagem divergente: {filename}")
+            raise RuntimeError(f"Count mismatch: {filename}")
         report["files"][filename] = {"count": len(items)}
     personas_payload, scripts_payload = _load_backup_payloads(backup_dir)
     snapshot = _snapshot_from_backup(personas_payload, scripts_payload)
     expected = manifest.get("state_sha256")
     if expected and snapshot_hash(snapshot) != expected:
-        raise RuntimeError("Hash do snapshot do backup não confere.")
+        raise RuntimeError("Backup snapshot hash mismatch.")
     report["snapshot"] = snapshot
     return report
 
@@ -996,7 +1009,7 @@ def compare_backup_to_current(
         return {
             "ok": False,
             "reason": "backup_not_current",
-            "hint": "Este backup não é o mais recente; verifique o último.",
+            "hint": "This backup is not the latest; check the latest one.",
             "latest": latest_backup(),
             **{k: report[k] for k in (
                 "backup_id", "operation_id", "created_at", "salt_fp",
@@ -1015,7 +1028,7 @@ def compare_backup_to_current(
         return {
             "ok": False,
             "reason": "backup_wrong_installation",
-            "hint": "O backup veio de outra instalação (salt divergente).",
+            "hint": "The backup came from another installation (salt mismatch).",
             "backup_counts": snapshot_counts(backup_snapshot),
             "current_counts": snapshot_counts(current),
             "unlinked_sites": current_unlinked,
@@ -1036,7 +1049,7 @@ def compare_backup_to_current(
     return {
         "ok": False,
         "reason": "backup_stale",
-        "hint": "O estado atual mudou depois do backup; crie um novo backup.",
+        "hint": "The current state changed after the backup; create a new backup.",
         "backup_counts": snapshot_counts(backup_snapshot),
         "current_counts": snapshot_counts(current),
         "differences": _diff_snapshot(backup_snapshot, current),
@@ -1129,7 +1142,7 @@ def run_password_switch(
     state = read_vault_state() or {}
     mode = state.get("mode")
     if mode == "db_migration":
-        raise RuntimeError("Migração do cofre em andamento; conclua-a antes.")
+        raise RuntimeError("Vault migration in progress; finish it first.")
     del state, mode
 
     # v4: prova a chave antiga no sentinel, mas só remove o sentinel depois
@@ -1149,7 +1162,9 @@ def run_password_switch(
             invalidate_sentinel()
             sentinel_was_present = False
         else:
-            raise VaultKeyMismatch(SENTINEL_MISMATCH)
+            raise VaultKeyMismatch(
+                SENTINEL_MISMATCH, code="vault.sentinel_mismatch"
+            )
     if lock is not None:
         lock.update(phase="decrypt")
         lock.check("decrypt")
@@ -1263,8 +1278,10 @@ def _switch_reconfirm(new_key: bytes) -> dict:
     archives = archived_profiles()
     if archives:
         raise VaultKeyMismatch(
-            "A troca de senha precisa de todos os perfis descriptografados "
-            f"antes da confirmação (restam {len(archives)} `.aes`)."
+            "Password change requires all profiles to be decrypted before "
+            f"confirmation ({len(archives)} `.aes` remaining).",
+            code="vault.reconfirm_needs_decrypted_profiles",
+            params={"count": len(archives)},
         )
     invalidate_sentinel()
     create_sentinel(new_key)
@@ -1284,8 +1301,11 @@ BUNDLE_VERSION = 1
 SALT_FP_SIZE = 8
 
 
-class BundleEncryptedState(ValueError):
+class BundleEncryptedState(PwmError, ValueError):
     """Export otimista (`--plaintext`) recusado: existem `.aes` no bundle source."""
+
+    code = "vault.bundle_encrypted"
+    default_message = "There are .aes files in the source bundle."
 
 
 def bundle_archive_counts(
@@ -1327,9 +1347,9 @@ def export_bundle(
 
     if plaintext and (counts["aes_manager"] or counts["aes_real"]):
         raise BundleEncryptedState(
-            f"Export plaintext recusado: {counts['aes_manager'] + counts['aes_real']} "
-            "arquivo(s) `.aes` presentes. Descriptografe tudo primeiro ou use o "
-            "export padrão (com `.aes`, legível só com a senha de origem)."
+            f"Plaintext export refused: {counts['aes_manager'] + counts['aes_real']} "
+            "`.aes` file(s) present. Decrypt everything first or use the "
+            "default export (with `.aes`, readable only with the source password)."
         )
 
     vault = load_or_create_vault()  # garante que o vault.json existe
@@ -1385,7 +1405,7 @@ def export_bundle(
 
     tmp.replace(dest)
     os.chmod(dest, 0o600)
-    log.info("Bundle exportado: %s", dest)
+    log.info("Bundle exported: %s", dest)
     return dest
 
 
@@ -1400,7 +1420,7 @@ def _bundle_scripts_payload() -> dict | None:
 
         return export_scripts()
     except Exception as e:  # noqa: BLE001 — resgate não pode quebrar aqui
-        log.warning("scripts.json pulado no export: %s", e)
+        log.warning("scripts.json skipped on export: %s", e)
         return None
 
 
@@ -1418,7 +1438,7 @@ def _bundle_addon_envelopes() -> list[tuple[Path, bytes]]:
             blob = p.read_bytes()
             json.loads(blob)  # válidos apenas
         except (OSError, ValueError) as e:
-            log.warning("envelope de addon pulado no export (%s): %s", p.name, e)
+            log.warning("add-on envelope skipped on export (%s): %s", p.name, e)
             continue
         out.append((p, blob))
     return out
@@ -1436,10 +1456,10 @@ def _read_scripts_member(tar: tarfile.TarFile) -> dict | None:
     try:
         payload = json.loads(fh.read().decode("utf-8"))
     except (ValueError, UnicodeDecodeError) as e:
-        log.warning("scripts.json ilegível no bundle: %s", e)
+        log.warning("unreadable scripts.json in bundle: %s", e)
         return None
     if not isinstance(payload, dict):
-        log.warning("scripts.json ilegível no bundle: esperado objeto")
+        log.warning("unreadable scripts.json in bundle: expected an object")
         return None
     return payload
 
@@ -1451,15 +1471,15 @@ def _apply_imported_scripts(payload: dict) -> None:
 
         result = import_scripts(payload)
     except ScriptError as e:
-        log.warning("scripts.json rejeitado no import: %s", e)
+        log.warning("scripts.json rejected on import: %s", e)
         return
     except Exception as e:  # noqa: BLE001 — schema ausente/DB ilegível
         log.warning(
-            "scripts.json pulado no import (rode `pwm init` antes?): %s", e
+            "scripts.json skipped on import (run `pwm init` first?): %s", e
         )
         return
     log.info(
-        "scripts.json importado: %d criado(s), %d atualizado(s)",
+        "scripts.json imported: %d created, %d updated",
         result["created"], result["updated"],
     )
 
@@ -1491,15 +1511,18 @@ def read_bundle_manifest(src: Path) -> dict:
             }
         fh = tar.extractfile(member)
         if fh is None:
-            raise ValueError("manifest.json ilegível no bundle")
+            raise ValueError("unreadable manifest.json in bundle")
         manifest = json.loads(fh.read().decode("utf-8"))
         if not isinstance(manifest, dict):
-            raise TypeError("manifest.json no formato inesperado")
+            raise TypeError("manifest.json has an unexpected format")
         return manifest
 
 
-class BundleSaltMismatch(ValueError):
+class BundleSaltMismatch(PwmError, ValueError):
     """`salt_fp` do manifest diverge do vault em disco e `confirm` não veio."""
+
+    code = "vault.bundle_salt_mismatch"
+    default_message = "Bundle salt differs from the on-disk vault."
 
 
 def _envelope_members(tar: tarfile.TarFile) -> dict[str, str]:
@@ -1516,7 +1539,7 @@ def _envelope_members(tar: tarfile.TarFile) -> dict[str, str]:
             continue
         stem = member.name[len("addons/"):]
         if not stem or "/" in stem or "\\" in stem:
-            log.warning("membro addons/ inesperado ignorado no import: %s", member.name)
+            log.warning("unexpected addons/ member ignored on import: %s", member.name)
             continue
         out[member.name] = stem.replace("/", "_")
     return out
@@ -1544,7 +1567,7 @@ def _write_extracted_envelopes(tar: tarfile.TarFile, members: dict[str, str], de
             written += 1
         except OSError as e:
             tmp.unlink(missing_ok=True)
-            log.warning("envelope do bundle não extraído (%s): %s", stem, e)
+            log.warning("bundle envelope not extracted (%s): %s", stem, e)
     return written
 
 
@@ -1576,9 +1599,10 @@ def import_bundle(
         and not confirm
     ):
         raise BundleSaltMismatch(
-            "O bundle vem de uma instalação com salt diferente. Restaurar "
-            "sobrescreve este vault: `.aes` locais deixam de ser abríveis "
-            "nesta máquina. Repita com confirmação explícita para prosseguir."
+            "The bundle comes from an installation with a different salt. "
+            "Restoring overwrites this vault: local `.aes` files become "
+            "unreadable on this machine. Repeat with explicit confirmation "
+            "to proceed."
         )
 
     with tarfile.open(src, "r:gz") as tar:
@@ -1595,7 +1619,7 @@ def import_bundle(
     # antigo não serve mais — volta ao fluxo de "primeira vez" (409 no
     # unlock auto) para o usuário reconfirmar a senha mestre.
     invalidate_sentinel()
-    log.info("Bundle importado para %s", dest_dir)
+    log.info("Bundle imported to %s", dest_dir)
     return {
         "aes_manager": manifest.get("aes_manager", 0),
         "aes_real": manifest.get("aes_real", 0),
@@ -1627,7 +1651,7 @@ def validate_bundle_key(src: Path, vault_key: bytes) -> bool:
             try:
                 decrypt_check_stream(fin, vault_key, member.name)
             except Exception:  # noqa: BLE001 — binário: todos abrem ou nada
-                log.debug("Bundle key probe não passou em %s", member.name)
+                log.debug("Bundle key probe failed for %s", member.name)
                 return False
     return True
 
@@ -1646,5 +1670,5 @@ def safe_extractall(
     for member in members:
         target = (dest_dir / member.name).resolve()
         if target != dest_root and dest_root not in target.parents:
-            raise ValueError(f"Membro fora do destino: {member.name}")
+            raise ValueError(f"Member outside destination: {member.name}")
     tar.extractall(dest_dir, members=members, filter="data")

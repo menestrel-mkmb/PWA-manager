@@ -3,6 +3,7 @@
 
 import { createPwmClient } from "./pwa-manager.js";
 import { browserTransport } from "./transport-browser.js";
+import { locale } from "./i18n.js";
 
 // Sempre same-origin: o adapter serve API e UI no MESMO host:porta, então
 // qualquer porta de produção (PWM_PORT) funciona sem cair em outra instância.
@@ -42,9 +43,28 @@ export function onSessionExpired(cb) {
     return client.onSessionExpired(cb);
 }
 
+function languageHeaders(headers) {
+    // Quem passa `headers: {}` está sinalizando multipart/sem Content-Type;
+    // nesse caso só o idioma é acrescentado.
+    return {
+        "Accept-Language": locale.value,
+        ...(headers ?? { "Content-Type": "application/json" }),
+    };
+}
+
+const request = (path, options = {}) => client.request(path, {
+    ...options,
+    headers: languageHeaders(options.headers),
+});
+
 export const Api = {
-    request: (path, options) => client.request(path, options),
-    get: path => client.get(path),
-    post: (path, body) => client.post(path, body),
-    streamSSE: (path, body, handlers) => client.streamSSE(path, body, handlers),
+    request,
+    get: path => request(path),
+    post: (path, body) => request(path, {
+        method: "POST",
+        body: JSON.stringify(body ?? {}),
+    }),
+    streamSSE: (path, body, handlers) => client.streamSSE(
+        path, body, handlers, { headers: languageHeaders({}) },
+    ),
 };

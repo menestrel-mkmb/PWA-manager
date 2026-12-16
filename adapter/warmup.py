@@ -44,11 +44,11 @@ def post_unlock_warmup(aes_key: bytes) -> None:
 
         report = meta.unseal_all(aes_key)
         for f in report["failed"]:
-            log.warning("unseal de metadado falhou: %s: %s", f["id"], f["error"])
+            log.warning("metadata unseal failed: %s: %s", f["id"], f["error"])
         if report["sealed"]:
-            log.info("Selo de metadados aberto: %d artefato(s)", len(report["sealed"]))
+            log.info("Metadata unsealed: %d artifact(s)", len(report["sealed"]))
     except Exception:
-        log.exception("unseal dos metadados (v3) falhou — disco segue em transição")
+        log.exception("metadata unseal (v3) failed - disk remains in transition")
 
     from pwm import db, effective
 
@@ -63,19 +63,19 @@ def post_unlock_warmup(aes_key: bytes) -> None:
                 # cifrar aqui deixaria o DB inabrível. O próximo
                 # /config/crypto-params cria o cofre e um novo unlock migra.
                 log.warning(
-                    "Migração SQLCipher adiada: vault.json ausente (chave sem salt)"
+                    "SQLCipher migration deferred: vault.json missing (key without salt)"
                 )
             else:
                 migrated = db.migrate_db_to_cipher(aes_key)
                 if migrated:
-                    log.info("Migração SQLCipher concluída no unlock")
+                    log.info("SQLCipher migration completed on unlock")
     except Exception:
-        log.exception("Falha na migração do DB (F2.1) — retrará no próximo unlock")
+        log.exception("DB migration failed (F2.1) - will retry on next unlock")
 
     try:
         db.initialize_db()  # idempotente: schema no estado final (cipher)
     except Exception:
-        log.exception("initialize_db pós-unlock falhou")
+        log.exception("post-unlock initialize_db failed")
 
     try:
         from adapter.routes import system as _sys
@@ -83,7 +83,7 @@ def post_unlock_warmup(aes_key: bytes) -> None:
         _sys._import_sites_from_config()
         _sys._sync_live_config()
     except Exception:
-        log.exception("import/sync do config vivo pós-unlock falhou")
+        log.exception("post-unlock live config import/sync failed")
 
     try:
         from pwm.db import set_runtime_state
@@ -91,7 +91,7 @@ def post_unlock_warmup(aes_key: bytes) -> None:
         effective.set_reconcile_pending(effective.has_encrypted_active_profiles())
         set_runtime_state(effective.APPLY_PROGRESS_KEY, {"running": False})
     except Exception:
-        log.exception("flags pós-unlock (reconcile/progress) falharam")
+        log.exception("post-unlock flags (reconcile/progress) failed")
 
     try:
         if effective.install_mode_active():
@@ -99,10 +99,10 @@ def post_unlock_warmup(aes_key: bytes) -> None:
 
             _sys._start_watcher()
     except Exception:
-        log.exception("start do watcher pós-unlock falhou")
+        log.exception("post-unlock watcher start failed")
 
     _warmup_done = True
-    log.info("Warm-up pós-unlock completo")
+    log.info("Post-unlock warm-up complete")
 
 
 def from_pwm_needs_migration() -> bool:

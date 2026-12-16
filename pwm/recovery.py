@@ -73,13 +73,13 @@ def run_full_scan(strict: bool = False) -> dict:
     if fs_mode:
         manifest["fs_mode"] = True
         manifest["integrity"]["db_ok"] = None
-        log.info("FS-mode: DB cifrado sem chave — checks de DB adiados ao unlock")
+        log.info("FS-mode: encrypted DB without key - DB checks deferred to unlock")
     elif virgin:
         db_ok = None
         manifest["integrity"]["db_ok"] = None
         log.info(
-            "Estado virgem: sem DB/cofre/sentinela/.aes — "
-            "integridade adiada ao primeiro unlock (onboarding web)"
+            "Virgin state: no DB/vault/sentinel/.aes - "
+            "integrity deferred to first unlock (web onboarding)"
         )
     else:
         db_ok = DB_PATH.exists() and DB_PATH.stat().st_size > 0
@@ -89,7 +89,7 @@ def run_full_scan(strict: bool = False) -> dict:
                     quick = conn.execute("PRAGMA quick_check").fetchone()[0]
                 db_ok = quick == "ok"
                 if not db_ok:
-                    log.error("DB quick_check falhou: %s", quick)
+                    log.error("DB quick_check failed: %s", quick)
             except DatabaseLockedError:
                 # Corrupção pode mascarar "cifrado" — só conta como FS-mode
                 # COM cofre presente (R7 legítimo); sem cofre = falha real.
@@ -99,10 +99,10 @@ def run_full_scan(strict: bool = False) -> dict:
                     strict = False  # sem veredicto a relatar
                     db_ok = None
                 else:
-                    log.error("DB ilegível sem cofre: tratado como corrupção")
+                    log.error("Unreadable DB without vault: treated as corruption")
                     db_ok = False
             except Exception as e:  # noqa: BLE001 — qualquer DB ilegível conta
-                log.error("DB ilegível: %s", e)
+                log.error("Unreadable DB: %s", e)
                 db_ok = False
         if not manifest["fs_mode"]:
             manifest["integrity"]["db_ok"] = db_ok
@@ -120,7 +120,7 @@ def run_full_scan(strict: bool = False) -> dict:
             manifest["anomalies"]["config_drift"].append(
                 {"entity": str(LIVE_CONFIG_PATH), "error": str(e)}
             )
-            log.warning("Config vivo ilegível: %s", e)
+            log.warning("Unreadable live config: %s", e)
     elif Path(str(LIVE_CONFIG_PATH) + ".aes").exists():
         live_ok = None
     manifest["integrity"]["config_ok"] = live_ok
@@ -163,7 +163,7 @@ def run_full_scan(strict: bool = False) -> dict:
         for cat, items in manifest["anomalies"].items():
             for entity in items:
                 if isinstance(entity, str):
-                    log.warning("Anomalia detectada: %s → %s", cat, entity)
+                    log.warning("Anomaly detected: %s -> %s", cat, entity)
 
     # 3c. Store real do firefoxpwa (Fase 7/F5) — precisa do DB (R7: skip FS-mode)
     if db_ok and not manifest["fs_mode"]:
@@ -175,10 +175,10 @@ def run_full_scan(strict: bool = False) -> dict:
             has_aes = profiles_io.archive_path(pid).exists()
             if has_dir and has_aes:
                 manifest["anomalies"]["real_pending_decrypt"].append(pid)
-                log.warning("Anomalia detectada: real_pending_decrypt → %s", pid)
+                log.warning("Anomaly detected: real_pending_decrypt -> %s", pid)
             elif not has_dir and not has_aes:
                 manifest["anomalies"]["real_missing_profiles"].append(pid)
-                log.warning("Anomalia detectada: real_missing_profile → %s", pid)
+                log.warning("Anomaly detected: real_missing_profile -> %s", pid)
 
     # 4. Se há anomalias críticas, exige auth — FS-mode exige POR DEFINIÇÃO
     has_critical = any(
@@ -191,7 +191,7 @@ def run_full_scan(strict: bool = False) -> dict:
 
     # strict só com VEREDICTO real: db_ok=None (FS-mode/locked) não aborta
     if strict and manifest["integrity"]["db_ok"] is False:
-        log.error("--strict: integridade do DB falhou; abortando start")
+        log.error("--strict: DB integrity failed; aborting startup")
         raise SystemExit(1)
 
     return manifest

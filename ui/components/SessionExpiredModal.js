@@ -3,12 +3,13 @@
 // usuário de volta pro LoginView. Montado na RAIZ do app para sobreviver à
 // troca de view — ver ui/app.js.
 import { useAuthStore } from "../stores/auth.js";
+import { t } from "../lib/i18n.js";
 
 export default {
     name: "SessionExpiredModal",
     setup() {
         const auth = useAuthStore();
-        return { auth };
+        return { auth, t };
     },
     template: `
       <div v-if="auth.sessionExpired" class="pwm-modal-backdrop">
@@ -16,16 +17,16 @@ export default {
              aria-modal="true" aria-labelledby="pwm-session-expired-title">
           <div class="pwm-modal-header">
             <span id="pwm-session-expired-title">
-              <i class="bi bi-clock-history me-2"></i>Sessão expirada
+              <i class="bi bi-clock-history me-2"></i>{{ t("sessionExpired.title") }}
             </span>
           </div>
           <div class="pwm-modal-body text-center" style="padding: 1.5rem 1rem">
-            <p class="mb-1 fw-semibold">Sua sessão expirou</p>
-            <p class="mb-0 text-secondary">Por favor, entre novamente</p>
+            <p class="mb-1 fw-semibold">{{ t("sessionExpired.message") }}</p>
+            <p class="mb-0 text-secondary">{{ t("sessionExpired.pleaseLogin") }}</p>
           </div>
           <div class="pwm-modal-footer" style="justify-content: center">
             <button type="button" class="btn btn-primary px-4"
-                    autofocus @click="auth.ackSessionExpired()">OK</button>
+                    autofocus @click="auth.ackSessionExpired()">{{ t("common.ok") }}</button>
           </div>
         </div>
       </div>

@@ -94,7 +94,7 @@ def _start_apply_marker(total: int) -> None:
         "since": _dt.datetime.now(_dt.UTC).isoformat(),
         "current": 0,
         "total": total,
-        "message": "Iniciando reconciliação...",
+        "message": "Starting reconciliation...",
     })
 
 
@@ -163,7 +163,7 @@ def _finish_apply_marker(
     if ok and not stable:
         marker.update({
             "running": True,
-            "message": "Mudanças detectadas — replanejando...",
+            "message": "Changes detected — replanning...",
         })
     else:
         marker.update({
@@ -508,7 +508,7 @@ def apply_state(
                     except VaultKeyMismatch as e:
                         encrypt_ok = False
                         report.failed.append({"id": "vault_key", "error": str(e)})
-                        log.warning("Cifragem abortada (chave divergente): %s", e)
+                        log.warning("Encryption aborted (key mismatch): %s", e)
 
                 for pid in inactive_ids if encrypt_ok else ():
                     # Aborto cooperativo (plano §2.3): plano já virou —
@@ -516,7 +516,7 @@ def apply_state(
                     if apply_generation() != gen_start:
                         break
                     meta = _profile_meta(state, pid)
-                    _progress(f"Criptografando {meta['label']}...", {
+                    _progress(f"Encrypting {meta['label']}...", {
                         "profile_id": pid,
                         "action": "encrypt",
                         "label": meta["label"],
@@ -541,7 +541,7 @@ def apply_state(
                     if apply_generation() != gen_start:
                         break
                     meta = _profile_meta(state, pid)
-                    _progress(f"Descriptografando {meta['label']}...", {
+                    _progress(f"Decrypting {meta['label']}...", {
                         "profile_id": pid,
                         "action": "decrypt",
                         "label": meta["label"],
@@ -664,11 +664,11 @@ def converge_state(
         if apply_generation() == gen_start:
             break  # estado estável: nenhuma mutação durante a rodada
         if progress_cb:
-            progress_cb(0, 0, f"Mudanças detectadas — replanejando (rodada {rounds + 1})...",
+            progress_cb(0, 0, f"Changes detected — replanning (round {rounds + 1})...",
                         {"action": "replan", "iter": rounds + 1})
     merged.rounds = rounds
     _write_last_apply(merged, True)
-    log.info("converge_state: %d rodada(s), locked=%d, unlocked=%d",
+    log.info("converge_state: %d round(s), locked=%d, unlocked=%d",
              rounds, len(merged.locked), len(merged.unlocked))
     return merged
 
@@ -717,7 +717,7 @@ def lock_all(
         try:
             assert_key_matches_archives(vault_key)
         except VaultKeyMismatch as e:
-            log.warning("Lock global abortado (chave divergente): %s", e)
+            log.warning("Global lock aborted (key mismatch): %s", e)
             return {
                 "encrypted": [],
                 "failed": [{"id": "vault_key", "error": str(e)}],
@@ -757,11 +757,11 @@ def _lock_all_locked(
         if deadline_seconds is not None and time.monotonic() - start > deadline_seconds:
             results["skipped"].append({"id": pid, "reason": "deadline"})
             if progress_cb:
-                progress_cb(i, total, f"Deadline atingido — pulando {pid}")
+                progress_cb(i, total, f"Deadline reached — skipping {pid}")
             continue
 
         if progress_cb:
-            progress_cb(i, total, f"Criptografando {pid}...")
+            progress_cb(i, total, f"Encrypting {pid}...")
         try:
             res = lock_profile(pid, vault_key, force=force)
         except Exception as e:  # noqa: BLE001 — batch: reporta por perfil
@@ -796,7 +796,7 @@ def _lock_all_locked(
         results["failed"].append({"id": "catalog", "error": str(e)})
 
     log.info(
-        "lock_all: %d criptografados, %d falhas, %d pulados",
+        "lock_all: %d encrypted, %d failed, %d skipped",
         len(results["encrypted"]), len(results["failed"]), len(results["skipped"]),
     )
     return results

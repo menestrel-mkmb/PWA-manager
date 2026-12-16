@@ -9,18 +9,19 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
 import { useDialogStore } from "../stores/dialog.js";
+import { t } from "../lib/i18n.js";
 import CatalogView from "./CatalogView.js";
 
 const STATUS_LABEL = {
-    never: "sem ciclo",
-    installed: "instalado",
-    awaiting: "aguardando",
-    cancelled: "cancelado",
-    exported: "exportado",
-    "exported (partial)": "exportado (parcial)",
-    verified: "verificado",
-    failed: "falha",
-    "rolled-back": "restaurado",
+    never: "addons.status.never",
+    installed: "addons.status.installed",
+    awaiting: "addons.status.awaiting",
+    cancelled: "addons.status.cancelled",
+    exported: "addons.status.exported",
+    "exported (partial)": "addons.status.exportedPartial",
+    verified: "addons.status.verified",
+    failed: "addons.status.failed",
+    "rolled-back": "addons.status.rolledBack",
 };
 
 const STATUS_BADGE = {
@@ -116,7 +117,9 @@ export default {
         const isStorageless = computed(() => !!item.value?.storageless);
         const configSummary = computed(() =>
             configSource.value
-                ? `${Object.keys(configSource.value.keys || {}).length} chave(s)`
+                ? t("addons.keysCount", {
+                    count: Object.keys(configSource.value.keys || {}).length,
+                })
                 : null
         );
         const configIsPartial = computed(
@@ -126,7 +129,7 @@ export default {
             const src = configSource.value;
             if (!src) return "";
             const row = rows.value.find(p => p.profile_id === src.source_profile);
-            return row?.site_name || src.source_profile || "desconhecido";
+            return row?.site_name || src.source_profile || t("addons.unknownSource");
         });
 
         function selectAddon(id) {
@@ -216,9 +219,7 @@ export default {
         async function injectRow(p) {
             if (!configSource.value) return;
             const ok = await dialog.confirm(
-                `Injetar a config capturada em '${profileLabel(p)}'? ` +
-                "Sobrescreve a config atual (com backup automático do store;" +
-                " divergência na re-leitura ⇒ rollback).",
+                t("addons.confirm.injectOne", { profile: profileLabel(p) }),
             );
             if (!ok) return;
             const r = await store.applyAddons(item.value.addon_id, [p.profile_id], {
@@ -231,13 +232,7 @@ export default {
         // Modo padrão = diálogo 1-a-1 no Gecko (fila); silencioso = policy
         // temporária com consentimento explícito (texto do usuário, §0.3).
         // Migração de grupo só com prova em disco (uuid no prefs).
-        const SILENT_WARNING =
-            "A instalação silenciosa configura o policy AMO e instala a extensão" +
-            " para TODOS os PWAs que você abrir enquanto ela estiver ativa, por" +
-            " isso, é recomendado usar o modo padrão. Se está ciente disso e quer" +
-            " continuar, saiba que a extensão com política ativa não pode ser" +
-            " removida. Esse é um comportamento enterprise, que pode ser confundido" +
-            " com o comportamento de bloatware, se estiver de acordo, continue.";
+        const SILENT_WARNING = () => t("addons.silentWarning");
 
         async function consentSilent() {
             // Fonte da verdade é o disco (limpeza de localStorage no meio da
@@ -245,10 +240,10 @@ export default {
             // sem consentimento, o sync rebaixa e o guard abaixo falha.
             store.syncAddonInstallMode();
             if (store.silentConsent) return true;
-            const ok = await dialog.confirm(SILENT_WARNING, {
+            const ok = await dialog.confirm(SILENT_WARNING(), {
                 danger: true,
-                label: "Eu entendo e quero continuar",
-                cancelLabel: "Cancelar, voltar a autorização individual",
+                label: t("addons.consent.understand"),
+                cancelLabel: t("addons.consent.cancel"),
             });
             if (!ok) return false;
             store.setSilentConsent(true);
@@ -279,10 +274,10 @@ export default {
 
         async function installDialogRow(p) {
             const ok = await dialog.confirm(
-                `Abrir o PWA '${profileLabel(p)}' para confirmar a instalação` +
-                " do add-on? O Firefox mostra o diálogo \u201CAdicionar X?\u201D —" +
-                " a instalação fica real (escrita pela própria Gecko).",
-                { label: "Abrir PWA e confirmar" },
+                t("addons.confirm.installDialogOne", {
+                    profile: profileLabel(p),
+                }),
+                { label: t("addons.dialog.openPwaConfirm") },
             );
             if (!ok) return;
             await store.runDialogInstall(item.value.addon_id, [p.profile_id]);
@@ -292,10 +287,10 @@ export default {
         async function installDialogSelected() {
             if (!selNew.value.length) return;
             const ok = await dialog.confirm(
-                `Abertura guiada de ${selNew.value.length} perfil(is): abre 1` +
-                " PWA por vez; confirme o diálogo \u201CAdicionar X?\u201D em cada" +
-                " janela antes da próxima (fila 1-a-1).",
-                { label: "Iniciar fila" },
+                t("addons.confirm.installDialogSelected", {
+                    count: selNew.value.length,
+                }),
+                { label: t("addons.dialog.startQueue") },
             );
             if (!ok) return;
             const alvo = [...selNew.value];
@@ -306,9 +301,7 @@ export default {
 
         async function cancelRowPending(p) {
             const ok = await dialog.confirm(
-                `Cancelar a instalação pendente em '${profileLabel(p)}'?` +
-                " Nada é instalado (policy removida do pendente; start_url" +
-                " temporário restaurado quando aplicável).",
+                t("addons.confirm.cancelPending", { profile: profileLabel(p) }),
             );
             if (!ok) return;
             await store.cancelPendingInstall(item.value.addon_id, p.profile_id);
@@ -318,10 +311,11 @@ export default {
         async function installSilentRow(p) {
             if (!(await consentSilent())) return;
             const ok = await dialog.confirm(
-                `Registrar '${item.value.addon_id}' na policy para` +
-                ` '${profileLabel(p)}'? Instala silenciosamente quando esse` +
-                " PWA abrir (entrada removida após a detecção).",
-                { label: "Registrar na policy" },
+                t("addons.confirm.policyOne", {
+                    addon: item.value.addon_id,
+                    profile: profileLabel(p),
+                }),
+                { label: t("addons.dialog.registerPolicy") },
             );
             if (!ok) return;
             const r = await store.installAddonsSilent(
@@ -338,11 +332,10 @@ export default {
             if (!selNew.value.length) return;
             if (!(await consentSilent())) return;
             const ok = await dialog.confirm(
-                `Registrar na policy para ${selNew.value.length} perfil(is)?` +
-                " Entrada TEMPORÁRIA: removida quando todos os selecionados" +
-                " forem detectados — perfis abrir nesse meio-tempo também" +
-                " instalam (comportamento policy-global, aviso do modo).",
-                { label: "Registrar na policy" },
+                t("addons.confirm.policySelected", {
+                    count: selNew.value.length,
+                }),
+                { label: t("addons.dialog.registerPolicy") },
             );
             if (!ok) return;
             const r = await store.installAddonsSilent(
@@ -360,12 +353,10 @@ export default {
 
         async function removePolicyEntry() {
             const ok = await dialog.confirm(
-                `Remover a entrada da policy de '${item.value.addon_id}'?` +
-                    " AÇÃO GLOBAL (a policy vale para TODOS os perfis do" +
-                    " runtime) — add-ons já instalados permanecem;" +
-                    " perfis pendentes (não instalados) são cancelados e" +
-                    " poderiam instalar pelo modo diálogo.",
-                { label: "Remover policy AMO", danger: true },
+                t("addons.confirm.removePolicy", {
+                    addon: item.value.addon_id,
+                }),
+                { label: t("addons.dialog.removePolicy"), danger: true },
             );
             if (!ok) return;
             const r = await store.removeAddonPolicy(item.value.addon_id);
@@ -386,9 +377,9 @@ export default {
         async function injectSelectedInstalled() {
             if (!selInstalled.value.length || !configSource.value) return;
             const ok = await dialog.confirm(
-                `Injetar a config capturada em ${selInstalled.value.length} perfil(is)? ` +
-                "Sobrescreve a config atual (com backup automático do store;" +
-                " divergência na re-leitura ⇒ rollback).",
+                t("addons.confirm.injectSelected", {
+                    count: selInstalled.value.length,
+                }),
             );
             if (!ok) return;
             const r = await store.applyAddons(
@@ -404,8 +395,9 @@ export default {
             const ts = stage0Backup.value[p.profile_id];
             if (ts) {
                 const ok = await dialog.confirm(
-                    `Restaurar o backup de ${ts} do store do addon em` +
-                    ` '${profileLabel(p)}'? Volta ao estado em que a página foi aberta.`,
+                    t("addons.confirm.rollback", {
+                        ts, profile: profileLabel(p),
+                    }),
                 );
                 if (!ok) return;
                 const r = await store.rollbackAddon(item.value.addon_id, p.profile_id, ts);
@@ -417,8 +409,9 @@ export default {
             }
             if (seededInSession.value[p.profile_id]) {
                 const ok = await dialog.confirm(
-                    `Desfazer a instalação do addon em '${profileLabel(p)}'? ` +
-                    "Remove o XPI, o registro no prefs e o store criados nesta sessão.",
+                    t("addons.confirm.undoInstall", {
+                        profile: profileLabel(p),
+                    }),
                 );
                 if (!ok) return;
                 const r = await store.uninstallAddons(item.value.addon_id, [p.profile_id]);
@@ -449,23 +442,22 @@ export default {
                 try {
                     data = JSON.parse(String(reader.result));
                 } catch {
-                    await dialog.alert("Arquivo JSON inválido.");
+                    await dialog.alert(t("addons.invalidJson"));
                     return;
                 }
                 if (!data || data.format !== "pwm-addon-storage" || !data.keys) {
-                    await dialog.alert(
-                        "Arquivo não parece um envelope de add-on (falta 'keys').",
-                    );
+                    await dialog.alert(t("addons.invalidEnvelope"));
                     return;
                 }
                 importedEnvelope.value = data;
                 const n = Object.keys(data.keys || {}).length;
-                store.addLog(
-                    `Envelope carregado: ${n} chave(s), ${(data.skipped || []).length}` +
-                    ` de cache ignorada(s) (perfil de origem: ${data.source_profile || "desconhecido"}).`,
-                );
+                store.addLog(t("addons.envelopeLoadedLog", {
+                    keys: n,
+                    skipped: (data.skipped || []).length,
+                    source: data.source_profile || t("addons.unknownSource"),
+                }));
             };
-            reader.onerror = () => dialog.alert("Falha ao ler o arquivo.");
+            reader.onerror = () => dialog.alert(t("addons.readFailed"));
             reader.readAsText(file);
         }
 
@@ -482,8 +474,10 @@ export default {
         function cardSummary(a) {
             const list = a.profiles || [];
             const inUse = list.filter(p => p.installed && p.in_use).length;
-            let s = `${installedCount(a)} de ${list.length} instalado(s)`;
-            if (inUse) s += ` · ${inUse} em uso`;
+            let s = t("addons.cardSummary", {
+                installed: installedCount(a), total: list.length,
+            });
+            if (inUse) s += t("addons.cardInUse", { count: inUse });
             return s;
         }
 
@@ -492,27 +486,20 @@ export default {
         }
 
         function labelFor(p) {
-            if (p.in_use) return "em uso";
-            if (p.archived) return "cifrado";
-            if (p.reason === "em uso" || p.reason === "criptografado") {
-                return p.reason === "em uso" ? "em uso" : "cifrado";
-            }
-            return STATUS_LABEL[p.state] || p.state;
+            if (p.in_use) return t("addons.inUse");
+            if (p.archived) return t("addons.encrypted");
+            return STATUS_LABEL[p.state] ? t(STATUS_LABEL[p.state]) : p.state;
         }
 
         // Hover explica POR QUE a linha está acionável ou não (pedido do
         // usuário 2026-10-13); vazio = tooltip nativa desnecessária.
         function rowHint(p) {
-            if (p.in_use) {
-                return "Perfil em uso — feche o PWA do site para liberar a linha.";
-            }
-            if (p.archived) {
-                return "Perfil criptografado — descriptografe a persona para usar este perfil.";
-            }
+            if (p.in_use) return t("addons.hint.inUseRow");
+            if (p.archived) return t("addons.hint.encryptedRow");
             if (!p.has_store && p.installed) {
                 return item.value?.storageless === true
-                    ? "Add-on sem storage: ele não grava nada no perfil — não há config a capturar/exportar."
-                    : "Store ausente — abra o PWA uma vez para o add-on gravar a config.";
+                    ? t("addons.hint.storagelessRow")
+                    : t("addons.hint.storeMissingRow");
             }
             return "";
         }
@@ -520,18 +507,14 @@ export default {
         // Hover do próprio botão "Capturar config" (sobrepõe o da linha ao
         // passar direto sobre o botão).
         function catchHint(p) {
-            if (p.in_use) {
-                return "Perfil em uso — feche o PWA do site para capturar.";
-            }
-            if (p.archived) {
-                return "Perfil criptografado — descriptografe a persona para capturar.";
-            }
+            if (p.in_use) return t("addons.hint.inUseCapture");
+            if (p.archived) return t("addons.hint.encryptedCapture");
             if (!p.has_store) {
                 return item.value?.storageless === true
-                    ? "Add-on sem storage — nada a capturar."
-                    : "Store ausente — abra o PWA uma vez para o add-on gravar a config.";
+                    ? t("addons.hint.storagelessCapture")
+                    : t("addons.hint.storeMissingCapture");
             }
-            return "Lê a config atual do add-on neste perfil e a deixa pronta para exportar/injetar.";
+            return t("addons.hint.capture");
         }
 
         return {
@@ -552,7 +535,7 @@ export default {
             policyActive, removePolicyEntry,
             rollbackRow, pickImport, onImportFile,
             profileLabel, badgeFor, labelFor, rowHint, catchHint,
-            STATUS_LABEL, STATUS_BADGE,
+            STATUS_LABEL, STATUS_BADGE, t,
         };
     },
     template: `
@@ -563,11 +546,11 @@ export default {
 
       <!-- ================================ Catálogo (normalize-ui, D5) -->
       <template v-if="!item">
-        <CatalogView title="Add-ons" icon="bi-puzzle"
+        <CatalogView :title="t('nav.addons')" icon="bi-puzzle"
                      :count="store.addonsList.length"
                      :empty="!store.addonsList.length"
                      empty-icon="bi-puzzle"
-                     empty-text="Nenhum add-on com storage encontrado nos perfis.">
+                     :empty-text="t('addons.empty')">
           <div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3">
             <div class="col" v-for="a in store.sortedAddons" :key="a.addon_id">
               <button type="button"
@@ -598,7 +581,7 @@ export default {
             <div class="d-flex align-items-center gap-2 min-w-0">
               <button class="btn btn-sm btn-outline-secondary flex-shrink-0"
                       :disabled="running" @click="closeDetail">
-                <i class="bi bi-arrow-left me-1"></i>Voltar
+                <i class="bi bi-arrow-left me-1"></i>{{ t("common.back") }}
               </button>
               <span class="small fw-semibold text-truncate">
                 <i class="bi bi-puzzle me-1"></i>{{ item.addon_name }}
@@ -607,49 +590,50 @@ export default {
             <div class="d-flex gap-2 flex-wrap align-items-center">
               <!-- Instalação: modo padrão (diálogo 1-a-1) × silencioso (policy) -->
               <div class="btn-group btn-group-sm" role="group"
-                   aria-label="Modo de instalação">
+                   :aria-label="t('addons.mode.aria')">
                 <button type="button"
                         class="btn"
                         :class="store.addonInstallMode === 'dialog'
                             ? 'btn-success' : 'btn-outline-success'"
-                        title="Instalação com autorização 1 a 1 no navegador"
+                        :title="t('addons.mode.dialogTitle')"
                         @click="toggleMode('dialog')">
-                  <i class="bi bi-window-dock me-1"></i>Diálogo
+                  <i class="bi bi-window-dock me-1"></i>{{ t("addons.mode.dialog") }}
                 </button>
                 <button type="button"
                         class="btn"
                         :class="store.addonInstallMode === 'silent'
                             ? 'btn-warning' : 'btn-outline-warning'"
-                        title="Enterprise/bloatware: policy instala na abertura"
+                        :title="t('addons.mode.silentTitle')"
                         @click="toggleMode('silent')">
-                  <i class="bi bi-shield-lock me-1"></i>Silenciosa
+                  <i class="bi bi-shield-lock me-1"></i>{{ t("addons.mode.silent") }}
                 </button>
               </div>
               <button v-if="!isStorageless" class="btn btn-sm btn-outline-success"
                       :disabled="running || !configSource"
                       :title="configSource
-                          ? 'Baixa o envelope da config atual como JSON'
-                          : 'Capture a configuração de um site para exportá-la'"
+                          ? t('addons.downloadJsonTitle')
+                          : t('addons.downloadJsonEmpty')"
                       @click="store.downloadAddonEnvelope(configSource)">
-                <i class="bi bi-download me-1"></i>Baixar JSON
+                <i class="bi bi-download me-1"></i>{{ t("addons.downloadJson") }}
               </button>
               <button v-if="!isStorageless" class="btn btn-sm btn-outline-secondary"
                       :disabled="running" @click="pickImport">
-                <i class="bi bi-upload me-1"></i>Carregar JSON
+                <i class="bi bi-upload me-1"></i>{{ t("addons.loadJson") }}
               </button>
             </div>
           </div>
           <div v-if="configSource" class="small text-secondary mb-2">
             <span v-if="importedEnvelope">
               <i class="bi bi-file-earmark-check me-1"></i>
-              envelope carregado de arquivo (perfil de origem:
-              {{ sourceLabel }})
+              {{ t("addons.envelopeLoaded", { source: sourceLabel }) }}
             </span>
             <span v-else>
               <i class="bi bi-camera-fill me-1"></i>
-              Config capturada de: {{ sourceLabel }} · {{ configSummary }}
+              {{ t("addons.configCaptured", {
+                  source: sourceLabel, summary: configSummary,
+              }) }}
               <span v-if="configIsPartial" class="text-warning">
-                (cache ignorada — o addon recompila)
+                {{ t("addons.cacheIgnored") }}
               </span>
             </span>
           </div>
@@ -659,8 +643,7 @@ export default {
           <div v-if="rows.filter(p => p.in_use).length"
                class="alert alert-warning py-2 small mb-2">
             <i class="bi bi-exclamation-triangle-fill me-1"></i>
-            {{ rows.filter(p => p.in_use).length }} perfil(ns) estão em uso e serão pulados.
-            Feche o PWA e tente novamente.
+            {{ t("addons.inUseWarning", { count: rows.filter(p => p.in_use).length }) }}
           </div>
 
           <!-- ============================================ Grupo 1: instalado -->
@@ -668,27 +651,27 @@ export default {
             <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
               <h6 class="mb-0 small text-secondary text-uppercase">
                 <i class="bi bi-check2-square me-1"></i>
-                Instalado ({{ groupInstalled.length }})
+                {{ t("addons.groupInstalled", { count: groupInstalled.length }) }}
               </h6>
               <div class="d-flex gap-2 align-items-center flex-wrap">
                 <label v-if="!isStorageless" class="small mb-0 text-secondary">
                   <input type="checkbox" v-model="allInstalled"
                          :disabled="running || !instActionable.length" />
-                  Selecionar todos ({{ instActionable.length }})
+                  {{ t("addons.selectAll", { count: instActionable.length }) }}
                 </label>
                 <button v-if="hasConfig" class="btn btn-sm btn-primary"
                         :disabled="running || !selInstalled.length"
                         @click="injectSelectedInstalled">
-                  Injetar config nos selecionados ({{ selInstalled.length }})
+                  {{ t("addons.injectSelected", { count: selInstalled.length }) }}
                 </button>
                 <!-- Remoção da entrada (D14): ação global — visível também
                      no grupo instalado (pedido do usuário 2026-10-09). -->
                 <button v-if="policyActive"
                         class="btn btn-sm btn-outline-danger"
                         :disabled="running"
-                        title="Remove só a entrada da policy — o add-on instalado permanece"
+                        :title="t('addons.removePolicyTitle')"
                         @click="removePolicyEntry">
-                  <i class="bi bi-shield-x me-1"></i>Remover policy AMO
+                  <i class="bi bi-shield-x me-1"></i>{{ t("addons.dialog.removePolicy") }}
                 </button>
               </div>
             </div>
@@ -706,37 +689,39 @@ export default {
                         :disabled="running || p.in_use || p.archived || !p.has_store"
                         :title="catchHint(p)"
                         @click="captureRow(p)">
-                  <i class="bi bi-camera me-1"></i>Capturar config
+                  <i class="bi bi-camera me-1"></i>{{ t("addons.capture") }}
                 </button>
                 <button v-if="hasConfig" class="btn btn-sm btn-primary"
                         :disabled="running || p.in_use || p.archived || !p.has_store"
                         @click="injectRow(p)">
-                  <i class="bi bi-box-arrow-in-down me-1"></i>Injetar config
+                  <i class="bi bi-box-arrow-in-down me-1"></i>{{ t("addons.inject") }}
                 </button>
                 <button v-if="stage0Backup[p.profile_id]"
                         class="btn btn-sm btn-outline-warning"
                         :disabled="running || p.archived" @click="rollbackRow(p)">
-                  <i class="bi bi-arrow-counterclockwise me-1"></i>Rollback
+                  <i class="bi bi-arrow-counterclockwise me-1"></i>{{ t("addons.rollback") }}
                 </button>
                 <button v-if="policyActive"
                         class="btn btn-sm btn-outline-danger"
                         :disabled="running"
-                        title="Remove só a entrada da policy — o add-on instalado permanece"
+                        :title="t('addons.removePolicyTitle')"
                         @click="removePolicyEntry">
-                  <i class="bi bi-shield-x me-1"></i>Remover policy AMO
+                  <i class="bi bi-shield-x me-1"></i>{{ t("addons.dialog.removePolicy") }}
                 </button>
               </span>
               <details v-if="p.reason || (p.backups && p.backups.length) || !p.has_store"
                        class="small text-secondary w-100">
-                <summary>detalhes</summary>
+                <summary>{{ t("addons.details") }}</summary>
                 <div v-if="!p.has_store" class="text-warning">
                   {{ item && item.storageless
-                      ? "add-on sem storage — ele não grava nada no perfil"
-                      : "store ausente — abra o PWA uma vez" }}
+                      ? t("addons.noStorage")
+                      : t("addons.storeMissing") }}
                 </div>
-                <div v-if="p.reason">motivo: {{ p.reason }}</div>
-                <div>backups: {{ (p.backups || []).join(", ") || "nenhum" }}</div>
-                <div v-if="p.updated_at">atualizado em {{ p.updated_at }}</div>
+                <div v-if="p.reason">{{ t("addons.reason", { reason: p.reason }) }}</div>
+                <div>{{ t("addons.backups", {
+                    list: (p.backups || []).join(", ") || t("addons.none"),
+                }) }}</div>
+                <div v-if="p.updated_at">{{ t("addons.updatedAt", { date: p.updated_at }) }}</div>
               </details>
             </div>
           </div>
@@ -746,13 +731,13 @@ export default {
             <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
               <h6 class="mb-0 small text-secondary text-uppercase">
                 <i class="bi bi-square me-1"></i>
-                Não instalado ({{ groupNew.length }})
+                {{ t("addons.groupNew", { count: groupNew.length }) }}
               </h6>
               <div class="d-flex gap-2 align-items-center flex-wrap">
                 <label class="small mb-0 text-secondary">
                   <input type="checkbox" v-model="allNew"
                          :disabled="running || !newActionable.length" />
-                  Selecionar todos ({{ newActionable.length }})
+                  {{ t("addons.selectAll", { count: newActionable.length }) }}
                 </label>
                 <!-- D14/Q3: lote por modo (fila 1-a-1 no diálogo; policy no
                      silencioso). "Injetar add-on com config" sai até a fase
@@ -762,22 +747,22 @@ export default {
                         :disabled="running || !selNew.length"
                         @click="installDialogSelected">
                   <i class="bi bi-window-dock me-1"></i>
-                  Instalar nos selecionados (fila 1-a-1: {{ selNew.length }})
+                  {{ t("addons.installSelected", { count: selNew.length }) }}
                 </button>
                 <button v-else class="btn btn-sm btn-warning"
                         :disabled="running || !selNew.length"
                         @click="installSilentSelected">
                   <i class="bi bi-shield-lock me-1"></i>
-                  Registrar na policy ({{ selNew.length }})
+                  {{ t("addons.registerPolicySelected", { count: selNew.length }) }}
                 </button>
                 <!-- Remoção explícita da entrada (D14): some sozinha quando
                      100% instalado; aqui o usuário derruba à mão. -->
                 <button v-if="policyActive"
                         class="btn btn-sm btn-outline-danger"
                         :disabled="running"
-                        title="Remove só a entrada da policy — o add-on instalado permanece"
+                        :title="t('addons.removePolicyTitle')"
                         @click="removePolicyEntry">
-                  <i class="bi bi-shield-x me-1"></i>Remover policy AMO
+                  <i class="bi bi-shield-x me-1"></i>{{ t("addons.dialog.removePolicy") }}
                 </button>
               </div>
             </div>
@@ -799,44 +784,46 @@ export default {
                           :disabled="running || p.in_use || p.archived"
                           @click="installDialogRow(p)">
                     <i class="bi bi-window-dock me-1"></i>
-                    Instalar (abre PWA p/ confirmar)
+                    {{ t("addons.installOne") }}
                   </button>
                   <button v-else
                           class="btn btn-sm btn-outline-warning"
                           :disabled="running || p.in_use || p.archived"
                           @click="installSilentRow(p)">
-                    <i class="bi bi-shield-lock me-1"></i>Registrar na policy
+                    <i class="bi bi-shield-lock me-1"></i>{{ t("addons.dialog.registerPolicy") }}
                   </button>
                 </template>
                 <button v-else class="btn btn-sm btn-outline-secondary"
                         :disabled="running" @click="cancelRowPending(p)">
-                  <i class="bi bi-x-circle me-1"></i>Cancelar pendente
+                  <i class="bi bi-x-circle me-1"></i>{{ t("addons.cancelPending") }}
                 </button>
                 <button v-if="seededInSession[p.profile_id]"
                         class="btn btn-sm btn-outline-warning"
                         :disabled="running || p.archived" @click="rollbackRow(p)">
-                  <i class="bi bi-arrow-counterclockwise me-1"></i>Rollback
+                  <i class="bi bi-arrow-counterclockwise me-1"></i>{{ t("addons.rollback") }}
                 </button>
                 <button v-if="policyActive"
                         class="btn btn-sm btn-outline-danger"
                         :disabled="running"
-                        title="Remove a entrada da policy (global) — este perfil não é desinstalado"
+                        :title="t('addons.removePolicyGlobalTitle')"
                         @click="removePolicyEntry">
-                  <i class="bi bi-shield-x me-1"></i>Remover policy AMO
+                  <i class="bi bi-shield-x me-1"></i>{{ t("addons.dialog.removePolicy") }}
                 </button>
               </span>
               <details v-if="p.reason || (p.backups && p.backups.length)"
                        class="small text-secondary w-100">
-                <summary>detalhes</summary>
-                <div v-if="p.reason">motivo: {{ p.reason }}</div>
-                <div>backups: {{ (p.backups || []).join(", ") || "nenhum" }}</div>
-                <div v-if="p.updated_at">atualizado em {{ p.updated_at }}</div>
+                <summary>{{ t("addons.details") }}</summary>
+                <div v-if="p.reason">{{ t("addons.reason", { reason: p.reason }) }}</div>
+                <div>{{ t("addons.backups", {
+                    list: (p.backups || []).join(", ") || t("addons.none"),
+                }) }}</div>
+                <div v-if="p.updated_at">{{ t("addons.updatedAt", { date: p.updated_at }) }}</div>
               </details>
             </div>
           </div>
 
           <div v-if="!rows.length" class="text-center text-secondary py-5">
-            Nenhum perfil vinculado a este add-on.
+            {{ t("addons.noneProfiles") }}
           </div>
         </div>
       </template>

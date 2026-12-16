@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import bcrypt
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field, field_validator
 
 from adapter.dependencies import (
@@ -15,23 +15,13 @@ from adapter.dependencies import (
     get_session_payload,
     get_session_store,
 )
+from adapter.errors import ApiError
 from adapter.session_store import SecureSessionStore
 from pwm.config import get_settings
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 SESSION_COOKIE = "pwm_session"
-
-# 409 do /unlock no fluxo automático (auto-unlock pós-login) quando ainda não
-# existe sentinel: o usuário confirma a senha mestre UMA vez na tela dedicada
-# e o canário nasce com a chave certa. Texto aprovado pelo usuário —
-# docs/misc-one-pass-tp-rule-them-all.md §3.3.
-FIRST_RUN_CONFIRM_MESSAGE = (
-    "Por favor, reinsira a senha para teste de criptografia. Antes de "
-    "criptografar os arquivos de configuração e seus dados de navegação."
-    "OBS.: isso garante que você não perca seus dados, e só será "
-    "requisitada nessa primeira execução."
-)
 
 # Throttle do login (PA-09): o bind é loopback, mas qualquer processo/usuário
 # local alcança a porta. "Consecutivas" = reset no sucesso; o bloqueio dobra
@@ -105,7 +95,7 @@ class UnlockRequest(BaseModel):
             if len(key) != 32:
                 raise ValueError
         except Exception:  # noqa: BLE001 — qualquer falha de b64/tamanho = chave inválida
-            raise ValueError("Chave AES inválida: deve ser base64 de 32 bytes")
+            raise ValueError("Invalid AES key: must be base64 of 32 bytes")
         return v
 
 
@@ -157,7 +147,7 @@ async def session_info(payload: dict = Depends(get_session_payload)):
     """
     exp = payload.get("exp")
     if not isinstance(exp, (int, float)):
-        raise HTTPException(401, "Token inválido")
+        raise ApiError(401, "auth.invalid_token")
     remaining = math.ceil(exp - datetime.now(UTC).timestamp())
     return {"expires_in": max(1, remaining)}
 
@@ -183,7 +173,7 @@ async def renew_session(
     """
     ttl = int(get_settings().session_ttl_seconds)
     if not store.renew(session_id, ttl):
-        raise HTTPException(401, "Sessão expirada — entre novamente.")
+        raise ApiError(401, "auth.session_expired_relogin")
     _set_session_cookie(response, _session_token(session_id, ttl), ttl)
     return {
         "expires_in": ttl,
@@ -197,14 +187,14 @@ async def login(body: LoginRequest, response: Response):
     settings = get_settings()
 
     if not settings.admin_password_hash:
-        raise HTTPException(500, "ADMIN_PASSWORD_HASH não configurado. Rode 'pwm init'.")
+        raise ApiError(500, "auth.admin_hash_missing")
 
     now = _now()
     if now < _login_blocked_until:
         retry = max(1, math.ceil(_login_blocked_until - now))
-        raise HTTPException(
+        raise ApiError(
             429,
-            "Muitas tentativas de login. Aguarde e tente de novo.",
+            "auth.login_throttled",
             headers={"Retry-After": str(retry)},
         )
 
@@ -221,7 +211,7 @@ async def login(body: LoginRequest, response: Response):
 
     if not valid:
         _record_login_failure()
-        raise HTTPException(401, "Senha incorreta")
+        raise ApiError(401, "auth.invalid_password")
 
     _reset_login_throttle()
     issue_session(response)
@@ -252,8 +242,6 @@ async def unlock(
     na RAM). Sem `.aes` (instalação nova) o fluxo é o de sempre.
     """
     from pwm.vault import (
-        ARCHIVE_KEY_MISMATCH,
-        SENTINEL_MISMATCH,
         archived_profiles,
         create_sentinel,
         invalidate_sentinel,
@@ -273,28 +261,29 @@ async def unlock(
                 # quando NADA protegido por aquela chave existe (0 `.aes` E
                 # DB ausente/plaintext) a sentinela é órfã de verdade.
                 if not _key_is_replaceable(aes_key):
-                    raise HTTPException(401, "Senha mestre incorreta.")
+                    raise ApiError(401, "auth.master_password_incorrect")
                 if not body.replace_sentinel:
-                    raise HTTPException(
-                        status_code=409,
-                        detail={"message": SENTINEL_MISMATCH, "replacable": True},
+                    raise ApiError(
+                        409,
+                        "auth.sentinel_mismatch",
+                        replacable=True,
                     )
                 await asyncio.to_thread(invalidate_sentinel)
                 await asyncio.to_thread(create_sentinel, aes_key)
             else:
-                raise HTTPException(401, "Senha mestre incorreta.")
+                raise ApiError(401, "auth.master_password_incorrect")
     elif body.confirmed:
         archives = await asyncio.to_thread(archived_profiles)
         if archives:
             if not await asyncio.to_thread(
                 key_opens_any_archive, aes_key, archives
             ):
-                raise HTTPException(409, ARCHIVE_KEY_MISMATCH)
+                raise ApiError(409, "auth.archive_key_mismatch")
         elif await asyncio.to_thread(_local_db_rejects_key, aes_key):
             # 0 `.aes` não significa "qualquer chave serve": o DB cifrado é
             # a única prova restante. Sem isto um typo criaria um sentinel
             # envenenado e a senha correta seria recusada depois.
-            raise HTTPException(401, "Senha mestre incorreta.")
+            raise ApiError(401, "auth.master_password_incorrect")
         await asyncio.to_thread(create_sentinel, aes_key)
     else:
         # v4: sentinel ausente pode ser uma manutenção interrompida (o
@@ -304,13 +293,8 @@ async def unlock(
 
         marker = maintenance.read_marker() or {}
         if marker.get("state") in maintenance.RECOVERY_STATES:
-            raise HTTPException(
-                409,
-                "Manutenção interrompida. Informe a senha mestra que abre o "
-                "banco: se o rekey já concluiu, é a mestra NOVA; se não, é a "
-                "anterior. O sentinel será recriado para essa chave.",
-            )
-        raise HTTPException(409, FIRST_RUN_CONFIRM_MESSAGE)
+            raise ApiError(409, "auth.maintenance_interrupted")
+        raise ApiError(409, "auth.first_run_confirm")
 
     store.set_key(session_id, aes_key)
     # F2.2: com a chave na RAM, roda o warm-up que o boot FS-mode adiou —

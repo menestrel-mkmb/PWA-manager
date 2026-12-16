@@ -6,6 +6,7 @@
 import { computed, ref, watch } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
 import { useDialogStore } from "../stores/dialog.js";
+import { t } from "../lib/i18n.js";
 
 function cleanUrl(url) {
     try { return new URL(url).hostname.replace(/^www\./, ""); }
@@ -97,8 +98,8 @@ export default {
         async function renameCurrent() {
             const p = current.value;
             if (!p || p.id === "all") return;
-            const name = await dialog.prompt("Novo nome da persona:", {
-                title: "Renomear persona",
+            const name = await dialog.prompt(t("appChecklist.renamePrompt"), {
+                title: t("appChecklist.renameTitle"),
                 value: p.name,
             });
             if (name && name.trim()) store.renamePersona(p.id, name.trim());
@@ -107,7 +108,7 @@ export default {
         return {
             store, localSiteIds, current, isAll,
             inPersona, outPersona, addSite, removeSite,
-            save, cancel, renameCurrent, cleanUrl, siteInfo,
+            save, cancel, renameCurrent, cleanUrl, siteInfo, t,
         };
     },
     template: `
@@ -119,13 +120,13 @@ export default {
             <h5 class="mb-0 text-truncate">
               <template v-if="store.currentMode === 'edit' && current">
                 {{ current.name }}
-                <span class="badge bg-warning text-dark ms-2">EDITANDO</span>
+                <span class="badge bg-warning text-dark ms-2">{{ t("appChecklist.editing") }}</span>
               </template>
               <template v-else-if="current">
                 {{ current.name }}
-                <span v-if="!current.enabled" class="badge bg-secondary ms-2">INATIVA</span>
+                <span v-if="!current.enabled" class="badge bg-secondary ms-2">{{ t("appChecklist.inactive") }}</span>
               </template>
-              <template v-else>Selecione uma persona</template>
+              <template v-else>{{ t("appChecklist.selectPersona") }}</template>
             </h5>
 
             <!-- D1: ativar/desativar também dentro da página -->
@@ -136,7 +137,7 @@ export default {
                      :checked="current.enabled"
                      @change="store.togglePersona(current.id)">
               <label class="form-check-label small" for="personaActiveSwitch">
-                {{ current.enabled ? 'Ativa' : 'Inativa' }}
+                {{ current.enabled ? t("personas.active") : t("personas.inactive") }}
               </label>
             </div>
           </div>
@@ -144,23 +145,23 @@ export default {
           <div class="d-flex align-items-center gap-2 flex-shrink-0">
             <template v-if="store.currentMode === 'edit'">
               <button class="btn btn-sm btn-outline-secondary" @click="cancel">
-                <i class="bi bi-x-lg me-1"></i>Cancelar
+                <i class="bi bi-x-lg me-1"></i>{{ t("common.cancel") }}
               </button>
               <button class="btn btn-sm btn-success" @click="save">
-                <i class="bi bi-check-lg me-1"></i>Salvar e Sair
+                <i class="bi bi-check-lg me-1"></i>{{ t("common.save") }} &amp; {{ t("common.back") }}
               </button>
             </template>
             <template v-else-if="current && !isAll">
               <button class="btn btn-sm btn-outline-secondary"
-                      title="Renomear" @click="renameCurrent">
+                      :title="t('appChecklist.rename')" @click="renameCurrent">
                 <i class="bi bi-pencil"></i>
               </button>
               <button class="btn btn-sm btn-outline-primary"
-                      title="Editar sites" @click="store.enterEditMode(current.id)">
+                      :title="t('appChecklist.editSites')" @click="store.enterEditMode(current.id)">
                 <i class="bi bi-list-check"></i>
               </button>
               <button class="btn btn-sm btn-outline-danger"
-                      title="Excluir" @click="store.deletePersona(current.id)">
+                      :title="t('appChecklist.delete')" @click="store.deletePersona(current.id)">
                 <i class="bi bi-trash"></i>
               </button>
             </template>
@@ -173,7 +174,7 @@ export default {
           <template v-if="store.currentMode === 'edit'">
             <div class="mb-4">
               <div class="d-flex align-items-center gap-2 mb-1">
-                <h6 class="mb-0">Na persona</h6>
+                <h6 class="mb-0">{{ t("appChecklist.inPersona") }}</h6>
                 <span class="badge bg-primary">{{ inPersona.length }}</span>
               </div>
               <div v-for="site in inPersona" :key="site.app_id" class="app-row">
@@ -182,17 +183,17 @@ export default {
                 <span class="app-url">{{ cleanUrl(site.url) }}</span>
                 <button class="btn btn-sm btn-outline-danger ms-auto"
                         @click="removeSite(site.app_id)">
-                  <i class="bi bi-dash-lg me-1"></i>Remover da persona
+                  <i class="bi bi-dash-lg me-1"></i>{{ t("appChecklist.removeFromPersona") }}
                 </button>
               </div>
               <div v-if="!inPersona.length" class="text-secondary py-2">
-                <small>Nenhum site na persona — adicione os de baixo.</small>
+                <small>{{ t("appChecklist.noneInPersona") }}</small>
               </div>
             </div>
 
             <div>
               <div class="d-flex align-items-center gap-2 mb-1">
-                <h6 class="mb-0">Fora da persona</h6>
+                <h6 class="mb-0">{{ t("appChecklist.outPersona") }}</h6>
                 <span class="badge bg-secondary">{{ outPersona.length }}</span>
               </div>
               <div v-for="site in outPersona" :key="site.app_id" class="app-row">
@@ -201,11 +202,11 @@ export default {
                 <span class="app-url">{{ cleanUrl(site.url) }}</span>
                 <button class="btn btn-sm btn-outline-success ms-auto"
                         @click="addSite(site.app_id)">
-                  <i class="bi bi-plus-lg me-1"></i>Adicionar à persona
+                  <i class="bi bi-plus-lg me-1"></i>{{ t("appChecklist.addToPersona") }}
                 </button>
               </div>
               <div v-if="!outPersona.length" class="text-secondary py-2">
-                <small>Todos os sites já estão nesta persona.</small>
+                <small>{{ t("appChecklist.allAssigned") }}</small>
               </div>
             </div>
           </template>
@@ -218,13 +219,15 @@ export default {
               <span class="app-url">{{ cleanUrl(site.url) }}</span>
                 <span v-if="!siteInfo(site.app_id).count" class="badge bg-warning text-dark ms-auto"
                       style="font-size:0.65rem; cursor:help;"
-                      title="Ainda não vinculado a nenhuma persona (só no balde All)">
-                  sem persona
+                      :title="t('appChecklist.unlinkedTitle')">
+                  {{ t("appChecklist.noPersona") }}
                 </span>
                 <span v-else class="badge bg-secondary ms-auto"
                       style="font-size:0.65rem; cursor:help;"
                       :title="siteInfo(site.app_id).names.join(', ')">
-                  {{ siteInfo(site.app_id).count }} {{ siteInfo(site.app_id).count === 1 ? "persona" : "personas" }}
+                  {{ siteInfo(site.app_id).count === 1
+                      ? t("appChecklist.personaCount", { count: siteInfo(site.app_id).count })
+                      : t("appChecklist.personaCountPlural", { count: siteInfo(site.app_id).count }) }}
                 </span>
 
             </div>
@@ -234,10 +237,10 @@ export default {
           <div v-else class="text-center text-secondary py-5">
             <i class="bi bi-info-circle display-4 d-block mb-3"></i>
             <template v-if="store.activePersonaId">
-              Nenhum site nesta persona.
+              {{ t("appChecklist.noSites") }}
             </template>
             <template v-else>
-              Selecione uma persona para ver seus sites.
+              {{ t("appChecklist.selectPrompt") }}
             </template>
           </div>
         </div>

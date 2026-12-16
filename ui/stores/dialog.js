@@ -4,6 +4,7 @@
 // falha morre em silêncio. API com Promise (semântica idêntica ao nativo).
 import { defineStore } from "pinia";
 import { ref } from "vue";
+import { t } from "../lib/i18n.js";
 
 const MODE_ICON = {
     alert: "bi-exclamation-circle",
@@ -20,8 +21,8 @@ export const useDialogStore = defineStore("dialog", () => {
     const input = ref("");
     const placeholder = ref("");
     const danger = ref(false);
-    const confirmLabel = ref("OK");
-    const cancelLabel = ref("Cancelar");
+    const confirmLabel = ref(t("common.ok"));
+    const cancelLabel = ref(t("common.cancel"));
     let _resolve = null;
 
     function _show(nextMode, msg, opts = {}) {
@@ -35,8 +36,8 @@ export const useDialogStore = defineStore("dialog", () => {
         placeholder.value = opts.placeholder ?? "";
         danger.value = Boolean(opts.danger);
         confirmLabel.value = opts.label
-            ?? (nextMode === "confirm" ? "Confirmar" : "OK");
-        cancelLabel.value = opts.cancelLabel ?? "Cancelar";
+            ?? t(nextMode === "confirm" ? "common.confirm" : "common.ok");
+        cancelLabel.value = opts.cancelLabel ?? t("common.cancel");
         open.value = true;
         return new Promise(resolve => { _resolve = resolve; });
     }

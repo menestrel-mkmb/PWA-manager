@@ -130,12 +130,12 @@ def test_import_defaults_sort_order_next(app_env):
 
 def test_import_rejects_bad_envelope(app_env):
     init_db()
-    with pytest.raises(PersonaError, match="Formato desconhecido"):
+    with pytest.raises(PersonaError, match="Unknown format"):
         import_personas({"format": "outra", "version": 1, "personas": [], "sites": []})
-    with pytest.raises(PersonaError, match="Versão não suportada"):
+    with pytest.raises(PersonaError, match="Unsupported version"):
         import_personas({"format": EXPORT_FORMAT, "version": 99,
                          "personas": [], "sites": []})
-    with pytest.raises(PersonaError, match="esperado objeto"):
+    with pytest.raises(PersonaError, match="expected a"):
         import_personas(["nao", "objeto"])
     with pytest.raises(PersonaError, match="personas"):
         import_personas({"format": EXPORT_FORMAT, "version": 1, "sites": []})
@@ -144,12 +144,12 @@ def test_import_rejects_bad_envelope(app_env):
 def test_import_rejects_all_persona_and_duplicates(app_env):
     init_db()
     base = {"format": EXPORT_FORMAT, "version": EXPORT_VERSION, "sites": []}
-    with pytest.raises(PersonaError, match="sintética"):
+    with pytest.raises(PersonaError, match="synthetic"):
         import_personas({**base, "personas": [{"id": "all", "name": "X"}]})
-    with pytest.raises(PersonaError, match="ID duplicado"):
+    with pytest.raises(PersonaError, match="Duplicate ID"):
         import_personas({**base, "personas": [
             {"id": "x", "name": "Um"}, {"id": "x", "name": "Dois"}]})
-    with pytest.raises(PersonaError, match="Site duplicado"):
+    with pytest.raises(PersonaError, match="Duplicate site"):
         import_personas({**base, "personas": [],
                          "sites": [{"app_id": "s", "name": "S"},
                                    {"app_id": "s", "name": "S2"}]})
@@ -158,13 +158,13 @@ def test_import_rejects_all_persona_and_duplicates(app_env):
 def test_import_entry_errors_point_at_index(app_env):
     init_db()
     base = {"format": EXPORT_FORMAT, "version": EXPORT_VERSION, "sites": []}
-    with pytest.raises(PersonaError, match="Entrada #2: nome é obrigatório"):
+    with pytest.raises(PersonaError, match="Entry #2: name is required"):
         import_personas({**base, "personas": [
             {"name": "Ok"}, {"name": ""}]})
     with pytest.raises(PersonaError, match="Site #1: app_id"):
         import_personas({**base, "personas": [],
                          "sites": [{"name": "sem id"}]})
-    with pytest.raises(PersonaError, match="Perfil #1: profile_id"):
+    with pytest.raises(PersonaError, match="Profile #1: profile_id"):
         import_personas({**base, "personas": [], "profiles": [
             {"app_id": "s", "profile_id": ""}]})
 

@@ -22,6 +22,7 @@ from typing import Any
 from sqlcipher3 import dbapi2 as cipher3
 
 from pwm.config import DB_PATH, ensure_directories
+from pwm.errors import PwmError
 from pwm.logging_config import get_logger
 
 log = get_logger("db")
@@ -59,17 +60,18 @@ _database_key: bytes | None = None
 _db_key_lock = threading.RLock()
 
 
-class DatabaseLockedError(PermissionError):
+class DatabaseLockedError(PwmError, PermissionError):
     """DB cifrado em repouso e sem chave na RAM (pré-unlock).
 
     Herda de `PermissionError`. Superfície HTTP: 403 "unlock required"
     (contrato do FS-mode, mestre §4).
     """
 
+    code = "vault.db_locked"
+    default_message = "Encrypted database at rest: unlock required before use."
+
     def __init__(self, message: str | None = None) -> None:
-        super().__init__(
-            message or "Banco em repouso cifrado: unlock necessário antes de usar."
-        )
+        super().__init__(message, code=type(self).code)
 
 
 def derive_db_key(vault_key: bytes) -> bytes:
@@ -177,7 +179,7 @@ CREATE TABLE IF NOT EXISTS desktop_files (
 );
 """
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 # Migrações ordenadas: cada entrada eleva o schema à versão do seu índice (1-based).
 # Evolução futura: adicionar novas entradas ao final; nunca editar as já aplicadas.
 MIGRATIONS: list[str] = [
@@ -212,6 +214,22 @@ INSERT OR IGNORE INTO scripts (id, title, description, prefs, sort_order) VALUES
     2
 );
 """,
+    # v3 — seeds em inglês (default en-US): atualiza apenas os títulos/descrições
+    # originais ainda intactos; scripts editados pelo usuário ficam como estão.
+    """
+UPDATE scripts SET title = 'Block permissions (location, camera, microphone, notifications)'
+WHERE id = 'seed-permissoes'
+  AND title = 'Bloquear permissões (localização, câmera, microfone, notificações)';
+UPDATE scripts SET description = 'Default for site permissions to BLOCK: 2 = DENY_ACTION (nsIPermissionManager); 0 = ask. Covers geolocation, camera, microphone, notifications and XR. To allow a specific PWA, reset its permission or remove its script.'
+WHERE id = 'seed-permissoes'
+  AND description = 'Padrão das permissões de site para BLOQUEAR: 2 = DENY_ACTION (nsIPermissionManager); 0 = perguntar. Cobre geolocalização, câmera, microfone, notificações e XR. Para liberar um PWA específico, redefina a permissão nele ou remova o script dele.';
+UPDATE scripts SET title = 'Disk cache limited to 50 MB'
+WHERE id = 'seed-cache-50mb'
+  AND title = 'Cache de disco limitado a 50 MB';
+UPDATE scripts SET description = 'Single-site PWAs store little media: limits browser.cache.disk.capacity to 51200 KB (50 MB) - keeps the cache2 folder from growing to 1 GB.'
+WHERE id = 'seed-cache-50mb'
+  AND description = 'PWA de site único guarda pouca mídia: limita browser.cache.disk.capacity a 51200 KB (50 MB) — segura a pasta cache2 que chega a 1 GB.';
+""",
 ]
 
 
@@ -237,7 +255,9 @@ def get_connection() -> Generator[Any, None, None]:
     with _conn_guard:
         waited = time.monotonic() - wait_started
         if waited > _CONN_WAIT_WARN_S:
-            log.warning("Aguardando _conn_guard há %.1fs (conexão obtida)", waited)
+            log.warning(
+                "Waiting for _conn_guard for %.1fs (connection obtained)", waited
+            )
         key = get_database_key()
         conn: Any
         # DB AUSENTE com chave na RAM (init fresh) nasce CIPHER direto — nunca
@@ -351,7 +371,7 @@ def migrate_db_to_cipher(vault_key: bytes) -> bool:
                 quick = check.execute("PRAGMA quick_check").fetchone()[0]
                 check.close()
                 if quick != "ok":
-                    raise OSError(f"quick_check do DB cifrado reprovou: {quick}")
+                    raise OSError(f"encrypted DB quick_check failed: {quick}")
 
                 # Laterais do plaintext não podem sobreviver ao replace (poderiam
                 # ser recolhidos por WAL-recovery sobre o arquivo cifrado)
@@ -368,7 +388,7 @@ def migrate_db_to_cipher(vault_key: bytes) -> bool:
                     leftover.unlink(missing_ok=True)
                 clear_vault_state()
                 raise
-            log.info("DB migrado para SQLCipher (em repouso cifrado)")
+            log.info("DB migrated to SQLCipher (encrypted at rest)")
             return True
 
 
@@ -403,7 +423,7 @@ def rekey_database(new_vault_key: bytes) -> bool:
                 if key_opens_database(new_db_key):
                     set_database_key(new_db_key)
                     return False
-                raise OSError("db_key em RAM não abre o DB (nem a nova)")
+                raise OSError("db_key in RAM does not open the DB (not even the new one)")
 
             new_key_hex = new_db_key.hex()
             dest_tmp = Path(str(DB_PATH) + ".rekey-tmp")
@@ -438,7 +458,7 @@ def rekey_database(new_vault_key: bytes) -> bool:
                 finally:
                     check.close()
                 if quick != "ok":
-                    raise OSError(f"quick_check do DB re-chaveado reprovou: {quick}")
+                    raise OSError(f"rekeyed DB quick_check failed: {quick}")
 
                 # Laterais da chave velha não sobrevivem ao replace
                 for side in (Path(str(DB_PATH) + "-wal"), Path(str(DB_PATH) + "-shm")):
@@ -446,7 +466,7 @@ def rekey_database(new_vault_key: bytes) -> bool:
                 dest_tmp.replace(DB_PATH)
                 os.chmod(DB_PATH, 0o600)
                 set_database_key(new_db_key)
-                log.info("DB re-chaveado para a nova senha (sqlcipher_export)")
+                log.info("DB rekeyed to the new password (sqlcipher_export)")
                 return True
             except Exception:
                 for leftover in leftovers:
@@ -525,7 +545,7 @@ def verify_integrity() -> dict:
                 fk = len(conn.execute("PRAGMA foreign_key_check").fetchall())
             version = _get_schema_version(conn)
     except Exception as e:  # noqa: BLE001 — ambos os drivers usam a mesma família de erro
-        log.error("DB ilegível: %s", e)
+        log.error("Unreadable DB: %s", e)
         return {"ok": False, "quick_check": f"error: {e}",
                 "fk_violations": -1, "path": str(DB_PATH)}
 
@@ -542,7 +562,7 @@ def verify_integrity() -> dict:
     if report["ok"]:
         log.info("DB integrity: OK (schema v%d)", version)
     else:
-        log.error("DB integrity FALHOU: %s", report)
+        log.error("DB integrity FAILED: %s", report)
     return report
 
 

@@ -53,7 +53,7 @@ async def test_addons_capture_invalid_profile_400(api_env, client):
         json={"addon_id": ADDON, "profile_id": "01NOPE00000000000"},
     )
     assert resp.status_code == 400
-    assert "ausente" in resp.json()["detail"]
+    assert "ausente" in resp.json()["detail"]["message"]
 
 
 async def test_addons_apply_requires_source_or_envelope(api_env, client):
@@ -152,9 +152,10 @@ async def test_addons_install_uninstall_cycle(api_env, client):
         json={"addon_id": ADDON, "targets": [SEED_TARGET]},
     )
     assert resp.status_code == 200
-    assert resp.json()["skipped"] == [
-        {"profile_id": SEED_TARGET, "reason": "já instalado"}
-    ]
+    skipped = resp.json()["skipped"]
+    assert len(skipped) == 1
+    assert skipped[0]["profile_id"] == SEED_TARGET
+    assert "já instalado" in skipped[0]["reason"]
 
     # uninstall desfaz o seed (stage 0)
     resp = await client.post(
@@ -226,7 +227,7 @@ async def test_addons_apply_envelope_addon_mismatch_400(api_env, client):
         json={"addon_id": "outro@x.com", "envelope": env, "targets": [PROFILE]},
     )
     assert resp.status_code == 400
-    assert "Envelope é de" in resp.json()["detail"]
+    assert "Envelope é de" in resp.json()["detail"]["message"]
 
 
 def _write_az_profile(pid: str, addons: dict[str, str]) -> None:
@@ -315,7 +316,7 @@ async def test_install_dialog_two_targets_400(api_env, client):
         },
     )
     assert resp.status_code == 400
-    assert "1 perfil por vez" in resp.json()["detail"]
+    assert "1 perfil por vez" in resp.json()["detail"]["message"]
 
 
 async def test_install_unknown_mode_400(api_env, client):
@@ -326,7 +327,7 @@ async def test_install_unknown_mode_400(api_env, client):
     )
     # alvo ausente → 400 (guard) antes do modo? Não: modo é validado primeiro
     assert resp.status_code == 400
-    assert "Modo desconhecido" in resp.json()["detail"]
+    assert "Modo desconhecido" in resp.json()["detail"]["message"]
 
 
 async def test_install_dialog_launch_fila(api_env, client, monkeypatch):
@@ -456,4 +457,4 @@ async def test_addons_xpi_route_public(api_env, client):
     # add-on inexistente → 404 honesto
     resp = await client.get("/api/addons/xpi/nonexistent@x.com")
     assert resp.status_code == 404
-    assert "XPI indisponível" in resp.json()["detail"]
+    assert "XPI indisponível" in resp.json()["detail"]["message"]

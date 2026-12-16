@@ -11,6 +11,17 @@ from pwm.config import get_settings
 
 
 @pytest.fixture(autouse=True)
+def cli_language_pt_br(monkeypatch: pytest.MonkeyPatch):
+    """Fixa o CLI em pt-BR; testes de en-US usam --lang ou subprocess."""
+    monkeypatch.setenv("PWM_LANG", "pt-BR")
+    monkeypatch.setenv("LANG", "C.UTF-8")
+    from pwm.cli_i18n import set_cli_lang
+
+    set_cli_lang("pt-BR")
+    cli._localize_helps(cli.app)
+
+
+@pytest.fixture(autouse=True)
 def reset_gate_seal_state():
     """v3/D10: estado do gate de selo é global de módulo — zera entre testes
     (a chave retida + o conjunto deselado não podem vazar para o próximo) e
@@ -129,5 +140,9 @@ async def client(api_env):
     from adapter.main import app
 
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+        headers={"Accept-Language": "pt-BR"},
+    ) as ac:
         yield ac

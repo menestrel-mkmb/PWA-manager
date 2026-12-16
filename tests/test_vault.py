@@ -110,7 +110,7 @@ def test_import_rejects_path_traversal(app_env, tmp_path):
         info.size = len(payload)
         tar.addfile(info, io.BytesIO(payload))
 
-    with pytest.raises(ValueError, match="fora do destino"):
+    with pytest.raises(ValueError, match="outside destination"):
         vault.import_bundle(evil, dest_dir=tmp_path / "dest")
 
 
@@ -248,7 +248,7 @@ def test_vault_key_mismatch_is_permission_error(app_env):
 
 def test_mismatch_messages_are_the_approved_literals(app_env):
     assert vault.ARCHIVE_KEY_MISMATCH.startswith(
-        "Essa senha não abre os perfis já criptografados."
+        "This password does not open the already encrypted profiles."
     )
     assert "key-sentinel.aes" in vault.SENTINEL_MISMATCH
 

@@ -29,7 +29,7 @@ dev = [
 ]
 
 [project.scripts]
-pwm = "pwm.cli:app"
+pwm = "pwm.cli:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

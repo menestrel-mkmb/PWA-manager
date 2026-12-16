@@ -1,5 +1,6 @@
 // Toggle de modo instalação
 import { useDashboardStore } from "../stores/dashboard.js";
+import { t } from "../lib/i18n.js";
 
 export default {
     name: "InstallModeToggle",
@@ -10,12 +11,14 @@ export default {
             try {
                 await store.setInstallMode(ev.target.checked);
             } catch (e) {
-                store.pushToast(`Falha ao alternar modo instalação: ${e.message}`, "danger");
+                store.pushToast(
+                    t("installMode.error", { error: e.message }), "danger",
+                );
                 ev.target.checked = !ev.target.checked;
             }
         }
 
-        return { store, onChange };
+        return { store, onChange, t };
     },
     template: `
       <div class="form-check form-switch text-white mb-0">
@@ -26,8 +29,8 @@ export default {
         <label class="form-check-label small" for="installSwitch">
           <span v-if="store.activity.running"
                 class="spinner-border spinner-border-sm me-1"
-                role="status" aria-label="Aplicando..."></span>
-          {{ store.installMode ? 'Instalação' : 'Normal' }}
+                role="status" :aria-label="t('installMode.applying')"></span>
+          {{ store.installMode ? t("installMode.install") : t("installMode.normal") }}
         </label>
       </div>
     `,

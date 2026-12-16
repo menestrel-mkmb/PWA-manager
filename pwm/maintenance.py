@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Self
 
 from pwm import config
+from pwm.errors import PwmError
 from pwm.logging_config import get_logger
 
 log = get_logger("maintenance")
@@ -56,39 +57,55 @@ RUNTIME_ID = uuid.uuid4().hex
 _INTERNAL = threading.local()
 
 
-class MaintenanceError(RuntimeError):
+class MaintenanceError(PwmError):
     """Falha genérica do lock/marker."""
+
+    code = "maintenance.error"
 
 
 class MaintenanceLocked(MaintenanceError):
     """Outro processo/thread está com o lock de manutenção."""
+
+    code = "maintenance.locked"
 
     def __init__(self, metadata: dict | None = None) -> None:
         self.metadata = metadata or {}
         state = self.metadata.get("state") or "active"
         phase = self.metadata.get("phase") or "?"
         super().__init__(
-            f"Manutenção em andamento ({state}, fase {phase}); "
-            "aguarde ou reinicie o serviço."
+            f"Maintenance in progress ({state}, phase {phase}); "
+            "wait or restart the service.",
+            code=type(self).code,
+            params={"state": state, "phase": phase},
         )
 
 
 class MaintenanceBlocked(MaintenanceError):
     """Uma mutação foi recusada pelo marker/lock de manutenção."""
 
+    code = "maintenance.blocked"
+
     def __init__(self, state: str, hint: str, metadata: dict | None = None) -> None:
         self.state = state
         self.hint = hint
         self.metadata = metadata or {}
-        super().__init__(hint)
+        super().__init__(
+            hint,
+            code=type(self).code,
+            params={"state": state},
+        )
 
 
 class MaintenanceLost(MaintenanceError):
     """O lock foi perdido/excedeu o tempo máximo; a operação deve abortar."""
 
+    code = "maintenance.lost"
+
 
 class MaintenanceCancelled(MaintenanceError):
     """Cancelamento cooperativo pedido antes do rekey."""
+
+    code = "maintenance.cancelled"
 
 
 def _now() -> str:
@@ -111,7 +128,7 @@ def _read_json(path: Path) -> dict | None:
             return None
         data = json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as e:
-        log.warning("arquivo de manutenção ilegível (%s): %s", path, e)
+        log.warning("unreadable maintenance file (%s): %s", path, e)
         return None
     return data if isinstance(data, dict) else None
 
@@ -178,7 +195,7 @@ def clear_marker() -> None:
     try:
         marker_path().unlink(missing_ok=True)
     except OSError as e:
-        log.warning("não foi possível remover o marker: %s", e)
+        log.warning("could not remove the marker: %s", e)
 
 
 def read_lock() -> dict | None:
@@ -246,15 +263,15 @@ def guard_mutation(*, allow_recovery: bool = False) -> None:
         if allow_recovery and state in RECOVERY_STATES:
             return
         hint = {
-            "active": "Manutenção de senha em andamento; aguarde a conclusão.",
+            "active": "Password maintenance in progress; wait for it to complete.",
             "interrupted": (
-                "Manutenção interrompida; retome ou cancele antes de mutar."
+                "Maintenance interrupted; resume or cancel before mutating."
             ),
             "failed": (
-                "Manutenção falhou; restaure ou descarte a falha antes de "
-                "qualquer mutação."
+                "Maintenance failed; restore or discard the failure before "
+                "any mutation."
             ),
-        }.get(str(state), "Manutenção pendente; resolva antes de mutar.")
+        }.get(str(state), "Maintenance pending; resolve it before mutating.")
         raise MaintenanceBlocked(str(state), hint, marker)
     if lock_is_held():
         raise MaintenanceLocked(read_lock())
@@ -265,7 +282,7 @@ def ensure_no_pending_marker() -> None:
     if marker and marker.get("state") in BLOCKING_STATES:
         raise MaintenanceBlocked(
             str(marker.get("state")),
-            "Manutenção pendente; resolva antes de iniciar outra.",
+            "Maintenance pending; resolve it before starting another.",
             marker,
         )
 
@@ -281,11 +298,11 @@ def reconcile_startup() -> dict | None:
             "interrupted",
             interrupted_at=_now(),
             hint=(
-                "O serviço reiniciou durante a manutenção. Retome ou cancele "
-                "antes de qualquer mutação."
+                "The service restarted during maintenance. Resume or cancel "
+                "before any mutation."
             ),
         )
-        log.warning("manutenção interrompida detectada no start")
+        log.warning("interrupted maintenance detected on startup")
     return marker
 
 
@@ -313,8 +330,8 @@ def status() -> dict:
             "interrupted",
             interrupted_at=_now(),
             hint=(
-                "O serviço reiniciou durante a manutenção. Retome ou cancele "
-                "antes de qualquer mutação."
+                "The service restarted during maintenance. Resume or cancel "
+                "before any mutation."
             ),
         )
     state = (marker or {}).get("state") or ("active" if held else "idle")
@@ -371,13 +388,13 @@ class MaintenanceLock:
         with self._lock:
             if self._lost or time.monotonic() - self._acquired > MAX_HOLD_SECONDS:
                 raise MaintenanceLost(
-                    "Manutenção excedeu o tempo máximo; o lock foi liberado."
+                    "Maintenance exceeded the maximum time; the lock was released."
                 )
             current = read_lock() or {}
             if current.get("cancel_requested") and phase in (
                 None, "prepared", "decrypt"
             ):
-                raise MaintenanceCancelled("Manutenção cancelada.")
+                raise MaintenanceCancelled("Maintenance cancelled.")
             # Depois do rekey, cancelar é inseguro: ignora o pedido e
             # conclui/recovery.
 
@@ -398,14 +415,14 @@ class MaintenanceLock:
                     self._lost = True
                     self._metadata["state"] = "expired"
                     _write_lock_fd(self._fd, self._metadata)
-                    log.warning("lock de manutenção expirou (max hold)")
+                    log.warning("maintenance lock expired (max hold)")
                     return
                 self._metadata["heartbeat_at"] = _now()
                 self._metadata["expires_at"] = _iso_after(LEASE_SECONDS)
                 try:
                     _write_lock_fd(self._fd, self._metadata)
                 except OSError as e:
-                    log.warning("heartbeat do lock falhou: %s", e)
+                    log.warning("lock heartbeat failed: %s", e)
 
     def _start_heartbeat(self) -> None:
         self._thread = threading.Thread(
@@ -422,7 +439,7 @@ class MaintenanceLock:
                 try:
                     _write_lock_fd(self._fd, self._metadata)
                 except OSError as e:
-                    log.debug("não foi possível gravar o release do lock: %s", e)
+                    log.debug("could not write the lock release: %s", e)
         try:
             fcntl.flock(self._fd, fcntl.LOCK_UN)
         finally:
@@ -490,6 +507,6 @@ def acquire(
     lock = MaintenanceLock(fd, metadata)
     lock._start_heartbeat()
     log.info(
-        "lock de manutenção adquirido (op=%s, gen=%s)", operation_id, generation
+        "maintenance lock acquired (op=%s, gen=%s)", operation_id, generation
     )
     return lock

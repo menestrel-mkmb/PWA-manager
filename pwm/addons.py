@@ -38,6 +38,7 @@ from typing import Any
 from uuid import uuid4
 
 from pwm import config, external, policy, profiles_io
+from pwm.errors import PwmError
 from pwm.logging_config import get_logger
 from pwm.oplock import profile_ops
 
@@ -106,8 +107,11 @@ class _SCError(Exception):
     pass
 
 
-class AddonError(ValueError):
+class AddonError(PwmError, ValueError):
     """Envelope/store inválido — mesmo espelho de ScriptError (400 na API)."""
+
+    code = "addons.invalid_request"
+    default_message = "Invalid add-on data."
 
 
 def _pair(data: int, tag: int) -> bytes:
@@ -116,7 +120,7 @@ def _pair(data: int, tag: int) -> bytes:
 
 def _read_pair(d: bytes, pos: int) -> tuple[int, int, int]:
     if pos + 8 > len(d):
-        raise _SCError(f"par truncado @{pos}")
+        raise _SCError(f"truncated pair @{pos}")
     u = struct.unpack_from("<Q", d, pos)[0]
     return u & 0xFFFFFFFF, u >> 32, pos + 8
 
@@ -140,12 +144,12 @@ def _ms_from_iso(iso: str) -> float:
 def _read_string(data: int, d: bytes, pos: int) -> tuple[str, int]:
     """Par STRING decodificado (bit 31 = latin1, bit 30 = useBuffer)."""
     if data & 0x40000000:  # useBuffer só existe em clone in-memory
-        raise _SCError(f"string com useBuffer @{pos - 8}")
+        raise _SCError(f"string with useBuffer @{pos - 8}")
     latin1 = bool(data & 0x80000000)
     n = data & 0x3FFFFFFF
     nbytes = n if latin1 else 2 * n
     if pos + nbytes > len(d):
-        raise _SCError(f"string truncada @{pos}")
+        raise _SCError(f"truncated string @{pos}")
     try:
         if latin1:
             s = d[pos : pos + n].decode("latin1")
@@ -155,14 +159,14 @@ def _read_string(data: int, d: bytes, pos: int) -> tuple[str, int]:
             except UnicodeDecodeError:
                 s = d[pos : pos + nbytes].decode("utf-16-le", "surrogatepass")
     except Exception as e:
-        raise _SCError(f"string inválida @{pos}") from e
+        raise _SCError(f"invalid string @{pos}") from e
     return s, pos + nbytes + _pad8(nbytes)
 
 
 def decode_value(d: bytes, pos: int, depth: int = 0) -> tuple[Any, int]:
     """Lê UM valor do subconjunto a partir de `pos`; retorna (valor, fim)."""
     if depth > 64:
-        raise _SCError("profundidade")
+        raise _SCError("depth")
     data, tag, pos = _read_pair(d, pos)
     if tag < _SCTAG_FLOAT_MAX:
         # double: os 8 bytes do par são o próprio double
@@ -170,7 +174,7 @@ def decode_value(d: bytes, pos: int, depth: int = 0) -> tuple[Any, int]:
     if tag == _SCTAG_NULL:
         return None, pos
     if tag == _SCTAG_UNDEF:
-        raise _SCError(f"undefined fora do subconjunto @{pos - 8}")
+        raise _SCError(f"undefined outside subset @{pos - 8}")
     if tag == _SCTAG_BOOL:
         return bool(data), pos
     if tag == _SCTAG_INT32:
@@ -179,7 +183,7 @@ def decode_value(d: bytes, pos: int, depth: int = 0) -> tuple[Any, int]:
         return _read_string(data, d, pos)
     if tag == _SCTAG_DATE:
         if pos + 8 > len(d):
-            raise _SCError(f"date truncado @{pos}")
+            raise _SCError(f"truncated date @{pos}")
         ms = struct.unpack_from("<d", d, pos)[0]
         return {DATE_KEY: _iso_from_ms(ms)}, pos + 8
     if tag in (_SCTAG_ARRAY, _SCTAG_OBJECT):
@@ -195,25 +199,25 @@ def decode_value(d: bytes, pos: int, depth: int = 0) -> tuple[Any, int]:
             elif ktag == _SCTAG_STRING:
                 key, pos = _read_string(kdata, d, kpos)
             else:
-                raise _SCError(f"tag de chave {ktag:#010x} @{pos}")
+                raise _SCError(f"key tag {ktag:#010x} @{pos}")
             val, pos = decode_value(d, pos, depth + 1)
             items.append((key, val))
         if tag == _SCTAG_ARRAY:
             if data != len(items):
-                raise _SCError(f"array {data} != {len(items)} itens @{pos}")
+                raise _SCError(f"array {data} != {len(items)} items @{pos}")
             return [v for _, v in items], pos
         return {k: v for k, v in items}, pos
-    raise _SCError(f"tag fora do subconjunto {tag:#010x} @{pos - 8}")
+    raise _SCError(f"tag outside subset {tag:#010x} @{pos - 8}")
 
 
 def decode_clone(raw: bytes) -> Any:
     """Clone SM completo → valor (exige par HEADER inicial)."""
     _data, tag, pos = _read_pair(raw, 0)
     if tag != _SCTAG_HEADER:
-        raise _SCError(f"clone sem header (tag {tag:#010x})")
+        raise _SCError(f"clone without header (tag {tag:#010x})")
     val, end = decode_value(raw, pos)
     if end != len(raw):
-        raise _SCError(f"bytes restantes após o valor: {len(raw) - end}")
+        raise _SCError(f"bytes remaining after value: {len(raw) - end}")
     return val
 
 
@@ -257,7 +261,7 @@ def _encode(v: Any) -> bytes:
             out.append(_encode(val))
         out.append(_pair(0, _SCTAG_ENDKEYS))
         return b"".join(out)
-    raise _SCError(f"valor fora do subconjunto: {type(v).__name__}")
+    raise _SCError(f"value outside subset: {type(v).__name__}")
 
 
 def encode_clone(value: Any) -> bytes:
@@ -295,11 +299,11 @@ def snappy_decompress(blob: bytes) -> bytes:
             else:
                 extra = low5 - 59
                 if i + extra > n:
-                    raise _SCError("snappy: literal truncado")
+                    raise _SCError("snappy: truncated literal")
                 ln = int.from_bytes(blob[i : i + extra], "little") + 1
                 i += extra
             if i + ln > n:
-                raise _SCError("snappy: literal truncado")
+                raise _SCError("snappy: truncated literal")
             out += blob[i : i + ln]
             i += ln
         else:
@@ -317,14 +321,14 @@ def snappy_decompress(blob: bytes) -> bytes:
                 i += 4
             start = len(out) - off
             if start < 0:
-                raise _SCError("snappy: offset de cópia negativo")
+                raise _SCError("snappy: negative copy offset")
             if off >= ln:
                 out += out[start : start + ln]
             else:
                 for k in range(ln):
                     out.append(out[start + k])
     if len(out) != expected:
-        raise _SCError(f"snappy: tamanho {len(out)} != {expected}")
+        raise _SCError(f"snappy: size {len(out)} != {expected}")
     return bytes(out)
 
 
@@ -442,7 +446,7 @@ def resolve_store(profile_dir: Path, addon_id: str) -> tuple[Path, int]:
     uuid = _uuid_for_addon(profile_dir, addon_id)
     if uuid is None:
         raise AddonError(
-            f"Addon '{addon_id}' sem UUID em prefs.js do perfil (não instalado?)"
+            code="addons.store.uuid_missing", params={"addon": addon_id}
         )
     idb_dirs = []
     for d in _storage_dirs(profile_dir, uuid):
@@ -451,19 +455,23 @@ def resolve_store(profile_dir: Path, addon_id: str) -> tuple[Path, int]:
             idb_dirs.append(idb)
     if not idb_dirs:
         raise AddonError(
-            f"Addon '{addon_id}': sem idb/ em {profile_dir}/storage/default/"
+            code="addons.store.idb_missing",
+            params={"addon": addon_id, "profile": profile_dir},
         )
     for idb in idb_dirs:
         for db_path in sorted(idb.glob("*.sqlite")):
             try:
                 stores = _stores_in_db(db_path)
             except sqlite3.Error as e:
-                log.debug("idb inacessível (%s): %s", db_path.name, e)
+                log.debug("unreachable idb (%s): %s", db_path.name, e)
                 continue
             for sid, name in stores.items():
                 if name == STORE_NAME:
                     return db_path, sid
-    raise AddonError(f"Addon '{addon_id}': store '{STORE_NAME}' não encontrado")
+    raise AddonError(
+        code="addons.store.not_found",
+        params={"addon": addon_id, "store": STORE_NAME},
+    )
 
 
 def _open_ro(db_path: Path) -> sqlite3.Connection:
@@ -498,7 +506,9 @@ def read_records(db_path: Path, store_id: int) -> Iterator[tuple[str, Any, str |
         try:
             val = decode_clone(snappy_decompress(data))
         except _SCError as e:
-            raise AddonError(f"Chave '{key}': clone ilegível ({e})") from e
+            raise AddonError(
+                code="addons.store.clone_unreadable", params={"key": key}
+            ) from e
         yield key, val, file_ids
 
 
@@ -613,7 +623,7 @@ def backup_store(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
     )
     _prune_addon_backups(profile_id, addon_id)
-    log.info("backup raw: %s (%d arquivo(s))", base, len(files_meta))
+    log.info("raw backup: %s (%d file(s))", base, len(files_meta))
     return base
 
 
@@ -628,14 +638,19 @@ def restore_backup(
     """
     mpath = backup_dir / "manifest.json"
     if not mpath.is_file():
-        raise AddonError(f"Manifest ausente no backup: {backup_dir}")
+        raise AddonError(
+            code="addons.backup.manifest_missing", params={"dir": backup_dir}
+        )
     manifest = json.loads(mpath.read_text(encoding="utf-8"))
     files = manifest.get("files", [])
     if verify_hash:
         for meta in files:
             p = backup_dir / meta["path"]
             if not p.is_file() or _sha256(p) != meta["sha256"]:
-                raise AddonError(f"Hash divergente no backup: {meta['path']}")
+                raise AddonError(
+                    code="addons.backup.hash_mismatch",
+                    params={"path": meta["path"]},
+                )
     kept = {meta["path"] for meta in files}
     roots: set[Path] = set()
     for meta in files:
@@ -650,7 +665,7 @@ def restore_backup(
         for f in sorted(root.rglob("*")):
             if f.is_file() and str(f.relative_to(profile_dir)) not in kept:
                 f.unlink()
-    log.info("backup restaurado: %s (%d arquivo(s))", backup_dir, len(files))
+    log.info("backup restored: %s (%d file(s))", backup_dir, len(files))
     return len(files)
 
 
@@ -669,7 +684,7 @@ def load_states() -> dict:
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except ValueError:
-        log.warning("addon-state.json inválido — recomeçando vazio")
+        log.warning("invalid addon-state.json - starting empty")
         data = None
     if not isinstance(data, dict) or not isinstance(data.get("entries"), dict):
         return {"version": 1, "entries": {}}
@@ -765,11 +780,15 @@ def guard_profile(profile_id: str) -> Path:
     d = profiles_io.profile_path(profile_id)
     if not d.is_dir():
         if profiles_io.archive_path(profile_id).exists():
-            raise AddonError(f"Perfil '{profile_id}' criptografado")
-        raise AddonError(f"Perfil '{profile_id}' ausente")
+            raise AddonError(
+                code="addons.profile.encrypted", params={"profile": profile_id}
+            )
+        raise AddonError(
+            code="addons.profile.missing", params={"profile": profile_id}
+        )
     if profiles_io.is_profile_in_use(profile_id):
         raise AddonError(
-            f"Perfil '{profile_id}' está em uso — feche o PWA e tente novamente"
+            code="addons.profile.in_use", params={"profile": profile_id}
         )
     return d
 
@@ -779,11 +798,18 @@ def export_addon(addon_id: str, profile_id: str | None = None) -> dict:
     if profile_id is None:
         found = _profiles_with_addon(addon_id)
         if not found:
-            raise AddonError(f"Addon '{addon_id}' não encontrado em nenhum perfil")
+            raise AddonError(
+                code="addons.addon.not_found_any_profile",
+                params={"addon": addon_id},
+            )
         if len(found) > 1:
             raise AddonError(
-                f"Addon '{addon_id}' está em {len(found)} perfis:"
-                f" indique --profile ({', '.join(found)})"
+                code="addons.addon.multiple_profiles",
+                params={
+                    "addon": addon_id,
+                    "count": len(found),
+                    "profiles": ", ".join(found),
+                },
             )
         profile_id = found[0]
     profile_dir = guard_profile(profile_id)
@@ -817,7 +843,7 @@ def export_addon(addon_id: str, profile_id: str | None = None) -> dict:
         envelope_path=str(persisted),
     )
     log.info(
-        "export addon %s de %s: %d chave(s), %d de cache",
+        "export addon %s from %s: %d key(s), %d from cache",
         addon_id,
         profile_id,
         len(keys),
@@ -861,15 +887,21 @@ def resolve_persisted_envelope(addon_id: str) -> Path | None:
 
 def _validate_envelope(payload: Any) -> dict:
     if not isinstance(payload, dict):
-        raise AddonError("Envelope inválido: esperado objeto {format, version, keys}")
+        raise AddonError(code="addons.envelope.invalid")
     if payload.get("format") != FORMAT:
-        raise AddonError(f"Formato desconhecido: {payload.get('format')!r}")
+        raise AddonError(
+            code="addons.envelope.format_unknown",
+            params={"format": payload.get("format")},
+        )
     if payload.get("version") != FORMAT_VERSION:
-        raise AddonError(f"Versão não suportada: {payload.get('version')!r}")
+        raise AddonError(
+            code="addons.envelope.version_unsupported",
+            params={"version": payload.get("version")},
+        )
     if not isinstance(payload.get("addon_id"), str) or not payload["addon_id"]:
-        raise AddonError("Envelope sem addon_id")
+        raise AddonError(code="addons.envelope.addon_id_missing")
     if not isinstance(payload.get("keys"), dict):
-        raise AddonError("Envelope sem objeto 'keys'")
+        raise AddonError(code="addons.envelope.keys_missing")
     return payload
 
 
@@ -962,7 +994,9 @@ def import_addon(
         try:
             _encode(value)
         except _SCError as e:
-            raise AddonError(f"Chave '{key}': valor fora do subconjunto ({e})") from e
+            raise AddonError(
+                code="addons.envelope.value_invalid", params={"key": key}
+            ) from e
 
     with profile_ops():
         external.assert_writable(profiles_io.REAL_PROFILES_DIR)
@@ -981,12 +1015,12 @@ def import_addon(
                 con.close()
             bad = _verify_keys(db_path, store_id, wanted)
         except (sqlite3.Error, OSError) as e:
-            err = AddonError(f"Escrita no store falhou: {e}")
+            err = AddonError(f"Store write failed: {e}")
             err.backup_ts = backup_dir.name  # p/ UI oferecer rollback (F… stage 0)
             raise err from e
         if bad:
             restore_backup(backup_dir, profile_dir)
-            reason = "verificação falhou nas chaves: " + ", ".join(bad)
+            reason = "key verification failed: " + ", ".join(bad)
             record_state(
                 profile_id,
                 addon_id,
@@ -995,8 +1029,8 @@ def import_addon(
                 backup=str(backup_dir),
             )
             err = AddonError(
-                f"Import de '{addon_id}' divergiu da re-leitura"
-                f" ({', '.join(bad)}) — backup restaurado"
+                f"Import of '{addon_id}' diverged from re-read"
+                f" ({', '.join(bad)}) - backup restored"
             )
             err.backup_ts = backup_dir.name
             raise err
@@ -1010,7 +1044,7 @@ def import_addon(
         kept=counts["kept"],
     )
     log.info(
-        "import addon %s em %s: %d escrita(s), %d intocada(s)",
+        "import addon %s into %s: %d written, %d kept",
         addon_id,
         profile_id,
         counts["written"],
@@ -1026,17 +1060,20 @@ def _load_envelope_file(path: str | None, addon_id: str) -> dict:
     try:
         raw = Path(path).read_text(encoding="utf-8") if path else None
     except OSError as e:
-        raise AddonError(f"Envelope ilegível: {path} ({e})") from e
-    if raw is None:
         raise AddonError(
-            "Sem envelope para verificar: passe o arquivo ou capture/importe antes"
-        )
+            code="addons.envelope.unreadable", params={"path": path}
+        ) from e
+    if raw is None:
+        raise AddonError(code="addons.envelope.required")
     try:
         env = _validate_envelope(json.loads(raw))
     except ValueError as e:
-        raise AddonError(f"Envelope inválido: {e}") from e
+        raise AddonError(code="addons.envelope.parse_invalid") from e
     if env["addon_id"] != addon_id:
-        raise AddonError(f"Envelope é de '{env['addon_id']}' (esperado '{addon_id}')")
+        raise AddonError(
+            code="addons.envelope.addon_mismatch",
+            params={"found": env["addon_id"], "expected": addon_id},
+        )
     return env
 
 
@@ -1065,7 +1102,7 @@ def verify_addon(
     db_path, store_id = resolve_store(profile_dir, addon_id)
     bad = _verify_keys(db_path, store_id, env["keys"])
     if bad:
-        reason = "chaves divergentes: " + ", ".join(bad)
+        reason = "divergent keys: " + ", ".join(bad)
         record_state(
             profile_id,
             addon_id,
@@ -1074,8 +1111,8 @@ def verify_addon(
             envelope_path=path,
         )
         raise AddonError(
-            f"Verificação de '{addon_id}' falhou ({', '.join(bad)}) —"
-            " rode `pwm addon rollback` para restaurar o backup"
+            code="addons.verify.failed",
+            params={"addon": addon_id, "keys": ", ".join(bad)},
         )
     record_state(profile_id, addon_id, "verified", envelope_path=path)
     return {"state": "verified", "keys": len(env["keys"])}
@@ -1090,13 +1127,19 @@ def rollback_addon(
     profile_dir = guard_profile(profile_id)
     root = config.BACKUP_DIR / "addon-store" / profile_id / addon_id.replace("/", "_")
     if not root.is_dir():
-        raise AddonError(f"Sem backups de addon para '{addon_id}' em '{profile_id}'")
+        raise AddonError(
+            code="addons.rollback.no_backups",
+            params={"addon": addon_id, "profile": profile_id},
+        )
     candidates = sorted(d for d in root.iterdir() if d.is_dir())
     if to:
         chosen = root / to
         if not chosen.is_dir():
             names = ", ".join(d.name for d in candidates)
-            raise AddonError(f"Backup '{to}' não existe (disponíveis: {names})")
+            raise AddonError(
+                code="addons.rollback.backup_missing",
+                params={"to": to, "available": names},
+            )
     else:
         chosen = candidates[-1]
     with profile_ops():
@@ -1284,8 +1327,9 @@ def _copy_xpi(profile_dir: Path, addon_id: str, created: dict[str, bool]) -> boo
         src = resolve_xpi_source(addon_id)
     except AddonError:
         log.warning(
-            "XPI indisponível para '%s' (template e perfis conhecidos) —"
-            " seed sem XPI: a Gecko não adota (docs/addons-ui-v2.md §0 E3)",
+            "XPI unavailable for '%s' (template and known profiles) -"
+            " seeding without XPI: Gecko will not adopt it"
+            " (docs/addons-ui-v2.md §0 E3)",
             addon_id,
         )
         return False
@@ -1317,8 +1361,7 @@ def resolve_xpi_source(addon_id: str) -> Path:
         if c.is_file():
             return c
     raise AddonError(
-        f"XPI indisponível para '{addon_id}' — não está no template do"
-        " firefoxpwa nem em nenhum perfil conhecido"
+        code="addons.xpi.unavailable", params={"addon": addon_id}
     )
 
 
@@ -1336,7 +1379,9 @@ def ensure_xpi_cache(addon_id: str) -> Path:
         dest = cache / f"{addon_id}.xpi"
         shutil.copy2(src, dest)
     except OSError as e:
-        raise AddonError(f"Cache de XPI de '{addon_id}' falhou: {e}") from e
+        raise AddonError(
+            code="addons.xpi.cache_failed", params={"addon": addon_id}
+        ) from e
     return dest
 
 
@@ -1390,7 +1435,7 @@ def _spawn_launch(site_id: str, url: str) -> bool:
 
     exe = shutil.which("firefoxpwa")
     if not exe:
-        log.warning("firefoxpwa ausente — launch pulado")
+        log.warning("firefoxpwa missing - launch skipped")
         return False
     argv = [exe, "site", "launch", "--url", url, site_id]
     runner = shutil.which("systemd-run")
@@ -1403,17 +1448,17 @@ def _spawn_launch(site_id: str, url: str) -> bool:
                 capture_output=True, text=True, timeout=30, check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as e:
-            log.warning("systemd-run indisponível (%s) — Popen direto", e)
+            log.warning("systemd-run unavailable (%s) - direct Popen", e)
         else:
             if p.returncode == 0:
                 log.info("launch via systemd-run unit=%s (site %s)", unit, site_id)
                 return True
             log.warning(
-                "systemd-run falhou (%s): %s — Popen direto",
+                "systemd-run failed (%s): %s - direct Popen",
                 p.returncode, p.stderr.strip() or p.stdout.strip() or "-",
             )
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-        log.warning("launch direto pulado — sem DISPLAY no serviço")
+        log.warning("direct launch skipped - no DISPLAY in service")
         return False
     try:
         subprocess.Popen(
@@ -1423,9 +1468,9 @@ def _spawn_launch(site_id: str, url: str) -> bool:
             start_new_session=True,
         )
     except OSError as e:
-        log.warning("launch direto falhou (%s)", e)
+        log.warning("direct launch failed (%s)", e)
         return False
-    log.info("launch direto: %s", " ".join(argv))
+    log.info("direct launch: %s", " ".join(argv))
     return True
 
 
@@ -1447,7 +1492,7 @@ def _launch_site(site_id: str, url: str) -> str:
         _swap_start_url(site_id, url)
         swapped = True
     except AddonError as e:
-        log.warning("swap de start_url de '%s' falhou (%s)", site_id, e)
+        log.warning("start_url swap for '%s' failed (%s)", site_id, e)
     launched = _spawn_launch(site_id, url)
     if launched and swapped:
         return "launch+start-url"
@@ -1455,10 +1500,7 @@ def _launch_site(site_id: str, url: str) -> str:
         return "launch"
     if swapped:
         return "start-url"
-    raise AddonError(
-        "não abri o PWA nem consegui trocar o start_url — instale o add-on "
-        "manualmente (about:addons) ou tente de novo"
-    )
+    raise AddonError(code="addons.launch.failed")
 
 
 def _site_of_profile(profile_id: str) -> tuple[str, dict] | None:
@@ -1478,7 +1520,7 @@ def _swap_start_url(site_id: str, url: str) -> str:
 
     exe = shutil.which("firefoxpwa")
     if not exe:
-        raise AddonError("firefoxpwa não encontrado para o launch da instalação")
+        raise AddonError(code="addons.firefoxpwa.missing")
     p = subprocess.run(
         [exe, "site", "update", site_id, "--start-url", url],
         capture_output=True, text=True, timeout=60,
@@ -1486,8 +1528,8 @@ def _swap_start_url(site_id: str, url: str) -> str:
     )
     if p.returncode != 0:
         raise AddonError(
-            f"site update --start-url falhou ({p.returncode}):"
-            f" {p.stderr.strip() or p.stdout.strip()}"
+            code="addons.start_url.update_failed",
+            params={"code": p.returncode},
         )
     return "start-url"
 
@@ -1498,7 +1540,7 @@ def _restore_start_url(site_id: str, original: str | None) -> None:
 
     exe = shutil.which("firefoxpwa")
     if not exe:
-        log.warning("firefoxpwa ausente — start_url de '%s' não restaurado", site_id)
+        log.warning("firefoxpwa missing - start_url of '%s' not restored", site_id)
         return
     argv = [exe, "site", "update", site_id, "--start-url"]
     if original:
@@ -1506,7 +1548,7 @@ def _restore_start_url(site_id: str, original: str | None) -> None:
     p = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False)
     if p.returncode != 0:
         log.warning(
-            "restauro de start_url de '%s' falhou (%s)", site_id, p.returncode
+            "restoring start_url of '%s' failed (%s)", site_id, p.returncode
         )
 
 
@@ -1516,14 +1558,17 @@ def launch_dialog_install(profile_id: str, addon_id: str) -> dict:
     (extensions.json + prefs + store criados pelo próprio Firefox)."""
     profile_dir = guard_profile(profile_id)
     if _uuid_for_addon(profile_dir, addon_id):
-        raise AddonError(f"Addon '{addon_id}' já instalado em '{profile_id}'")
+        raise AddonError(
+            code="addons.install.already_installed",
+            params={"addon": addon_id, "profile": profile_id},
+        )
     external.assert_writable(profiles_io.REAL_PROFILES_DIR)
     cache_xpi = ensure_xpi_cache(addon_id)  # AddonError honesto se falha
     found = _site_of_profile(profile_id)
     if not found:
         raise AddonError(
-            f"Perfil '{profile_id}' não tem site no catálogo — não dá para"
-            " abrir o PWA para confirmar a instalação"
+            code="addons.install.profile_without_site",
+            params={"profile": profile_id},
         )
     site_id, site = found
     url = cache_xpi.as_uri()
@@ -1538,13 +1583,13 @@ def launch_dialog_install(profile_id: str, addon_id: str) -> dict:
     }
     _save_install_state(pending)
     why = (
-        "aguardando confirmação no PWA"
+        "awaiting confirmation in the PWA"
         if "launch" in via
-        else "janela não abriu — abra o PWA manualmente (start_url trocado)"
+        else "window did not open - open the PWA manually (start_url swapped)"
     )
     record_state(profile_id, addon_id, "awaiting", reason=why, via=via)
     log.info(
-        "install-dialog: '%s' → '%s' via %s (xpi=%s)", addon_id, profile_id, via, url
+        "install-dialog: '%s' -> '%s' via %s (xpi=%s)", addon_id, profile_id, via, url
     )
     return {"profile_id": profile_id, "site_id": site_id, "url": url, "via": via}
 
@@ -1566,7 +1611,7 @@ def install_silent(addon_id: str, targets: list[str]) -> dict:
     enquanto a entrada existir) instala o add-on ao abrir. Entrada é
     removida quando todos os alvos forem detectados instalados."""
     if not targets:
-        raise AddonError("Informe ao menos um alvo")
+        raise AddonError(code="addons.install.target_required")
     ensure_xpi_cache(addon_id)
     url = _xpi_install_url(addon_id)
     policy_state = policy.add_extension_setting(addon_id, install_url=url)
@@ -1586,13 +1631,13 @@ def install_silent(addon_id: str, targets: list[str]) -> dict:
             pid,
             addon_id,
             "awaiting",
-            reason="registrado na policy — abra o PWA nas próximo abertura",
+            reason="registered in policy - open the PWA on next launch",
             via="policy",
         )
     sec["ts"] = datetime.now(UTC).isoformat(timespec="seconds")
     _save_install_state(pending)
     log.info(
-        "install-silent: '%s' policy=%s alvos=%d", addon_id, policy_state, len(targets)
+        "install-silent: '%s' policy=%s targets=%d", addon_id, policy_state, len(targets)
     )
     return {
         "policy": policy_state,
@@ -1616,7 +1661,7 @@ def install_status(addon_id: str) -> dict:
         installed = installed_uuid(pid, addon_id) is not None
         in_use = profiles_io.is_profile_in_use(pid)
         if installed:
-            record_state(pid, addon_id, "installed", reason="confirmado no PWA")
+            record_state(pid, addon_id, "installed", reason="confirmed in the PWA")
             original = info.get("original_start_url")
             if "start-url" in (info.get("via") or "") and info.get("site_id"):
                 _restore_start_url(info["site_id"], original)
@@ -1630,7 +1675,7 @@ def install_status(addon_id: str) -> dict:
                 pid,
                 addon_id,
                 "awaiting",
-                reason="PWA aberto — confirme o diálogo",
+                reason="PWA open - confirm the dialog",
                 via="dialog",
             )
         elif info.get("seen_open"):
@@ -1640,7 +1685,7 @@ def install_status(addon_id: str) -> dict:
                 pid,
                 addon_id,
                 "cancelled",
-                reason="PWA fechado sem confirmar a instalação",
+                reason="PWA closed without confirming installation",
             )
             if "start-url" in (info.get("via") or "") and info.get("site_id"):
                 _restore_start_url(info["site_id"], info.get("original_start_url"))
@@ -1654,7 +1699,7 @@ def install_status(addon_id: str) -> dict:
         installed = installed_uuid(pid, addon_id) is not None
         in_use = profiles_io.is_profile_in_use(pid)
         if installed:
-            record_state(pid, addon_id, "installed", reason="policy aplicada")
+            record_state(pid, addon_id, "installed", reason="policy applied")
             sil["targets"].remove(pid)
             changed = True
         sres.append({"profile_id": pid, "installed": installed, "in_use": in_use})
@@ -1692,14 +1737,14 @@ def remove_policy_entry(addon_id: str) -> dict:
     if sil:
         for pid in list(sil.get("targets", [])):
             if installed_uuid(pid, addon_id) is not None:
-                record_state(pid, addon_id, "installed", reason="policy aplicada")
+                record_state(pid, addon_id, "installed", reason="policy applied")
                 done.append(pid)
             else:
                 record_state(
                     pid,
                     addon_id,
                     "cancelled",
-                    reason="policy removida pelo usuário (sem desinstalar)",
+                    reason="policy removed by the user (not uninstalled)",
                 )
                 cancelled.append(pid)
         data["silent"].pop(addon_id, None)
@@ -1734,10 +1779,10 @@ def install_cancel(profile_id: str, addon_id: str) -> dict:
         if installed_uuid(profile_id, addon_id) is None:
             if "start-url" in (info.get("via") or "") and info.get("site_id"):
                 _restore_start_url(info["site_id"], info.get("original_start_url"))
-            record_state(profile_id, addon_id, "cancelled", reason="cancelado")
+            record_state(profile_id, addon_id, "cancelled", reason="cancelled")
             cancelled.append(profile_id)
         else:
-            record_state(profile_id, addon_id, "installed", reason="confirmado no PWA")
+            record_state(profile_id, addon_id, "installed", reason="confirmed in the PWA")
             done.append(profile_id)
         del dlg[profile_id]
         _save_install_state(data)
@@ -1748,16 +1793,16 @@ def install_cancel(profile_id: str, addon_id: str) -> dict:
                 continue
             sil["targets"].remove(pid)
             if installed_uuid(pid, addon_id) is None:
-                record_state(pid, addon_id, "cancelled", reason="cancelado")
+                record_state(pid, addon_id, "cancelled", reason="cancelled")
                 cancelled.append(pid)
             else:
-                record_state(pid, addon_id, "installed", reason="policy aplicada")
+                record_state(pid, addon_id, "installed", reason="policy applied")
                 done.append(pid)
         if not sil.get("targets"):
             policy.remove_extension_setting(addon_id)
         _save_install_state(data)
     log.info(
-        "install-cancel: '%s' perfil=%s cancelado=%d done=%d",
+        "install-cancel: '%s' profile=%s cancelled=%d done=%d",
         addon_id, profile_id, len(cancelled), len(done),
     )
     return {"cancelled": cancelled, "done": done}
@@ -1858,7 +1903,10 @@ def seed_install(profile_id: str, addon_id: str) -> dict:
     """
     profile_dir = guard_profile(profile_id)
     if _uuid_for_addon(profile_dir, addon_id):
-        raise AddonError(f"Addon '{addon_id}' já instalado em '{profile_id}'")
+        raise AddonError(
+            code="addons.install.already_installed",
+            params={"addon": addon_id, "profile": profile_id},
+        )
     uuid = str(uuid4())
     created: dict[str, bool] = {
         "copied_xpi": False,
@@ -1876,7 +1924,8 @@ def seed_install(profile_id: str, addon_id: str) -> dict:
             _cleanup_seed(profile_dir, addon_id, uuid, created)
             _unregister_storage_origins(profile_dir, uuid)
             raise AddonError(
-                f"Seed de '{addon_id}' em '{profile_id}' falhou: {e}"
+                code="addons.seed.failed",
+                params={"addon": addon_id, "profile": profile_id},
             ) from e
     return record_state(
         profile_id,
@@ -1916,8 +1965,8 @@ def uninstall_seed(profile_id: str, addon_id: str) -> dict:
     seeded = entry.get("seeded")
     if not isinstance(seeded, dict) or "uuid" not in seeded:
         raise AddonError(
-            f"Instalação de '{addon_id}' em '{profile_id}' não foi feita"
-            " por este gerenciador"
+            code="addons.uninstall.not_managed",
+            params={"addon": addon_id, "profile": profile_id},
         )
     uuid = seeded["uuid"]
     with profile_ops():
@@ -1940,7 +1989,7 @@ def uninstall_seed(profile_id: str, addon_id: str) -> dict:
                 ext.rmdir()
     prev = seeded.get("prev_entry")
     _restore_state_entry(profile_id, addon_id, prev)
-    log.info("uninstall seed addon %s em %s", addon_id, profile_id)
+    log.info("uninstall seed addon %s from %s", addon_id, profile_id)
     return {
         "profile_id": profile_id,
         "state": (prev or {}).get("state", "never"),

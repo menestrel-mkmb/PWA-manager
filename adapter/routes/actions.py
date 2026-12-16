@@ -1,15 +1,18 @@
 import asyncio
 import json
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from adapter.dependencies import get_aes_key, get_current_session, get_session_store
+from adapter.errors import ApiError
 from adapter.session_store import SecureSessionStore
 from pwm import oplock
+from pwm.i18n import resolve_lang, tr, tr_map
 from pwm.logging_config import get_logger
 from pwm.oplock import OpLockTimeout
+from pwm.progress import progress_key
 from pwm.session import restore_all, restore_many
 
 log = get_logger("actions")
@@ -17,6 +20,26 @@ log = get_logger("actions")
 router = APIRouter(prefix="/api/actions", tags=["actions"])
 
 DELETE_COOKIE_HEADER = "pwm_session=; Max-Age=0; Path=/; HttpOnly; SameSite=strict"
+
+def _progress_payload(
+    current: int,
+    total: int,
+    message: str,
+    extra: dict | None,
+    lang: str,
+) -> dict:
+    payload = {"current": current, "total": total}
+    mapped = progress_key(message)
+    if mapped:
+        key, params = mapped
+        payload["message_key"] = key
+        payload["params"] = params
+        payload["message"] = tr_map(key, lang, params)
+    else:
+        payload["message"] = message
+    if extra:
+        payload.update(extra)
+    return payload
 
 
 class RestoreRequest(BaseModel):
@@ -42,14 +65,14 @@ async def restore_profiles_route(
 
         ids = body.profile_ids or []
         if not ids:
-            raise HTTPException(400, "Informe profile_ids ou all=true")
+            raise ApiError(400, "actions.profile_ids_required")
 
         # CPU/IO-bound: não bloquear o event loop
         return await asyncio.to_thread(
             restore_many, ids, aes_key, ops_timeout=oplock.INTERACTIVE_OPS_TIMEOUT
         )
     except OpLockTimeout as e:
-        raise HTTPException(409, str(e)) from e
+        raise ApiError(409, "actions.oplock_timeout") from e
 
 
 @router.get("/pending")
@@ -77,7 +100,7 @@ async def retry_locks(
             ops_timeout=oplock.INTERACTIVE_OPS_TIMEOUT,
         )
     except OpLockTimeout as e:
-        raise HTTPException(409, str(e)) from e
+        raise ApiError(409, "actions.oplock_timeout") from e
     return {
         "locked": report.locked,
         "unlocked": report.unlocked,
@@ -110,7 +133,7 @@ async def close_pwa(body: CloseRequest, aes_key: bytes = Depends(get_aes_key)):
         if row and row["profile_id"]:
             profile_id = row["profile_id"]
     if not profile_id:
-        raise HTTPException(404, "app_id/profile_id não encontrado")
+        raise ApiError(404, "actions.close_not_found")
 
     result = await asyncio.to_thread(
         profiles_io.terminate_profile, profile_id, body.force
@@ -122,7 +145,7 @@ async def close_pwa(body: CloseRequest, aes_key: bytes = Depends(get_aes_key)):
             ops_timeout=oplock.INTERACTIVE_OPS_TIMEOUT,
         )
     except OpLockTimeout as e:
-        raise HTTPException(409, str(e)) from e
+        raise ApiError(409, "actions.oplock_timeout") from e
     return {
         "profile_id": profile_id,
         "pids": result["pids"],
@@ -136,12 +159,17 @@ async def close_pwa(body: CloseRequest, aes_key: bytes = Depends(get_aes_key)):
 
 
 @router.post("/apply")
-async def apply_effective_sse(aes_key: bytes = Depends(get_aes_key)):
+async def apply_effective_sse(
+    request: Request,
+    aes_key: bytes = Depends(get_aes_key),
+):
     """Reconcilia o estado efetivo via SSE: progress -> complete (F10-D2/D3/D7).
 
     Descriptografa perfis ativos, criptografa inativos, aplica visibilidade e
     catalog lock. Usado no unlock e no "Sync Sites".
     """
+
+    lang = resolve_lang(request.headers.get("accept-language"))
 
     async def event_generator():
         queue: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
@@ -152,9 +180,7 @@ async def apply_effective_sse(aes_key: bytes = Depends(get_aes_key)):
         def sync_progress(
             current: int, total: int, msg: str, extra: dict | None = None
         ) -> None:
-            payload = {"current": current, "total": total, "message": msg}
-            if extra:
-                payload.update(extra)
+            payload = _progress_payload(current, total, msg, extra, lang)
             queue.put_nowait(("progress", payload))
 
         from pwm.effective import converge_state
@@ -180,8 +206,14 @@ async def apply_effective_sse(aes_key: bytes = Depends(get_aes_key)):
 
         try:
             result = task.result()
-        except Exception as e:  # noqa: BLE001 — falha vira evento, não conexão morta
-            yield f"event: error\ndata: {json.dumps({'error': str(e)})}\n\n"
+        except Exception:  # noqa: BLE001 — falha vira evento, não conexão morta
+            message = tr("actions.apply_failed", lang)
+            error_payload = {
+                "code": "actions.apply_failed",
+                "message": message,
+                "error": message,
+            }
+            yield f"event: error\ndata: {json.dumps(error_payload)}\n\n"
             return
 
         # `complete` = estado estável: o `converge_state` só termina quando
@@ -212,6 +244,7 @@ async def apply_effective_sse(aes_key: bytes = Depends(get_aes_key)):
 
 @router.post("/lock")
 async def secure_lock_sse(
+    request: Request,
     aes_key: bytes = Depends(get_aes_key),
     session_id: str = Depends(get_current_session),
     store: SecureSessionStore = Depends(get_session_store),
@@ -226,6 +259,7 @@ async def secure_lock_sse(
     from adapter.routes.system import _read_lock_on_logout
 
     encrypt_on_logout = _read_lock_on_logout()
+    lang = resolve_lang(request.headers.get("accept-language"))
 
     async def event_generator():
         queue: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
@@ -235,7 +269,7 @@ async def secure_lock_sse(
             queue.put_nowait(
                 (
                     "progress",
-                    {"current": current, "total": total, "message": msg},
+                    _progress_payload(current, total, msg, None, lang),
                 )
             )
 
@@ -278,8 +312,14 @@ async def secure_lock_sse(
 
         try:
             result = task.result()
-        except Exception as e:  # noqa: BLE001 — falha vira evento, não conexão morta
-            yield f"event: error\ndata: {json.dumps({'error': str(e)})}\n\n"
+        except Exception:  # noqa: BLE001 — falha vira evento, não conexão morta
+            message = tr("actions.lock_failed", lang)
+            error_payload = {
+                "code": "actions.lock_failed",
+                "message": message,
+                "error": message,
+            }
+            yield f"event: error\ndata: {json.dumps(error_payload)}\n\n"
             store.wipe(session_id)
             return
 
@@ -293,7 +333,7 @@ async def secure_lock_sse(
 
             meta.seal_all(aes_key)
         except Exception:
-            log.exception("seal dos metadados no lock falhou")
+            log.exception("metadata seal on lock failed")
 
         # Wipe imediato após conclusão + invalidação do cookie de sessão
         store.wipe(session_id)

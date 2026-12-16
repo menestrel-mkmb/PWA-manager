@@ -15,27 +15,22 @@ COMMON = (
 MIN_LENGTH = 10
 MIN_CLASSES = 2
 
-_STRENGTH_MESSAGE = (
-    "Senha fraca: use pelo menos 10 caracteres misturando tipos "
-    "(letras, números, símbolos), sem partes óbvias."
-)
-
 
 def check_master_strength(pwd: bytes) -> str | None:
-    """Razão legível quando a senha é recusada; None quando aceita."""
+    """Código da razão quando a senha é recusada; None quando aceita."""
     try:
         text = pwd.decode("utf-8")
     except UnicodeDecodeError:
-        return _STRENGTH_MESSAGE
+        return "strength.invalid"
     if len(text) < MIN_LENGTH:
-        return f"Use pelo menos {MIN_LENGTH} caracteres."
+        return "strength.too_short"
     classes = sum(
         bool(re.search(pattern, text))
         for pattern in (r"[a-z]", r"[A-Z]", r"[0-9]", r"[^A-Za-z0-9]")
     )
     if classes < MIN_CLASSES:
-        return "Misture tipos de caractere (letras, números, símbolos)."
+        return "strength.too_simple"
     lower = text.lower()
     if any(common in lower for common in COMMON):
-        return "Evite senhas comuns ou partes óbvias (ex.: senha, 123456)."
+        return "strength.common"
     return None

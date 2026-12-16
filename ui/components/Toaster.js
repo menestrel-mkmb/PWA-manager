@@ -2,6 +2,7 @@
 // Visível mesmo com a sidebar oculta.
 import { computed } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
+import { t } from "../lib/i18n.js";
 
 const TYPE_CLASS = {
     info: "text-bg-secondary",
@@ -24,7 +25,10 @@ export default {
             if (!a.total) return "";
             return `${Math.min(a.current + 1, a.total)}/${a.total}`;
         });
-        return { store, pct, counter, typeClass: t => TYPE_CLASS[t] || TYPE_CLASS.info };
+        return {
+            store, pct, counter, t,
+            typeClass: type => TYPE_CLASS[type] || TYPE_CLASS.info,
+        };
     },
     template: `
       <div class="pwm-toaster">
@@ -32,7 +36,7 @@ export default {
           <div class="toast-body">
             <div class="d-flex align-items-center gap-2">
               <span class="spinner-border spinner-border-sm text-info" role="status"></span>
-              <span class="flex-grow-1">{{ store.activity.message || 'Trabalhando...' }}</span>
+              <span class="flex-grow-1">{{ store.activity.message || t("common.working") }}</span>
               <span v-if="counter" class="text-secondary small">{{ counter }}</span>
             </div>
             <div class="progress mt-2" style="height:4px;" v-if="store.activity.total">
