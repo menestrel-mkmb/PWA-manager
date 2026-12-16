@@ -567,7 +567,7 @@
   "security.verifyMaster": "Verify master password",
   "security.replicated": "Single password detected — the master and administrator passwords are the same string. Both were proven.",
   "security.noAdmin": "No administrator password is configured — only the master password exists in this installation.",
-  "security.divergent": "Master password is correct — the administrator password is DIFFERENT. Enter it: both are required for this switch.",
+  "security.divergent": "Administrator password is correct — the master password is DIFFERENT. Enter it: both are required for this switch.",
   "security.currentAdmin": "Administrator password (current)",
   "security.verifyAdmin": "Verify administrator password",
   "security.bothProven": "Both current passwords were proven. The main path changes the pair; \"admin only\" writes only the hash.",
@@ -593,7 +593,7 @@
   "security.new.preparing": "preparing…",
   "security.new.currentPassword": "Current password (the new one, already applied)",
   "security.new.samePassword": "Use the same password for administrator and master",
-  "security.new.singlePassword": "New single password (master and administrator)",
+  "security.new.singlePassword": "New single password (administrator and master)",
   "security.new.adminPassword": "New administrator password",
   "security.new.confirmAdmin": "Confirm administrator password",
   "security.new.masterPassword": "New master password",
@@ -703,5 +703,6 @@
   "scripts.modal.disabled": "Disabled",
   "actionLog.debugTitle": "Activity log (debug)",
   "actionLog.copy": "Copy",
-  "actionLog.clear": "Clear"
+  "actionLog.clear": "Clear",
+  "security.adminVerified": "Administrator password verified"
 }

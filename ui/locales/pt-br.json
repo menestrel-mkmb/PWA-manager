@@ -567,7 +567,7 @@
   "security.verifyMaster": "Verificar senha mestra",
   "security.replicated": "Senha única detectada — a mestra e a administradora são o mesmo string. As duas foram provadas.",
   "security.noAdmin": "Não há senha de administrador configurada — só a mestra existe nesta instalação.",
-  "security.divergent": "Senha mestra correta — a senha de administrador é DIFERENTE. Informe-a: as duas são obrigatórias nesta troca.",
+  "security.divergent": "Senha de administrador correta — a senha mestra é DIFERENTE. Informe-a: as duas são obrigatórias nesta troca.",
   "security.currentAdmin": "Senha de administrador (atual)",
   "security.verifyAdmin": "Verificar senha de administrador",
   "security.bothProven": "As duas senhas atuais foram provadas. O caminho principal troca o par; \"só admin\" grava apenas o hash.",
@@ -593,7 +593,7 @@
   "security.new.preparing": "preparando…",
   "security.new.currentPassword": "Senha atual (a nova, já aplicada)",
   "security.new.samePassword": "Usar a mesma senha para administrador e mestre",
-  "security.new.singlePassword": "Nova senha única (mestra e administrador)",
+  "security.new.singlePassword": "Nova senha única (administrador e mestra)",
   "security.new.adminPassword": "Nova senha de administrador",
   "security.new.confirmAdmin": "Confirmar senha de administrador",
   "security.new.masterPassword": "Nova senha mestra",
@@ -703,5 +703,6 @@
   "scripts.modal.disabled": "Desativado",
   "actionLog.debugTitle": "Log de atividade (debug)",
   "actionLog.copy": "Copiar",
-  "actionLog.clear": "Limpar"
+  "actionLog.clear": "Limpar",
+  "security.adminVerified": "Senha de administrador verificada"
 }

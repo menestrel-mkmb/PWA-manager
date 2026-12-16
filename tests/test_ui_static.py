@@ -1197,6 +1197,92 @@ def test_security_tab_hosts_password_switch_wizard() -> None:
     assert "useDashboardStore" in wizard, "store do dashboard (runApply) não importado"
 
 
+def test_password_switch_admin_first_and_two_new_password_pages() -> None:
+    """Ajustes do owner: provas atuais admin→mestra (como o login) e novas
+    senhas em páginas separadas admin→mestra quando independentes."""
+    wizard = (UI / "components" / "ChangePasswordWizard.js").read_text(
+        encoding="utf-8",
+    )
+    pt = _locale("pt-br.json")
+    en = _locale("en-us.json")
+
+    # Prova atual: admin primeiro; auto-tenta a mesma senha na mestra.
+    admin_block = wizard.split("async function verifyAdmin()", 1)[1].split(
+        "// Caminho principal", 1
+    )[0]
+    assert "/vault/password-switch/verify-admin" in admin_block
+    assert "/vault/password-switch/verify-master" in admin_block
+    assert "if (e.status === 409)" in admin_block
+    assert "noAdmin.value = true" in admin_block
+    assert "divergent.value = true" in admin_block
+    assert "samePassword.value = false" in admin_block
+    assert 'oldKeyB64 = ""' in admin_block
+    assert "curMaster.value = adminPwd" in admin_block
+    assert "adminOk.value = true" in admin_block
+
+    senhas = wizard.split("currentPhase === 'senhas'")[1].split(
+        "Passo: backup", 1
+    )[0]
+    normal_senhas = senhas.split("<template v-else>", 1)[1]
+    assert normal_senhas.index("security.currentAdmin") < normal_senhas.index(
+        "security.currentMaster"
+    ), "ordem admin→mestra violada na prova atual"
+    assert 'v-if="!noAdmin"' in senhas
+    assert "verifyAdmin" in senhas and "verifyMaster" in senhas
+    assert "alert alert-warning" in senhas and 't("security.divergent")' in senhas
+    assert "security.adminVerified" in senhas
+    assert "masterOk && (adminOk || noAdmin)" in wizard
+    assert "if (!(masterOk.value && (adminOk.value || noAdmin.value))) return;" in wizard
+    assert "function startAdminOnly() {\n            if (!adminOk.value) return;" in wizard
+    assert 'v-if="resumeMode"' in senhas
+
+    # Novas senhas: páginas separadas admin → mestra no par independente.
+    assert 'const newPage = ref("admin")' in wizard
+    assert "twoNewPages" in wizard and "onMasterNewPage" in wizard
+    for fn in ("goMasterNew", "backToAdminNew", "onNewSubmit"):
+        assert f"function {fn}()" in wizard
+    nova = wizard.split("currentPhase === 'nova'")[1].split(
+        "<!-- Confirmação", 1
+    )[0]
+    assert '<template v-if="twoNewPages">' in nova
+    assert '<template v-if="onMasterNewPage">' in nova
+    assert nova.index("onMasterNewPage") < nova.index("security.new.adminPassword")
+    assert 't("security.continue")' in nova
+    assert 't("common.back")' in nova and "backToAdminNew" in nova
+    assert "security.new.samePassword" in nova
+    assert "security.new.singlePassword" in nova
+    assert "security.new.adminPassword" in nova
+    assert "security.new.masterPassword" in nova
+    assert "security.new.independentHint" in nova
+    assert "sameAsCurrent" in nova
+    assert "adminOnly" in wizard and "noAdmin" in wizard
+    reset = wizard.split("function resetCurrentProof()", 1)[1].split(
+        "async function submit()", 1
+    )[0]
+    assert 'newPage.value = "admin"' in reset
+    submit_block = wizard.split("async function submit()", 1)[1].split(
+        "function backToLogin()", 1
+    )[0]
+    assert submit_block.count('newPage.value = "admin"') >= 2
+
+    assert pt["security.divergent"] == (
+        "Senha de administrador correta — a senha mestra é DIFERENTE. "
+        "Informe-a: as duas são obrigatórias nesta troca."
+    )
+    assert en["security.divergent"] == (
+        "Administrator password is correct — the master password is DIFFERENT. "
+        "Enter it: both are required for this switch."
+    )
+    assert pt["security.new.singlePassword"] == (
+        "Nova senha única (administrador e mestra)"
+    )
+    assert en["security.new.singlePassword"] == (
+        "New single password (administrator and master)"
+    )
+    assert pt["security.adminVerified"] == "Senha de administrador verificada"
+    assert en["security.adminVerified"] == "Administrator password verified"
+
+
 def test_password_switch_derives_from_new_and_proves_replicated_admin() -> None:
     """§2.1/§2.2/§2.3 (rev. 2026-11-03): a chave nova não pode sair da
     mestra ATUAL; o admin replicado é provado pelo mesmo string da mestra;
