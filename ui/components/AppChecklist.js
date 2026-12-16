@@ -6,6 +6,7 @@
 import { computed, ref, watch } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
 import { useDialogStore } from "../stores/dialog.js";
+import { useDetailContext } from "../lib/detailContext.js";
 import { t } from "../lib/i18n.js";
 
 function cleanUrl(url) {
@@ -105,6 +106,52 @@ export default {
             if (name && name.trim()) store.renamePersona(p.id, name.trim());
         }
 
+        const detail = computed(() => {
+            if (store.personaPage !== "lista" || !current.value) return null;
+            const editing = store.currentMode === "edit";
+            if (editing) {
+                return {
+                    title: current.value.name,
+                    description: "",
+                    onBack: cancel,
+                    actions: [],
+                    edit: { active: true, onCancel: cancel, onSave: save },
+                };
+            }
+            const actions = [];
+            if (!isAll.value) {
+                actions.push({
+                    id: "rename",
+                    label: t("appChecklist.rename"),
+                    icon: "bi-pencil",
+                    onClick: renameCurrent,
+                });
+                actions.push({
+                    id: "edit",
+                    label: t("appChecklist.editSites"),
+                    icon: "bi-list-check",
+                    onClick: () => store.enterEditMode(current.value.id),
+                });
+                actions.push({
+                    id: "delete",
+                    label: t("appChecklist.delete"),
+                    icon: "bi-trash",
+                    danger: true,
+                    onClick: () => store.deletePersona(current.value.id),
+                });
+            }
+            return {
+                title: current.value.name,
+                description: current.value.enabled
+                    ? t("personas.active")
+                    : t("personas.inactive"),
+                onBack: () => store.selectPersonaCatalog(),
+                actions,
+                edit: { active: false },
+            };
+        });
+        useDetailContext(() => detail.value);
+
         return {
             store, localSiteIds, current, isAll,
             inPersona, outPersona, addSite, removeSite,
@@ -114,7 +161,7 @@ export default {
     template: `
       <div class="d-flex flex-column h-100">
         <!-- Header: nome + ativar/desativar + ações (D1/D7) -->
-        <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap px-3 py-2 border-bottom"
+        <div class="detail-header d-flex justify-content-between align-items-center gap-2 flex-wrap px-3 py-2 border-bottom"
              style="flex-shrink:0;">
           <div class="d-flex align-items-center gap-3 min-0 flex-grow-1 flex-wrap">
             <h5 class="mb-0 text-truncate">
@@ -170,6 +217,28 @@ export default {
 
         <!-- Content -->
         <div class="flex-grow-1 overflow-auto p-3" style="min-height:0;">
+          <div class="detail-compact-heading">
+            <h1 class="h5 mb-1">
+              {{ current ? current.name
+                  : t("appChecklist.selectPersona") }}
+              <span v-if="store.currentMode === 'edit'" class="badge bg-warning text-dark ms-1">
+                {{ t("appChecklist.editing") }}
+              </span>
+              <span v-else-if="current && !current.enabled" class="badge bg-secondary ms-1">
+                {{ t("appChecklist.inactive") }}
+              </span>
+            </h1>
+            <div v-if="store.currentMode === 'runtime' && current && !isAll"
+                 class="form-check form-switch text-white mb-1">
+              <input class="form-check-input" type="checkbox" role="switch"
+                     id="personaActiveSwitchCompact"
+                     :checked="current.enabled"
+                     @change="store.togglePersona(current.id)">
+              <label class="form-check-label small" for="personaActiveSwitchCompact">
+                {{ current.enabled ? t("personas.active") : t("personas.inactive") }}
+              </label>
+            </div>
+          </div>
           <!-- Edição (D8): buffer local, seções A→z com botões explícitos -->
           <template v-if="store.currentMode === 'edit'">
             <div class="mb-4">

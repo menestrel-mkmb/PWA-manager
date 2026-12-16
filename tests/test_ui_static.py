@@ -1415,6 +1415,59 @@ def test_responsive_shell_two_modes_and_actions_sheet() -> None:
     assert ".persona-grid > .col" in html
 
 
+def test_detail_context_compact_appbar_and_script_hierarchy() -> None:
+    """responsive-ui D6/D7: app bar contextual, H1 no corpo, menu overflow e
+    hierarquia compacta do detalhe de Script."""
+    dash = DASHBOARD_JS.read_text(encoding="utf-8")
+    detail_lib = (UI / "lib" / "detailContext.js").read_text(encoding="utf-8")
+    scripts = SCRIPTS_VIEW.read_text(encoding="utf-8")
+    addons = ADDONS_VIEW.read_text(encoding="utf-8")
+    checklist = APP_CHECKLIST.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    assert "provide(\"pwmDetailContext\", detailContext)" in dash
+    assert "useDetailContext" in detail_lib and "onUnmounted" in detail_lib
+    for src in (scripts, addons, checklist):
+        assert "useDetailContext" in src
+    assert "detail-compact-heading" in scripts
+    assert "detail-compact-heading" in addons
+    assert "detail-compact-heading" in checklist
+    assert "detail-header" in scripts and "detail-header" in checklist
+    assert "detail-header-title" in addons
+
+    # app bar contextual
+    assert "detailContext" in dash
+    assert "compact-detail-bar" in dash and "compact-detail-title" in dash
+    assert ":aria-label=\"t('common.back')\"" in dash
+    assert "aria-haspopup=\"menu\"" in dash
+    assert "aria-controls=\"pwm-detail-menu\"" in dash
+    assert 'role="menu"' in dash and 'role="menuitem"' in dash
+    assert "detail-menu-divider" in dash
+    assert "runDetailAction" in dash and "detailContext.onBack" in dash
+    assert "detailContext.edit.active" in dash and "common.cancel" in dash and "common.save" in dash
+    # ações contextuais reutilizam handlers existentes
+    assert "openEdit" in scripts and "removeScript" in scripts
+    assert "enterEditMode" in checklist and "deletePersona" in checklist
+    assert "renameCurrent" in checklist
+    # menu/foco/escape
+    assert "e.key === \"Escape\"" in dash and "closeDetailMenu(true)" in dash
+    assert '[role="menuitem"]:not(:disabled)' in dash
+
+    # D7: template rebaixado, seleção e lote compactos
+    assert "scripts-template-row" in scripts
+    assert "scripts-template-add-btn" not in scripts
+    assert "template-add-btn" in scripts and "template-remove-btn" in scripts
+    assert "scripts.templateAddShort" in scripts and "scripts.templateAdd" in scripts
+    assert "scripts-selection-bar" in scripts and "scripts-select-all" in scripts
+    assert "scripts.addSelectedShort" in scripts and "scripts.removeSelectedShort" in scripts
+    assert "scripts-detail-list" in scripts
+    assert ".detail-compact-heading" in html
+    assert ".compact-only" in html
+    assert "-webkit-line-clamp: 2" in html
+    assert ".scripts-template-row .template-add-btn" in html
+    assert "padding-bottom: calc(1.5rem + var(--pwm-safe-bottom))" in html
+
+
 def test_ui_index_has_no_remote_assets() -> None:
     """A UI abre offline e não executa código de CDN (senha mestra)."""
     html = (UI / "index.html").read_text(encoding="utf-8")

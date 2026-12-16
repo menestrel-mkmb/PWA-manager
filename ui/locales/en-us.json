@@ -689,5 +689,9 @@
   "dashboard.summary.result": "{prefix}: {summary}",
   "common.language": "Language",
   "common.navigation": "Navigation",
-  "secureLock.confirm": "End the session now? Profiles will be encrypted according to the lock setting."
+  "secureLock.confirm": "End the session now? Profiles will be encrypted according to the lock setting.",
+  "scripts.templateAddShort": "Add",
+  "scripts.templateRemoveShort": "Remove",
+  "scripts.addSelectedShort": "Add ({count})",
+  "scripts.removeSelectedShort": "Remove ({count})"
 }

@@ -1,6 +1,6 @@
 // Dashboard: shell de 2 modos (desktop ≥1024 / compacto <1024) +
 // sidebar contextual + main content + taskbar/rail + ações + toaster.
-import { onMounted, onUnmounted, ref, watch } from "vue";
+import { nextTick, onMounted, onUnmounted, provide, ref, watch } from "vue";
 import { useAuthStore } from "../stores/auth.js";
 import { useDashboardStore } from "../stores/dashboard.js";
 import { t } from "../lib/i18n.js";
@@ -37,7 +37,72 @@ export default {
         const syncing = ref(false);
         const isCompact = ref(false);
         const actionsOpen = ref(false);
+        const detailContext = ref(null);
+        const detailMenuOpen = ref(false);
+        const detailMenu = ref(null);
+        const detailMenuBtn = ref(null);
+        const rootActionsBtn = ref(null);
         let compactQuery = null;
+        provide("pwmDetailContext", detailContext);
+
+        function onDetailMenuKeydown(e) {
+            if (e.key === "Escape") {
+                e.preventDefault();
+                closeDetailMenu(true);
+                return;
+            }
+            if (e.key !== "Tab" || !detailMenu.value) return;
+            const items = [...detailMenu.value.querySelectorAll(
+                '[role="menuitem"]:not(:disabled)'
+            )];
+            if (!items.length) return;
+            const first = items[0];
+            const last = items[items.length - 1];
+            if (e.shiftKey && document.activeElement === first) {
+                e.preventDefault();
+                last.focus();
+            } else if (!e.shiftKey && document.activeElement === last) {
+                e.preventDefault();
+                first.focus();
+            }
+        }
+
+        function toggleDetailMenu() {
+            detailMenuOpen.value = !detailMenuOpen.value;
+            if (detailMenuOpen.value) {
+                nextTick(() => {
+                    const first = detailMenu.value?.querySelector(
+                        '[role="menuitem"]:not(:disabled)'
+                    );
+                    (first || detailMenuBtn.value)?.focus();
+                });
+            }
+        }
+
+        function closeDetailMenu(restoreFocus = false) {
+            if (!detailMenuOpen.value) return;
+            detailMenuOpen.value = false;
+            if (restoreFocus) nextTick(() => detailMenuBtn.value?.focus());
+        }
+
+        function runDetailAction(act) {
+            detailMenuOpen.value = false;
+            act.onClick?.();
+        }
+
+        function onGlobalKeydown(e) {
+            if (e.key === "Escape" && detailMenuOpen.value) {
+                e.preventDefault();
+                closeDetailMenu(true);
+            }
+        }
+
+        watch(detailContext, val => {
+            detailMenuOpen.value = false;
+            if (!val && isCompact.value) {
+                nextTick(() => rootActionsBtn.value?.focus());
+            }
+        });
 
         function onCompactChange(ev) {
             isCompact.value = ev.matches;
@@ -52,6 +117,7 @@ export default {
             } else if (compactQuery.addListener) {
                 compactQuery.addListener(onCompactChange);
             }
+            document.addEventListener("keydown", onGlobalKeydown);
             await store.load();
             // Badge da entrada "Estado atual" + base da conferência (docs/uxui… §3.1)
             store.loadResultante();
@@ -61,6 +127,7 @@ export default {
         });
 
         onUnmounted(() => {
+            document.removeEventListener("keydown", onGlobalKeydown);
             if (!compactQuery) return;
             if (compactQuery.removeEventListener) {
                 compactQuery.removeEventListener("change", onCompactChange);
@@ -98,7 +165,9 @@ export default {
 
         return {
             auth, store, sidebarOpen, syncing, isCompact, actionsOpen,
-            syncSites, selectTab, t,
+            detailContext, detailMenuOpen, detailMenu, detailMenuBtn,
+            rootActionsBtn, toggleDetailMenu, closeDetailMenu, runDetailAction,
+            onDetailMenuKeydown, syncSites, selectTab, t,
         };
     },
     template: `
@@ -120,26 +189,78 @@ export default {
           <AppActions variant="header" />
         </nav>
 
-        <!-- Compact app bar (<1024) -->
+        <!-- Compact app bar (<1024): contextual no detalhe (D6) -->
         <header v-if="isCompact" class="compact-appbar safe-top safe-x">
-          <div class="compact-brand min-w-0">
-            <i class="bi bi-grid-fill"></i>
-            <span class="text-truncate">{{ t("app.title") }}</span>
-          </div>
-          <div class="compact-appbar-actions">
+          <div v-if="detailContext" class="compact-detail-bar">
             <button type="button" class="appbar-icon-btn"
-                    :disabled="syncing" :aria-label="t('dashboard.sync')"
-                    :title="t('dashboard.sync')" @click="syncSites">
-              <i class="bi" :class="syncing ? 'bi-arrow-clockwise spin' : 'bi-arrow-repeat'"></i>
+                    :aria-label="t('common.back')" :title="t('common.back')"
+                    :disabled="detailContext.backDisabled"
+                    @click="detailContext.onBack && detailContext.onBack()">
+              <i class="bi bi-arrow-left"></i>
             </button>
-            <button type="button" class="appbar-icon-btn"
-                    :aria-label="t('common.actions')"
-                    :aria-expanded="actionsOpen ? 'true' : 'false'"
-                    aria-controls="pwm-actions-sheet"
-                    @click="actionsOpen = true">
-              <i class="bi bi-three-dots-vertical"></i>
-            </button>
+            <span class="compact-detail-title">{{ detailContext.title || "" }}</span>
+            <template v-if="detailContext.edit && detailContext.edit.active">
+              <button type="button" class="btn btn-sm btn-outline-secondary compact-edit-btn"
+                      :disabled="detailContext.edit.busy"
+                      @click="detailContext.edit.onCancel && detailContext.edit.onCancel()">
+                {{ t("common.cancel") }}
+              </button>
+              <button type="button" class="btn btn-sm btn-primary compact-edit-btn"
+                      :disabled="detailContext.edit.busy"
+                      @click="detailContext.edit.onSave && detailContext.edit.onSave()">
+                {{ t("common.save") }}
+              </button>
+            </template>
+            <div v-else-if="detailContext.actions && detailContext.actions.length"
+                 class="detail-menu-wrap">
+              <button type="button" ref="detailMenuBtn" class="appbar-icon-btn"
+                      :aria-label="t('common.actions')"
+                      aria-haspopup="menu"
+                      :aria-expanded="detailMenuOpen ? 'true' : 'false'"
+                      aria-controls="pwm-detail-menu"
+                      @click.stop="toggleDetailMenu">
+                <i class="bi bi-three-dots-vertical"></i>
+              </button>
+              <div v-if="detailMenuOpen" class="detail-menu-scrim"
+                   @click="closeDetailMenu(true)"></div>
+              <div v-if="detailMenuOpen" id="pwm-detail-menu" ref="detailMenu"
+                   class="detail-menu" role="menu"
+                   @click.stop @keydown="onDetailMenuKeydown">
+                <template v-for="(act, i) in detailContext.actions" :key="act.id">
+                  <div v-if="act.danger && i > 0" class="detail-menu-divider"
+                       role="separator"></div>
+                  <button type="button" class="detail-menu-item"
+                          :class="{ 'text-danger': act.danger }"
+                          role="menuitem" :disabled="act.disabled"
+                          @click="runDetailAction(act)">
+                    <i class="bi" :class="act.icon"></i>
+                    <span>{{ act.label }}</span>
+                  </button>
+                </template>
+              </div>
+            </div>
           </div>
+
+          <template v-else>
+            <div class="compact-brand min-w-0">
+              <i class="bi bi-grid-fill"></i>
+              <span class="text-truncate">{{ t("app.title") }}</span>
+            </div>
+            <div class="compact-appbar-actions">
+              <button type="button" class="appbar-icon-btn"
+                      :disabled="syncing" :aria-label="t('dashboard.sync')"
+                      :title="t('dashboard.sync')" @click="syncSites">
+                <i class="bi" :class="syncing ? 'bi-arrow-clockwise spin' : 'bi-arrow-repeat'"></i>
+              </button>
+              <button type="button" ref="rootActionsBtn" class="appbar-icon-btn"
+                      :aria-label="t('common.actions')"
+                      :aria-expanded="actionsOpen ? 'true' : 'false'"
+                      aria-controls="pwm-actions-sheet"
+                      @click="actionsOpen = true">
+                <i class="bi bi-three-dots-vertical"></i>
+              </button>
+            </div>
+          </template>
         </header>
 
         <!-- Runtime do Firefox PWA ausente (dependência dura do manager) -->

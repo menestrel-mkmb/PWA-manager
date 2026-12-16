@@ -9,6 +9,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
 import { useDialogStore } from "../stores/dialog.js";
+import { useDetailContext } from "../lib/detailContext.js";
 import { t } from "../lib/i18n.js";
 import CatalogView from "./CatalogView.js";
 
@@ -517,6 +518,18 @@ export default {
             return t("addons.hint.capture");
         }
 
+        const detail = computed(() => {
+            if (!item.value) return null;
+            return {
+                title: item.value.addon_name,
+                description: "",
+                onBack: closeDetail,
+                actions: [],
+                edit: { active: false },
+            };
+        });
+        useDetailContext(() => detail.value);
+
         return {
             store, dialog, importInput, importedEnvelope,
             item, rows, running,
@@ -578,7 +591,7 @@ export default {
       <template v-else>
         <div class="px-3 pt-2 border-bottom flex-shrink-0">
           <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-1">
-            <div class="d-flex align-items-center gap-2 min-w-0">
+            <div class="detail-header-title d-flex align-items-center gap-2 min-w-0">
               <button class="btn btn-sm btn-outline-secondary flex-shrink-0"
                       :disabled="running" @click="closeDetail">
                 <i class="bi bi-arrow-left me-1"></i>{{ t("common.back") }}
@@ -640,6 +653,9 @@ export default {
         </div>
 
         <div class="flex-grow-1 overflow-auto p-3" style="min-height:0;">
+          <div class="detail-compact-heading">
+            <h1 class="h5 mb-2">{{ item.addon_name }}</h1>
+          </div>
           <div v-if="rows.filter(p => p.in_use).length"
                class="alert alert-warning py-2 small mb-2">
             <i class="bi bi-exclamation-triangle-fill me-1"></i>

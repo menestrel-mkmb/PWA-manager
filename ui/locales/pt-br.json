@@ -689,5 +689,9 @@
   "dashboard.summary.result": "{prefix}: {summary}",
   "common.language": "Idioma",
   "common.navigation": "Navegação",
-  "secureLock.confirm": "Encerrar a sessão agora? Os perfis serão cifrados conforme a configuração de lock."
+  "secureLock.confirm": "Encerrar a sessão agora? Os perfis serão cifrados conforme a configuração de lock.",
+  "scripts.templateAddShort": "Adicionar",
+  "scripts.templateRemoveShort": "Remover",
+  "scripts.addSelectedShort": "Adicionar ({count})",
+  "scripts.removeSelectedShort": "Remover ({count})"
 }

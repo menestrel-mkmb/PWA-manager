@@ -6,6 +6,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
 import { useDialogStore } from "../stores/dialog.js";
+import { useDetailContext } from "../lib/detailContext.js";
 import { t } from "../lib/i18n.js";
 import CatalogView from "./CatalogView.js";
 
@@ -264,6 +265,34 @@ export default {
             return store.removeScript([], true);
         }
 
+        const detail = computed(() => {
+            if (!current.value) return null;
+            return {
+                title: current.value.title,
+                description: current.value.description || "",
+                onBack: closeDetail,
+                actions: [
+                    {
+                        id: "edit",
+                        label: t("scripts.edit"),
+                        icon: "bi-pencil",
+                        disabled: running.value,
+                        onClick: openEdit,
+                    },
+                    {
+                        id: "delete",
+                        label: t("scripts.delete"),
+                        icon: "bi-trash",
+                        danger: true,
+                        disabled: running.value,
+                        onClick: removeScript,
+                    },
+                ],
+                edit: { active: false },
+            };
+        });
+        useDetailContext(() => detail.value);
+
         onMounted(() => {
             if (!store.scripts.length) store.loadScripts();
             else if (!store.scriptStatus && store.selectedScriptId) {
@@ -345,7 +374,7 @@ export default {
 
         <!-- ========================================================== Detalhe -->
         <template v-else>
-          <div class="px-3 pt-2 border-bottom flex-shrink-0">
+          <div class="detail-header px-3 pt-2 border-bottom flex-shrink-0">
             <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-1">
               <div class="d-flex align-items-center gap-2 min-w-0">
                 <button class="btn btn-sm btn-outline-secondary flex-shrink-0"
@@ -373,24 +402,32 @@ export default {
             </div>
           </div>
 
-          <div class="flex-grow-1 overflow-auto p-3" style="min-height:0;">
+          <div class="flex-grow-1 overflow-auto p-3 scripts-detail-list" style="min-height:0;">
+            <div class="detail-compact-heading">
+              <h1 class="h5 mb-1">{{ current.title }}</h1>
+              <p v-if="current.description" class="small text-secondary mb-2">
+                {{ current.description }}
+              </p>
+            </div>
             <!-- Linha fixa do template (D1: fora do checkbox em lote) -->
-            <div class="app-row">
+            <div class="app-row scripts-template-row">
               <span class="app-name">
                 <i class="bi bi-window me-1"></i>{{ t("scripts.templateTitle") }}
               </span>
               <span class="badge" :class="templateBadge()"
                     style="font-size:0.65rem;">{{ templateLabel() }}</span>
               <span class="ms-auto d-flex gap-2">
-                <button class="btn btn-sm btn-outline-primary"
+                <button class="btn btn-sm btn-outline-primary template-add-btn"
                         :disabled="running || !template"
                         @click="applyToTemplate">
-                  {{ t("scripts.templateAdd") }}
+                  <span class="compact-only">{{ t("scripts.templateAddShort") }}</span>
+                  <span class="desktop-only">{{ t("scripts.templateAdd") }}</span>
                 </button>
-                <button class="btn btn-sm btn-outline-danger"
+                <button class="btn btn-sm btn-outline-danger template-remove-btn"
                         :disabled="running || !template"
                         @click="removeFromTemplate">
-                  {{ t("scripts.templateRemove") }}
+                  <span class="compact-only">{{ t("scripts.templateRemoveShort") }}</span>
+                  <span class="desktop-only">{{ t("scripts.templateRemove") }}</span>
                 </button>
               </span>
             </div>
@@ -399,25 +436,27 @@ export default {
             </div>
 
             <!-- Sites -->
-            <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
-              <label class="small mb-0 text-secondary">
+            <div class="scripts-selection-bar d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
+              <label class="small mb-0 text-secondary scripts-select-all">
                 <input type="checkbox" v-model="allSelected"
                        :disabled="running || !selectable.length" />
                 {{ t("scripts.selectAll", { count: selectable.length }) }}
               </label>
-              <div class="d-flex gap-2 align-items-center">
+              <div class="d-flex gap-2 align-items-center flex-wrap">
                 <span v-if="conflictSelected" class="badge bg-warning text-dark">
                   {{ t("scripts.conflictDetected") }}
                 </span>
                 <button class="btn btn-sm btn-primary"
                         :disabled="running || !selected.length"
                         @click="applyToSelected">
-                  {{ t("scripts.addSelected", { count: selected.length }) }}
+                  <span class="compact-only">{{ t("scripts.addSelectedShort", { count: selected.length }) }}</span>
+                  <span class="desktop-only">{{ t("scripts.addSelected", { count: selected.length }) }}</span>
                 </button>
                 <button class="btn btn-sm btn-outline-danger"
                         :disabled="running || !selected.length"
                         @click="removeFromSelected">
-                  {{ t("scripts.removeSelected", { count: selected.length }) }}
+                  <span class="compact-only">{{ t("scripts.removeSelectedShort", { count: selected.length }) }}</span>
+                  <span class="desktop-only">{{ t("scripts.removeSelected", { count: selected.length }) }}</span>
                 </button>
               </div>
             </div>
