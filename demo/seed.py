@@ -97,6 +97,7 @@ def _write_fake_firefoxpwa(payload: dict) -> None:
     apps_dir = desktop.APPS_DIR
     for path in (catalog_path, real_profiles, apps_dir):
         external.assert_writable(path)
+    apps_dir.mkdir(parents=True, exist_ok=True)
 
     catalog: dict = {"sites": {}, "profiles": {}}
     for site in payload["sites"]:
