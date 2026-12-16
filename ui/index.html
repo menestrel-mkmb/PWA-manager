@@ -377,6 +377,79 @@
             background: rgba(255, 138, 146, 0.1);
         }
 
+        /* Modal de Script + editor de preferências (D8) */
+        .script-modal-handle { display: none; }
+        .script-modal-close { min-width: 44px; min-height: 44px; }
+        .prefs-head { gap: 0.5rem; }
+        .pref-card {
+            position: relative;
+            border: 1px solid var(--bs-border-color);
+            border-radius: 0.5rem;
+            padding: 0.6rem;
+            padding-right: 3rem;
+            background: var(--bs-tertiary-bg);
+        }
+        .pref-label {
+            display: block;
+            font-size: 12px;
+            color: var(--pwm-text-secondary);
+            margin-bottom: 0.15rem;
+        }
+        .pref-mono {
+            font-family: ui-monospace, Consolas, monospace;
+            font-size: 0.86rem;
+        }
+        .pref-grid {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+            gap: 0.5rem;
+            margin-top: 0.5rem;
+        }
+        @media (max-width: 359.98px) {
+            .pref-grid { grid-template-columns: 1fr; }
+        }
+        .pref-remove-btn {
+            position: absolute; top: 0.25rem; right: 0.25rem;
+            width: 44px; height: 44px;
+            display: inline-flex; align-items: center; justify-content: center;
+            border: 0; border-radius: 0.4rem;
+            background: transparent; color: var(--pwm-text-secondary);
+            font-size: 1.05rem;
+        }
+        .pref-remove-btn:hover, .pref-remove-btn:focus-visible {
+            color: var(--pwm-danger-text);
+            background: rgba(255, 138, 146, 0.12);
+        }
+        .pref-switch {
+            display: flex; align-items: center; gap: 0.5rem;
+            min-height: 44px; width: 100%;
+            border: 1px solid var(--pwm-field-border);
+            border-radius: 0.375rem;
+            padding: 0 0.65rem;
+            margin: 0; cursor: pointer;
+        }
+        .pref-switch .form-check-input { margin: 0; }
+        .pref-bool-literal {
+            margin-left: auto;
+            font-family: ui-monospace, Consolas, monospace;
+            font-size: 0.8rem;
+            color: var(--pwm-text-secondary);
+        }
+        .pref-add-btn {
+            min-height: 44px;
+            background: rgba(13, 110, 253, 0.18);
+            border-color: rgba(13, 110, 253, 0.4);
+            color: #9ec5fe;
+        }
+        .pref-add-btn:hover { background: rgba(13, 110, 253, 0.28); color: #cfe2ff; }
+        .script-modal-footer {
+            gap: 0.5rem;
+            position: sticky; bottom: 0; z-index: 1;
+            background: var(--bs-body-bg);
+            padding-bottom: calc(0.75rem + var(--pwm-safe-bottom));
+        }
+        .script-modal-footer .btn { flex: 1 1 0; min-height: 48px; }
+
         /* Detalhe compacto: app bar contextual + H1 no corpo (D6/D7) */
         .detail-compact-heading { display: none; }
         .detail-compact-heading h1 {
@@ -455,6 +528,32 @@
             .pwm-shell.is-compact .scripts-select-all { min-height: 44px; }
             .pwm-shell.is-compact .scripts-detail-list {
                 padding-bottom: calc(1.5rem + var(--pwm-safe-bottom));
+            }
+            .script-modal-backdrop { align-items: flex-end; padding: 0; }
+            .script-modal {
+                width: 100%; max-width: 100%; margin: 0;
+                border-radius: 1rem 1rem 0 0;
+                border-left: 0; border-right: 0; border-bottom: 0;
+                max-height: min(92vh, calc(var(--pwm-vvh, 100vh) * 0.92));
+                max-height: min(92dvh, calc(var(--pwm-vvh, 100dvh) * 0.92));
+            }
+            .script-modal-handle {
+                display: block;
+                width: 40px; height: 4px; border-radius: 2px;
+                background: #6c757d; margin: 0.5rem auto 0.25rem;
+                flex-shrink: 0;
+            }
+            .script-modal-header {
+                padding-left: calc(1rem + var(--pwm-safe-left));
+                padding-right: calc(1rem + var(--pwm-safe-right));
+            }
+            .script-modal-body {
+                padding-left: calc(1rem + var(--pwm-safe-left));
+                padding-right: calc(1rem + var(--pwm-safe-right));
+            }
+            .script-modal-footer {
+                padding-left: calc(1rem + var(--pwm-safe-left));
+                padding-right: calc(1rem + var(--pwm-safe-right));
             }
         }
 

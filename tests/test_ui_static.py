@@ -1468,6 +1468,57 @@ def test_detail_context_compact_appbar_and_script_hierarchy() -> None:
     assert "padding-bottom: calc(1.5rem + var(--pwm-safe-bottom))" in html
 
 
+def test_script_modal_sheet_and_preference_editor() -> None:
+    """responsive-ui D8: sheet compacto, textarea de descrição, contador,
+    cards de pref com labels, switch booleano, trash 44px e footer 50/50."""
+    view = SCRIPTS_VIEW.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+    en = _locale("en-us.json")
+    pt = _locale("pt-br.json")
+
+    assert "script-modal-backdrop" in view and "pwm-modal script-modal" in view
+    assert 'role="dialog"' in view and 'aria-modal="true"' in view
+    assert "script-modal-handle" in view
+    assert 'aria-labelledby="script-modal-title"' in view
+    assert '<textarea id="script-modal-description" rows="2"' in view
+    assert 't("scripts.modal.newTitle")' in view and 't("scripts.modal.editTitle")' in view
+    assert 't("scripts.modal.prefs")' in view
+    assert "modal.rows.length" in view
+    assert 't("scripts.modal.addPref")' in view
+    for label in ("scripts.modal.keyLabel", "scripts.modal.typeLabel",
+                  "scripts.modal.valueLabel"):
+        assert label in view
+    assert 'autocapitalize="off"' in view and 'autocorrect="off"' in view
+    assert 'spellcheck="false"' in view
+    assert ":inputmode=\"r.type === 'integer' ? 'numeric' : null\"" in view
+    assert 'type="checkbox" role="switch"' in view
+    assert "setBool(r, $event)" in view
+    assert 't("scripts.modal.enabled")' in view and 't("scripts.modal.disabled")' in view
+    assert "pref-bool-literal" in view
+    assert 'aria-label="t(\'scripts.modal.removePref\')"' in view.replace(
+        ':aria-label="t(\'scripts.modal.removePref\')"', 'aria-label="t(\'scripts.modal.removePref\')"'
+    )
+    assert 'bi-trash' in view and "bi-x-lg" not in view.split("script-modal")[1]
+    assert 'value="text"' in view and 'value="integer"' in view and 'value="boolean"' in view
+    assert "pref-card" in view and "pref-grid" in view and "pref-switch" in view
+    assert "visualViewport" in view and "removeEventListener(\"resize\"" in view
+    assert "script-modal-footer" in view
+    assert "script.title" not in view
+    assert pt["scripts.modal.prefs"] == "Preferências (about:config)"
+    assert en["scripts.modal.enabled"] == "Enabled"
+
+    # CSS: sheet full-width embaixo + grid 2 colunas + fallback <360 + safe-area
+    assert ".script-modal-backdrop { align-items: flex-end; padding: 0; }" in html
+    assert "border-radius: 1rem 1rem 0 0;" in html
+    assert "grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);" in html
+    assert "@media (max-width: 359.98px)" in html
+    assert ".pref-remove-btn" in html and "width: 44px; height: 44px;" in html
+    assert ".pref-switch" in html and ".pref-mono" in html
+    assert ".script-modal-footer .btn { flex: 1 1 0; min-height: 48px; }" in html
+    assert "var(--pwm-safe-bottom)" in html
+    assert "var(--pwm-vvh" in html
+
+
 def test_ui_index_has_no_remote_assets() -> None:
     """A UI abre offline e não executa código de CDN (senha mestra)."""
     html = (UI / "index.html").read_text(encoding="utf-8")

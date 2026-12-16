@@ -331,7 +331,7 @@
   "scripts.modal.titlePlaceholder": "Ex.: Bloquear permissões",
   "scripts.modal.description": "Descrição",
   "scripts.modal.descriptionPlaceholder": "O que este script faz",
-  "scripts.modal.prefs": "Prefs (about:config)",
+  "scripts.modal.prefs": "Preferências (about:config)",
   "scripts.modal.addRow": "Linha",
   "scripts.modal.keyPlaceholder": "chave",
   "scripts.modal.integerPlaceholder": "número",
@@ -693,5 +693,12 @@
   "scripts.templateAddShort": "Adicionar",
   "scripts.templateRemoveShort": "Remover",
   "scripts.addSelectedShort": "Adicionar ({count})",
-  "scripts.removeSelectedShort": "Remover ({count})"
+  "scripts.removeSelectedShort": "Remover ({count})",
+  "scripts.modal.keyLabel": "Chave",
+  "scripts.modal.typeLabel": "Tipo",
+  "scripts.modal.valueLabel": "Valor",
+  "scripts.modal.addPref": "Adicionar preferência",
+  "scripts.modal.removePref": "Remover preferência",
+  "scripts.modal.enabled": "Ativado",
+  "scripts.modal.disabled": "Desativado"
 }
