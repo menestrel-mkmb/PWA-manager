@@ -1366,6 +1366,55 @@ def test_responsive_tokens_targets_safe_area_and_motion() -> None:
     assert ".safe-bottom" in html
 
 
+def test_responsive_shell_two_modes_and_actions_sheet() -> None:
+    """responsive-ui D1–D5: shell desktop/compacto, AppActions única por
+    breakpoint, taskbar/rail, sheet acessível e subnavegação inline."""
+    dash = DASHBOARD_JS.read_text(encoding="utf-8")
+    actions = (UI / "components" / "AppActions.js").read_text(encoding="utf-8")
+    persona_side = (UI / "components" / "PersonaSidebar.js").read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    assert 'window.matchMedia("(max-width: 1023.98px)")' in dash
+    assert "addEventListener(\"change\"" in dash and "removeEventListener(\"change\"" in dash
+    assert "onUnmounted" in dash
+    assert '<AppActions variant="header" />' in dash
+    assert '<AppActions v-if="isCompact && actionsOpen" variant="sheet"' in dash
+    assert "compact-appbar" in dash and "compact-nav" in dash
+    assert "selectTab('personas')" in dash and "selectTab('seguranca')" in dash
+    assert "aria-current" in dash
+    assert "aria-controls=\"pwm-actions-sheet\"" in dash
+    assert ":aria-expanded=\"actionsOpen" in dash
+    assert "store.selectPersonaCatalog()" in dash and "store.selectEstadoAtual()" in dash
+    assert "!store.installMode" in dash
+    assert "selectPersonaCatalog" in persona_side and "selectEstadoAtual" in persona_side
+    assert 'v-if="!isCompact && store.mainTab !== \'seguranca\'"' in dash
+    # a sidebar desktop continua montando os 3 wrappers
+    for comp in ("PersonaSidebar", "ScriptsSidebar", "AddonsSidebar"):
+        assert f"<{comp} v-" in dash
+
+    # ações globais no componente compartilhado
+    for key in ("syncSites", "LocaleSwitch", "SecureLockBtn", "dashboard.cancelEdit"):
+        assert key in actions, f"ação global ausente: {key}"
+    assert 'role="dialog"' in actions and 'aria-modal="true"' in actions
+    assert "@click.self" in actions
+    assert 'e.key === "Escape"' in actions
+    assert "previousFocus" in actions and "focus()" in actions
+    assert "confirmLock" in (UI / "components" / "SecureLockBtn.js").read_text(
+        encoding="utf-8"
+    )
+    assert "SecureLockBtn" in actions and ":confirm-lock=\"true\"" in actions
+
+    # CSS compacto, sheet, safe-area e variante landscape curto
+    assert ".compact-appbar" in html
+    assert ".compact-nav-inner" in html and "max-width: 600px" in html
+    assert ".actions-sheet" in html and "90dvh" in html
+    assert "max-width: 1023.98px" in html
+    assert "max-height: 480px" in html and "orientation: landscape" in html
+    assert "width: calc(72px + var(--pwm-safe-left))" in html
+    assert ".persona-subnav" in html and ".pwm-segmented" in html
+    assert ".persona-grid > .col" in html
+
+
 def test_ui_index_has_no_remote_assets() -> None:
     """A UI abre offline e não executa código de CDN (senha mestra)."""
     html = (UI / "index.html").read_text(encoding="utf-8")
@@ -1483,9 +1532,12 @@ def test_locale_switch_mounted() -> None:
     switch = LOCALE_SWITCH.read_text(encoding="utf-8")
     html = (UI / "index.html").read_text(encoding="utf-8")
 
+    actions = (UI / "components" / "AppActions.js").read_text(encoding="utf-8")
     assert "LocaleSwitch" in app and "<LocaleSwitch />" in app
-    assert "LocaleSwitch" in dash and "<LocaleSwitch />" in dash
+    assert "AppActions" in dash and "<AppActions" in dash
+    assert "LocaleSwitch" in actions and "<LocaleSwitch />" in actions
     assert "./components/LocaleSwitch.js" in html
+    assert "./components/AppActions.js" in html
     assert "aria-pressed" in switch and "<svg" in switch
     assert "setLocale('pt-BR')" in switch and "setLocale('en-US')" in switch
 

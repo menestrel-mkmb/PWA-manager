@@ -135,7 +135,7 @@ export default {
           </button>
         </template>
 
-        <div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3">
+        <div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3 persona-grid">
           <!-- Balde All: fixo/destacado, sem ações destrutivas -->
           <div class="col" v-if="all">
             <div class="card persona-card h-100 border-secondary"

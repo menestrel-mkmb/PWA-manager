@@ -686,5 +686,8 @@
   "dashboard.summary.pending": "{count} pending",
   "dashboard.summary.failed": "{count} failure(s)",
   "dashboard.summary.nothing": "nothing to do",
-  "dashboard.summary.result": "{prefix}: {summary}"
+  "dashboard.summary.result": "{prefix}: {summary}",
+  "common.language": "Language",
+  "common.navigation": "Navigation",
+  "secureLock.confirm": "End the session now? Profiles will be encrypted according to the lock setting."
 }

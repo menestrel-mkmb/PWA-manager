@@ -2,13 +2,19 @@
 import { computed, onUnmounted, ref } from "vue";
 import { useAuthStore } from "../stores/auth.js";
 import { useDashboardStore } from "../stores/dashboard.js";
+import { useDialogStore } from "../stores/dialog.js";
 import { t } from "../lib/i18n.js";
 
 export default {
     name: "SecureLockBtn",
-    setup() {
+    props: {
+        confirmLock: { type: Boolean, default: false },
+        block: { type: Boolean, default: false },
+    },
+    setup(props) {
         const auth = useAuthStore();
         const store = useDashboardStore();
+        const dialog = useDialogStore();
         const isLocking = ref(false);
         let cancelled = false;
 
@@ -25,6 +31,13 @@ export default {
 
         async function startLock() {
             if (isLocking.value) return;
+            if (props.confirmLock) {
+                const ok = await dialog.confirm(t("secureLock.confirm"), {
+                    danger: true,
+                    label: t("secureLock.lock"),
+                });
+                if (!ok) return;
+            }
             isLocking.value = true;
             auth.enterLockingMode();
             try {
@@ -41,9 +54,10 @@ export default {
         return { store, isLocking, pct, counter, startLock, t };
     },
     template: `
-      <div>
+      <div :class="{ 'w-100': block }">
         <button @click="startLock" class="btn btn-sm"
-                :class="isLocking ? 'btn-outline-light' : 'btn-outline-danger'"
+                :class="[isLocking ? 'btn-outline-light' : 'btn-outline-danger',
+                         { 'w-100 actions-lock-btn': block }]"
                 :disabled="isLocking">
           <i class="bi me-1" :class="isLocking ? 'bi-hourglass-split' : 'bi-lock'"></i>
           {{ isLocking ? t("secureLock.locking") : t("secureLock.lock") }}

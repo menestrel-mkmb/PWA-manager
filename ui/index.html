@@ -237,6 +237,173 @@
                        width: min(360px, 90vw); }
         .pwm-toast { box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.4); }
 
+        .min-w-0 { min-width: 0; }
+
+        /* Shell compacto (responsive-ui D1–D3, D11) */
+        .compact-appbar {
+            min-height: calc(56px + var(--pwm-safe-top));
+            padding-top: var(--pwm-safe-top);
+            height: calc(56px + var(--pwm-safe-top));
+            flex-shrink: 0;
+            display: flex; align-items: center; justify-content: space-between;
+            gap: 0.5rem;
+            padding-left: calc(0.75rem + var(--pwm-safe-left));
+            padding-right: calc(0.5rem + var(--pwm-safe-right));
+            background: #1a1d23;
+            border-bottom: 1px solid var(--bs-border-color);
+        }
+        .compact-brand {
+            display: flex; align-items: center; gap: 0.5rem;
+            min-width: 0; font-weight: 600;
+        }
+        .compact-appbar-actions { display: flex; align-items: center; gap: 0.25rem; flex-shrink: 0; }
+        .appbar-icon-btn {
+            width: 44px; height: 44px; flex-shrink: 0;
+            display: inline-flex; align-items: center; justify-content: center;
+            border-radius: 0.5rem;
+            border: 1px solid var(--pwm-field-border);
+            background: transparent; color: #fff;
+            font-size: 1.15rem;
+        }
+        .appbar-icon-btn:hover:not(:disabled) { background: var(--bs-tertiary-bg); }
+        .appbar-icon-btn:disabled {
+            color: var(--pwm-disabled-text) !important;
+            border-color: #4b535c !important;
+        }
+
+        .pwm-shell.is-compact .body { flex-direction: column; }
+        .pwm-shell.is-compact .main-area { flex: 1; min-height: 0; }
+
+        .compact-nav {
+            flex-shrink: 0;
+            background: #1a1d23;
+            border-top: 1px solid var(--bs-border-color);
+            padding-bottom: var(--pwm-safe-bottom);
+        }
+        .compact-nav-inner {
+            display: flex; height: 56px;
+            max-width: 600px; margin: 0 auto;
+        }
+        .compact-nav-item {
+            flex: 1; min-width: 0; min-height: 44px;
+            border: 0; background: transparent;
+            color: var(--pwm-text-secondary);
+            display: flex; flex-direction: column;
+            align-items: center; justify-content: center;
+            gap: 0.12rem;
+            font-size: 0.68rem; line-height: 1.1;
+            padding: 0.25rem 0.15rem;
+        }
+        .compact-nav-item i { font-size: 1.15rem; }
+        .compact-nav-item span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .compact-nav-item.active { color: #fff; background: rgba(13, 110, 253, 0.18); }
+
+        /* Subnavegação inline de Personas (compacto) */
+        .persona-subnav { background: var(--bs-body-bg); }
+        .pwm-segmented {
+            display: inline-flex; align-items: center; gap: 3px;
+            padding: 3px;
+            background: var(--bs-tertiary-bg);
+            border: 1px solid var(--bs-border-color);
+            border-radius: 0.5rem;
+            max-width: 100%;
+        }
+        .pwm-segmented button {
+            border: 0; background: transparent;
+            color: var(--pwm-text-secondary);
+            min-height: 44px;
+            padding: 0 0.85rem;
+            border-radius: 0.375rem;
+            display: inline-flex; align-items: center; gap: 0.35rem;
+            font-size: 0.86rem; font-weight: 500;
+        }
+        .pwm-segmented button.active { background: var(--bs-primary); color: #fff; }
+
+        /* Bottom sheet de Ações (compacto) */
+        .actions-sheet-backdrop {
+            position: fixed; inset: 0; z-index: 1060;
+            background: rgba(0, 0, 0, 0.6);
+            display: flex; align-items: flex-end; justify-content: center;
+        }
+        .actions-sheet {
+            width: 100%; max-width: 600px;
+            max-height: 90vh; max-height: 90dvh;
+            display: flex; flex-direction: column;
+            background: var(--bs-body-bg);
+            border: 1px solid var(--bs-border-color); border-bottom: 0;
+            border-radius: 1rem 1rem 0 0;
+            box-shadow: 0 -0.5rem 2rem rgba(0, 0, 0, 0.5);
+            overflow: hidden;
+            padding-left: var(--pwm-safe-left);
+            padding-right: var(--pwm-safe-right);
+            padding-bottom: calc(0.75rem + var(--pwm-safe-bottom));
+        }
+        .sheet-handle {
+            width: 40px; height: 4px; border-radius: 2px;
+            background: #6c757d; margin: 0.5rem auto 0.25rem;
+            flex-shrink: 0;
+        }
+        .actions-sheet-header {
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 0.25rem 1rem 0.5rem;
+            flex-shrink: 0;
+        }
+        .actions-sheet-body {
+            padding: 0.25rem 1rem 0.5rem;
+            overflow-y: auto;
+            display: flex; flex-direction: column; gap: 0.75rem;
+        }
+        .actions-sheet .actions-primary { min-height: 48px; }
+        .actions-sheet-row {
+            display: flex; align-items: center; justify-content: space-between;
+            gap: 1rem; min-height: 48px;
+        }
+        .actions-sheet-label { font-weight: 500; }
+        .actions-sheet-divider { height: 1px; background: var(--bs-border-color); margin: 0.15rem 0; }
+        .actions-sheet .locale-switch .btn {
+            min-height: 44px; min-width: 56px;
+            background: rgba(59, 130, 246, 0.16);
+            border-color: transparent; color: #cfe2ff;
+        }
+        .actions-sheet .locale-switch .btn-primary {
+            background: #3b82f6; border-color: #3b82f6; color: #fff;
+        }
+        .actions-sheet .actions-lock-btn {
+            min-height: 48px;
+            color: var(--pwm-danger-text);
+            border-color: rgba(255, 138, 146, 0.5);
+        }
+        .actions-sheet .actions-lock-btn:hover:not(:disabled) {
+            background: rgba(255, 138, 146, 0.1);
+        }
+
+        /* Variante landscape curto (D2): header 48px + rail 72px + 3 colunas */
+        @media (max-width: 1023.98px) and (max-height: 480px) and (orientation: landscape) {
+            .pwm-shell.is-compact .compact-appbar {
+                height: calc(48px + var(--pwm-safe-top));
+                min-height: calc(48px + var(--pwm-safe-top));
+            }
+            .pwm-shell.is-compact .body { flex-direction: row; }
+            .pwm-shell.is-compact .compact-nav {
+                order: -1;
+                width: calc(72px + var(--pwm-safe-left));
+                flex-shrink: 0;
+                border-top: 0;
+                border-right: 1px solid var(--bs-border-color);
+                padding-top: 0.25rem;
+                padding-left: var(--pwm-safe-left);
+                padding-bottom: var(--pwm-safe-bottom);
+            }
+            .pwm-shell.is-compact .compact-nav-inner {
+                flex-direction: column;
+                height: 100%; max-width: none; gap: 0.15rem;
+            }
+            .pwm-shell.is-compact .compact-nav-item { flex: 0 0 auto; }
+            .pwm-shell.is-compact .persona-grid > .col {
+                flex: 0 0 auto; width: 33.333333%;
+            }
+        }
+
         @media (max-width: 768px) {
             :root { --sidebar-w: 240px; }
         }
@@ -267,6 +434,7 @@
     <script type="module" src="./components/RecoveryView.js"></script>
     <script type="module" src="./components/Dashboard.js"></script>
     <script type="module" src="./components/LocaleSwitch.js"></script>
+    <script type="module" src="./components/AppActions.js"></script>
     <script type="module" src="./components/CatalogView.js"></script>
     <script type="module" src="./components/EntitySidebar.js"></script>
     <script type="module" src="./components/PersonasView.js"></script>

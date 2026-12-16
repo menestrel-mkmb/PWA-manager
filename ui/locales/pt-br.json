@@ -686,5 +686,8 @@
   "dashboard.summary.pending": "{count} pendente(s)",
   "dashboard.summary.failed": "{count} falha(s)",
   "dashboard.summary.nothing": "nada a fazer",
-  "dashboard.summary.result": "{prefix}: {summary}"
+  "dashboard.summary.result": "{prefix}: {summary}",
+  "common.language": "Idioma",
+  "common.navigation": "Navegação",
+  "secureLock.confirm": "Encerrar a sessão agora? Os perfis serão cifrados conforme a configuração de lock."
 }

@@ -1,5 +1,6 @@
-// Dashboard: navbar + sidebar + main content + log panel
-import { onMounted, ref, watch } from "vue";
+// Dashboard: shell de 2 modos (desktop ≥1024 / compacto <1024) +
+// sidebar contextual + main content + taskbar/rail + ações + toaster.
+import { onMounted, onUnmounted, ref, watch } from "vue";
 import { useAuthStore } from "../stores/auth.js";
 import { useDashboardStore } from "../stores/dashboard.js";
 import { t } from "../lib/i18n.js";
@@ -19,6 +20,7 @@ import AddonsView from "./AddonsView.js";
 import Toaster from "./Toaster.js";
 import ChangePasswordWizard from "./ChangePasswordWizard.js";
 import LocaleSwitch from "./LocaleSwitch.js";
+import AppActions from "./AppActions.js";
 
 export default {
     name: "Dashboard",
@@ -26,21 +28,45 @@ export default {
         PersonaSidebar, ScriptsSidebar, AddonsSidebar, AppChecklist, ActionLog,
         SecureLockBtn, InstallModeToggle, LockOnLogoutToggle, PendingPanel,
         ResultanteView, PersonasView, ScriptsView, AddonsView, Toaster,
-        ChangePasswordWizard, LocaleSwitch,
+        ChangePasswordWizard, LocaleSwitch, AppActions,
     },
     setup() {
         const auth = useAuthStore();
         const store = useDashboardStore();
         const sidebarOpen = ref(true);
         const syncing = ref(false);
+        const isCompact = ref(false);
+        const actionsOpen = ref(false);
+        let compactQuery = null;
+
+        function onCompactChange(ev) {
+            isCompact.value = ev.matches;
+            if (!ev.matches) actionsOpen.value = false;
+        }
 
         onMounted(async () => {
+            compactQuery = window.matchMedia("(max-width: 1023.98px)");
+            isCompact.value = compactQuery.matches;
+            if (compactQuery.addEventListener) {
+                compactQuery.addEventListener("change", onCompactChange);
+            } else if (compactQuery.addListener) {
+                compactQuery.addListener(onCompactChange);
+            }
             await store.load();
             // Badge da entrada "Estado atual" + base da conferência (docs/uxui… §3.1)
             store.loadResultante();
             // F10-D2/D4: após o unlock, reconcilia se havia perfis ativos
             // criptografados (ex.: lock de shutdown do backend).
             if (store.reconcilePending) store.runApply();
+        });
+
+        onUnmounted(() => {
+            if (!compactQuery) return;
+            if (compactQuery.removeEventListener) {
+                compactQuery.removeEventListener("change", onCompactChange);
+            } else if (compactQuery.removeListener) {
+                compactQuery.removeListener(onCompactChange);
+            }
         });
 
         // Em modo edição a barra de abas Some — a página interna da persona
@@ -70,12 +96,16 @@ export default {
             }
         }
 
-        return { auth, store, sidebarOpen, syncing, syncSites, selectTab, t };
+        return {
+            auth, store, sidebarOpen, syncing, isCompact, actionsOpen,
+            syncSites, selectTab, t,
+        };
     },
     template: `
-      <div class="d-flex flex-column" style="height:100vh;">
-        <!-- Navbar -->
-        <nav class="header navbar navbar-dark px-3 d-flex justify-content-between"
+      <div class="d-flex flex-column pwm-shell" :class="{ 'is-compact': isCompact }"
+           style="height:100vh; height:100dvh;">
+        <!-- Desktop navbar (≥1024) -->
+        <nav v-if="!isCompact" class="header navbar navbar-dark px-3 d-flex justify-content-between"
              style="background:#1a1d23;">
           <div class="d-flex align-items-center gap-3">
             <button class="btn-sidebar-toggle" @click="sidebarOpen = !sidebarOpen">
@@ -87,19 +117,30 @@ export default {
             <span v-if="store.currentMode === 'edit'" class="badge bg-warning text-dark">{{ t("dashboard.editBadge") }}</span>
             <span v-if="store.currentMode === 'install'" class="badge bg-info">{{ t("dashboard.installBadge") }}</span>
           </div>
-          <div class="d-flex align-items-center gap-3">
-            <button v-if="store.currentMode === 'edit'"
-                    class="btn btn-sm btn-outline-warning" @click="store.exitEditMode">
-              <i class="bi bi-x-lg me-1"></i> {{ t("dashboard.cancelEdit") }}
-            </button>
-            <button class="btn btn-sm btn-outline-secondary" @click="syncSites" :disabled="syncing">
-              <i class="bi me-1" :class="syncing ? 'bi-arrow-clockwise spin' : 'bi-arrow-repeat'"></i>
-              {{ syncing ? t("dashboard.syncing") : t("dashboard.sync") }}
-            </button>
-            <LocaleSwitch />
-            <SecureLockBtn />
-          </div>
+          <AppActions variant="header" />
         </nav>
+
+        <!-- Compact app bar (<1024) -->
+        <header v-if="isCompact" class="compact-appbar safe-top safe-x">
+          <div class="compact-brand min-w-0">
+            <i class="bi bi-grid-fill"></i>
+            <span class="text-truncate">{{ t("app.title") }}</span>
+          </div>
+          <div class="compact-appbar-actions">
+            <button type="button" class="appbar-icon-btn"
+                    :disabled="syncing" :aria-label="t('dashboard.sync')"
+                    :title="t('dashboard.sync')" @click="syncSites">
+              <i class="bi" :class="syncing ? 'bi-arrow-clockwise spin' : 'bi-arrow-repeat'"></i>
+            </button>
+            <button type="button" class="appbar-icon-btn"
+                    :aria-label="t('common.actions')"
+                    :aria-expanded="actionsOpen ? 'true' : 'false'"
+                    aria-controls="pwm-actions-sheet"
+                    @click="actionsOpen = true">
+              <i class="bi bi-three-dots-vertical"></i>
+            </button>
+          </div>
+        </header>
 
         <!-- Runtime do Firefox PWA ausente (dependência dura do manager) -->
         <div v-if="!store.firefoxpwaOk"
@@ -126,44 +167,46 @@ export default {
           <button class="btn btn-sm btn-info" @click="store.runApply()">{{ t("dashboard.reconcileNow") }}</button>
         </div>
 
-        <!-- Abas de seção: englobam menu lateral + contêiner
+        <!-- Abas de seção desktop: englobam menu lateral + contêiner
              (docs/sidebar-reimagined.md, D1/D2; ocultas em modo edição) -->
-        <ul class="nav nav-tabs px-2 pt-2 mb-0 flex-shrink-0"
-            v-if="store.currentMode !== 'edit'">
-          <li class="nav-item">
-            <button class="nav-link py-1"
-                    :class="{ active: store.mainTab === 'personas' }"
-                    @click="selectTab('personas')">{{ t("nav.personas") }}</button>
-          </li>
-          <li class="nav-item">
-            <button class="nav-link py-1"
-                    :class="{ active: store.mainTab === 'scripts' }"
-                    @click="selectTab('scripts')">{{ t("nav.scripts") }}</button>
-          </li>
-          <li class="nav-item">
-            <button class="nav-link py-1"
-                    :class="{ active: store.mainTab === 'addons' }"
-                    @click="selectTab('addons')">{{ t("nav.addons") }}</button>
-          </li>
-          <li class="nav-item">
-            <button class="nav-link py-1"
-                    :class="{ active: store.mainTab === 'seguranca' }"
-                    @click="selectTab('seguranca')">{{ t("nav.security") }}</button>
-          </li>
-        </ul>
+        <template v-if="!isCompact">
+          <ul class="nav nav-tabs px-2 pt-2 mb-0 flex-shrink-0"
+              v-if="store.currentMode !== 'edit'">
+            <li class="nav-item">
+              <button class="nav-link py-1"
+                      :class="{ active: store.mainTab === 'personas' }"
+                      @click="selectTab('personas')">{{ t("nav.personas") }}</button>
+            </li>
+            <li class="nav-item">
+              <button class="nav-link py-1"
+                      :class="{ active: store.mainTab === 'scripts' }"
+                      @click="selectTab('scripts')">{{ t("nav.scripts") }}</button>
+            </li>
+            <li class="nav-item">
+              <button class="nav-link py-1"
+                      :class="{ active: store.mainTab === 'addons' }"
+                      @click="selectTab('addons')">{{ t("nav.addons") }}</button>
+            </li>
+            <li class="nav-item">
+              <button class="nav-link py-1"
+                      :class="{ active: store.mainTab === 'seguranca' }"
+                      @click="selectTab('seguranca')">{{ t("nav.security") }}</button>
+            </li>
+          </ul>
+        </template>
 
         <!-- Body -->
         <div class="body">
-          <!-- Sidebar inteligente: a lista muda com a seção ativa
+          <!-- Sidebar inteligente desktop: a lista muda com a seção ativa
                (Segurança é um wizard full-width, sem sidebar) -->
           <div class="sidebar" :class="{ collapsed: !sidebarOpen }"
-               v-if="store.mainTab !== 'seguranca'">
+               v-if="!isCompact && store.mainTab !== 'seguranca'">
             <PersonaSidebar v-if="store.mainTab === 'personas'" />
             <ScriptsSidebar v-else-if="store.mainTab === 'scripts'" />
             <AddonsSidebar v-else />
           </div>
 
-          <!-- Main + Log -->
+          <!-- Main -->
           <div class="main-area">
             <div class="content-card d-flex flex-column" style="overflow:hidden;">
               <!-- Toolbar de EDICÃO: exceção à regra D3 (normalize-ui) — as
@@ -173,6 +216,27 @@ export default {
                    class="px-3 py-2 border-bottom d-flex align-items-center gap-3 flex-shrink-0">
                 <InstallModeToggle />
                 <LockOnLogoutToggle />
+              </div>
+
+              <!-- Subnavegação inline de Personas no compacto (D5) -->
+              <div v-if="isCompact && store.mainTab === 'personas'
+                        && store.personaPage !== 'lista'
+                        && store.currentMode !== 'edit'"
+                   class="persona-subnav px-3 py-2 border-bottom flex-shrink-0">
+                <div class="pwm-segmented" role="group" :aria-label="t('nav.personas')">
+                  <button type="button"
+                          :class="{ active: store.personaPage === 'catalogo' }"
+                          :aria-pressed="store.personaPage === 'catalogo' ? 'true' : 'false'"
+                          @click="store.selectPersonaCatalog()">
+                    <i class="bi bi-grid"></i>{{ t("nav.catalog") }}
+                  </button>
+                  <button v-if="!store.installMode" type="button"
+                          :class="{ active: store.personaPage === 'estado' }"
+                          :aria-pressed="store.personaPage === 'estado' ? 'true' : 'false'"
+                          @click="store.selectEstadoAtual()">
+                    <i class="bi bi-speedometer2"></i>{{ t("nav.currentState") }}
+                  </button>
+                </div>
               </div>
 
               <div class="flex-grow-1 overflow-hidden" style="min-height:0;">
@@ -188,11 +252,48 @@ export default {
                 <ChangePasswordWizard v-else-if="store.mainTab === 'seguranca'" />
               </div>
             </div>
-            <div class="log-panel">
-              <ActionLog />
-            </div>
           </div>
+
+          <!-- Navegação primária compacta: bottom taskbar (retrato) ou rail
+               lateral (landscape curto), via CSS -->
+          <nav v-if="isCompact" class="compact-nav safe-bottom safe-x"
+               :aria-label="t('common.navigation')">
+            <div class="compact-nav-inner">
+              <button type="button" class="compact-nav-item"
+                      :class="{ active: store.mainTab === 'personas' }"
+                      :aria-current="store.mainTab === 'personas' ? 'page' : null"
+                      @click="selectTab('personas')">
+                <i class="bi bi-people-fill"></i>
+                <span>{{ t("nav.personas") }}</span>
+              </button>
+              <button type="button" class="compact-nav-item"
+                      :class="{ active: store.mainTab === 'scripts' }"
+                      :aria-current="store.mainTab === 'scripts' ? 'page' : null"
+                      @click="selectTab('scripts')">
+                <i class="bi bi-code-square"></i>
+                <span>{{ t("nav.scripts") }}</span>
+              </button>
+              <button type="button" class="compact-nav-item"
+                      :class="{ active: store.mainTab === 'addons' }"
+                      :aria-current="store.mainTab === 'addons' ? 'page' : null"
+                      @click="selectTab('addons')">
+                <i class="bi bi-puzzle"></i>
+                <span>{{ t("nav.addons") }}</span>
+              </button>
+              <button type="button" class="compact-nav-item"
+                      :class="{ active: store.mainTab === 'seguranca' }"
+                      :aria-current="store.mainTab === 'seguranca' ? 'page' : null"
+                      @click="selectTab('seguranca')">
+                <i class="bi bi-shield-lock"></i>
+                <span>{{ t("nav.security") }}</span>
+              </button>
+            </div>
+          </nav>
         </div>
+
+        <!-- Bottom sheet Ações (compacto) -->
+        <AppActions v-if="isCompact && actionsOpen" variant="sheet"
+                    @close="actionsOpen = false" />
 
         <!-- F10-D7: progresso/notificações globais (visível com sidebar oculta) -->
         <Toaster />
