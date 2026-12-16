@@ -1,7 +1,7 @@
 # Demo isolado para screenshots do README
 
-> **Status: PLANEJADO (atualizado 2026-12-15)** — alinhado ao i18n; nenhuma
-> execução iniciada.
+> **Status: CÓDIGO PRONTO (2026-12-15)** — sandbox em `demo/` implementado;
+> execução local e capturas pendentes (rodar `demo/run.sh` manualmente).
 > **Origem:** pedido do usuário para capturar a UI do PWA Manager para o
 > README sem expor dados reais.
 > **Escopo:** somente `demo/`, `docs/screenshots/` e `.gitignore`. Nenhuma
@@ -13,12 +13,20 @@
 - UI disponível em `http://127.0.0.1:8766` com a senha `pwa-demo-2026`.
 - 8 personas (7 reais + `All`), 29 sites fictícios, todas as personas ativas.
 - 29 perfis fake em plaintext, 0 pendências de criptografia.
-- 3 capturas em `docs/screenshots/`, todas em **pt-BR** (o seletor PT/EN
-  visível na dashboard inicial já demonstra o locale; não há capturas em
-  en-US nem da CLI):
-  - `01-catalogo.png`
-  - `02-persona-familiar.png`
-  - `03-estado-atual.png`
+- 1 add-on fake (`uBlock Origin`) instalado nos 6 perfis da persona Familiar.
+- Capturas em `docs/screenshots/`:
+  - **Dashboard inicial em pt-BR** (única captura pt-BR; seletor PT ativo):
+    - `01-dashboard-pt-br.png`
+  - **Todas as páginas em en-US**:
+    - `02-login-en-us.png`
+    - `03-dashboard-en-us.png`
+    - `04-persona-familiar-en-us.png`
+    - `05-estado-atual-en-us.png`
+    - `06-scripts-catalogo-en-us.png`
+    - `07-script-detalhe-en-us.png`
+    - `08-addons-catalogo-en-us.png`
+    - `09-addon-detalhe-en-us.png`
+    - `10-seguranca-en-us.png`
 - Nenhum dado real lido ou escrito.
 - Nenhuma alteração de comportamento do app de produção.
 
@@ -53,11 +61,12 @@ especial do código.
 | D7 | O seed usa as funções reais do app (`import_personas`, `generate_config`, `converge_state`), sem reimplementar regras. |
 | D8 | Vínculos redundantes do balde `all` são removidos depois do import para o config gerado ficar correto. |
 | D9 | Porta fixa `8766` (produção/dev usam `8765`); o script aborta se ela estiver ocupada. |
-| D10 | 3 capturas: catálogo, persona **Familiar** e **Estado atual**, em 1440×900 @2x. |
+| D10 | Capturas: dashboard inicial em **pt-BR** + todas as páginas principais em **en-US** (lista no §0), em 1440×900 @2x. |
 | D11 | Não criar `README.md`; entregar apenas os PNGs e o snippet Markdown. |
 | D12 | Favicons/logos ficam fora de escopo: a UI atual não renderiza `icon_url`. |
-| D13 | Capturas em **pt-BR**: contexto Playwright com `locale: "pt-BR"` (ou `localStorage["pwm.locale"] = "pt-BR"`) e checagem de `<html lang>`. Não há capturas en-US nem da CLI. |
+| D13 | Locale fixado por captura: contexto Playwright com `locale: "pt-BR"` (ou `localStorage["pwm.locale"] = "pt-BR"`) só no dashboard inicial; `en-US` nas demais páginas. Conferir `<html lang>` e seletor PT/EN ativo. Sem capturas da CLI. |
 | D14 | O i18n não traduz dados do usuário (nomes de personas/sites/URLs e o balde `All`); a fixture não muda. |
+| D15 | Os 2 scripts seed vêm em inglês pela migração v3; o add-on fake `uBlock Origin` é instalado nos 6 perfis Familiar para dar catálogo e detalhe à aba Add-ons. |
 
 ## 3 · Contrato de isolamento
 
@@ -247,9 +256,10 @@ Cada site terá `app_id`, `name`, `url` e `icon_url` (vazio).
 15. Criar `data/profiles/<persona-id>/` para todas as personas.
 16. `publish_config()`.
 17. `converge_state(key)` uma vez.
-18. Validar contagens e caminhos.
-19. `db.clear_database_key()` no `finally`.
-20. Imprimir o resumo e encerrar com exit 0.
+18. Semear o add-on fake (`uBlock Origin`) nos perfis da persona Familiar.
+19. Validar contagens, caminhos e o UUID do add-on.
+20. `db.clear_database_key()` no `finally`.
+21. Imprimir o resumo e encerrar com exit 0.
 
 ### 6.2 · Catálogo fake do firefoxpwa
 
@@ -363,7 +373,20 @@ gerado e as personas reais ficariam vazias.
 
 Sem isso, a aba “Estado atual” não mostraria “Última reconciliação: concluída”.
 
-### 6.8 · Autoverificação
+### 6.8 · Add-on fake para a página Add-ons
+
+Depois de `converge_state(key)`:
+
+- para cada site da persona `familiar`, chamar
+  `pwm.addons.seed_install(profile_id, "uBlock0@raymondhill.net")`;
+- escrever `extensions.json` no perfil com
+  `defaultLocale.name = "uBlock Origin"` (`seed_install` não cria esse arquivo;
+  sem ele `overview()` usaria o ID cru como nome);
+- resultado: 6 perfis no grupo "Installed" e 23 no "Not installed"; a aba
+  Add-ons ganha catálogo + detalhe. O XPI ausente é não-fatal — o seed segue
+  sem XPI.
+
+### 6.9 · Autoverificação
 
 Abortar se qualquer condição falhar:
 
@@ -374,9 +397,10 @@ Abortar se qualquer condição falhar:
 - todos os sites têm ao menos uma persona real;
 - nenhum site está apenas em `all`;
 - nenhum `.aes` em `data/real-profiles/`;
+- os 6 perfis Familiar têm o UUID do `uBlock0@raymondhill.net` no `prefs.js`;
 - nenhum caminho escrito fora de `.demo/`.
 
-### 6.9 · Saída do seed
+### 6.10 · Saída do seed
 
 Imprimir:
 
@@ -384,6 +408,7 @@ Imprimir:
 - URL `http://127.0.0.1:8766`;
 - senha `pwa-demo-2026`;
 - contagem de personas, sites e perfis;
+- add-on fake (`uBlock Origin`);
 - confirmação de que os dados são fictícios.
 
 ## 7 · `demo/run.sh`
@@ -415,52 +440,82 @@ nunca remove `data/`, `~/.local/share/firefoxpwa` ou `~/.config/pwa-manager`.
 ### 8.1 · Preparação
 
 - Subir com `demo/run.sh`.
-- Abrir `http://127.0.0.1:8766` em um contexto novo com `locale: "pt-BR"`
-  (ou gravar `localStorage["pwm.locale"] = "pt-BR"` antes do carregamento — o
-  valor salvo vence o locale do navegador).
-- Aguardar `initI18n()` + mount do app (o `ui/app.js` só monta depois de
-  carregar os dois catálogos) e confirmar `<html lang="pt-BR">`.
-- Login com `pwa-demo-2026`.
-- Aguardar o carregamento do Dashboard e o sumiço de toasts.
+- Usar contextos novos por locale e aguardar `initI18n()` + mount do app
+  (o `ui/app.js` só monta depois de carregar os dois catálogos):
+  - **pt-BR**: `locale: "pt-BR"` (ou `localStorage["pwm.locale"] = "pt-BR"`),
+    login, confirmar `<html lang="pt-BR">`; só o dashboard inicial é capturado.
+  - **en-US**: `locale: "en-US"` (ou trocar para EN pelo LocaleSwitch),
+    confirmar `<html lang="en-US">`; todas as páginas são capturadas nesse
+    contexto.
+- Aguardar o carregamento de cada página e o sumiço de toasts.
 
 ### 8.2 · Sequência
 
-1. **Catálogo**: tela inicial com os cards All + 7 personas.
-2. **Persona Familiar**: clicar no card “Familiar” e aguardar os 6 sites.
-3. **Estado atual**: clicar em “Estado atual” na sidebar (escopar o seletor —
-   o texto também existe na sub-aba da Resultante) e aguardar o resumo.
+**Dashboard em pt-BR**
+
+1. Login em contexto `pt-BR` → Dashboard inicial (Personas → Catálogo) com os
+   cards All + 7 personas → `01-dashboard-pt-br.png`.
+
+**Todas as páginas em en-US**
+
+1. Contexto novo `en-US`, sem sessão: tela de Login → `02-login-en-us.png`.
+2. Login → Dashboard inicial (Personas → Catálogo) → `03-dashboard-en-us.png`.
+3. Clicar no card “Familiar” → página interna da persona → `04-persona-familiar-en-us.png`.
+4. Clicar em “Current state” na sidebar (escopar o seletor — o texto também
+   existe na sub-aba da Resultante) → `05-estado-atual-en-us.png`.
+5. Aba “Scripts” → catálogo (2 scripts seed) → `06-scripts-catalogo-en-us.png`;
+   clicar no primeiro script → detalhe → `07-script-detalhe-en-us.png`.
+6. Aba “Add-ons” → catálogo (`uBlock Origin`) → `08-addons-catalogo-en-us.png`;
+   clicar no card “uBlock Origin” → detalhe → `09-addon-detalhe-en-us.png`.
+7. Aba “Security” → wizard de troca de senha → `10-seguranca-en-us.png`.
 
 ### 8.3 · Especificação
 
 - Navegador: Playwright.
 - Viewport: `1440x900`.
 - `deviceScaleFactor: 2`.
-- Locale do contexto: `pt-BR` (obrigatório — o Playwright tende a `en-US` e a
-  UI sairia em inglês).
+- Locale do contexto: `pt-BR` **somente** em `01-dashboard-pt-br.png`;
+  `en-US` em todas as demais (`02`–`10`). O Playwright tende a `en-US` — não
+  confiar no default para a captura pt-BR.
 - Tema escuro nativo.
 - PNG.
 - Sem hover, modal, toast ou erro visível.
-- Conferir `document.documentElement.lang === "pt-BR"`, seletor **PT** ativo e
-  nenhuma chave crua (`nav.*`, `resultante.*`) ou warning
-  `[i18n] missing key`.
+- Conferir `document.documentElement.lang`, seletor **PT** ativo na captura
+  pt-BR e **EN** ativo nas capturas en-US; nenhuma chave crua (`nav.*`,
+  `resultante.*`) ou warning `[i18n] missing key`.
 - Destino: `docs/screenshots/`.
 
 Arquivos:
 
-- `docs/screenshots/01-catalogo.png`
-- `docs/screenshots/02-persona-familiar.png`
-- `docs/screenshots/03-estado-atual.png`
+- `docs/screenshots/01-dashboard-pt-br.png`
+- `docs/screenshots/02-login-en-us.png`
+- `docs/screenshots/03-dashboard-en-us.png`
+- `docs/screenshots/04-persona-familiar-en-us.png`
+- `docs/screenshots/05-estado-atual-en-us.png`
+- `docs/screenshots/06-scripts-catalogo-en-us.png`
+- `docs/screenshots/07-script-detalhe-en-us.png`
+- `docs/screenshots/08-addons-catalogo-en-us.png`
+- `docs/screenshots/09-addon-detalhe-en-us.png`
+- `docs/screenshots/10-seguranca-en-us.png`
 
 ### 8.4 · Conferência visual
 
-- Catálogo com 8 cards: All + 7 personas.
-- Familiar com 6 sites.
-- WhatsApp com badge “2 personas”.
-- Estado atual com 29 ativos, 0 inativos, 0 pendências.
-- Seletor de idioma PT/EN visível no header do Dashboard, com **PT** ativo
-  (basta a dashboard inicial em pt-BR para demonstrar o locale).
-- Nenhuma chave crua de i18n (`nav.*`, `resultante.*`) nem texto em inglês.
-- Nenhum banner vermelho ou de reconciliação.
+- `01` (pt-BR): Dashboard inicial com 8 cards (All + 7 personas), seletor
+  PT/EN com **PT** ativo e textos em pt-BR (“Catálogo”, “Estado atual”).
+- `02` (en-US): Login em inglês, seletor EN ativo.
+- `03` (en-US): Dashboard inicial com os 8 cards em inglês.
+- `04` (en-US): Familiar com 6 sites; WhatsApp com badge “2 personas”.
+- `05` (en-US): Current state com 29 ativos, 0 inativos, 0 pendências.
+- `06` (en-US): Scripts com os 2 scripts seed em inglês.
+- `07` (en-US): detalhe de script renderizado, sem erro/banner.
+- `08` (en-US): Add-ons com o card “uBlock Origin” (6 instalados).
+- `09` (en-US): detalhe do add-on com “Installed (6)” e “Not installed (23)”.
+- `10` (en-US): Security com o wizard de troca de senha.
+- Seletor de idioma PT/EN visível no header do Dashboard, refletindo o locale
+  da captura.
+- Nenhuma chave crua de i18n (`nav.*`, `resultante.*`) nem idioma trocado em
+  relação ao especificado.
+- Nenhum banner vermelho ou de reconciliação em nenhuma página.
 - Nenhum dado real visível.
 
 ### 8.5 · Snippet para o README
@@ -468,9 +523,19 @@ Arquivos:
 ```markdown
 ## Screenshots
 
-| Catálogo de personas | Persona Familiar | Estado atual |
-|---|---|---|
-| ![Catálogo de personas](docs/screenshots/01-catalogo.png) | ![Persona Familiar](docs/screenshots/02-persona-familiar.png) | ![Estado atual](docs/screenshots/03-estado-atual.png) |
+### Dashboard (pt-BR)
+![Dashboard](docs/screenshots/01-dashboard-pt-br.png)
+
+### Login
+![Login](docs/screenshots/02-login-en-us.png)
+![Dashboard](docs/screenshots/03-dashboard-en-us.png)
+![Persona Familiar](docs/screenshots/04-persona-familiar-en-us.png)
+![Current state](docs/screenshots/05-estado-atual-en-us.png)
+![Scripts](docs/screenshots/06-scripts-catalogo-en-us.png)
+![Script detail](docs/screenshots/07-script-detalhe-en-us.png)
+![Add-ons](docs/screenshots/08-addons-catalogo-en-us.png)
+![Add-on detail](docs/screenshots/09-addon-detalhe-en-us.png)
+![Security](docs/screenshots/10-seguranca-en-us.png)
 ```
 
 ## 9 · Validação
@@ -500,6 +565,8 @@ Arquivos:
   - `firefoxpwa_ok: true`;
   - `reconcile_pending: false`.
 - `GET /api/sync` sem anomalias.
+- `GET /api/scripts` → 2 scripts seed com títulos em inglês.
+- `GET /api/addons` → 1 add-on (`uBlock Origin`) com 6 perfis instalados.
 - `/locales/pt-br.json` e `/locales/en-us.json` carregam (200); UI em pt-BR
   com `<html lang="pt-BR">` e sem chaves cruas.
 - Nota i18n para chamadas diretas à API: sem `Accept-Language` a resposta é
@@ -518,8 +585,9 @@ Arquivos:
 | UI sem favicons | capturas serão baseadas em nome + domínio; ícones ficam para outro plano |
 | Shutdown criptografar perfis | próximo `demo/run.sh` recria o sandbox; ou login/unlock reconcilia |
 | Balde `all` roubar os sites do config | limpeza SQL documentada no §6.6 |
-| Contexto do navegador em en-US deixar a UI em inglês | fixar `locale: "pt-BR"` em contexto novo (ou `localStorage["pwm.locale"]`) e conferir `<html lang>` |
+| Contexto do navegador no locale errado (pt-BR nas páginas en-US ou vice-versa) | fixar o locale por contexto e conferir `<html lang>`/seletor ativo |
 | Envelope de erro i18n (`detail` objeto) e API default en-US | validar `detail.code`; enviar `Accept-Language: pt-BR` em chamadas diretas |
+| Página Add-ons vazia sem add-on instalado | seed fake do `uBlock Origin` nos 6 perfis Familiar |
 
 ## 11 · Fora de escopo
 
@@ -527,20 +595,24 @@ Arquivos:
 - Criar `README.md`.
 - Adicionar automação de screenshots ao repositório.
 - Simular execução real dos PWAs no Firefox.
-- Popular Add-ons/Scripts além dos seeds padrão.
+- Popular Add-ons além do `uBlock Origin` fake; Scripts usa os 2 seeds padrão.
 - Testar o fluxo contra o serviço real.
-- Capturas em en-US (a dashboard inicial em pt-BR já demonstra o locale).
 - Capturas da CLI.
+- Telas de onboarding/erro (Setup, Unlock, Recovery), modos de edição/instalação
+  e modais.
 - Traduzir nomes fictícios de personas/sites (i18n não traduz dados do usuário).
 
 ## 12 · Checklist de execução
 
-- [ ] Criar `demo/personas.json` com 7 personas e 29 sites.
-- [ ] Criar `demo/seed.py` com guardas, catálogo fake, cofre, DB e import.
-- [ ] Criar `demo/run.sh` com reset, env, porta e uvicorn.
-- [ ] Adicionar `.demo/` ao `.gitignore`.
+- [x] Criar `demo/personas.json` com 7 personas e 29 sites.
+- [x] Criar `demo/seed.py` com guardas, catálogo fake, cofre, DB e import.
+- [x] Criar `demo/run.sh` com reset, env, porta e uvicorn.
+- [x] Adicionar `.demo/` ao `.gitignore`.
+- [x] Semear o add-on fake `uBlock Origin` nos 6 perfis Familiar.
 - [ ] Rodar `demo/run.sh` e validar os endpoints.
-- [ ] Conferir a UI: 8 personas, 29 sites, 0 pendências.
-- [ ] Fixar contexto em `pt-BR`, conferir `<html lang="pt-BR">`, seletor PT ativo e ausência de chaves cruas.
-- [ ] Capturar os 3 PNGs em `docs/screenshots/`.
+- [ ] Conferir a UI: 8 personas, 29 sites, 0 pendências; Scripts (2 seeds em
+      inglês) e Add-ons (`uBlock Origin`, 6 instalados).
+- [ ] Fixar contexto `pt-BR` no dashboard e `en-US` nas demais páginas;
+      conferir `<html lang>`, seletor ativo e ausência de chaves cruas.
+- [ ] Capturar o dashboard pt-BR (`01`) e todas as páginas en-US (`02`–`10`).
 - [ ] Entregar o snippet Markdown e o resumo final.
