@@ -1,6 +1,7 @@
 # Demo isolado para screenshots do README
 
-> **Status: PLANEJADO (2026-12-12)** — nenhuma execução iniciada.
+> **Status: PLANEJADO (atualizado 2026-12-15)** — alinhado ao i18n; nenhuma
+> execução iniciada.
 > **Origem:** pedido do usuário para capturar a UI do PWA Manager para o
 > README sem expor dados reais.
 > **Escopo:** somente `demo/`, `docs/screenshots/` e `.gitignore`. Nenhuma
@@ -12,7 +13,9 @@
 - UI disponível em `http://127.0.0.1:8766` com a senha `pwa-demo-2026`.
 - 8 personas (7 reais + `All`), 29 sites fictícios, todas as personas ativas.
 - 29 perfis fake em plaintext, 0 pendências de criptografia.
-- 3 capturas em `docs/screenshots/`:
+- 3 capturas em `docs/screenshots/`, todas em **pt-BR** (o seletor PT/EN
+  visível na dashboard inicial já demonstra o locale; não há capturas em
+  en-US nem da CLI):
   - `01-catalogo.png`
   - `02-persona-familiar.png`
   - `03-estado-atual.png`
@@ -53,6 +56,8 @@ especial do código.
 | D10 | 3 capturas: catálogo, persona **Familiar** e **Estado atual**, em 1440×900 @2x. |
 | D11 | Não criar `README.md`; entregar apenas os PNGs e o snippet Markdown. |
 | D12 | Favicons/logos ficam fora de escopo: a UI atual não renderiza `icon_url`. |
+| D13 | Capturas em **pt-BR**: contexto Playwright com `locale: "pt-BR"` (ou `localStorage["pwm.locale"] = "pt-BR"`) e checagem de `<html lang>`. Não há capturas en-US nem da CLI. |
+| D14 | O i18n não traduz dados do usuário (nomes de personas/sites/URLs e o balde `All`); a fixture não muda. |
 
 ## 3 · Contrato de isolamento
 
@@ -89,6 +94,13 @@ poderiam escapar do sandbox:
 - `SESSION_TTL_SECONDS`.
 
 `PWM_HOST_STORES` deve permanecer ausente.
+
+A limpeza de `PWM_*` já cobre `PWM_LANG` (novo no CLI). As variáveis
+`LANGUAGE`, `LC_ALL`, `LC_MESSAGES` e `LANG` só afetam o CLI — não a UI nem a
+API. O idioma da UI é resolvido no navegador (`localStorage["pwm.locale"]` →
+`navigator.languages` → `en-US`) e o da API vem do header `Accept-Language`
+enviado pela UI. Não usar `PWM_LANG`/`LANG` para tentar controlar as
+capturas.
 
 ### 3.4 · Guardas no seed
 
@@ -403,7 +415,11 @@ nunca remove `data/`, `~/.local/share/firefoxpwa` ou `~/.config/pwa-manager`.
 ### 8.1 · Preparação
 
 - Subir com `demo/run.sh`.
-- Abrir `http://127.0.0.1:8766`.
+- Abrir `http://127.0.0.1:8766` em um contexto novo com `locale: "pt-BR"`
+  (ou gravar `localStorage["pwm.locale"] = "pt-BR"` antes do carregamento — o
+  valor salvo vence o locale do navegador).
+- Aguardar `initI18n()` + mount do app (o `ui/app.js` só monta depois de
+  carregar os dois catálogos) e confirmar `<html lang="pt-BR">`.
 - Login com `pwa-demo-2026`.
 - Aguardar o carregamento do Dashboard e o sumiço de toasts.
 
@@ -411,16 +427,22 @@ nunca remove `data/`, `~/.local/share/firefoxpwa` ou `~/.config/pwa-manager`.
 
 1. **Catálogo**: tela inicial com os cards All + 7 personas.
 2. **Persona Familiar**: clicar no card “Familiar” e aguardar os 6 sites.
-3. **Estado atual**: clicar em “Estado atual” na sidebar e aguardar o resumo.
+3. **Estado atual**: clicar em “Estado atual” na sidebar (escopar o seletor —
+   o texto também existe na sub-aba da Resultante) e aguardar o resumo.
 
 ### 8.3 · Especificação
 
 - Navegador: Playwright.
 - Viewport: `1440x900`.
 - `deviceScaleFactor: 2`.
+- Locale do contexto: `pt-BR` (obrigatório — o Playwright tende a `en-US` e a
+  UI sairia em inglês).
 - Tema escuro nativo.
 - PNG.
 - Sem hover, modal, toast ou erro visível.
+- Conferir `document.documentElement.lang === "pt-BR"`, seletor **PT** ativo e
+  nenhuma chave crua (`nav.*`, `resultante.*`) ou warning
+  `[i18n] missing key`.
 - Destino: `docs/screenshots/`.
 
 Arquivos:
@@ -435,6 +457,9 @@ Arquivos:
 - Familiar com 6 sites.
 - WhatsApp com badge “2 personas”.
 - Estado atual com 29 ativos, 0 inativos, 0 pendências.
+- Seletor de idioma PT/EN visível no header do Dashboard, com **PT** ativo
+  (basta a dashboard inicial em pt-BR para demonstrar o locale).
+- Nenhuma chave crua de i18n (`nav.*`, `resultante.*`) nem texto em inglês.
 - Nenhum banner vermelho ou de reconciliação.
 - Nenhum dado real visível.
 
@@ -475,6 +500,12 @@ Arquivos:
   - `firefoxpwa_ok: true`;
   - `reconcile_pending: false`.
 - `GET /api/sync` sem anomalias.
+- `/locales/pt-br.json` e `/locales/en-us.json` carregam (200); UI em pt-BR
+  com `<html lang="pt-BR">` e sem chaves cruas.
+- Nota i18n para chamadas diretas à API: sem `Accept-Language` a resposta é
+  `en-US`; enviar `Accept-Language: pt-BR` se a validação conferir texto. O
+  envelope de erro pós-i18n é `{detail: {code, message, params, ...}}` (não
+  string) — validar por `detail.code`.
 
 ## 10 · Riscos e observações
 
@@ -487,6 +518,8 @@ Arquivos:
 | UI sem favicons | capturas serão baseadas em nome + domínio; ícones ficam para outro plano |
 | Shutdown criptografar perfis | próximo `demo/run.sh` recria o sandbox; ou login/unlock reconcilia |
 | Balde `all` roubar os sites do config | limpeza SQL documentada no §6.6 |
+| Contexto do navegador em en-US deixar a UI em inglês | fixar `locale: "pt-BR"` em contexto novo (ou `localStorage["pwm.locale"]`) e conferir `<html lang>` |
+| Envelope de erro i18n (`detail` objeto) e API default en-US | validar `detail.code`; enviar `Accept-Language: pt-BR` em chamadas diretas |
 
 ## 11 · Fora de escopo
 
@@ -496,6 +529,9 @@ Arquivos:
 - Simular execução real dos PWAs no Firefox.
 - Popular Add-ons/Scripts além dos seeds padrão.
 - Testar o fluxo contra o serviço real.
+- Capturas em en-US (a dashboard inicial em pt-BR já demonstra o locale).
+- Capturas da CLI.
+- Traduzir nomes fictícios de personas/sites (i18n não traduz dados do usuário).
 
 ## 12 · Checklist de execução
 
@@ -505,5 +541,6 @@ Arquivos:
 - [ ] Adicionar `.demo/` ao `.gitignore`.
 - [ ] Rodar `demo/run.sh` e validar os endpoints.
 - [ ] Conferir a UI: 8 personas, 29 sites, 0 pendências.
+- [ ] Fixar contexto em `pt-BR`, conferir `<html lang="pt-BR">`, seletor PT ativo e ausência de chaves cruas.
 - [ ] Capturar os 3 PNGs em `docs/screenshots/`.
 - [ ] Entregar o snippet Markdown e o resumo final.
