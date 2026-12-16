@@ -1416,6 +1416,10 @@ def test_responsive_shell_two_modes_and_actions_sheet() -> None:
     assert "width: calc(72px + var(--pwm-safe-left))" in html
     assert ".persona-subnav" in html and ".pwm-segmented" in html
     assert ".persona-grid > .col" in html
+    # wrapper .container do app não limita a largura no modo compacto
+    assert "main.container.flow-container:has(> .pwm-shell.is-compact)" in html
+    assert "max-width: none;" in html
+    assert "padding-left: 0;" in html and "padding-right: 0;" in html
 
 
 def test_detail_context_compact_appbar_and_script_hierarchy() -> None:

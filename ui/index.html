@@ -323,6 +323,18 @@
             border-color: #4b535c !important;
         }
 
+        /* O wrapper do app é um .container Bootstrap; no compacto o shell
+           precisa ocupar a largura toda (D2: sem laterais mortas). */
+        @media (max-width: 1023.98px) {
+            main.container.flow-container:has(> .pwm-shell.is-compact) {
+                max-width: none;
+                width: 100%;
+                margin-left: 0;
+                margin-right: 0;
+                padding-left: 0;
+                padding-right: 0;
+            }
+        }
         .pwm-shell.is-compact .body { flex-direction: column; }
         .pwm-shell.is-compact .main-area { flex: 1; min-height: 0; }
 
