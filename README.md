@@ -79,25 +79,25 @@ The images below were generated from the fictional data in the `demo/` sandbox (
 
 ![PWA Manager dashboard in en-US](docs/screenshots/03-dashboard-en-us.png)
 
-### Familiar Persona
+### Family Persona
 
-![Internal page of the Familiar Persona](docs/screenshots/04-persona-familiar-en-us.png)
+![Internal page of the Family Persona](docs/screenshots/04-persona-family-en-us.png)
 
 ### Current state
 
-![Current state view with convergence and pending items](docs/screenshots/05-estado-atual-en-us.png)
+![Current state view with convergence and pending items](docs/screenshots/05-current-state-en-us.png)
 
 ### Scripts
 
-![Scripts catalog](docs/screenshots/06-scripts-catalogo-en-us.png)
+![Scripts catalog](docs/screenshots/06-scripts-catalog-en-us.png)
 
-![Script detail](docs/screenshots/07-script-detalhe-en-us.png)
+![Script detail](docs/screenshots/07-script-detail-en-us.png)
 
 ### Add-ons
 
-![Add-ons catalog](docs/screenshots/08-addons-catalogo-en-us.png)
+![Add-ons catalog](docs/screenshots/08-addons-catalog-en-us.png)
 
-![uBlock Origin Add-on detail](docs/screenshots/09-addon-detalhe-en-us.png)
+![uBlock Origin Add-on detail](docs/screenshots/09-addon-detail-en-us.png)
 
 ### Security
 
@@ -167,11 +167,12 @@ The UI is same-origin; open `http://127.0.0.1:8770`. By default, `scripts/dev.sh
 ### Isolated demo (fictional data)
 
 ```bash
-./demo/run.sh
+./demo/run.sh                    # English (en-US) data — default
+./demo/run.sh --lang=pt-BR       # Portuguese (Brazil) data
 # open http://127.0.0.1:8766 — password: pwa-demo-2026
 ```
 
-The demo recreates `.demo/` from scratch on every run (7 Personas + `All`, 29 sites, 29 fictional Profiles, 2 Scripts, and the fake `uBlock Origin` Add-on), with a `firefoxpwa` stub on `PATH`. It neither reads nor writes real data and aborts if port `8766` is busy.
+The demo recreates `.demo/` from scratch on every run (7 Personas + `All`, 29 sites, 29 fictional Profiles, 2 Scripts, and the fake `uBlock Origin` Add-on), with a `firefoxpwa` stub on `PATH`. It neither reads nor writes real data and aborts if port `8766` is busy. English data is the default; `--lang=pt-BR` selects Portuguese.
 
 ---
 

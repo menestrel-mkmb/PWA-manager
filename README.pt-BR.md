@@ -165,11 +165,12 @@ A UI é same-origin; abra `http://127.0.0.1:8770`. O `scripts/dev.sh` usa por pa
 ### Demo isolado (dados fictícios)
 
 ```bash
-./demo/run.sh
+./demo/run.sh                    # dados em inglês (en-US) — padrão
+./demo/run.sh --lang=pt-BR       # dados em português (pt-BR)
 # abra http://127.0.0.1:8766 — senha: pwa-demo-2026
 ```
 
-O demo recria `.demo/` do zero a cada execução (7 Personas + `All`, 29 sites, 29 Profiles fictícios, 2 Scripts e o Add-on fake `uBlock Origin`), com um stub de `firefoxpwa` no `PATH`. Ele não lê nem grava dados reais e aborta se a porta `8766` estiver ocupada.
+O demo recria `.demo/` do zero a cada execução (7 Personas + `All`, 29 sites, 29 Profiles fictícios, 2 Scripts e o Add-on fake `uBlock Origin`), com um stub de `firefoxpwa` no `PATH`. Ele não lê nem grava dados reais e aborta se a porta `8766` estiver ocupada. O padrão são dados em inglês; `--lang=pt-BR` seleciona dados em português.
 
 ---
 

@@ -16,7 +16,14 @@ from pwm.merge import publish_config
 from pwm.personas import import_personas
 
 PASSWORD = "pwa-demo-2026"
-FIXTURE_PATH = Path(__file__).resolve().parent / "personas.json"
+FIXTURES = {
+    "en-US": "personas.enus.json",
+    "pt-BR": "personas.ptbr.json",
+}
+ADDON_PERSONA_IDS = {
+    "en-US": "family",
+    "pt-BR": "familiar",
+}
 EXPECTED_SITES = 29
 EXPECTED_PERSONAS = 7
 EXPECTED_PROFILES = 29
@@ -26,6 +33,22 @@ ADDON_NAME = "uBlock Origin"
 
 def _fail(message: str) -> None:
     raise SystemExit(f"demo seed: {message}")
+
+
+def _demo_lang() -> str:
+    lang = os.environ.get("PWM_DEMO_LANG", "en-US")
+    if lang not in FIXTURES:
+        _fail(f"idioma do demo não suportado: {lang} (use en-US ou pt-BR)")
+    return lang
+
+
+def _fixture_path() -> Path:
+    return Path(__file__).resolve().parent / FIXTURES[_demo_lang()]
+
+
+def _addon_persona(payload: dict) -> dict | None:
+    persona_id = ADDON_PERSONA_IDS[_demo_lang()]
+    return next((p for p in payload["personas"] if p.get("id") == persona_id), None)
 
 
 def _under_demo(path: Path, demo_root: Path) -> bool:
@@ -66,10 +89,11 @@ def _assert_paths(demo_root: Path) -> None:
 
 
 def _load_fixture() -> dict:
+    fixture_path = _fixture_path()
     try:
-        payload = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
+        payload = json.loads(fixture_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
-        _fail(f"fixture ilegível ({FIXTURE_PATH}): {e}")
+        _fail(f"fixture ilegível ({fixture_path}): {e}")
     if payload.get("format") != "pwm-personas" or payload.get("version") != 1:
         _fail("fixture precisa ser envelope pwm-personas v1")
     sites = payload.get("sites") or []
@@ -193,14 +217,13 @@ def _setup_crypto_and_db() -> bytes:
 
 
 def _seed_fake_addon(payload: dict) -> None:
-    """Instala o uBlock Origin fake nos perfis da persona Familiar."""
+    """Instala o uBlock Origin fake nos perfis da persona de add-on."""
     from pwm.addons import installed_uuid, seed_install
 
-    familiar = next(
-        (p for p in payload["personas"] if p.get("id") == "familiar"), None
-    )
+    familiar = _addon_persona(payload)
     if not familiar:
-        _fail("fixture sem persona familiar para semear o add-on fake")
+        expected = ADDON_PERSONA_IDS[_demo_lang()]
+        _fail(f"fixture sem persona {expected} para semear o add-on fake")
     for app_id in familiar["site_ids"]:
         profile_id = _profile_id(app_id)
         if installed_uuid(profile_id, ADDON_ID) is None:
@@ -258,9 +281,7 @@ def _validate_final_state(payload: dict) -> None:
         _fail(f"diretórios de perfil ausentes: {missing_dirs}")
     if any(config.REAL_ARCHIVE_DIR.glob("*.aes")):
         _fail("encontrado .aes em real-profiles após seed")
-    familiar = next(
-        (p for p in payload["personas"] if p.get("id") == "familiar"), None
-    )
+    familiar = _addon_persona(payload)
     familiar_pids = [_profile_id(s) for s in (familiar or {}).get("site_ids", [])]
     missing_addon = [
         pid for pid in familiar_pids if installed_uuid(pid, ADDON_ID) is None
@@ -312,9 +333,11 @@ def main() -> None:
     finally:
         db.clear_database_key()
 
+    lang = _demo_lang()
     print("demo pronto (dados fictícios)")
     print(f"  demo:      {demo_root}")
     print(f"  senha:     {PASSWORD}")
+    print(f"  idioma:    {lang}")
     print(f"  personas:  {EXPECTED_PERSONAS + 1} (inclui All)")
     print(f"  sites:     {EXPECTED_SITES}")
     print(f"  perfis:    {EXPECTED_PROFILES}")
