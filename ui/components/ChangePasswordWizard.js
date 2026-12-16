@@ -473,6 +473,7 @@ export default {
 
         function backToAdminNew() {
             newPage.value = "admin";
+            confirmed.value = false;
         }
 
         function onNewSubmit() {
@@ -1159,7 +1160,8 @@ export default {
                         <div v-if="sameAsCurrent" class="alert alert-warning py-2 small">
                           {{ t("security.new.sameAsCurrent") }}
                         </div>
-                        <button type="button" class="btn btn-outline-secondary w-100 mb-2"
+                        <button v-if="!confirmed" type="button"
+                                class="btn btn-outline-secondary w-100 mb-2"
                                 :disabled="busy" @click="backToAdminNew">
                           <i class="bi bi-arrow-left me-1"></i>{{ t("common.back") }}
                         </button>

@@ -1249,6 +1249,10 @@ def test_password_switch_admin_first_and_two_new_password_pages() -> None:
     assert nova.index("onMasterNewPage") < nova.index("security.new.adminPassword")
     assert 't("security.continue")' in nova
     assert 't("common.back")' in nova and "backToAdminNew" in nova
+    assert '<button v-if="!confirmed" type="button"' in nova, (
+        "Voltar de navegação da página mestra duplicado na confirmação"
+    )
+    assert "function backToAdminNew() {\n            newPage.value = \"admin\";\n            confirmed.value = false;\n        }" in wizard
     assert "security.new.samePassword" in nova
     assert "security.new.singlePassword" in nova
     assert "security.new.adminPassword" in nova
