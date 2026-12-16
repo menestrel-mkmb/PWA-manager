@@ -3,9 +3,10 @@
 // Status vem do disco (D4): applied | missing | divergent | indisponível.
 // v1.1 (docs/scripts-tab-enhanced.md): grade de cards → detalhe (voltar),
 // export/import JSON da lista (E1–E5; UI importa sempre em merge).
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
 import { useDialogStore } from "../stores/dialog.js";
+import { useDetailContext } from "../lib/detailContext.js";
 import { t } from "../lib/i18n.js";
 import CatalogView from "./CatalogView.js";
 
@@ -41,6 +42,7 @@ export default {
         const selected = ref([]);
         const modal = ref(null); // {mode, id?, title, description, rows}
         const importInput = ref(null);
+        const viewportHeight = ref(0);
 
         const current = computed(
             () => store.scripts.find(s => s.id === store.selectedScriptId) || null
@@ -150,6 +152,10 @@ export default {
         function removeRow(i) {
             modal.value.rows.splice(i, 1);
             if (!modal.value.rows.length) addRow();
+        }
+
+        function setBool(row, ev) {
+            row.raw = ev.target.checked ? "true" : "false";
         }
 
         function buildPrefs() {
@@ -264,19 +270,60 @@ export default {
             return store.removeScript([], true);
         }
 
+        const detail = computed(() => {
+            if (!current.value) return null;
+            return {
+                title: current.value.title,
+                description: current.value.description || "",
+                onBack: closeDetail,
+                actions: [
+                    {
+                        id: "edit",
+                        label: t("scripts.edit"),
+                        icon: "bi-pencil-square",
+                        disabled: running.value,
+                        onClick: openEdit,
+                    },
+                    {
+                        id: "delete",
+                        label: t("scripts.delete"),
+                        icon: "bi-trash",
+                        danger: true,
+                        disabled: running.value,
+                        onClick: removeScript,
+                    },
+                ],
+                edit: { active: false },
+            };
+        });
+        useDetailContext(() => detail.value);
+
+        function syncViewport() {
+            viewportHeight.value = window.visualViewport
+                ? window.visualViewport.height
+                : window.innerHeight;
+        }
+
         onMounted(() => {
+            syncViewport();
+            window.visualViewport?.addEventListener("resize", syncViewport);
             if (!store.scripts.length) store.loadScripts();
             else if (!store.scriptStatus && store.selectedScriptId) {
                 store.loadScriptStatus(store.selectedScriptId);
             }
         });
 
+        onUnmounted(() => {
+            window.visualViewport?.removeEventListener("resize", syncViewport);
+        });
+
         return {
-            store, selected, modal, importInput, current, items, template,
+            store, selected, modal, importInput, viewportHeight,
+            current, items, template,
             selectable, allSelected, inUseItems, conflictSelected, running,
             select, closeDetail,
             badgeFor, labelFor, templateLabel, templateBadge,
-            openCreate, openEdit, addRow, removeRow,
+            openCreate, openEdit, addRow, removeRow, setBool,
             save, removeScript, pickImport, onImportFile,
             applyToSelected, removeFromSelected,
             applyToTemplate, removeFromTemplate, t,
@@ -299,11 +346,11 @@ export default {
             <template #actions>
               <button class="btn btn-sm btn-outline-success"
                       :disabled="running" @click="store.exportScripts()">
-                <i class="bi bi-download me-1"></i>{{ t("scripts.export") }}
+                <i class="bi bi-upload me-1"></i>{{ t("scripts.export") }}
               </button>
               <button class="btn btn-sm btn-outline-primary"
                       :disabled="running" @click="pickImport">
-                <i class="bi bi-upload me-1"></i>{{ t("scripts.import") }}
+                <i class="bi bi-download me-1"></i>{{ t("scripts.import") }}
               </button>
               <button class="btn btn-sm btn-primary"
                       :disabled="running" @click="openCreate">
@@ -316,7 +363,7 @@ export default {
                 <i class="bi bi-plus-lg me-1"></i>{{ t("scripts.createFirst") }}
               </button>
               <button class="btn btn-sm btn-outline-primary" @click="pickImport">
-                <i class="bi bi-upload me-1"></i>{{ t("scripts.importJson") }}
+                <i class="bi bi-download me-1"></i>{{ t("scripts.importJson") }}
               </button>
             </template>
 
@@ -345,25 +392,25 @@ export default {
 
         <!-- ========================================================== Detalhe -->
         <template v-else>
-          <div class="px-3 pt-2 border-bottom flex-shrink-0">
-            <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-1">
-              <div class="d-flex align-items-center gap-2 min-w-0">
+          <div class="detail-header px-3 pt-2 border-bottom flex-shrink-0">
+            <div class="detail-header-row mb-1">
+              <div class="detail-header-left">
                 <button class="btn btn-sm btn-outline-secondary flex-shrink-0"
                         :disabled="running" @click="closeDetail">
                   <i class="bi bi-arrow-left me-1"></i>{{ t("common.back") }}
                 </button>
-                <div class="min-w-0">
-                  <h6 class="mb-0 text-truncate">{{ current.title }}</h6>
+                <div class="detail-header-main">
+                  <h6 class="detail-title">{{ current.title }}</h6>
                   <div v-if="current.description"
-                       class="small text-secondary text-truncate">
+                       class="detail-description small text-secondary">
                     {{ current.description }}
                   </div>
                 </div>
               </div>
-              <div class="d-flex gap-2">
+              <div class="detail-header-actions">
                 <button class="btn btn-sm btn-outline-secondary"
                         @click="openEdit" :disabled="running">
-                  <i class="bi bi-pencil me-1"></i>{{ t("scripts.edit") }}
+                  <i class="bi bi-pencil-square me-1"></i>{{ t("scripts.edit") }}
                 </button>
                 <button class="btn btn-sm btn-outline-danger"
                         @click="removeScript" :disabled="running">
@@ -373,24 +420,32 @@ export default {
             </div>
           </div>
 
-          <div class="flex-grow-1 overflow-auto p-3" style="min-height:0;">
+          <div class="flex-grow-1 overflow-auto p-3 scripts-detail-list" style="min-height:0;">
+            <div class="detail-compact-heading">
+              <h1 class="h5 mb-1">{{ current.title }}</h1>
+              <p v-if="current.description" class="small text-secondary mb-2">
+                {{ current.description }}
+              </p>
+            </div>
             <!-- Linha fixa do template (D1: fora do checkbox em lote) -->
-            <div class="app-row">
+            <div class="app-row scripts-template-row">
               <span class="app-name">
                 <i class="bi bi-window me-1"></i>{{ t("scripts.templateTitle") }}
               </span>
               <span class="badge" :class="templateBadge()"
                     style="font-size:0.65rem;">{{ templateLabel() }}</span>
               <span class="ms-auto d-flex gap-2">
-                <button class="btn btn-sm btn-outline-primary"
+                <button class="btn btn-sm btn-outline-primary template-add-btn"
                         :disabled="running || !template"
                         @click="applyToTemplate">
-                  {{ t("scripts.templateAdd") }}
+                  <span class="compact-only">{{ t("scripts.templateAddShort") }}</span>
+                  <span class="desktop-only">{{ t("scripts.templateAdd") }}</span>
                 </button>
-                <button class="btn btn-sm btn-outline-danger"
+                <button class="btn btn-sm btn-outline-danger template-remove-btn"
                         :disabled="running || !template"
                         @click="removeFromTemplate">
-                  {{ t("scripts.templateRemove") }}
+                  <span class="compact-only">{{ t("scripts.templateRemoveShort") }}</span>
+                  <span class="desktop-only">{{ t("scripts.templateRemove") }}</span>
                 </button>
               </span>
             </div>
@@ -399,25 +454,27 @@ export default {
             </div>
 
             <!-- Sites -->
-            <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
-              <label class="small mb-0 text-secondary">
+            <div class="scripts-selection-bar d-flex align-items-center justify-content-between gap-2 flex-wrap mb-2">
+              <label class="small mb-0 text-secondary scripts-select-all">
                 <input type="checkbox" v-model="allSelected"
                        :disabled="running || !selectable.length" />
                 {{ t("scripts.selectAll", { count: selectable.length }) }}
               </label>
-              <div class="d-flex gap-2 align-items-center">
+              <div class="d-flex gap-2 align-items-center flex-wrap">
                 <span v-if="conflictSelected" class="badge bg-warning text-dark">
                   {{ t("scripts.conflictDetected") }}
                 </span>
                 <button class="btn btn-sm btn-primary"
                         :disabled="running || !selected.length"
                         @click="applyToSelected">
-                  {{ t("scripts.addSelected", { count: selected.length }) }}
+                  <span class="compact-only">{{ t("scripts.addSelectedShort", { count: selected.length }) }}</span>
+                  <span class="desktop-only">{{ t("scripts.addSelected", { count: selected.length }) }}</span>
                 </button>
                 <button class="btn btn-sm btn-outline-danger"
                         :disabled="running || !selected.length"
                         @click="removeFromSelected">
-                  {{ t("scripts.removeSelected", { count: selected.length }) }}
+                  <span class="compact-only">{{ t("scripts.removeSelectedShort", { count: selected.length }) }}</span>
+                  <span class="desktop-only">{{ t("scripts.removeSelected", { count: selected.length }) }}</span>
                 </button>
               </div>
             </div>
@@ -433,8 +490,11 @@ export default {
               {{ t("scripts.noneAvailable") }}
             </div>
             <div v-for="it in items" :key="it.app_id" class="app-row">
-              <input type="checkbox" :value="it.app_id" v-model="selected"
-                     :disabled="running || it.status === 'unavailable'" />
+              <label class="row-check-hit" :aria-label="it.name">
+                <input type="checkbox" :value="it.app_id" v-model="selected"
+                       :aria-label="it.name"
+                       :disabled="running || it.status === 'unavailable'" />
+              </label>
               <span class="app-name">{{ it.name }}</span>
               <span class="badge" :class="badgeFor(it)"
                     style="font-size:0.65rem;">{{ labelFor(it) }}</span>
@@ -451,69 +511,119 @@ export default {
           </div>
         </template>
 
-        <!-- Modal de CRUD (interno: nada de alert/confirm/prompt nativos) -->
-        <div v-if="modal" class="pwm-modal-backdrop" @click.self="modal = null">
-          <div class="pwm-modal">
-            <div class="pwm-modal-header">
-              <span>
+        <!-- Modal de CRUD (compacto: bottom sheet full-width; desktop centrado) -->
+        <div v-if="modal" class="pwm-modal-backdrop script-modal-backdrop"
+             @click.self="modal = null">
+          <div class="pwm-modal script-modal" role="dialog" aria-modal="true"
+               aria-labelledby="script-modal-title"
+               :style="viewportHeight
+                   ? { '--pwm-vvh': viewportHeight + 'px' } : null">
+            <div class="script-modal-handle" aria-hidden="true"></div>
+            <div class="pwm-modal-header script-modal-header">
+              <span id="script-modal-title">
                 <i class="bi bi-code-square me-2"></i>
                 {{ modal.mode === 'create' ? t("scripts.modal.newTitle") : t("scripts.modal.editTitle") }}
               </span>
-              <button class="btn btn-sm btn-outline-secondary" @click="modal = null">
+              <button type="button" class="btn btn-sm btn-outline-secondary script-modal-close"
+                      :aria-label="t('common.close')" @click="modal = null">
                 <i class="bi bi-x-lg"></i>
               </button>
             </div>
-            <div class="pwm-modal-body">
+            <div class="pwm-modal-body script-modal-body">
               <div class="mb-2">
-                <label class="form-label small mb-1">{{ t("scripts.modal.title") }}</label>
-                <input class="form-control form-control-sm" v-model="modal.title"
+                <label class="form-label small mb-1" for="script-modal-title-field">
+                  {{ t("scripts.modal.title") }}
+                </label>
+                <input id="script-modal-title-field"
+                       class="form-control form-control-sm" v-model="modal.title"
                        :placeholder="t('scripts.modal.titlePlaceholder')" />
               </div>
               <div class="mb-3">
-                <label class="form-label small mb-1">{{ t("scripts.modal.description") }}</label>
-                <input class="form-control form-control-sm" v-model="modal.description"
-                       :placeholder="t('scripts.modal.descriptionPlaceholder')" />
+                <label class="form-label small mb-1" for="script-modal-description">
+                  {{ t("scripts.modal.description") }}
+                </label>
+                <textarea id="script-modal-description" rows="2"
+                          class="form-control form-control-sm"
+                          v-model="modal.description"
+                          :placeholder="t('scripts.modal.descriptionPlaceholder')"></textarea>
               </div>
-              <div class="d-flex justify-content-between align-items-center mb-1">
-                <label class="form-label small mb-0">{{ t("scripts.modal.prefs") }}</label>
-                <button class="btn btn-sm btn-outline-secondary" @click="addRow">
+              <div class="prefs-head d-flex justify-content-between align-items-center mb-2">
+                <label class="form-label small mb-0">
+                  {{ t("scripts.modal.prefs") }}
+                  <span class="badge bg-secondary ms-1 modal-prefs-count">
+                    {{ modal.rows.length }}
+                  </span>
+                </label>
+                <button type="button" class="btn btn-sm btn-outline-secondary desktop-only"
+                        @click="addRow">
                   <i class="bi bi-plus-lg me-1"></i>{{ t("scripts.modal.addRow") }}
                 </button>
               </div>
-              <div v-for="(r, i) in modal.rows" :key="i"
-                   class="d-flex gap-2 mb-2 align-items-center">
-                <input class="form-control form-control-sm" v-model="r.key"
-                       :placeholder="t('scripts.modal.keyPlaceholder')"
-                       style="flex:2; min-width:0;" />
-                <select class="form-select form-select-sm" v-model="r.type"
-                        style="flex:1; min-width:0;">
-                  <option value="text">{{ t("scripts.type.text") }}</option>
-                  <option value="integer">{{ t("scripts.type.integer") }}</option>
-                  <option value="boolean">{{ t("scripts.type.boolean") }}</option>
-                </select>
-                <select v-if="r.type === 'boolean'" class="form-select form-select-sm"
-                        v-model="r.raw" style="flex:1; min-width:0;">
-                  <option value="true">true</option>
-                  <option value="false">false</option>
-                </select>
-                <input v-else class="form-control form-control-sm" v-model="r.raw"
-                       :placeholder="r.type === 'integer'
-                           ? t('scripts.modal.integerPlaceholder')
-                           : t('scripts.modal.valuePlaceholder')"
-                       style="flex:2; min-width:0;" />
-                <button class="btn btn-sm btn-outline-danger"
-                        :title="t('scripts.modal.removeRow')"
+              <div v-for="(r, i) in modal.rows" :key="i" class="pref-card mb-2">
+                <button type="button" class="pref-remove-btn"
+                        :aria-label="t('scripts.modal.removePref')"
+                        :title="t('scripts.modal.removePref')"
                         @click="removeRow(i)">
-                  <i class="bi bi-x-lg"></i>
+                  <i class="bi bi-trash"></i>
                 </button>
+                <div class="pref-field pref-key">
+                  <label class="pref-label" :for="'pref-key-' + i">
+                    {{ t("scripts.modal.keyLabel") }}
+                  </label>
+                  <input :id="'pref-key-' + i"
+                         class="form-control form-control-sm pref-mono" v-model="r.key"
+                         :placeholder="t('scripts.modal.keyPlaceholder')"
+                         autocapitalize="off" autocorrect="off" spellcheck="false" />
+                </div>
+                <div class="pref-grid">
+                  <div class="pref-field">
+                    <label class="pref-label" :for="'pref-type-' + i">
+                      {{ t("scripts.modal.typeLabel") }}
+                    </label>
+                    <select :id="'pref-type-' + i"
+                            class="form-select form-select-sm" v-model="r.type">
+                      <option value="text">{{ t("scripts.type.text") }}</option>
+                      <option value="integer">{{ t("scripts.type.integer") }}</option>
+                      <option value="boolean">{{ t("scripts.type.boolean") }}</option>
+                    </select>
+                  </div>
+                  <div class="pref-field pref-value">
+                    <label class="pref-label" :for="'pref-value-' + i">
+                      {{ t("scripts.modal.valueLabel") }}
+                    </label>
+                    <label v-if="r.type === 'boolean'" class="pref-switch"
+                           :for="'pref-value-' + i">
+                      <input :id="'pref-value-' + i" class="form-check-input"
+                             type="checkbox" role="switch"
+                             :checked="r.raw === 'true'"
+                             @change="setBool(r, $event)" />
+                      <span>{{ r.raw === 'true'
+                          ? t("scripts.modal.enabled")
+                          : t("scripts.modal.disabled") }}</span>
+                      <code class="pref-bool-literal">
+                        {{ r.raw === 'true' ? 'true' : 'false' }}
+                      </code>
+                    </label>
+                    <input v-else :id="'pref-value-' + i"
+                           class="form-control form-control-sm pref-mono"
+                           v-model="r.raw"
+                           :inputmode="r.type === 'integer' ? 'numeric' : null"
+                           :placeholder="r.type === 'integer'
+                               ? t('scripts.modal.integerPlaceholder')
+                               : t('scripts.modal.valuePlaceholder')" />
+                  </div>
+                </div>
               </div>
+              <button type="button" class="btn pref-add-btn w-100" @click="addRow">
+                <i class="bi bi-plus-lg me-1"></i>{{ t("scripts.modal.addPref") }}
+              </button>
             </div>
-            <div class="pwm-modal-footer">
-              <button class="btn btn-sm btn-outline-secondary me-2"
+            <div class="pwm-modal-footer script-modal-footer">
+              <button type="button" class="btn btn-outline-secondary"
                       @click="modal = null">
                 {{ t("common.cancel") }}
               </button>
-              <button class="btn btn-sm btn-primary" :disabled="running" @click="save">
+              <button type="button" class="btn btn-primary" :disabled="running" @click="save">
                 <i class="bi bi-check-lg me-1"></i>{{ t("common.save") }}
               </button>
             </div>

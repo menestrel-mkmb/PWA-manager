@@ -10,6 +10,7 @@ import { useDashboardStore } from "./dashboard.js";
 export const useAuthStore = defineStore("auth", () => {
     const state = ref("bootstrap"); // bootstrap | setup | login | unlock | recovery | locking | dashboard | expired
     const errorMessage = ref("");
+    const errorTone = ref("danger"); // danger | warning (admin ok, mestra diferente)
     // Modal "Sua sessão expirou" (docs/firefoxpwa-guard-and-fresh-start.md §4)
     const sessionExpired = ref(false);
     // Prazo absoluto da sessão (ms local) e timer da expiração proativa
@@ -41,6 +42,7 @@ export const useAuthStore = defineStore("auth", () => {
     async function bootstrap() {
         state.value = "bootstrap";
         errorMessage.value = "";
+        errorTone.value = "danger";
         try {
             const body = await Api.post("/setup/bootstrap");
             setupState.value = body;
@@ -55,10 +57,12 @@ export const useAuthStore = defineStore("auth", () => {
 
     async function login(password) {
         errorMessage.value = "";
+        errorTone.value = "danger";
         try {
             await Api.post("/auth/login", { password });
         } catch (e) {
             errorMessage.value = e.message;
+            errorTone.value = "danger";
             throw e;
         }
         // Senha única (docs/misc-one-pass-tp-rule-them-all.md): tenta o unlock
@@ -74,9 +78,13 @@ export const useAuthStore = defineStore("auth", () => {
             // F1 (plano change-master-password-cycle-v2 §6): o login ACABOU de
             // provar o bcrypt do admin — um 401 aqui é a mestra divergente,
             // não "senha errada" genérica.
-            errorMessage.value = (e.status === 401)
-                ? t("login.masterDifferent")
-                : e.message;
+            if (e.status === 401) {
+                errorMessage.value = t("login.masterDifferent");
+                errorTone.value = "warning";
+            } else {
+                errorMessage.value = e.message;
+                errorTone.value = "danger";
+            }
         }
     }
 
@@ -120,12 +128,14 @@ export const useAuthStore = defineStore("auth", () => {
     async function unlock(masterPassword, opts = {}) {
         // masterPassword vive APENAS neste escopo funcional (armadilha nº 2)
         errorMessage.value = "";
+        errorTone.value = "danger";
         unlockDetail.value = null;
         try {
             await postDerivedKey(masterPassword, true, opts.replaceSentinel === true);
             await finishUnlock();
         } catch (e) {
             errorMessage.value = e.message;
+            errorTone.value = "danger";
             unlockDetail.value = (e.detail && typeof e.detail === "object")
                 ? e.detail
                 : null;
@@ -140,6 +150,7 @@ export const useAuthStore = defineStore("auth", () => {
     function onLockComplete() {
         state.value = "login";
         errorMessage.value = "";
+        errorTone.value = "danger";
     }
 
     // "Voltar" da tela de unlock: não deixa a mensagem da tentativa anterior
@@ -147,6 +158,7 @@ export const useAuthStore = defineStore("auth", () => {
     function backToLogin() {
         state.value = "login";
         errorMessage.value = "";
+        errorTone.value = "danger";
         unlockDetail.value = null;
     }
 
@@ -211,6 +223,7 @@ export const useAuthStore = defineStore("auth", () => {
         expiresAt.value = 0;
         useDashboardStore().reset();
         errorMessage.value = "";
+        errorTone.value = "danger";
         sessionExpired.value = true;
         state.value = "expired";
     }
@@ -226,6 +239,7 @@ export const useAuthStore = defineStore("auth", () => {
         expiresAt.value = 0;
         sessionExpired.value = false;
         errorMessage.value = "";
+        errorTone.value = "danger";
         state.value = "login";                 // volta para a tela de senha
     }
 
@@ -249,7 +263,7 @@ export const useAuthStore = defineStore("auth", () => {
     onSessionExpired(handleSessionExpired);
 
     return {
-        state, errorMessage, currentView, sessionExpired, setupState,
+        state, errorMessage, errorTone, currentView, sessionExpired, setupState,
         unlockDetail, expiresAt, returnToSecurity, bootstrap, login, unlock,
         enterLockingMode, onLockComplete, backToLogin, ackSessionExpired,
         postDerivedKey, finishUnlock, checkSession, renewSession,

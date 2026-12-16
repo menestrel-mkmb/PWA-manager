@@ -8,6 +8,7 @@ Store Pinia (setup style) da máquina de estados de autenticação. Estados de `
 |---|---|---|---|
 | `state` | `Ref<string>` | `"login"` | Estado da máquina de autenticação. |
 | `errorMessage` | `Ref<string>` | `""` | Mensagem da última falha; limpo antes de cada tentativa e nos retornos para `login`. |
+| `errorTone` | `Ref<string>` | `"danger"` | Tom do alerta (`"danger"` \| `"warning"`); fica `"warning"` no login quando a senha admin está correta e a mestra difere (`e.status === 401`), e é resetado para `"danger"` em bootstrap/login/unlock/backToLogin/ackSessionExpired/onLockComplete/hardExpire. |
 | `sessionExpired` | `Ref<boolean>` | `false` | Modal "Sua sessão expirou"; só vira `true` fora dos estados de senha/lock (idempotente em N pedidos paralelos). |
 | `expiresAt` | `Ref<number>` | `0` | Prazo absoluto da sessão em ms local (`Date.now() + expires_in*1000`), usado pelo timer e pela checagem ao voltar para a aba. |
 
@@ -29,7 +30,7 @@ Store Pinia (setup style) da máquina de estados de autenticação. Estados de `
 - **@purpose** Autentica com a senha admin e executa o auto-unlock com a MESMA senha (senha única).
 - **@contract**
   - **inputs** senha admin em texto.
-  - **sideEffects** `Api.post("/auth/login", { password })`; limpa `errorMessage` no início. Em caso de sucesso no auto-unlock, segue `finishUnlock()`. Em falha do auto-unlock (`409` sem sentinel ou `401` divergente): `state.value = "unlock"` e `errorMessage.value = e.message` — cai na tela de unlock dedicada com a mensagem do servidor.
+  - **sideEffects** `Api.post("/auth/login", { password })`; limpa `errorMessage` e zera `errorTone="danger"` no início. Em caso de sucesso no auto-unlock, segue `finishUnlock()`. Em falha do auto-unlock (`409` sem sentinel ou `401` divergente): `state.value = "unlock"`; `401` → mensagem honesta `t("login.masterDifferent")` com `errorTone="warning"`; outros erros → `e.message` com `errorTone="danger"` — cai na tela de unlock dedicada (`UnlockView` usa `alert-warning` no tom warning e `alert-danger` nos demais).
   - **errors** Lança (rethrow) se o próprio `/auth/login` falha; `errorMessage = e.message`.
 - **@constraints** Só os 32 bytes derivados saem do navegador no unlock; a senha em texto só vai para `/auth/login`.
 

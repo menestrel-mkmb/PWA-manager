@@ -6,6 +6,7 @@
 import { computed, ref, watch } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
 import { useDialogStore } from "../stores/dialog.js";
+import { useDetailContext } from "../lib/detailContext.js";
 import { t } from "../lib/i18n.js";
 
 function cleanUrl(url) {
@@ -105,6 +106,52 @@ export default {
             if (name && name.trim()) store.renamePersona(p.id, name.trim());
         }
 
+        const detail = computed(() => {
+            if (store.personaPage !== "lista" || !current.value) return null;
+            const editing = store.currentMode === "edit";
+            if (editing) {
+                return {
+                    title: current.value.name,
+                    description: "",
+                    onBack: cancel,
+                    actions: [],
+                    edit: { active: true, onCancel: cancel, onSave: save },
+                };
+            }
+            const actions = [];
+            if (!isAll.value) {
+                actions.push({
+                    id: "rename",
+                    label: t("appChecklist.rename"),
+                    icon: "pwm-icon-rename",
+                    onClick: renameCurrent,
+                });
+                actions.push({
+                    id: "edit",
+                    label: t("appChecklist.editSites"),
+                    icon: "bi-pencil-square",
+                    onClick: () => store.enterEditMode(current.value.id),
+                });
+                actions.push({
+                    id: "delete",
+                    label: t("appChecklist.delete"),
+                    icon: "bi-trash",
+                    danger: true,
+                    onClick: () => store.deletePersona(current.value.id),
+                });
+            }
+            return {
+                title: current.value.name,
+                description: current.value.enabled
+                    ? t("personas.active")
+                    : t("personas.inactive"),
+                onBack: () => store.selectPersonaCatalog(),
+                actions,
+                edit: { active: false },
+            };
+        });
+        useDetailContext(() => detail.value);
+
         return {
             store, localSiteIds, current, isAll,
             inPersona, outPersona, addSite, removeSite,
@@ -114,62 +161,87 @@ export default {
     template: `
       <div class="d-flex flex-column h-100">
         <!-- Header: nome + ativar/desativar + ações (D1/D7) -->
-        <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap px-3 py-2 border-bottom"
-             style="flex-shrink:0;">
-          <div class="d-flex align-items-center gap-3 min-0 flex-grow-1 flex-wrap">
-            <h5 class="mb-0 text-truncate">
-              <template v-if="store.currentMode === 'edit' && current">
-                {{ current.name }}
-                <span class="badge bg-warning text-dark ms-2">{{ t("appChecklist.editing") }}</span>
-              </template>
-              <template v-else-if="current">
-                {{ current.name }}
-                <span v-if="!current.enabled" class="badge bg-secondary ms-2">{{ t("appChecklist.inactive") }}</span>
-              </template>
-              <template v-else>{{ t("appChecklist.selectPersona") }}</template>
-            </h5>
+        <div class="detail-header px-3 py-2 border-bottom flex-shrink-0">
+          <div class="detail-header-row">
+            <div class="detail-header-left">
+              <div class="detail-header-main">
+                <h5 class="detail-title">
+                  <template v-if="store.currentMode === 'edit' && current">
+                    {{ current.name }}
+                    <span class="badge bg-warning text-dark ms-2">{{ t("appChecklist.editing") }}</span>
+                  </template>
+                  <template v-else-if="current">
+                    {{ current.name }}
+                    <span v-if="!current.enabled" class="badge bg-secondary ms-2">{{ t("appChecklist.inactive") }}</span>
+                  </template>
+                  <template v-else>{{ t("appChecklist.selectPersona") }}</template>
+                </h5>
+              </div>
 
-            <!-- D1: ativar/desativar também dentro da página -->
-            <div v-if="store.currentMode === 'runtime' && current && !isAll"
-                 class="form-check form-switch text-white mb-0">
-              <input class="form-check-input" type="checkbox" role="switch"
-                     id="personaActiveSwitch"
-                     :checked="current.enabled"
-                     @change="store.togglePersona(current.id)">
-              <label class="form-check-label small" for="personaActiveSwitch">
-                {{ current.enabled ? t("personas.active") : t("personas.inactive") }}
-              </label>
+              <!-- D1: ativar/desativar também dentro da página -->
+              <div v-if="store.currentMode === 'runtime' && current && !isAll"
+                   class="form-check form-switch text-white mb-0 flex-shrink-0">
+                <input class="form-check-input" type="checkbox" role="switch"
+                       id="personaActiveSwitch"
+                       :checked="current.enabled"
+                       @change="store.togglePersona(current.id)">
+                <label class="form-check-label small" for="personaActiveSwitch">
+                  {{ current.enabled ? t("personas.active") : t("personas.inactive") }}
+                </label>
+              </div>
             </div>
-          </div>
 
-          <div class="d-flex align-items-center gap-2 flex-shrink-0">
-            <template v-if="store.currentMode === 'edit'">
-              <button class="btn btn-sm btn-outline-secondary" @click="cancel">
-                <i class="bi bi-x-lg me-1"></i>{{ t("common.cancel") }}
-              </button>
-              <button class="btn btn-sm btn-success" @click="save">
-                <i class="bi bi-check-lg me-1"></i>{{ t("common.save") }} &amp; {{ t("common.back") }}
-              </button>
-            </template>
-            <template v-else-if="current && !isAll">
-              <button class="btn btn-sm btn-outline-secondary"
-                      :title="t('appChecklist.rename')" @click="renameCurrent">
-                <i class="bi bi-pencil"></i>
-              </button>
-              <button class="btn btn-sm btn-outline-primary"
-                      :title="t('appChecklist.editSites')" @click="store.enterEditMode(current.id)">
-                <i class="bi bi-list-check"></i>
-              </button>
-              <button class="btn btn-sm btn-outline-danger"
-                      :title="t('appChecklist.delete')" @click="store.deletePersona(current.id)">
-                <i class="bi bi-trash"></i>
-              </button>
-            </template>
+            <div class="detail-header-actions">
+              <template v-if="store.currentMode === 'edit'">
+                <button class="btn btn-sm btn-outline-secondary" @click="cancel">
+                  <i class="bi bi-x-lg me-1"></i>{{ t("common.cancel") }}
+                </button>
+                <button class="btn btn-sm btn-success" @click="save">
+                  <i class="bi bi-check-lg me-1"></i>{{ t("common.save") }} &amp; {{ t("common.back") }}
+                </button>
+              </template>
+              <template v-else-if="current && !isAll">
+                <button class="btn btn-sm btn-outline-secondary"
+                        :title="t('appChecklist.rename')" @click="renameCurrent">
+                  <i class="bi pwm-icon-rename"></i>
+                </button>
+                <button class="btn btn-sm btn-outline-primary"
+                        :title="t('appChecklist.editSites')" @click="store.enterEditMode(current.id)">
+                  <i class="bi bi-pencil-square"></i>
+                </button>
+                <button class="btn btn-sm btn-outline-danger"
+                        :title="t('appChecklist.delete')" @click="store.deletePersona(current.id)">
+                  <i class="bi bi-trash"></i>
+                </button>
+              </template>
+            </div>
           </div>
         </div>
 
         <!-- Content -->
         <div class="flex-grow-1 overflow-auto p-3" style="min-height:0;">
+          <div class="detail-compact-heading">
+            <h1 class="h5 mb-1">
+              {{ current ? current.name
+                  : t("appChecklist.selectPersona") }}
+              <span v-if="store.currentMode === 'edit'" class="badge bg-warning text-dark ms-1">
+                {{ t("appChecklist.editing") }}
+              </span>
+              <span v-else-if="current && !current.enabled" class="badge bg-secondary ms-1">
+                {{ t("appChecklist.inactive") }}
+              </span>
+            </h1>
+            <div v-if="store.currentMode === 'runtime' && current && !isAll"
+                 class="form-check form-switch text-white mb-1">
+              <input class="form-check-input" type="checkbox" role="switch"
+                     id="personaActiveSwitchCompact"
+                     :checked="current.enabled"
+                     @change="store.togglePersona(current.id)">
+              <label class="form-check-label small" for="personaActiveSwitchCompact">
+                {{ current.enabled ? t("personas.active") : t("personas.inactive") }}
+              </label>
+            </div>
+          </div>
           <!-- Edição (D8): buffer local, seções A→z com botões explícitos -->
           <template v-if="store.currentMode === 'edit'">
             <div class="mb-4">

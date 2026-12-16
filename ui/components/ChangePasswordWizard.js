@@ -82,6 +82,7 @@ export default {
         const newM2 = ref("");
         const newA = ref("");
         const newA2 = ref("");
+        const newPage = ref("admin"); // admin | master (par independente)
 
         const pre = computed(() => status.value?.preconditions);
         const stage = computed(() => status.value?.stage);
@@ -148,6 +149,14 @@ export default {
         const meterA = computed(() => scorePassword(newA.value));
         const reqMaster = computed(() => passwordRequirements(newM.value, newM2.value));
         const reqAdmin = computed(() => passwordRequirements(newA.value, newA2.value));
+        const adminNewOk = computed(() =>
+            meterA.value.ok && newA.value !== "" && newA.value === newA2.value);
+        const masterNewOk = computed(() =>
+            meterM.value.ok && newM.value !== "" && newM.value === newM2.value);
+        const twoNewPages = computed(() =>
+            !resumeMode.value && adminIncluded.value && masterIncluded.value);
+        const onMasterNewPage = computed(() =>
+            twoNewPages.value && !unify.value && newPage.value === "master");
 
         const formOk = computed(() => {
             if (busy.value || result.value || adminDone.value) return false;
@@ -155,14 +164,17 @@ export default {
             if (resumeMode.value) return masterOk.value && curMaster.value !== "";
             if (currentPhase.value === "senhas") return true;
             if (currentPhase.value !== "nova") return true;
-            if (masterIncluded.value && !(
-                meterM.value.ok && newM.value !== "" && newM.value === newM2.value
-            )) return false;
-            if (sameAsCurrent.value) return false;
-            // Unificada: a senha do admin É a nova da mestra (um par só).
-            if (adminIncluded.value && !unify.value && !(
-                meterA.value.ok && newA.value !== "" && newA.value === newA2.value
-            )) return false;
+            if (twoNewPages.value) {
+                if (unify.value) return masterNewOk.value && !sameAsCurrent.value;
+                if (newPage.value === "admin") return adminNewOk.value;
+                return masterNewOk.value && !sameAsCurrent.value;
+            }
+            if (adminIncluded.value && !unify.value) {
+                return adminNewOk.value;
+            }
+            if (masterIncluded.value) {
+                return masterNewOk.value && !sameAsCurrent.value;
+            }
             return true;
         });
 
@@ -257,76 +269,100 @@ export default {
             currentPhase.value = masterIncluded.value ? "backup" : "nova";
         }
 
-        // Prova da mestra ATUAL (sentinel) e — D-b — o MESMO string contra
-        // o gate do admin: passou nas duas = senha única (as duas mudam).
+        async function deriveCurrentKey(password) {
+            const params = await Api.get("/config/crypto-params");
+            phase.value = t("security.phase.derivingCurrent");
+            try {
+                const key = await CryptoUtil.deriveKey(
+                    password, params.salt_b64, params.iterations,
+                );
+                return CryptoUtil.toBase64(key);
+            } finally {
+                phase.value = "";
+            }
+        }
+
+        // Prova da mestra ATUAL (sentinel) — usada na retomada, no fallback
+        // sem admin e no divergente depois de a admin já ter sido provada.
         async function verifyMaster() {
             if (verifying.value || masterOk.value || !curMaster.value) return;
             verifying.value = true;
             errorMsg.value = "";
             try {
-                const params = await Api.get("/config/crypto-params");
-                phase.value = t("security.phase.derivingCurrent");
-                const key = await CryptoUtil.deriveKey(
-                    trimPasswordEdges(curMaster.value),
-                    params.salt_b64, params.iterations,
-                );
-                oldKeyB64 = CryptoUtil.toBase64(key);
-                phase.value = "";
+                const key = await deriveCurrentKey(trimPasswordEdges(curMaster.value));
                 await Api.post("/vault/password-switch/verify-master", {
-                    aes_key_b64: oldKeyB64,
+                    aes_key_b64: key,
                 });
+                oldKeyB64 = key;
                 masterOk.value = true;
                 if (resumeMode.value) {
                     // Retomada: conclui a mestra; nada de admin aqui.
                     advanceAfterCurrent();
-                    return;
-                }
-                try {
-                    await Api.post("/vault/password-switch/verify-admin", {
-                        admin_password: trimPasswordEdges(curMaster.value),
-                    });
-                    replicated.value = true;
-                    adminOk.value = true;
-                    samePassword.value = true;
-                    divergent.value = false;
-                } catch (e) {
-                    if (e.status === 401) {
-                        divergent.value = true; // pede a senha de admin
-                        samePassword.value = false;
-                    } else if (e.status === 409) {
-                        noAdmin.value = true;   // só a mestra existe
-                    } else {
-                        errorMsg.value = hintOf(e);
-                    }
                 }
             } catch (e) {
                 errorMsg.value = hintOf(e);
+                oldKeyB64 = "";
                 phase.value = "";
+            } finally {
+                verifying.value = false;
             }
-            verifying.value = false;
         }
 
-        // Prova da admin ATUAL (bcrypt) — caminho do divergente.
+        // Prova da admin ATUAL (bcrypt) — ordem do login: admin primeiro e,
+        // em seguida, tenta a MESMA senha como mestra (auto-unlock). Passou
+        // nas duas = senha única; 401 na mestra = divergente pede a mestra.
         async function verifyAdmin() {
             if (verifying.value || adminOk.value || !curAdmin.value) return;
             verifying.value = true;
             errorMsg.value = "";
+            const adminPwd = trimPasswordEdges(curAdmin.value);
             try {
-                await Api.post("/vault/password-switch/verify-admin", {
-                    admin_password: trimPasswordEdges(curAdmin.value),
-                });
+                try {
+                    await Api.post("/vault/password-switch/verify-admin", {
+                        admin_password: adminPwd,
+                    });
+                } catch (e) {
+                    if (e.status === 409) {
+                        noAdmin.value = true; // sem hash admin: só a mestra
+                    } else {
+                        errorMsg.value = hintOf(e);
+                    }
+                    return;
+                }
                 adminOk.value = true;
-            } catch (e) {
-                errorMsg.value = hintOf(e);
+                try {
+                    const key = await deriveCurrentKey(adminPwd);
+                    await Api.post("/vault/password-switch/verify-master", {
+                        aes_key_b64: key,
+                    });
+                    oldKeyB64 = key;
+                    masterOk.value = true;
+                    replicated.value = true;
+                    divergent.value = false;
+                    samePassword.value = true;
+                    curMaster.value = adminPwd;
+                } catch (e) {
+                    oldKeyB64 = "";
+                    masterOk.value = false;
+                    if (e.status === 401) {
+                        divergent.value = true;
+                        samePassword.value = false;
+                        curMaster.value = "";
+                    } else {
+                        errorMsg.value = hintOf(e);
+                    }
+                }
+            } finally {
+                verifying.value = false;
+                phase.value = "";
             }
-            verifying.value = false;
         }
 
         // Caminho principal: sempre o PAR novo (as duas atuais já provadas).
         // v4: o gate de 10 min é só atenção no início; se a sessão estiver
         // curta, o usuário renova (re-login) antes de criar o backup.
         async function continueFlow() {
-            if (!adminOk.value && !noAdmin.value) return;
+            if (!(masterOk.value && (adminOk.value || noAdmin.value))) return;
             if (!auth.expiresAt) await auth.checkSession();
             if (auth.remainingSeconds() < 600) {
                 renewalRemainingMin.value = Math.max(
@@ -430,6 +466,24 @@ export default {
             busy.value = false;
         }
 
+        function goMasterNew() {
+            if (!twoNewPages.value || unify.value || !adminNewOk.value) return;
+            newPage.value = "master";
+        }
+
+        function backToAdminNew() {
+            newPage.value = "admin";
+            confirmed.value = false;
+        }
+
+        function onNewSubmit() {
+            if (twoNewPages.value && !unify.value && newPage.value === "admin") {
+                goMasterNew();
+                return;
+            }
+            startConfirm();
+        }
+
         function startConfirm() {
             if (!formOk.value) return;
             errorMsg.value = "";
@@ -452,6 +506,7 @@ export default {
             backup.value = null;
             verified.value = null;
             currentPhase.value = "senhas";
+            newPage.value = "admin";
             confirmed.value = false;
             adminChanged.value = false;
         }
@@ -477,6 +532,7 @@ export default {
                     busy.value = false;
                     confirmed.value = false;
                     newA.value = newA2.value = "";
+                    newPage.value = "admin";
                     loadStatus();
                     return;
                 }
@@ -565,6 +621,7 @@ export default {
             busy.value = false;
             confirmed.value = false;
             newM.value = newM2.value = newA.value = newA2.value = "";
+            newPage.value = "admin";
             loadStatus();
         }
 
@@ -728,7 +785,10 @@ export default {
             steps, currentPhase, phaseIdx, formOk, curMaster, curAdmin,
             masterOk, adminOk, replicated, divergent, noAdmin, verifying,
             adminOnly, samePassword, masterIncluded, adminIncluded, unify,
-            sameAsCurrent, newM, newM2, newA, newA2, badgeClass, loadStatus,
+            sameAsCurrent, newM, newM2, newA, newA2, newPage, twoNewPages,
+            onMasterNewPage, adminNewOk, masterNewOk, goMasterNew,
+            backToAdminNew, onNewSubmit,
+            badgeClass, loadStatus,
             verifyMaster, verifyAdmin, continueFlow, startAdminOnly,
             createBackup, verifyBackup, backToBackup, backup, verified,
             operationId, maintenanceState, unlinkedSites, acknowledgeUnlinked,
@@ -908,57 +968,88 @@ export default {
                 }) }}
               </div>
 
-              <!-- Passo: senhas atuais (1 ou 2 provas reais — D-a/D-b) -->
+              <!-- Passo: senhas atuais — admin primeiro (ordem do login) -->
               <template v-if="currentPhase === 'senhas'">
                 <p class="text-secondary small">{{ t("security.intro") }}</p>
 
-                <div class="mb-2">
-                  <label class="form-label">{{ t("security.currentMaster") }}</label>
-                  <input type="password" class="form-control" v-model="curMaster"
-                         autocomplete="off" :disabled="verifying || masterOk" required>
-                </div>
-                <button class="btn btn-primary w-100 mb-2" :disabled="!curMaster || verifying || masterOk"
-                        @click="verifyMaster">
-                  {{ verifying
-                      ? t("security.verifying")
-                      : (masterOk ? t("security.masterVerified") : t("security.verifyMaster")) }}
-                </button>
+                <!-- Retomada: só a mestra/reconfirm -->
+                <template v-if="resumeMode">
+                  <div class="mb-2">
+                    <label class="form-label">{{ t("security.currentMaster") }}</label>
+                    <input type="password" class="form-control" v-model="curMaster"
+                           autocomplete="off" :disabled="verifying || masterOk" required>
+                  </div>
+                  <button class="btn btn-primary w-100 mb-2"
+                          :disabled="!curMaster || verifying || masterOk"
+                          @click="verifyMaster">
+                    {{ verifying
+                        ? t("security.verifying")
+                        : (masterOk ? t("security.masterVerified") : t("security.verifyMaster")) }}
+                  </button>
+                </template>
 
-                <div v-if="replicated" class="alert alert-success py-2 small mb-2">
-                  {{ t("security.replicated") }}
-                </div>
+                <template v-else>
+                  <!-- Administrador primeiro; depois tenta a mesma senha na mestra -->
+                  <template v-if="!noAdmin">
+                    <div class="mb-2">
+                      <label class="form-label">{{ t("security.currentAdmin") }}</label>
+                      <input type="password" class="form-control" v-model="curAdmin"
+                             autocomplete="off" :disabled="verifying || adminOk" required>
+                    </div>
+                    <button class="btn btn-primary w-100 mb-2"
+                            :disabled="!curAdmin || verifying || adminOk"
+                            @click="verifyAdmin">
+                      {{ verifying && !adminOk
+                          ? t("security.verifying")
+                          : (adminOk
+                              ? t("security.adminVerified")
+                              : t("security.verifyAdmin")) }}
+                    </button>
+                  </template>
 
-                <div v-else-if="noAdmin" class="alert alert-light border py-2 small mb-2">
-                  {{ t("security.noAdmin") }}
-                </div>
+                  <div v-if="noAdmin" class="alert alert-light border py-2 small mb-2">
+                    {{ t("security.noAdmin") }}
+                  </div>
 
-                <!-- Divergente: as DUAS atuais são obrigatórias (§4.2). -->
-                <div v-else-if="divergent && !adminOk" class="mb-2">
-                  <div class="alert alert-warning py-2 small">
+                  <!-- Divergente: aviso laranja + mestra atual -->
+                  <div v-if="divergent && !masterOk"
+                       class="alert alert-warning py-2 small mb-2">
                     {{ t("security.divergent") }}
                   </div>
-                  <label class="form-label">{{ t("security.currentAdmin") }}</label>
-                  <input type="password" class="form-control" v-model="curAdmin"
-                         autocomplete="off" :disabled="verifying" required>
-                  <button class="btn btn-primary w-100 mt-2" :disabled="!curAdmin || verifying"
-                          @click="verifyAdmin">
-                    {{ verifying ? t("security.verifying") : t("security.verifyAdmin") }}
-                  </button>
-                </div>
 
-                <!-- Todas as atuais provadas: par (principal) ou só-admin -->
-                <div v-if="replicated || adminOk || noAdmin">
-                  <div v-if="divergent && adminOk" class="alert alert-info py-2 small mb-2">
+                  <div v-if="replicated && masterOk"
+                       class="alert alert-success py-2 small mb-2">
+                    {{ t("security.replicated") }}
+                  </div>
+
+                  <template v-if="!masterOk && (noAdmin || adminOk)">
+                    <div class="mb-2">
+                      <label class="form-label">{{ t("security.currentMaster") }}</label>
+                      <input type="password" class="form-control" v-model="curMaster"
+                             autocomplete="off" :disabled="verifying" required>
+                    </div>
+                    <button class="btn btn-primary w-100 mb-2"
+                            :disabled="!curMaster || verifying" @click="verifyMaster">
+                      {{ verifying ? t("security.verifying") : t("security.verifyMaster") }}
+                    </button>
+                  </template>
+
+                  <div v-if="divergent && adminOk && masterOk"
+                       class="alert alert-info py-2 small mb-2">
                     {{ t("security.bothProven") }}
                   </div>
-                  <button class="btn btn-primary w-100 mt-2" @click="continueFlow">
-                    {{ t("security.continue") }}
-                  </button>
-                  <button v-if="!noAdmin" class="btn btn-outline-secondary w-100 mt-2"
-                          @click="startAdminOnly">
-                    {{ t("security.adminOnly") }}
-                  </button>
-                </div>
+
+                  <!-- Continuar/Só admin só com as duas provas completas -->
+                  <template v-if="masterOk && (adminOk || noAdmin)">
+                    <button class="btn btn-primary w-100 mt-2" @click="continueFlow">
+                      {{ t("security.continue") }}
+                    </button>
+                    <button v-if="!noAdmin" class="btn btn-outline-secondary w-100 mt-2"
+                            @click="startAdminOnly">
+                      {{ t("security.adminOnly") }}
+                    </button>
+                  </template>
+                </template>
               </template>
 
               <!-- Passo: backup forçado de personas+scripts -->
@@ -1050,7 +1141,7 @@ export default {
                   — {{ phase || t("security.new.preparing") }}
                 </div>
 
-                <form @submit.prevent="startConfirm">
+                <form @submit.prevent="onNewSubmit">
                   <!-- Retomada: a ATUAL prova a sessão (sem medidor/confirm) -->
                   <div class="mb-2" v-if="resumeMode">
                     <label class="form-label">{{ t("security.new.currentPassword") }}</label>
@@ -1059,42 +1150,79 @@ export default {
                   </div>
 
                   <template v-else>
-                    <div v-if="adminIncluded && masterIncluded" class="form-check mb-3">
-                      <input class="form-check-input" type="checkbox"
-                             id="wiz-same-pwd" v-model="samePassword" :disabled="busy">
-                      <label class="form-check-label small" for="wiz-same-pwd">
-                        {{ t("security.new.samePassword") }}
-                      </label>
-                    </div>
+                    <!-- Par admin+mestra: página 1 admin → página 2 mestra -->
+                    <template v-if="twoNewPages">
+                      <template v-if="onMasterNewPage">
+                        <PasswordPairFields v-model="newM" v-model:second="newM2"
+                                            :label="t('security.new.masterPassword')"
+                                            :confirm-label="t('security.new.confirmMaster')"
+                                            class="mb-3" :disabled="busy" />
+                        <div v-if="sameAsCurrent" class="alert alert-warning py-2 small">
+                          {{ t("security.new.sameAsCurrent") }}
+                        </div>
+                        <button v-if="!confirmed" type="button"
+                                class="btn btn-outline-secondary w-100 mb-2"
+                                :disabled="busy" @click="backToAdminNew">
+                          <i class="bi bi-arrow-left me-1"></i>{{ t("common.back") }}
+                        </button>
+                      </template>
 
-                    <PasswordPairFields v-if="unify"
-                                        v-model="newM" v-model:second="newM2"
-                                        :label="t('security.new.singlePassword')"
-                                        class="mb-3" :disabled="busy" />
+                      <template v-else>
+                        <div class="form-check mb-3">
+                          <input class="form-check-input" type="checkbox"
+                                 id="wiz-same-pwd" v-model="samePassword" :disabled="busy">
+                          <label class="form-check-label small" for="wiz-same-pwd">
+                            {{ t("security.new.samePassword") }}
+                          </label>
+                        </div>
+
+                        <PasswordPairFields v-if="unify"
+                                            v-model="newM" v-model:second="newM2"
+                                            :label="t('security.new.singlePassword')"
+                                            class="mb-3" :disabled="busy" />
+                        <template v-else>
+                          <PasswordPairFields v-model="newA"
+                                              v-model:second="newA2"
+                                              :label="t('security.new.adminPassword')"
+                                              :confirm-label="t('security.new.confirmAdmin')"
+                                              class="mb-2" :disabled="busy" />
+                          <div class="alert alert-light border py-2 small">
+                            {{ t("security.new.independentHint") }}
+                          </div>
+                        </template>
+
+                        <div v-if="unify" class="alert alert-info py-2 small">
+                          {{ t("security.new.unifyHint") }}
+                        </div>
+                        <div v-if="unify && sameAsCurrent" class="alert alert-warning py-2 small">
+                          {{ t("security.new.sameAsCurrent") }}
+                        </div>
+
+                        <button v-if="!unify" type="button"
+                                class="btn btn-primary w-100"
+                                :disabled="!formOk || busy" @click="goMasterNew">
+                          {{ t("security.continue") }}
+                        </button>
+                      </template>
+                    </template>
+
+                    <!-- Admin-only ou só mestra (sem página intermediária) -->
                     <template v-else>
                       <PasswordPairFields v-if="adminIncluded"
                                           v-model="newA" v-model:second="newA2"
                                           :label="t('security.new.adminPassword')"
                                           :confirm-label="t('security.new.confirmAdmin')"
                                           class="mb-2" :disabled="busy" />
-                      <PasswordPairFields v-if="masterIncluded"
-                                          v-model="newM" v-model:second="newM2"
-                                          :label="t('security.new.masterPassword')"
-                                          :confirm-label="t('security.new.confirmMaster')"
-                                          class="mb-3" :disabled="busy" />
+                      <template v-else-if="masterIncluded">
+                        <PasswordPairFields v-model="newM" v-model:second="newM2"
+                                            :label="t('security.new.masterPassword')"
+                                            :confirm-label="t('security.new.confirmMaster')"
+                                            class="mb-3" :disabled="busy" />
+                        <div v-if="sameAsCurrent" class="alert alert-warning py-2 small">
+                          {{ t("security.new.sameAsCurrent") }}
+                        </div>
+                      </template>
                     </template>
-
-                    <div v-if="unify" class="alert alert-info py-2 small">
-                      {{ t("security.new.unifyHint") }}
-                    </div>
-                    <div v-else-if="adminIncluded && masterIncluded"
-                         class="alert alert-light border py-2 small">
-                      {{ t("security.new.independentHint") }}
-                    </div>
-
-                    <div v-if="sameAsCurrent" class="alert alert-warning py-2 small">
-                      {{ t("security.new.sameAsCurrent") }}
-                    </div>
                   </template>
 
                   <!-- Confirmação explícita (D-d): nada roda sem este passo -->
@@ -1105,11 +1233,13 @@ export default {
                   </div>
 
                   <div class="d-flex gap-2">
-                    <button v-if="!confirmed" type="submit" class="btn btn-primary flex-fill"
+                    <button v-if="!confirmed
+                                  && !(twoNewPages && !unify && newPage === 'admin')"
+                            type="submit" class="btn btn-primary flex-fill"
                             :disabled="!formOk || busy">
                       {{ t("security.new.review") }}
                     </button>
-                    <template v-else>
+                    <template v-if="confirmed">
                       <button type="button" class="btn btn-danger flex-fill"
                               :disabled="busy || !formOk" @click="submit">
                         {{ busy ? (phase || t("security.new.executing")) : t("security.new.confirmSwap") }}

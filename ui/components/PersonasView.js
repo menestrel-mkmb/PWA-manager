@@ -106,24 +106,24 @@ export default {
             <button class="btn btn-sm btn-outline-secondary dropdown-toggle"
                     :class="{ show: showExportMenu }"
                     type="button" @click="toggleExportMenu">
-              {{ t("personas.export") }}
+              <i class="bi bi-upload me-1"></i>{{ t("personas.export") }}
             </button>
             <div class="dropdown-menu dropdown-menu-end"
                  :class="{ show: showExportMenu }">
               <button class="dropdown-item" type="button"
                       @click="exportPersonas(false)">
-                <i class="bi bi-download me-1"></i>{{ t("personas.exportOnly") }}
+                <i class="bi bi-upload me-1"></i>{{ t("personas.exportOnly") }}
               </button>
               <button class="dropdown-item" type="button"
                       @click="exportPersonas(true)">
-                <i class="bi bi-download me-1"></i>{{ t("personas.exportFull") }}
+                <i class="bi bi-upload me-1"></i>{{ t("personas.exportFull") }}
               </button>
             </div>
           </div>
           <button class="btn btn-sm btn-outline-secondary" type="button"
                   :title="t('personas.importTitle')"
                   @click="pickImportFile">
-            <i class="bi bi-upload me-1"></i>{{ t("personas.import") }}
+            <i class="bi bi-download me-1"></i>{{ t("personas.import") }}
           </button>
           <input ref="fileInput" type="file" accept="application/json,.json"
                  style="display: none" @change="onImportFile" />
@@ -135,7 +135,7 @@ export default {
           </button>
         </template>
 
-        <div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3">
+        <div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3 persona-grid">
           <!-- Balde All: fixo/destacado, sem ações destrutivas -->
           <div class="col" v-if="all">
             <div class="card persona-card h-100 border-secondary"
@@ -147,10 +147,13 @@ export default {
                   </h6>
                   <div class="d-flex align-items-center gap-2 flex-shrink-0">
                     <span class="badge bg-secondary">{{ siteCount(all) }}</span>
-                    <input class="form-check-input" type="checkbox"
-                           :checked="all.enabled"
-                           :title="t('personas.allTitle')"
-                           @click.stop @change="store.togglePersona(all.id)" />
+                    <label class="card-check-hit" :title="t('personas.allTitle')"
+                           @click.stop>
+                      <input class="form-check-input" type="checkbox"
+                             :checked="all.enabled"
+                             :aria-label="t('personas.allTitle')"
+                             @click.stop @change="store.togglePersona(all.id)" />
+                    </label>
                   </div>
                 </div>
                 <p class="card-text small text-secondary mb-0">
@@ -169,12 +172,18 @@ export default {
                   <h6 class="card-title mb-1 text-truncate">{{ p.name }}</h6>
                   <div class="d-flex align-items-center gap-2 flex-shrink-0">
                     <span class="badge bg-secondary">{{ siteCount(p) }}</span>
-                    <input class="form-check-input" type="checkbox"
-                           :checked="p.enabled"
+                    <label class="card-check-hit"
                            :title="p.enabled
                                ? t('personas.toggleEnable')
                                : t('personas.toggleDisable')"
-                           @click.stop @change="store.togglePersona(p.id)" />
+                           @click.stop>
+                      <input class="form-check-input" type="checkbox"
+                             :checked="p.enabled"
+                             :aria-label="p.enabled
+                                 ? t('personas.toggleEnable')
+                                 : t('personas.toggleDisable')"
+                             @click.stop @change="store.togglePersona(p.id)" />
+                    </label>
                   </div>
                 </div>
                 <p class="card-text small text-secondary mb-0">

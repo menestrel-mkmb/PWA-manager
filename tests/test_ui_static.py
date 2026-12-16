@@ -51,6 +51,7 @@ APP_JS = UI / "app.js"
 EXPIRED_MODAL = UI / "components" / "SessionExpiredModal.js"
 DASHBOARD_JS = UI / "components" / "Dashboard.js"
 DASHBOARD_STORE = UI / "stores" / "dashboard.js"
+ACTION_LOG = UI / "components" / "ActionLog.js"
 
 
 def test_api_js_emits_session_expired_signal() -> None:
@@ -1196,6 +1197,96 @@ def test_security_tab_hosts_password_switch_wizard() -> None:
     assert "useDashboardStore" in wizard, "store do dashboard (runApply) não importado"
 
 
+def test_password_switch_admin_first_and_two_new_password_pages() -> None:
+    """Ajustes do owner: provas atuais admin→mestra (como o login) e novas
+    senhas em páginas separadas admin→mestra quando independentes."""
+    wizard = (UI / "components" / "ChangePasswordWizard.js").read_text(
+        encoding="utf-8",
+    )
+    pt = _locale("pt-br.json")
+    en = _locale("en-us.json")
+
+    # Prova atual: admin primeiro; auto-tenta a mesma senha na mestra.
+    admin_block = wizard.split("async function verifyAdmin()", 1)[1].split(
+        "// Caminho principal", 1
+    )[0]
+    assert "/vault/password-switch/verify-admin" in admin_block
+    assert "/vault/password-switch/verify-master" in admin_block
+    assert "if (e.status === 409)" in admin_block
+    assert "noAdmin.value = true" in admin_block
+    assert "divergent.value = true" in admin_block
+    assert "samePassword.value = false" in admin_block
+    assert 'oldKeyB64 = ""' in admin_block
+    assert "curMaster.value = adminPwd" in admin_block
+    assert "adminOk.value = true" in admin_block
+
+    senhas = wizard.split("currentPhase === 'senhas'")[1].split(
+        "Passo: backup", 1
+    )[0]
+    normal_senhas = senhas.split("<template v-else>", 1)[1]
+    assert normal_senhas.index("security.currentAdmin") < normal_senhas.index(
+        "security.currentMaster"
+    ), "ordem admin→mestra violada na prova atual"
+    assert 'v-if="!noAdmin"' in senhas
+    assert "verifyAdmin" in senhas and "verifyMaster" in senhas
+    assert "alert alert-warning" in senhas and 't("security.divergent")' in senhas
+    assert "security.adminVerified" in senhas
+    assert "masterOk && (adminOk || noAdmin)" in wizard
+    assert "if (!(masterOk.value && (adminOk.value || noAdmin.value))) return;" in wizard
+    assert "function startAdminOnly() {\n            if (!adminOk.value) return;" in wizard
+    assert 'v-if="resumeMode"' in senhas
+
+    # Novas senhas: páginas separadas admin → mestra no par independente.
+    assert 'const newPage = ref("admin")' in wizard
+    assert "twoNewPages" in wizard and "onMasterNewPage" in wizard
+    for fn in ("goMasterNew", "backToAdminNew", "onNewSubmit"):
+        assert f"function {fn}()" in wizard
+    nova = wizard.split("currentPhase === 'nova'")[1].split(
+        "<!-- Confirmação", 1
+    )[0]
+    assert '<template v-if="twoNewPages">' in nova
+    assert '<template v-if="onMasterNewPage">' in nova
+    assert nova.index("onMasterNewPage") < nova.index("security.new.adminPassword")
+    assert 't("security.continue")' in nova
+    assert 't("common.back")' in nova and "backToAdminNew" in nova
+    assert '<button v-if="!confirmed" type="button"' in nova, (
+        "Voltar de navegação da página mestra duplicado na confirmação"
+    )
+    assert "function backToAdminNew() {\n            newPage.value = \"admin\";\n            confirmed.value = false;\n        }" in wizard
+    assert "security.new.samePassword" in nova
+    assert "security.new.singlePassword" in nova
+    assert "security.new.adminPassword" in nova
+    assert "security.new.masterPassword" in nova
+    assert "security.new.independentHint" in nova
+    assert "sameAsCurrent" in nova
+    assert "adminOnly" in wizard and "noAdmin" in wizard
+    reset = wizard.split("function resetCurrentProof()", 1)[1].split(
+        "async function submit()", 1
+    )[0]
+    assert 'newPage.value = "admin"' in reset
+    submit_block = wizard.split("async function submit()", 1)[1].split(
+        "function backToLogin()", 1
+    )[0]
+    assert submit_block.count('newPage.value = "admin"') >= 2
+
+    assert pt["security.divergent"] == (
+        "Senha de administrador correta — a senha mestra é DIFERENTE. "
+        "Informe-a: as duas são obrigatórias nesta troca."
+    )
+    assert en["security.divergent"] == (
+        "Administrator password is correct — the master password is DIFFERENT. "
+        "Enter it: both are required for this switch."
+    )
+    assert pt["security.new.singlePassword"] == (
+        "Nova senha única (administrador e mestra)"
+    )
+    assert en["security.new.singlePassword"] == (
+        "New single password (administrator and master)"
+    )
+    assert pt["security.adminVerified"] == "Senha de administrador verificada"
+    assert en["security.adminVerified"] == "Administrator password verified"
+
+
 def test_password_switch_derives_from_new_and_proves_replicated_admin() -> None:
     """§2.1/§2.2/§2.3 (rev. 2026-11-03): a chave nova não pode sair da
     mestra ATUAL; o admin replicado é provado pelo mesmo string da mestra;
@@ -1339,6 +1430,365 @@ def test_auth_honest_login_and_trim() -> None:
     )
 
 
+def test_auth_error_tone_warning_for_divergent_master() -> None:
+    """Aviso laranja no login quando admin OK e mestra diferente; senha de
+    admin errada/outros erros continuam vermelhos."""
+    auth = AUTH_JS.read_text(encoding="utf-8")
+    unlock = UNLOCK_VIEW.read_text(encoding="utf-8")
+    login = (UI / "components" / "LoginView.js").read_text(encoding="utf-8")
+
+    assert 'const errorTone = ref("danger")' in auth
+    assert "errorTone, currentView" in auth
+    login_block = auth.split("async function login(password)", 1)[1].split(
+        "async function postDerivedKey", 1
+    )[0]
+    assert "errorTone.value = \"warning\"" in login_block
+    assert "errorTone.value = \"danger\"" in login_block
+    assert "if (e.status === 401)" in login_block
+    assert 't("login.masterDifferent")' in login_block
+    # resets relevantes
+    for fn in ("backToLogin", "ackSessionExpired", "onLockComplete"):
+        block = auth.split(f"function {fn}()", 1)[1].split("}", 1)[0]
+        assert 'errorTone.value = "danger"' in block, f"{fn} não resetou o tom"
+    unlock_block = auth.split("async function unlock(", 1)[1].split(
+        "function enterLockingMode", 1
+    )[0]
+    assert unlock_block.count('errorTone.value = "danger"') >= 2
+
+    assert "auth.errorTone === 'warning' ? 'alert-warning' : 'alert-danger'" in unlock
+    assert "auth.errorTone === 'warning' ? 'alert-warning' : 'alert-danger'" in login
+    assert "attemptHint" in unlock
+
+
+def test_responsive_tokens_targets_safe_area_and_motion() -> None:
+    """responsive-ui D10/D11: viewport-fit, tokens de contraste, alvos ≥44px,
+    foco visível, reduced motion e helpers de safe-area."""
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    assert "viewport-fit=cover" in html
+    for token in (
+        "--pwm-text-secondary: #adb5bd",
+        "--pwm-danger-text: #ff8a92",
+        "--pwm-field-border: #7c858f",
+        "--pwm-disabled-text: #9aa4ae",
+        "env(safe-area-inset-top",
+        "env(safe-area-inset-bottom",
+        "env(safe-area-inset-left",
+    ):
+        assert token in html, f"token ausente: {token}"
+    assert ":focus-visible" in html and "outline: 2px solid" in html
+    assert "outline-offset: 2px" in html
+    assert "prefers-reduced-motion: reduce" in html
+    assert "transition-duration: 0.01ms !important" in html
+    assert ".btn:disabled" in html and "background-color: transparent !important" in html
+    assert ".form-control, .form-select" in html
+    assert "min-height: 44px" in html
+    assert ".persona-item { min-height: 44px; }" in html
+    assert ".card-check-hit, .row-check-hit" in html
+    assert "min-width: 44px; min-height: 44px;" in html
+    assert ".safe-bottom" in html
+
+
+def test_responsive_shell_two_modes_and_actions_sheet() -> None:
+    """responsive-ui D1–D5: shell desktop/compacto, AppActions única por
+    breakpoint, taskbar/rail, sheet acessível e subnavegação inline."""
+    dash = DASHBOARD_JS.read_text(encoding="utf-8")
+    actions = (UI / "components" / "AppActions.js").read_text(encoding="utf-8")
+    persona_side = (UI / "components" / "PersonaSidebar.js").read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    assert 'window.matchMedia("(max-width: 1023.98px)")' in dash
+    assert "addEventListener(\"change\"" in dash and "removeEventListener(\"change\"" in dash
+    assert "onUnmounted" in dash
+    assert '<AppActions variant="header" />' in dash
+    assert '<AppActions v-if="isCompact && actionsOpen" variant="sheet"' in dash
+    assert "compact-appbar" in dash and "compact-nav" in dash
+    assert "selectTab('personas')" in dash and "selectTab('seguranca')" in dash
+    assert "aria-current" in dash
+    assert "aria-controls=\"pwm-actions-sheet\"" in dash
+    assert ":aria-expanded=\"actionsOpen" in dash
+    assert "store.selectPersonaCatalog()" in dash and "store.selectEstadoAtual()" in dash
+    assert "!store.installMode" in dash
+    assert "selectPersonaCatalog" in persona_side and "selectEstadoAtual" in persona_side
+    assert 'v-if="!isCompact && store.mainTab !== \'seguranca\'"' in dash
+    # a sidebar desktop continua montando os 3 wrappers
+    for comp in ("PersonaSidebar", "ScriptsSidebar", "AddonsSidebar"):
+        assert f"<{comp} v-" in dash
+
+    # ações globais no componente compartilhado
+    for key in ("syncSites", "LocaleSwitch", "SecureLockBtn", "dashboard.cancelEdit"):
+        assert key in actions, f"ação global ausente: {key}"
+    assert 'role="dialog"' in actions and 'aria-modal="true"' in actions
+    assert "@click.self" in actions
+    assert 'e.key === "Escape"' in actions
+    assert "previousFocus" in actions and "focus()" in actions
+    assert "confirmLock" in (UI / "components" / "SecureLockBtn.js").read_text(
+        encoding="utf-8"
+    )
+    assert "SecureLockBtn" in actions and ":confirm-lock=\"true\"" in actions
+
+    # CSS compacto, sheet, safe-area e variante landscape curto
+    assert ".compact-appbar" in html
+    assert ".compact-nav-inner" in html and "max-width: 600px" in html
+    assert ".actions-sheet" in html and "90dvh" in html
+    assert "max-width: 1023.98px" in html
+    assert "max-height: 480px" in html and "orientation: landscape" in html
+    assert "width: calc(72px + var(--pwm-safe-left))" in html
+    assert ".persona-subnav" in html and ".pwm-segmented" in html
+    assert ".persona-grid > .col" in html
+    # wrapper do Dashboard não herda .container do Bootstrap (sem :has())
+    app = APP_JS.read_text(encoding="utf-8")
+    assert '<main class="flow-container"' in app
+    assert ":class=\"auth.currentView === 'Dashboard' ? 'pwm-shell-container' : 'container'\"" in app
+    assert "main.pwm-shell-container" in html
+    assert "flow-container:has(" not in html and ":has(> .pwm-shell" not in html
+    assert "max-width: none;" in html
+    assert "padding-left: 0;" in html and "padding-right: 0;" in html
+    assert ".catalog-tools, .catalog-actions { flex-wrap: wrap; max-width: 100%; }" in html
+
+
+def test_detail_context_compact_appbar_and_script_hierarchy() -> None:
+    """responsive-ui D6/D7: app bar contextual, H1 no corpo, menu overflow e
+    hierarquia compacta do detalhe de Script."""
+    dash = DASHBOARD_JS.read_text(encoding="utf-8")
+    detail_lib = (UI / "lib" / "detailContext.js").read_text(encoding="utf-8")
+    scripts = SCRIPTS_VIEW.read_text(encoding="utf-8")
+    addons = ADDONS_VIEW.read_text(encoding="utf-8")
+    checklist = APP_CHECKLIST.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    assert "provide(\"pwmDetailContext\", detailContext)" in dash
+    assert "useDetailContext" in detail_lib and "onUnmounted" in detail_lib
+    for src in (scripts, addons, checklist):
+        assert "useDetailContext" in src
+    assert "detail-compact-heading" in scripts
+    assert "detail-compact-heading" in addons
+    assert "detail-compact-heading" in checklist
+    for src in (scripts, addons, checklist):
+        assert "detail-header" in src
+        assert "detail-header-row" in src
+        assert "detail-header-left" in src
+        assert "detail-header-main" in src
+        assert "detail-header-actions" in src
+    assert "detail-header-title" not in addons
+    assert '<i class="bi bi-puzzle me-1"></i>' not in addons
+
+    # Addons: modo global no catálogo (#tools), não no detalhe; ações no
+    # overflow compacto via detailContext
+    assert '<template #tools>' in addons
+    assert addons.index('<template #tools>') < addons.index('toggleMode(\'dialog\')')
+    assert addons.count('@click="toggleMode(') == 2
+    assert "store.downloadAddonEnvelope(configSource.value)" in addons
+    assert "configSource.value)" in addons
+    assert "pickImport" in addons
+    assert 'id: "download"' in addons and 'id: "load"' in addons
+    assert "bi-download" in addons and "bi-upload" in addons
+
+    # app bar contextual
+    assert "detailContext" in dash
+    assert "compact-detail-bar" in dash and "compact-detail-title" in dash
+    assert ":aria-label=\"t('common.back')\"" in dash
+    assert "aria-haspopup=\"menu\"" in dash
+    assert "aria-controls=\"pwm-detail-menu\"" in dash
+    assert 'role="menu"' in dash and 'role="menuitem"' in dash
+    assert "detail-menu-divider" in dash
+    assert "runDetailAction" in dash and "detailContext.onBack" in dash
+    assert "detailContext.edit.active" in dash and "common.cancel" in dash and "common.save" in dash
+    # ações contextuais reutilizam handlers existentes
+    assert "openEdit" in scripts and "removeScript" in scripts
+    assert "enterEditMode" in checklist and "deletePersona" in checklist
+    assert "renameCurrent" in checklist
+    # menu/foco/escape
+    assert "e.key === \"Escape\"" in dash and "closeDetailMenu(true)" in dash
+    assert '[role="menuitem"]:not(:disabled)' in dash
+
+    # CSS compartilhado de header: esquerda flexível/truncada, ações fixas
+    assert ".detail-header-row" in html
+    assert "flex: 1 1 auto; min-width: 0;" in html
+    assert ".detail-header-actions" in html
+    assert "flex: 0 0 auto; flex-shrink: 0;" in html
+    assert ".detail-title" in html and "text-overflow: ellipsis;" in html
+    assert ".pwm-shell.is-compact .detail-header {" in html
+
+    # D7: template rebaixado, seleção e lote compactos
+    assert "scripts-template-row" in scripts
+    assert "scripts-template-add-btn" not in scripts
+    assert "template-add-btn" in scripts and "template-remove-btn" in scripts
+    assert "scripts.templateAddShort" in scripts and "scripts.templateAdd" in scripts
+    assert "scripts-selection-bar" in scripts and "scripts-select-all" in scripts
+    assert "scripts.addSelectedShort" in scripts and "scripts.removeSelectedShort" in scripts
+    assert "scripts-detail-list" in scripts
+    assert ".detail-compact-heading" in html
+    assert ".compact-only" in html
+    assert "-webkit-line-clamp: 2" in html
+    assert ".scripts-template-row .template-add-btn" in html
+    assert "padding-bottom: calc(1.5rem + var(--pwm-safe-bottom))" in html
+
+
+def test_script_modal_sheet_and_preference_editor() -> None:
+    """responsive-ui D8: sheet compacto, textarea de descrição, contador,
+    cards de pref com labels, switch booleano, trash 44px e footer 50/50."""
+    view = SCRIPTS_VIEW.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+    en = _locale("en-us.json")
+    pt = _locale("pt-br.json")
+
+    assert "script-modal-backdrop" in view and "pwm-modal script-modal" in view
+    assert 'role="dialog"' in view and 'aria-modal="true"' in view
+    assert "script-modal-handle" in view
+    assert 'aria-labelledby="script-modal-title"' in view
+    assert '<textarea id="script-modal-description" rows="2"' in view
+    assert 't("scripts.modal.newTitle")' in view and 't("scripts.modal.editTitle")' in view
+    assert 't("scripts.modal.prefs")' in view
+    assert "modal.rows.length" in view
+    assert 't("scripts.modal.addPref")' in view
+    for label in ("scripts.modal.keyLabel", "scripts.modal.typeLabel",
+                  "scripts.modal.valueLabel"):
+        assert label in view
+    assert 'autocapitalize="off"' in view and 'autocorrect="off"' in view
+    assert 'spellcheck="false"' in view
+    assert ":inputmode=\"r.type === 'integer' ? 'numeric' : null\"" in view
+    assert 'type="checkbox" role="switch"' in view
+    assert "setBool(r, $event)" in view
+    assert 't("scripts.modal.enabled")' in view and 't("scripts.modal.disabled")' in view
+    assert "pref-bool-literal" in view
+    assert 'aria-label="t(\'scripts.modal.removePref\')"' in view.replace(
+        ':aria-label="t(\'scripts.modal.removePref\')"', 'aria-label="t(\'scripts.modal.removePref\')"'
+    )
+    assert 'bi-trash' in view and "bi-x-lg" not in view.split("script-modal")[1]
+    assert 'value="text"' in view and 'value="integer"' in view and 'value="boolean"' in view
+    assert "pref-card" in view and "pref-grid" in view and "pref-switch" in view
+    assert "visualViewport" in view and "removeEventListener(\"resize\"" in view
+    assert "script-modal-footer" in view
+    assert "script.title" not in view
+    assert pt["scripts.modal.prefs"] == "Preferências (about:config)"
+    assert en["scripts.modal.enabled"] == "Enabled"
+
+    # CSS: sheet full-width embaixo + grid 2 colunas + fallback <360 + safe-area
+    assert ".script-modal-backdrop { align-items: flex-end; padding: 0; }" in html
+    assert "border-radius: 1rem 1rem 0 0;" in html
+    assert "grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);" in html
+    assert "@media (max-width: 359.98px)" in html
+    assert ".pref-remove-btn" in html and "width: 44px; height: 44px;" in html
+    assert ".pref-switch" in html and ".pref-mono" in html
+    assert ".script-modal-footer .btn { flex: 1 1 0; min-height: 48px; }" in html
+    assert "var(--pwm-safe-bottom)" in html
+    assert "var(--pwm-vvh" in html
+
+
+def test_log_lives_in_security_tab_only() -> None:
+    """responsive-ui D9: sem log-panel global; painel recolhível na aba
+    Segurança, empurrando o conteúdo, com copiar/limpar e clearLog local."""
+    dash = DASHBOARD_JS.read_text(encoding="utf-8")
+    log = ACTION_LOG.read_text(encoding="utf-8")
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    assert '<div class="log-panel">' not in dash
+    assert ".log-panel" not in html and "log-panel " not in dash
+    assert "--log-h" not in html
+    assert 'v-if="store.mainTab === \'seguranca\'" class="security-log-panel"' in dash
+    assert '<ActionLog embedded />' in dash
+    assert "logOpen = ref(false)" in dash
+    assert 'aria-controls="security-log-body"' in dash
+    assert ":aria-expanded=\"logOpen" in dash
+    assert "copyLog" in dash and "navigator.clipboard" in dash
+    assert "document.execCommand(\"copy\")" in dash
+    assert "store.clearLog()" in dash
+    assert 't("actionLog.debugTitle")' in dash
+    assert 't("actionLog.copy")' in dash and 't("actionLog.clear")' in dash
+
+    assert "embedded" in log
+    assert 'v-if="!embedded"' in log
+    assert "actionLog.title" in log
+
+    assert "function clearLog()" in store and "log.value = []" in store
+    assert "clearLog," in store
+    assert 'Api.delete("/logs' not in store and '"/log"' not in store
+
+    assert ".security-log-panel" in html
+    assert ".security-log-body" in html and "min(220px, 35dvh)" in html
+    assert "min(120px, 30dvh)" in html
+    assert "overflow-wrap: anywhere" in html
+    assert "font-size: 12px" in html and "line-height: 1.5" in html
+    assert "min-height: 48px" in html
+
+
+def test_compact_container_sync_breakpoint_and_defensive_css() -> None:
+    """Container do Dashboard sem .container, isCompact síncrono no primeiro
+    paint e CSS defensivo contra overflow em 320–700px."""
+    app = APP_JS.read_text(encoding="utf-8")
+    dash = DASHBOARD_JS.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    assert "class=\"container flow-container\"" not in app
+    assert "class=\"flow-container\"" in app
+    assert "'pwm-shell-container' : 'container'" in app
+    assert 'const compactQuery = window.matchMedia("(max-width: 1023.98px)");' in dash
+    assert "const isCompact = ref(compactQuery.matches);" in dash
+    assert "const isCompact = ref(false);" not in dash
+    assert 'compactQuery.addEventListener("change", onCompactChange)' in dash
+    assert 'compactQuery.removeEventListener("change", onCompactChange)' in dash
+    assert "onUnmounted" in dash
+
+    # desktop ≥1024 preserva larguras do container Bootstrap
+    assert "main.pwm-shell-container {" in html
+    assert "@media (min-width: 1024px)" in html
+    assert "main.pwm-shell-container { max-width: 960px; }" in html
+    assert "main.pwm-shell-container { max-width: 1140px; }" in html
+    assert "main.pwm-shell-container { max-width: 1320px; }" in html
+    assert "main.container.flow-container" not in html
+
+    # compacto full-width defensivo
+    assert ".pwm-shell {\n            width: 100%; max-width: 100%; min-width: 0;\n        }" in html
+    assert "width: 100%; max-width: 100%; min-width: 0;" in html
+    assert ".compact-brand > span {" in html
+    assert "text-overflow: ellipsis; white-space: nowrap;" in html
+    assert "overflow-x: hidden" not in html
+
+
+def test_catalog_export_import_icons_convention() -> None:
+    """Convenção do owner: Exportar = bi-upload; Importar = bi-download."""
+    personas = PERSONAS_VIEW.read_text(encoding="utf-8")
+    scripts = SCRIPTS_VIEW.read_text(encoding="utf-8")
+
+    assert '<i class="bi bi-upload me-1"></i>{{ t("personas.export") }}' in personas
+    assert 'bi-upload me-1"></i>{{ t("personas.exportOnly") }}' in personas
+    assert 'bi-upload me-1"></i>{{ t("personas.exportFull") }}' in personas
+    assert 'bi-download me-1"></i>{{ t("personas.import") }}' in personas
+    assert personas.count("bi-download") == 1
+
+    assert 'bi-upload me-1"></i>{{ t("scripts.export") }}' in scripts
+    assert 'bi-download me-1"></i>{{ t("scripts.import") }}' in scripts
+    assert 'bi-download me-1"></i>{{ t("scripts.importJson") }}' in scripts
+
+
+def test_edit_and_rename_icons_convention() -> None:
+    """Editar = lápis em papel (bi-pencil-square); Renomear = glifo local
+    'a' + cursor de texto (pwm-icon-rename), inclusive no overflow compacto."""
+    checklist = APP_CHECKLIST.read_text(encoding="utf-8")
+    scripts = SCRIPTS_VIEW.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+
+    assert ".pwm-icon-rename" in html
+    assert '.pwm-icon-rename::before' in html
+    assert 'content: "a";' in html
+    assert '.pwm-icon-rename::after' in html
+    assert 'content: "\\f2e2";' in html
+    assert "font-family: bootstrap-icons !important;" in html
+
+    assert checklist.count('icon: "pwm-icon-rename"') == 1
+    assert checklist.count('icon: "bi-pencil-square"') == 1
+    assert checklist.count('<i class="bi pwm-icon-rename"></i>') == 1
+    assert checklist.count('<i class="bi bi-pencil-square"></i>') == 1
+    assert "bi-list-check" not in checklist
+    assert 'class="bi bi-pencil"' not in checklist
+    assert "pwm-icon-rename" not in scripts
+    assert scripts.count('icon: "bi-pencil-square"') == 1
+    assert '<i class="bi bi-pencil-square me-1"></i>' in scripts
+    assert 'class="bi bi-pencil me-1"' not in scripts
+
+
 def test_ui_index_has_no_remote_assets() -> None:
     """A UI abre offline e não executa código de CDN (senha mestra)."""
     html = (UI / "index.html").read_text(encoding="utf-8")
@@ -1456,9 +1906,12 @@ def test_locale_switch_mounted() -> None:
     switch = LOCALE_SWITCH.read_text(encoding="utf-8")
     html = (UI / "index.html").read_text(encoding="utf-8")
 
+    actions = (UI / "components" / "AppActions.js").read_text(encoding="utf-8")
     assert "LocaleSwitch" in app and "<LocaleSwitch />" in app
-    assert "LocaleSwitch" in dash and "<LocaleSwitch />" in dash
+    assert "AppActions" in dash and "<AppActions" in dash
+    assert "LocaleSwitch" in actions and "<LocaleSwitch />" in actions
     assert "./components/LocaleSwitch.js" in html
+    assert "./components/AppActions.js" in html
     assert "aria-pressed" in switch and "<svg" in switch
     assert "setLocale('pt-BR')" in switch and "setLocale('en-US')" in switch
 

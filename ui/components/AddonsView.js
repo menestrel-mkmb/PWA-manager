@@ -9,6 +9,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
 import { useDialogStore } from "../stores/dialog.js";
+import { useDetailContext } from "../lib/detailContext.js";
 import { t } from "../lib/i18n.js";
 import CatalogView from "./CatalogView.js";
 
@@ -517,6 +518,35 @@ export default {
             return t("addons.hint.capture");
         }
 
+        const detail = computed(() => {
+            if (!item.value) return null;
+            const actions = [];
+            if (!isStorageless.value) {
+                actions.push({
+                    id: "download",
+                    label: t("addons.downloadJson"),
+                    icon: "bi-download",
+                    disabled: running.value || !configSource.value,
+                    onClick: () => store.downloadAddonEnvelope(configSource.value),
+                });
+                actions.push({
+                    id: "load",
+                    label: t("addons.loadJson"),
+                    icon: "bi-upload",
+                    disabled: running.value,
+                    onClick: pickImport,
+                });
+            }
+            return {
+                title: item.value.addon_name,
+                description: "",
+                onBack: closeDetail,
+                actions,
+                edit: { active: false },
+            };
+        });
+        useDetailContext(() => detail.value);
+
         return {
             store, dialog, importInput, importedEnvelope,
             item, rows, running,
@@ -551,6 +581,29 @@ export default {
                      :empty="!store.addonsList.length"
                      empty-icon="bi-puzzle"
                      :empty-text="t('addons.empty')">
+          <template #tools>
+            <!-- Modo global de instalação vive no catálogo, como os toggles
+                 globais de Personas (evita duplicata no detalhe). -->
+            <div class="btn-group btn-group-sm" role="group"
+                 :aria-label="t('addons.mode.aria')">
+              <button type="button"
+                      class="btn"
+                      :class="store.addonInstallMode === 'dialog'
+                          ? 'btn-success' : 'btn-outline-success'"
+                      :title="t('addons.mode.dialogTitle')"
+                      @click="toggleMode('dialog')">
+                <i class="bi bi-window-dock me-1"></i>{{ t("addons.mode.dialog") }}
+              </button>
+              <button type="button"
+                      class="btn"
+                      :class="store.addonInstallMode === 'silent'
+                          ? 'btn-warning' : 'btn-outline-warning'"
+                      :title="t('addons.mode.silentTitle')"
+                      @click="toggleMode('silent')">
+                <i class="bi bi-shield-lock me-1"></i>{{ t("addons.mode.silent") }}
+              </button>
+            </div>
+          </template>
           <div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3">
             <div class="col" v-for="a in store.sortedAddons" :key="a.addon_id">
               <button type="button"
@@ -576,38 +629,18 @@ export default {
 
       <!-- ========================================================== Detalhe -->
       <template v-else>
-        <div class="px-3 pt-2 border-bottom flex-shrink-0">
-          <div class="d-flex align-items-center justify-content-between gap-2 flex-wrap mb-1">
-            <div class="d-flex align-items-center gap-2 min-w-0">
+        <div class="detail-header px-3 pt-2 border-bottom flex-shrink-0">
+          <div class="detail-header-row mb-1">
+            <div class="detail-header-left">
               <button class="btn btn-sm btn-outline-secondary flex-shrink-0"
                       :disabled="running" @click="closeDetail">
                 <i class="bi bi-arrow-left me-1"></i>{{ t("common.back") }}
               </button>
-              <span class="small fw-semibold text-truncate">
-                <i class="bi bi-puzzle me-1"></i>{{ item.addon_name }}
-              </span>
-            </div>
-            <div class="d-flex gap-2 flex-wrap align-items-center">
-              <!-- Instalação: modo padrão (diálogo 1-a-1) × silencioso (policy) -->
-              <div class="btn-group btn-group-sm" role="group"
-                   :aria-label="t('addons.mode.aria')">
-                <button type="button"
-                        class="btn"
-                        :class="store.addonInstallMode === 'dialog'
-                            ? 'btn-success' : 'btn-outline-success'"
-                        :title="t('addons.mode.dialogTitle')"
-                        @click="toggleMode('dialog')">
-                  <i class="bi bi-window-dock me-1"></i>{{ t("addons.mode.dialog") }}
-                </button>
-                <button type="button"
-                        class="btn"
-                        :class="store.addonInstallMode === 'silent'
-                            ? 'btn-warning' : 'btn-outline-warning'"
-                        :title="t('addons.mode.silentTitle')"
-                        @click="toggleMode('silent')">
-                  <i class="bi bi-shield-lock me-1"></i>{{ t("addons.mode.silent") }}
-                </button>
+              <div class="detail-header-main">
+                <h6 class="detail-title">{{ item.addon_name }}</h6>
               </div>
+            </div>
+            <div class="detail-header-actions">
               <button v-if="!isStorageless" class="btn btn-sm btn-outline-success"
                       :disabled="running || !configSource"
                       :title="configSource
@@ -621,6 +654,12 @@ export default {
                 <i class="bi bi-upload me-1"></i>{{ t("addons.loadJson") }}
               </button>
             </div>
+          </div>
+        </div>
+
+        <div class="flex-grow-1 overflow-auto p-3" style="min-height:0;">
+          <div class="detail-compact-heading">
+            <h1 class="h5 mb-2">{{ item.addon_name }}</h1>
           </div>
           <div v-if="configSource" class="small text-secondary mb-2">
             <span v-if="importedEnvelope">
@@ -637,9 +676,6 @@ export default {
               </span>
             </span>
           </div>
-        </div>
-
-        <div class="flex-grow-1 overflow-auto p-3" style="min-height:0;">
           <div v-if="rows.filter(p => p.in_use).length"
                class="alert alert-warning py-2 small mb-2">
             <i class="bi bi-exclamation-triangle-fill me-1"></i>
@@ -678,9 +714,13 @@ export default {
 
             <div v-for="p in groupInstalled" :key="p.profile_id" class="app-row"
                  :title="rowHint(p)">
-              <input v-if="!isStorageless" type="checkbox" :value="p.profile_id"
-                     v-model="selInstalled"
-                     :disabled="running || p.in_use || p.archived || !p.has_store" />
+              <label v-if="!isStorageless" class="row-check-hit"
+                     :aria-label="profileLabel(p)">
+                <input type="checkbox" :value="p.profile_id"
+                       v-model="selInstalled"
+                       :aria-label="profileLabel(p)"
+                       :disabled="running || p.in_use || p.archived || !p.has_store" />
+              </label>
               <span class="app-name" :title="p.profile_id">{{ profileLabel(p) }}</span>
               <span class="badge" :class="badgeFor(p)"
                     style="font-size:0.65rem;">{{ labelFor(p) }}</span>
@@ -769,9 +809,12 @@ export default {
 
             <div v-for="p in groupNew" :key="p.profile_id" class="app-row"
                  :title="rowHint(p)">
-              <input type="checkbox" :value="p.profile_id" v-model="selNew"
-                     :disabled="running || p.in_use || p.archived
-                         || p.state === 'awaiting'" />
+              <label class="row-check-hit" :aria-label="profileLabel(p)">
+                <input type="checkbox" :value="p.profile_id" v-model="selNew"
+                       :aria-label="profileLabel(p)"
+                       :disabled="running || p.in_use || p.archived
+                           || p.state === 'awaiting'" />
+              </label>
               <span class="app-name" :title="p.profile_id">{{ profileLabel(p) }}</span>
               <span class="badge" :class="badgeFor(p)"
                     style="font-size:0.65rem;">{{ labelFor(p) }}</span>
