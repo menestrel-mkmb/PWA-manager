@@ -6,7 +6,7 @@ Um gerenciador modular para o "PWAs for Firefox" que facilita a separação de p
 
 O PWA Manager não é um navegador nem um instalador de PWAs: ele mantém um banco de dados local como fonte de verdade, reconcilia o estado desejado com o filesystem do `firefoxpwa` e protege os dados dos Profiles com criptografia **zero-knowledge** — a **Senha mestra** nunca sai do navegador; apenas a chave derivada (32 bytes) é enviada ao servidor local.
 
-- **Interface web**: `http://127.0.0.1:8765` (somente loopback), dark theme, responsiva (desktop, tablet e mobile) e disponível em `pt-BR` e `en-US`.
+- **Interface web**: `http://127.0.0.1:8765` (somente loopback), temas escuro e claro (Sistema, Escuro ou Claro), responsiva (desktop, tablet e mobile) e disponível em `pt-BR` e `en-US`.
 - **CLI**: `pwm` para automação, diagnóstico, backup, recuperação e operações de serviço.
 - **Serviço**: unidade `systemd --user`, sem `sudo`, um serviço por usuário Linux.
 
@@ -99,7 +99,11 @@ As imagens abaixo foram geradas com os dados fictícios do sandbox `demo/` (sem 
 
 ### Segurança
 
-![Aba Segurança com o wizard de troca de senha](docs/screenshots/10-seguranca-en-us.png)
+![Aba Segurança e troca de senha](docs/screenshots/10-seguranca-en-us.png)
+
+### Tema claro — dashboard (pt-BR)
+
+![Dashboard do PWA Manager no tema claro em pt-BR](docs/screenshots/11-dashboard-light-pt-br.png)
 
 ---
 

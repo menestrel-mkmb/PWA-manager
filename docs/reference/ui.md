@@ -6,7 +6,7 @@ Vue 3 + Pinia (ESM vendorizado em `ui/vendor/`, sem build e sem CDN); carregada 
 
 - Catálogos declarativos `ui/locales/pt-br.json` e `ui/locales/en-us.json`, com chaves flat e namespaced; carregados por `fetch()` antes do mount (`initI18n()` em `ui/app.js`).
 - `t(chave, params)` interpola `{param}`; fallback para `en-US` e, sem chave, devolve a própria chave. `setLocale()` valida, persiste em `localStorage["pwm.locale"]` e sincroniza `<html lang>`.
-- Seletor `LocaleSwitch` (bandeira SVG + `PT`/`EN`) aparece nas telas de auth/onboarding e no header desktop ou no bottom sheet **Ações** (`AppActions`) do shell compacto.
+- Seletor `LocaleSwitch` (bandeira SVG + `PT`/`EN`) aparece nas telas de auth/onboarding e no header desktop ou no bottom sheet **Ações** (`AppActions`) do shell compacto; o `ThemeSwitch` fica ao lado.
 - `ui/lib/api.js` envia `Accept-Language` com o locale ativo em requests e SSE; o backend devolve `detail.message`/`hint` já localizados.
 - O bloco `terms` guarda substantivos canônicos (`terms.persona`, `terms.script`, `terms.addon`, `terms.pwaManager`); labels de UI flexionados usam chaves próprias.
 - Mensagens do backend/CLI ainda chegam em pt-BR; a tradução dessas mensagens está fora deste contrato (ver `docs/plans/i18n-front.md` §7/§8).
@@ -71,9 +71,18 @@ Promises nativas substituindo as 5 chamadas nativas: `alert → Promise<void>`, 
 | `InstallModeToggle` / `LockOnLogoutToggle` | switches com revert em falha (toast); vivem no header do catálogo de personas e na toolbar de modo edição |
 | `ActivityIndicator` / `Toaster` / `ActionLog` / `DialogModal` / `SessionExpiredModal` | feedback global; `ActionLog` aceita `embedded` (omite o header interno `ATIVIDADE`) e vive no rodapé da aba Segurança |
 
+### Tema e marca (`ui/theme.css`, `ui/lib/theme.js`, `ui/components/ThemeSwitch.js`)
+
+- Bootstrap 5.3.3 vendorizado permanece como base; `ui/theme.css` carrega depois do Bootstrap e antes do CSS de layout inline em `ui/index.html`, com tokens semânticos Nord para tema escuro (`:root, [data-bs-theme="dark"]`) e claro (`[data-bs-theme="light"]`) e overrides de variáveis `--bs-*`, botões, formulários, alerts, badges/utilitários, cards, tabs, dropdown, progress e toast.
+- Tokens oficiais Nord + derivados AA documentados em `ui/theme.css` (texto/preenchimento de perigo, borda de controle, acentos e textos de status no claro); `nord3` não é texto, `nord10` não recebe texto claro e Aurora só comunica estado. Contraste coberto por `tests/test_ui_theme_static.py`.
+- Preferência `system | dark | light` em `localStorage["pwm.theme"]` (padrão `system`); script inline no `<head>` aplica `data-bs-theme` antes da primeira pintura, e `initTheme()` mantém o estado reativo e escuta `prefers-color-scheme` quando o modo é `system`. Escolha manual ignora o SO.
+- `ThemeSwitch` (grupo de 3 botões de 44px, `aria-pressed`) fica no header desktop e na linha de Ações do sheet compacto via `AppActions`, além do canto superior das telas de auth junto ao `LocaleSwitch`. Rótulos em `common.theme`, `theme.system`, `theme.dark`, `theme.light`.
+- Marca: `ui/assets/mark.svg`, `favicon.svg` e `favicon-32.png` (os mesmos da landing) no Dashboard desktop/compacto, nas telas de auth e como favicon; ícones semânticos existentes permanecem.
+- Foco visível `:focus-visible` 3px/offset 2px; seleção e estados ativos usam `--accent-wash` com texto/realce de contraste validado; `prefers-reduced-motion` preservado.
+
 ### Responsive UI (`ui/index.html`)
 
-- Meta viewport com `viewport-fit=cover`; tokens `--pwm-text-secondary`, `--pwm-danger-text`, `--pwm-field-border`, `--pwm-disabled-text`, foco `:focus-visible` 2px/offset 2, alvos ≥44px e `prefers-reduced-motion`.
+- Meta viewport com `viewport-fit=cover`; alvos ≥44px, foco `:focus-visible` 3px/offset 2, `prefers-reduced-motion` e helpers de safe-area; cores e estados visuais em `ui/theme.css`.
 - Container: `app.js` usa `<main class="flow-container" :class="Dashboard ? 'pwm-shell-container' : 'container'">` — o Dashboard nunca herda `.container` do Bootstrap; `main.pwm-shell-container` reproduz o container desktop (max-width 960/1140/1320 em ≥1024/1200/1400, centralizado, padding do gutter) e em `@media (max-width: 1023.98px)` zera `max-width/margin/padding` (sem `:has()`), mantendo login/setup/unlock/recovery no container normal.
 - `Dashboard` inicializa `isCompact` sincronamente de `window.matchMedia("(max-width: 1023.98px)").matches` (sem flash de header desktop) e mantém listener/cleanup; CSS defensivo `.pwm-shell`/`.compact-appbar`/`.compact-nav` `width/max-width:100%; min-width:0` e `.compact-brand > span` truncado.
 - Shell compacto em `@media (max-width: 1023.98px)`; variante landscape curto `(max-width: 1023.98px) and (max-height: 480px) and (orientation: landscape)` com header 48px, rail 72px e Personas em 3 colunas.

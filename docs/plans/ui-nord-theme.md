@@ -1,6 +1,6 @@
 # Repaginação Nord da UI — tokens, temas claro/escuro, marca e screenshots
 
-> **Status: EM IMPLEMENTAÇÃO (2026-12-19)** — branch `feat/ui-nord-theme`
+> **Status: IMPLEMENTADO (2026-12-19)** — branch `feat/ui-nord-theme`
 > (empilhada em `feat/landing-page`), commits locais por objetivo, sem push.
 > **Origem:** o dono pediu para alinhar a UI do app à landing page, criando
 > tokens e usando-os em toda a aplicação.
@@ -152,3 +152,24 @@ progress, spinner, toast, foco e seleção. Pontos críticos:
   cor; alvos ≥44px; reduced motion preservado.
 - Screenshots somente no sandbox `demo/` (`pwa-demo-2026`), matriz atual de
   idiomas (01 e 11 em pt-BR; 02–10 em en-US).
+
+## 9 · Resultado (2026-12-19)
+
+- `tests/test_ui_theme_static.py`: 9 testes cobrindo tokens escuro/claro,
+  contraste AA/3:1 (incluindo washes de alerta e estados ativos), remoção das
+  cores legadas, overrides Bootstrap, runtime/pré-pintura, seletor nos três
+  lugares, i18n, marca/favicons e ausência de estilos de cor inline.
+- `tests/test_ui_static.py` atualizado para o novo contrato de tokens/foco.
+- Suíte completa: **898 testes passando**; `ruff check` limpo nos testes
+  novos/alterados.
+- QA em Chromium headless (demo isolado, cache desabilitado):
+  - tema `Sistema` segue `prefers-color-scheme` em tempo real; escolha manual
+    persiste e ignora o SO; sem flash na carga;
+  - sem overflow horizontal em 320/375/390/768/1024/1280/1440px (auth, shell
+    desktop/compacto, sheet de Ações inclusive em 320px);
+  - auditoria automática de contraste de texto sem falhas nas telas cobertas
+    (dashboard, catálogos, detalhes, modal de Script, Estado atual, sheet);
+  - sem erros de console inesperados (apenas 401 de bootstrap/login).
+- Screenshots regenerados no sandbox `demo/`: 01 e 11 em pt-BR (escuro e
+  claro), 02–10 em en-US (escuro), com aliases de nome em português/inglês
+  sincronizados; READMEs e `docs/reference/ui.md` atualizados.
