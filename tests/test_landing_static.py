@@ -4,12 +4,12 @@ A landing é estática e separada do app: estes testes travam as promessas
 verdadeiras (limites explícitos), a ausência de recursos de terceiros e as
 decisões de escopo da v1 (sem curso, sem selo FOSS, sem instalador facilitado).
 """
-from collections import Counter, defaultdict
-from html.parser import HTMLParser
-from pathlib import Path
 import re
 import struct
 import xml.etree.ElementTree as ET
+from collections import Counter
+from html.parser import HTMLParser
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LANDING = ROOT / "landing"
@@ -166,6 +166,11 @@ def test_external_links_are_only_github_repo_and_readme() -> None:
         assert link.get("target") == "_blank"
         rel = set(link.get("rel", "").split())
         assert {"noopener", "noreferrer"} <= rel
+
+    html = INDEX.read_text(encoding="utf-8")
+    assert html.count("(abre em nova aba)") == len(external), (
+        "todo link externo precisa avisar que abre em nova aba"
+    )
 
 
 def test_internal_anchors_resolve() -> None:
@@ -333,6 +338,58 @@ def test_js_and_css_have_motion_and_focus_guards() -> None:
     assert "is-armed:not(.is-seen)" in css
     assert "outline: none" not in css
     assert "bootstrap" not in css.lower()
+
+
+def _luminance(hex_color: str) -> float:
+    channels = [int(hex_color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+
+    def linear(channel: float) -> float:
+        return channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
+
+    red, green, blue = (linear(channel) for channel in channels)
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def _contrast(foreground: str, background: str) -> float:
+    high, low = sorted((_luminance(foreground), _luminance(background)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+def test_nord_text_pairs_meet_wcag_aa() -> None:
+    nord = {
+        "nord0": "#2e3440",
+        "nord1": "#3b4252",
+        "nord2": "#434c5e",
+        "nord4": "#d8dee9",
+        "nord5": "#e5e9f0",
+        "nord6": "#eceff4",
+        "nord8": "#88c0d0",
+        "nord13": "#ebcb8b",
+        "nord14": "#a3be8c",
+    }
+    text_pairs = (
+        ("nord6", "nord0"),
+        ("nord5", "nord0"),
+        ("nord4", "nord0"),
+        ("nord6", "nord1"),
+        ("nord5", "nord1"),
+        ("nord4", "nord1"),
+        ("nord6", "nord2"),
+        ("nord8", "nord0"),
+        ("nord8", "nord1"),
+        ("nord0", "nord8"),  # texto do CTA primário
+        ("nord13", "nord0"),
+        ("nord13", "nord1"),
+        ("nord14", "nord0"),
+        ("nord14", "nord1"),
+    )
+    for foreground, background in text_pairs:
+        ratio = _contrast(nord[foreground], nord[background])
+        assert ratio >= 4.5, f"{foreground} sobre {background}: {ratio:.2f}:1 (< 4,5)"
+
+    # papéis que não podem ser texto sobre as superfícies escuras
+    assert _contrast(nord["nord0"], "#4c566a") < 2  # nord3 só como borda
+    assert _contrast(nord["nord6"], "#5e81ac") < 4.5  # nord10 não recebe texto claro
 
 
 def test_nord_palette_is_the_only_color_source() -> None:
