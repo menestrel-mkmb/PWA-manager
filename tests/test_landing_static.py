@@ -146,11 +146,14 @@ def test_local_resources_resolve_and_no_remote_runtime_requests() -> None:
         "EventSource",
         "sendBeacon",
         "document.cookie",
-        "localStorage",
         "sessionStorage",
         "indexedDB",
     ):
         assert forbidden not in script, f"app.js não deve usar {forbidden}"
+
+    # Único storage permitido: a preferência funcional de tema.
+    assert 'const STORAGE_KEY = "pwm.theme"' in script
+    assert script.count("localStorage") == 2, "localStorage só para preferência de tema"
 
     html_lower = INDEX.read_text(encoding="utf-8").lower()
     for tracker in ("googletagmanager", "gtag(", "google-analytics", "facebook.net", "hotjar"):
