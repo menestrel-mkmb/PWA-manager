@@ -1,8 +1,9 @@
 # Landing page do PWA Manager
 
-Site estático da v1: pt-BR, tema escuro, paleta Nord, sem build e sem
-dependências de runtime. O conteúdo fica em `index.html`; `app.js` só ativa as
-transições dos quatro atos e os botões de copiar.
+Site estático da v1: pt-BR, temas escuro e claro (Sistema, Escuro ou Claro),
+paleta Nord, sem build e sem dependências de runtime. O conteúdo fica em
+`index.html`; `app.js` ativa o seletor de tema, as transições dos quatro atos
+e os botões de copiar.
 
 ## Preview local
 
@@ -15,9 +16,9 @@ python3 -m http.server 8080 --directory landing
 
 ```text
 landing/
-├── index.html          # conteúdo e metadados
-├── styles.css          # tokens Nord + layout + estados dos palcos
-├── app.js              # IntersectionObserver dos atos + copiar
+├── index.html          # conteúdo, metadados e pré-pintura do tema
+├── styles.css          # tokens Nord (escuro/claro espelhados do app) + layout
+├── app.js              # seletor de tema + IntersectionObserver dos atos + copiar
 ├── README.md
 └── assets/
     ├── mark.svg
@@ -28,6 +29,20 @@ landing/
 
 Não há configuração de host commitada: a mesma pasta publica em GitHub Pages
 ou Cloudflare Workers, com caminhos relativos.
+
+## Tema
+
+- Três estados no header (`Sistema`, `Escuro`, `Claro`), persistidos em
+  `localStorage["pwm.theme"]`; o padrão é `Sistema`, que acompanha
+  `prefers-color-scheme` em tempo real. Escolha manual ignora o sistema.
+- Um script inline no `<head>`, antes dos CSS, resolve o tema e o
+  `meta[name="theme-color"]` na primeira pintura (sem flash). O seletor só é
+  exibido quando o `app.js` inicializa.
+- Sem JavaScript a página permanece no tema escuro, com o seletor oculto.
+- Os tokens semânticos de cor/estado/sombra são espelhados de
+  `ui/theme.css` (mesmos valores nos dois temas); tokens de layout e palco
+  ficam locais. O único storage usado é a preferência funcional de tema — sem
+  cookies, rede ou analytics.
 
 ## Antes de publicar
 
@@ -40,12 +55,13 @@ ou Cloudflare Workers, com caminhos relativos.
 4. Rodar os testes estáticos:
 
    ```bash
-   pytest tests/test_landing_static.py
+   pytest tests/test_landing_static.py tests/test_landing_theme_static.py
    ```
 
-5. Abrir a página em 320, 375, 768 e 1440px, com teclado, zoom 200%,
-   `prefers-reduced-motion` e JavaScript desligado. No painel de rede deve
-   haver só requisições locais — nenhum cookie, storage ou analytics.
+5. Abrir a página em 320, 375, 768 e 1440px, nos dois temas, com teclado,
+   zoom 200%, `prefers-reduced-motion` e JavaScript desligado. No painel de
+   rede deve haver só requisições locais — nenhum cookie ou analytics; o único
+   storage é o `localStorage["pwm.theme"]` funcional.
 
 ## Deploy — GitHub Pages
 

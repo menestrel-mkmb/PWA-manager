@@ -1,6 +1,6 @@
 # Landing page — temas claro e escuro (Sistema / Escuro / Claro)
 
-> **Status: EM IMPLEMENTAÇÃO (2026-12-19)** — branch
+> **Status: IMPLEMENTADO (2026-12-19)** — branch
 > `style/landing-page-dark-light`; commits locais por objetivo, sem push.
 > **Origem:** o app passou a ter tema claro e escuro baseados na Nord; a
 > landing deve aplicar o mesmo comportamento e a mesma paleta.
@@ -170,3 +170,25 @@
 - Novos screenshots/OG claro, fontes remotas, cookies ou analytics.
 - Mudar copy, seções, atos ou layout além da quebra do header para
   acomodar o seletor.
+
+## 8 · Resultado (2026-12-19)
+
+- **Testes estáticos:** `tests/test_landing_theme_static.py` (11 testes) cobrindo
+  blocos escuro/claro, paridade dos tokens compartilhados com `ui/theme.css`,
+  contraste AA/3:1 e compostos de wash/inset, ausência de cor crua fora dos
+  tokens, pré-pintura antes dos CSS, seletor acessível, CSS do header em duas
+  linhas, runtime local/system-aware e fallback sem JS; `test_landing_static.py`
+  ajustado para permitir apenas `localStorage["pwm.theme"]`.
+- **Suíte completa:** `909 passed`; `ruff check` limpo nos testes de landing.
+- **QA em Chromium headless (cache desabilitado):**
+  - `Sistema` segue o SO em tempo real; escolha manual persiste após reload e
+    ignora o SO; `theme-color` acompanha (`#2E3440`/`#ECEFF4`); sem flash;
+  - sem overflow horizontal em 1440/1024/980/768/576/481/480/430/390/375/360/320px;
+  - header em linha única até 481px e em duas linhas ≤480px, sem sobreposição;
+    botões de tema 44×44; âncoras visíveis abaixo do header sticky em 1440 e 320px;
+  - auditoria automática de contraste sem falhas nos dois temas com o bloco de
+    IA aberto;
+  - sem JS: tema escuro, seletor oculto, atos no estado final, copiar oculto e
+    `theme-color` escuro; sem requisições de terceiros, cookies ou erros de console.
+- **Docs:** `landing/README.md` (seção Tema + privacidade) e roadmap de
+  `docs/plans/landing-page.md` atualizados.
