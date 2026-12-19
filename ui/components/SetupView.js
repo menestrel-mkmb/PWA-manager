@@ -226,6 +226,10 @@ export default {
            style="min-height:100vh;">
         <div class="card shadow" style="width:100%; max-width:520px;">
           <div class="card-body p-4">
+            <div class="pwm-auth-brand">
+              <img src="./assets/mark.svg" alt="" width="26" height="26">
+              <span>{{ t("app.title") }}</span>
+            </div>
 
             <!-- Estado bloqueado (S5/S6): só guia, sem "continuar" -->
             <template v-if="guide">
@@ -269,7 +273,7 @@ export default {
             <!-- Onboarding (S1, ou S4 pós-restore) -->
             <template v-else>
               <h4 class="card-title text-center mb-2">
-                <i class="bi bi-shield-lock me-2"></i>{{ t("setup.title") }}
+                {{ t("setup.title") }}
               </h4>
               <p class="text-secondary small text-center mb-3">{{ t("setup.intro") }}</p>
 

@@ -65,6 +65,10 @@ export default {
       <div class="d-flex align-items-center justify-content-center" style="height:100vh;">
         <div class="card shadow" style="width:100%; max-width:380px;">
           <div class="card-body p-4">
+            <div class="pwm-auth-brand">
+              <img src="./assets/mark.svg" alt="" width="26" height="26">
+              <span>{{ t("app.title") }}</span>
+            </div>
             <h4 class="card-title text-center mb-3">
               <i class="bi bi-unlock me-2"></i>{{ t("unlock.title") }}
             </h4>

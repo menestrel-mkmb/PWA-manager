@@ -35,8 +35,9 @@ export default {
       <div class="d-flex align-items-center justify-content-center" style="height:100vh;">
         <div class="card shadow" style="width:100%; max-width:380px;">
           <div class="card-body p-4">
-            <h4 class="card-title text-center mb-4">
-              <i class="bi bi-shield-lock me-2"></i>{{ t("app.title") }}
+            <h4 class="card-title text-center mb-4 pwm-auth-title">
+              <img src="./assets/mark.svg" alt="" width="30" height="30">
+              <span>{{ t("app.title") }}</span>
             </h4>
             <form @submit.prevent="submit">
               <div class="mb-3">

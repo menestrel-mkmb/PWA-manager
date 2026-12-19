@@ -207,8 +207,9 @@ export default {
             <button class="btn-sidebar-toggle" @click="sidebarOpen = !sidebarOpen">
               <i class="bi" :class="sidebarOpen ? 'bi-layout-sidebar' : 'bi-list'"></i>
             </button>
-            <span class="navbar-brand mb-0 h6">
-              <i class="bi bi-grid-fill me-2"></i>{{ t("app.title") }}
+            <span class="navbar-brand mb-0 h6 pwm-brand">
+              <img class="pwm-brand-mark" src="./assets/mark.svg" alt="" width="28" height="28">
+              {{ t("app.title") }}
             </span>
             <span v-if="store.currentMode === 'edit'" class="badge bg-warning text-dark">{{ t("dashboard.editBadge") }}</span>
             <span v-if="store.currentMode === 'install'" class="badge bg-info">{{ t("dashboard.installBadge") }}</span>
@@ -270,7 +271,7 @@ export default {
 
           <template v-else>
             <div class="compact-brand min-w-0">
-              <i class="bi bi-grid-fill"></i>
+              <img class="pwm-brand-mark pwm-brand-mark--sm" src="./assets/mark.svg" alt="" width="24" height="24">
               <span class="text-truncate">{{ t("app.title") }}</span>
             </div>
             <div class="compact-appbar-actions">

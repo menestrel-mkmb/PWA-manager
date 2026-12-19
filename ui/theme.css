@@ -210,7 +210,7 @@
   --bs-box-shadow: var(--shadow-md);
   --bs-box-shadow-sm: var(--shadow-sm);
   --bs-box-shadow-lg: var(--shadow-lg);
-  --bs-box-shadow-inset: inset 0 1px 2px rgba(0, 0, 0, 0.125);
+  --bs-box-shadow-inset: inset 0 1px 2px rgba(17, 20, 26, 0.2);
 }
 
 /* ---------- Base ---------- */
@@ -618,6 +618,10 @@ hr {
   color: var(--text);
 }
 
+.alert code {
+  color: var(--text);
+}
+
 .alert-primary,
 .alert-info {
   --bs-alert-color: var(--text);
@@ -749,6 +753,38 @@ hr {
 
 .text-dark {
   color: #2e3440 !important;
+}
+
+/* Utilitários compostos: a cor de texto do fundo vence .text-dark. */
+.bg-primary.text-dark,
+.bg-info.text-dark,
+.text-bg-primary.text-dark,
+.text-bg-info.text-dark {
+  color: var(--on-accent) !important;
+}
+
+.bg-success.text-dark,
+.text-bg-success.text-dark {
+  color: var(--on-ok) !important;
+}
+
+.bg-warning.text-dark,
+.text-bg-warning.text-dark {
+  color: var(--on-limit) !important;
+}
+
+.bg-danger.text-dark,
+.text-bg-danger.text-dark {
+  color: var(--on-danger) !important;
+}
+
+.bg-secondary.text-dark,
+.bg-light.text-dark,
+.bg-dark.text-dark,
+.text-bg-secondary.text-dark,
+.text-bg-light.text-dark,
+.text-bg-dark.text-dark {
+  color: var(--text) !important;
 }
 
 .text-light {

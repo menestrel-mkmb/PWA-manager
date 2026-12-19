@@ -4,21 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>PWA Manager v2</title>
-
-    <script type="importmap">
-    {
-        "imports": {
-            "vue": "./vendor/vue.esm-browser.prod.js",
-            "pinia": "./vendor/pinia.esm-browser.js",
-            "vue-demi": "./vendor/vue-demi.index.mjs",
-            "@vue/devtools-api": "./vendor/@vue/devtools-api/index.js"
-        }
-    }
-    </script>
-
-    <link href="./vendor/bootstrap.min.css" rel="stylesheet">
-    <link href="./vendor/bootstrap-icons/bootstrap-icons.min.css" rel="stylesheet">
-    <link href="./theme.css" rel="stylesheet">
+    <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
+    <link rel="icon" href="./assets/favicon-32.png" sizes="32x32" type="image/png">
     <script>
         // Resolve o tema antes da primeira pintura (evita flash).
         (function () {
@@ -34,6 +21,21 @@
         })();
     </script>
 
+    <script type="importmap">
+    {
+        "imports": {
+            "vue": "./vendor/vue.esm-browser.prod.js",
+            "pinia": "./vendor/pinia.esm-browser.js",
+            "vue-demi": "./vendor/vue-demi.index.mjs",
+            "@vue/devtools-api": "./vendor/@vue/devtools-api/index.js"
+        }
+    }
+    </script>
+
+    <link href="./vendor/bootstrap.min.css" rel="stylesheet">
+    <link href="./vendor/bootstrap-icons/bootstrap-icons.min.css" rel="stylesheet">
+    <link href="./theme.css" rel="stylesheet">
+
     <style>
         :root {
             --header-h: 52px;
@@ -46,6 +48,23 @@
         * { box-sizing: border-box; }
         html, body { height: 100%; margin: 0; overflow: hidden; }
         #app { height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
+
+        /* Marca (mesmo mark da landing) */
+        .pwm-brand { display: inline-flex; align-items: center; gap: 0.55rem; margin: 0; color: var(--text); }
+        .pwm-brand-mark { width: 28px; height: 28px; flex: none; }
+        .pwm-brand-mark--sm { width: 24px; height: 24px; }
+        .pwm-auth-title {
+            display: flex; align-items: center; justify-content: center; gap: 0.55rem;
+            color: var(--text);
+        }
+        .pwm-auth-title img { flex: none; width: 30px; height: 30px; }
+        .pwm-auth-brand {
+            display: flex; align-items: center; justify-content: center; gap: 0.5rem;
+            margin-bottom: 1rem; color: var(--text-muted);
+            font-size: 0.78rem; font-weight: 600; letter-spacing: 0.02em;
+        }
+        .pwm-auth-brand--start { justify-content: flex-start; }
+        .pwm-auth-brand img { flex: none; width: 26px; height: 26px; }
 
         /* Alvos e estados (responsive-ui D10; cores em theme.css) */
         .btn:disabled, .btn.disabled, fieldset:disabled .btn {
@@ -385,8 +404,9 @@
         .compact-nav-item i { font-size: 1.15rem; }
         .compact-nav-item span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .compact-nav-item.active {
-            color: var(--accent); background: var(--accent-wash);
+            color: var(--text); background: var(--accent-wash);
             box-shadow: inset 0 2px 0 var(--accent);
+            font-weight: 600;
         }
 
         /* Subnavegação inline de Personas (compacto) */
@@ -410,7 +430,7 @@
         }
         .pwm-segmented button:hover { color: var(--text); }
         .pwm-segmented button.active {
-            background: var(--accent-wash); color: var(--accent);
+            background: var(--bg); color: var(--accent);
             box-shadow: inset 0 0 0 1px var(--accent-deep);
         }
 
@@ -451,8 +471,8 @@
         }
         .actions-sheet .actions-primary { min-height: 48px; }
         .actions-sheet-row {
-            display: flex; align-items: center; justify-content: space-between;
-            gap: 1rem; min-height: 48px;
+            display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+            gap: 0.35rem 1rem; min-height: 48px;
         }
         .actions-sheet-label { font-weight: 500; }
         .actions-sheet-divider { height: 1px; background: var(--border-soft); margin: 0.15rem 0; }
@@ -526,14 +546,14 @@
         }
         .pref-add-btn {
             min-height: 44px;
-            background: var(--accent-wash);
+            background: var(--bg);
             border-color: var(--accent-deep);
             color: var(--accent);
         }
         .pref-add-btn:hover {
-            background: var(--accent-wash-strong);
+            background: var(--bg);
             border-color: var(--accent);
-            color: var(--accent);
+            color: var(--accent-2);
         }
         .script-modal-footer {
             gap: 0.5rem;
@@ -773,8 +793,9 @@
         }
         .pwm-theme-switch .pwm-theme-btn--active,
         .pwm-theme-switch .pwm-theme-btn--active:hover {
-            background: var(--accent-wash); color: var(--accent);
+            background: var(--accent-wash); color: var(--text);
             border-color: var(--accent-deep);
+            font-weight: 700;
         }
         .pwm-theme-switch--row { width: auto; }
         .pwm-theme-switch--row .pwm-theme-btn {
@@ -784,6 +805,12 @@
         @media (max-width: 575.98px) {
             .pwm-theme-switch--row { flex-wrap: nowrap; }
             .pwm-theme-switch--row .pwm-theme-btn { padding: 0 0.45rem; }
+        }
+        @media (max-width: 359.98px) {
+            .actions-sheet-row { gap: 0.35rem 0.5rem; }
+            .actions-sheet-row > .pwm-theme-switch,
+            .actions-sheet-row > .locale-switch { margin-left: auto; }
+            .pwm-theme-switch--row .pwm-theme-btn { padding: 0 0.4rem; }
         }
 
         .spin { animation: spin 1s linear infinite; }
