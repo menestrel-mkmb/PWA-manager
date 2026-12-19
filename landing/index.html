@@ -20,6 +20,17 @@
     <symbol id="i-external" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
       <path d="M7 17 17 7M9 7h8v8"/>
     </symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3.5 21.5 20h-19L12 3.5Z"/>
+      <path d="M12 9.5v4.5M12 17.2v.1"/>
+    </symbol>
+    <symbol id="i-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M7 3h7l5 5v13H7V3Z"/>
+      <path d="M14 3v5h5M10 13h5M10 17h4"/>
+    </symbol>
+    <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m5 12.5 4.5 4.5L19 7"/>
+    </symbol>
   </svg>
 
   <a class="skip-link" href="#conteudo">Pular para o conteúdo</a>
@@ -122,6 +133,328 @@
         </div>
       </div>
     </section>
+
+    <section class="acts" id="atos" aria-labelledby="atos-title">
+      <div class="container">
+        <header class="section-heading">
+          <p class="section-kicker">Quatro atos</p>
+          <h2 id="atos-title">Quatro situações, o mesmo gesto.</h2>
+          <p class="section-lead">Desligar o que não é daquele momento.</p>
+        </header>
+      </div>
+
+      <article class="act" data-act aria-labelledby="ato-1-title">
+        <div class="container act__grid">
+          <div class="act__copy">
+            <p class="act__kicker"><span class="act__num">Ato 1</span><span class="act__rule" aria-hidden="true"></span></p>
+            <h3 class="act__title" id="ato-1-title">Fim do expediente.</h3>
+            <p class="act__text">
+              Você desliga a Persona Trabalho. Os launchers dos PWAs da empresa somem do menu na hora.
+              Quando esses aplicativos estão fechados, o PWA Manager cifra os Profiles com AES-256-GCM —
+              em repouso, mesmo que o disco não use criptografia de partição inteira. Com “Cifra ao sair”
+              ligado, encerrar a sessão também tranca tudo.
+            </p>
+            <p class="limit-note">
+              <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
+              <span><strong>Limite.</strong> A troca é manual: não há desligamento por horário. Se um PWA ainda
+              estiver aberto, o launcher some na hora, mas a cifragem daquele Profile fica pendente até o app fechar.</span>
+            </p>
+          </div>
+
+          <figure class="stage act__stage" aria-labelledby="ato-1-caption">
+            <div class="stage__chrome" aria-hidden="true">
+              <span class="stage__dot"></span><span class="stage__dot"></span><span class="stage__dot"></span>
+              <span class="stage__chrome-title">Menu de aplicativos</span>
+            </div>
+            <div class="stage__body" aria-hidden="true">
+              <div class="stage-layers">
+                <div class="stage-layer stage-layer--before">
+                  <div class="context-card context-card--on">
+                    <div class="context-card__head">
+                      <div class="context-card__title">Trabalho <span class="context-chip">Persona ativa</span></div>
+                      <span class="toggle toggle--on"></span>
+                    </div>
+                    <div class="window-list">
+                      <span class="window-chip"><i class="window-chip__mark"></i>E-mail</span>
+                      <span class="window-chip"><i class="window-chip__mark"></i>Docs</span>
+                      <span class="window-chip"><i class="window-chip__mark"></i>Figma</span>
+                    </div>
+                  </div>
+                  <div class="profile-panel">
+                    <div class="profile-panel__head">
+                      <span class="panel-label">Profile · Trabalho</span>
+                      <span class="state-tag">legível</span>
+                    </div>
+                    <span class="plain-bars"><i></i><i></i><i></i></span>
+                  </div>
+                </div>
+
+                <div class="stage-layer stage-layer--after">
+                  <div class="context-card context-card--sealed">
+                    <div class="context-card__head">
+                      <div class="context-card__title">Trabalho <span class="context-chip context-chip--sealed">desligada</span></div>
+                      <span class="toggle"></span>
+                    </div>
+                    <div class="sealed-row">
+                      <span class="lock-badge"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg></span>
+                      <span class="cipher-bars"><i></i><i></i><i></i></span>
+                      <span class="sealed-label">AES-256-GCM</span>
+                    </div>
+                  </div>
+                  <div class="stage-foot">
+                    <span class="pill pill--ok"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>launchers ocultos</span>
+                    <span class="pill pill--limit"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>1 PWA em uso: cifragem pendente</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <figcaption id="ato-1-caption">
+              Ilustração: Persona Trabalho desligada; launchers ocultos e Profile selado, com cifragem pendente se o PWA ainda estiver aberto.
+            </figcaption>
+          </figure>
+        </div>
+      </article>
+
+      <article class="act act--flip" data-act aria-labelledby="ato-2-title">
+        <div class="container act__grid">
+          <div class="act__copy">
+            <p class="act__kicker"><span class="act__num">Ato 2</span><span class="act__rule" aria-hidden="true"></span></p>
+            <h3 class="act__title" id="ato-2-title">Documento de origem desconhecida.</h3>
+            <p class="act__text">
+              Chegou um documento que você precisa abrir, mas não confia na origem. Antes de abrir,
+              desligue suas Personas pessoais e deixe ativa só uma Persona separada — o contexto onde o
+              documento será acessado pelo PWA (webmail, Drive ou Docs). As outras Personas saem do menu
+              e seus Profiles ficam cifrados em repouso.
+            </p>
+            <p class="limit-note">
+              <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
+              <span><strong>Limite.</strong> O PWA Manager não analisa o documento, não bloqueia links e não
+              cria sandbox. O que fica protegido são as outras Personas; o contexto de triagem continua
+              disponível — e o que você abrir nele roda como qualquer conteúdo daquele PWA.</span>
+            </p>
+          </div>
+
+          <figure class="stage act__stage" aria-labelledby="ato-2-caption">
+            <div class="stage__chrome" aria-hidden="true">
+              <span class="stage__dot"></span><span class="stage__dot"></span><span class="stage__dot"></span>
+              <span class="stage__chrome-title">Contextos</span>
+            </div>
+            <div class="stage__body" aria-hidden="true">
+              <div class="stage-layers">
+                <div class="stage-layer stage-layer--before">
+                  <div class="persona-pair">
+                    <div class="mini-persona mini-persona--on">
+                      <div class="context-card__head">
+                        <div class="context-card__title">Pessoal <span class="context-chip">ativa</span></div>
+                        <span class="toggle toggle--on"></span>
+                      </div>
+                      <div class="mini-persona__apps"><span class="app-mark"></span>E-mail<span class="app-mark"></span>Banco</div>
+                    </div>
+                    <div class="mini-persona mini-persona--on">
+                      <div class="context-card__head">
+                        <div class="context-card__title">Triagem <span class="context-chip">ativa</span></div>
+                        <span class="toggle toggle--on"></span>
+                      </div>
+                      <div class="mini-persona__apps"><span class="app-mark"></span>Webmail</div>
+                    </div>
+                  </div>
+                  <div class="doc-strip">
+                    <span class="doc-strip__icon"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg></span>
+                    <div><p class="doc-strip__title">Documento</p><p class="doc-strip__meta">origem desconhecida</p></div>
+                  </div>
+                </div>
+
+                <div class="stage-layer stage-layer--after">
+                  <div class="persona-pair">
+                    <div class="mini-persona mini-persona--sealed">
+                      <div class="context-card__head">
+                        <div class="context-card__title">Pessoal <span class="context-chip context-chip--sealed">desligada</span></div>
+                        <span class="toggle"></span>
+                      </div>
+                      <div class="sealed-row">
+                        <span class="lock-badge"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg></span>
+                        <span class="cipher-bars"><i></i><i></i><i></i></span>
+                      </div>
+                      <p class="mini-status">oculta + cifrada</p>
+                    </div>
+                    <div class="mini-persona mini-persona--on">
+                      <div class="context-card__head">
+                        <div class="context-card__title">Triagem <span class="context-chip">ativa</span></div>
+                        <span class="toggle toggle--on"></span>
+                      </div>
+                      <div class="pwa-window">
+                        <div class="pwa-window__bar">PWA da Triagem</div>
+                        <div class="pwa-window__body">
+                          <div class="doc-line">
+                            <span class="doc-strip__icon"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg></span>
+                            <div><p class="doc-strip__title">Documento</p><p class="doc-strip__meta">aberto na Triagem</p></div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <figcaption id="ato-2-caption">
+              Ilustração: Personas pessoais desligadas; o documento é aberto no PWA da Persona de triagem. O PWA Manager não analisa o documento.
+            </figcaption>
+          </figure>
+        </div>
+      </article>
+
+      <article class="act" data-act aria-labelledby="ato-3-title">
+        <div class="container act__grid">
+          <div class="act__copy">
+            <p class="act__kicker"><span class="act__num">Ato 3</span><span class="act__rule" aria-hidden="true"></span></p>
+            <h3 class="act__title" id="ato-3-title">Dois Figmas, dois contextos.</h3>
+            <p class="act__text">
+              Figma da empresa e Figma pessoal ficam em Personas diferentes, cada um no seu Profile.
+              Ao ativar só a Persona da empresa, apenas o launcher dela aparece; o Figma pessoal some do
+              menu e o Profile dele fica cifrado. Menos chance de abrir a conta errada e misturar contextos.
+            </p>
+            <p class="limit-note">
+              <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
+              <span><strong>Limite.</strong> O PWA Manager não sabe qual conta está logada dentro do PWA nem
+              escolhe arquivos por você. Se as duas Personas estiverem ativas, os dois Figmas ficam disponíveis.</span>
+            </p>
+          </div>
+
+          <figure class="stage act__stage" aria-labelledby="ato-3-caption">
+            <div class="stage__chrome" aria-hidden="true">
+              <span class="stage__dot"></span><span class="stage__dot"></span><span class="stage__dot"></span>
+              <span class="stage__chrome-title">Menu de aplicativos</span>
+            </div>
+            <div class="stage__body" aria-hidden="true">
+              <div class="stage-layers">
+                <div class="stage-layer stage-layer--before">
+                  <div class="persona-pair">
+                    <div class="mini-persona mini-persona--on">
+                      <div class="context-card__head">
+                        <div class="context-card__title">Empresa <span class="context-chip">ativa</span></div>
+                        <span class="toggle toggle--on"></span>
+                      </div>
+                      <div class="launcher-tile"><i class="window-chip__mark"></i>Figma<span class="launcher-tile__meta">visível</span></div>
+                    </div>
+                    <div class="mini-persona mini-persona--on">
+                      <div class="context-card__head">
+                        <div class="context-card__title">Pessoal <span class="context-chip">ativa</span></div>
+                        <span class="toggle toggle--on"></span>
+                      </div>
+                      <div class="launcher-tile"><i class="window-chip__mark"></i>Figma<span class="launcher-tile__meta">visível</span></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="stage-layer stage-layer--after">
+                  <div class="persona-pair">
+                    <div class="mini-persona mini-persona--on">
+                      <div class="context-card__head">
+                        <div class="context-card__title">Empresa <span class="context-chip">ativa</span></div>
+                        <span class="toggle toggle--on"></span>
+                      </div>
+                      <div class="launcher-tile"><i class="window-chip__mark"></i>Figma<span class="launcher-tile__meta">visível</span></div>
+                    </div>
+                    <div class="mini-persona mini-persona--sealed">
+                      <div class="context-card__head">
+                        <div class="context-card__title">Pessoal <span class="context-chip context-chip--sealed">desligada</span></div>
+                        <span class="toggle"></span>
+                      </div>
+                      <div class="sealed-row">
+                        <span class="lock-badge"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg></span>
+                        <span class="cipher-bars"><i></i><i></i><i></i></span>
+                      </div>
+                      <p class="mini-status">launcher oculto · Profile cifrado</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <figcaption id="ato-3-caption">
+              Ilustração: dois PWAs Figma em Personas diferentes; só o launcher da Persona ativa fica visível.
+            </figcaption>
+          </figure>
+        </div>
+      </article>
+
+      <article class="act act--flip" data-act aria-labelledby="ato-4-title">
+        <div class="container act__grid">
+          <div class="act__copy">
+            <p class="act__kicker"><span class="act__num">Ato 4</span><span class="act__rule" aria-hidden="true"></span></p>
+            <h3 class="act__title" id="ato-4-title">O documento esperado, de remetente novo.</h3>
+            <p class="act__text">
+              Você esperava um documento do cartório, mas o remetente é novo — e a expectativa baixa a
+              guarda. Desligue as Personas sensíveis (banco, e-mail pessoal, trabalho) e só então abra o
+              documento pelo PWA, no contexto de triagem. As outras Personas ficam ocultas e cifradas.
+            </p>
+            <p class="limit-note">
+              <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
+              <span><strong>Limite.</strong> O PWA Manager não detecta phishing, não verifica remetentes e não
+              impede roubo de cookies de sessão (cookie hijack) dentro do Profile ativo. Ele reduz o alcance:
+              se algo escapar no contexto de triagem, as outras Personas não estão disponíveis nem legíveis
+              em repouso. É uma camada, não a única.</span>
+            </p>
+          </div>
+
+          <figure class="stage act__stage" aria-labelledby="ato-4-caption">
+            <div class="stage__chrome" aria-hidden="true">
+              <span class="stage__dot"></span><span class="stage__dot"></span><span class="stage__dot"></span>
+              <span class="stage__chrome-title">Antes de abrir</span>
+            </div>
+            <div class="stage__body" aria-hidden="true">
+              <div class="stage-layers">
+                <div class="stage-layer stage-layer--before">
+                  <div class="doc-request">
+                    <span class="doc-strip__icon"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg></span>
+                    <div class="doc-request__copy">
+                      <p class="doc-strip__title">Documento do cartório</p>
+                      <p class="doc-strip__meta">você estava esperando</p>
+                    </div>
+                    <span class="new-sender">remetente novo</span>
+                  </div>
+                  <div class="persona-chips">
+                    <span class="persona-chip persona-chip--on">Banco</span>
+                    <span class="persona-chip persona-chip--on">E-mail pessoal</span>
+                    <span class="persona-chip persona-chip--on">Trabalho</span>
+                    <span class="persona-chip persona-chip--on persona-chip--triage">Triagem</span>
+                  </div>
+                </div>
+
+                <div class="stage-layer stage-layer--after">
+                  <div class="doc-request">
+                    <span class="doc-strip__icon"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg></span>
+                    <div class="doc-request__copy">
+                      <p class="doc-strip__title">Documento do cartório</p>
+                      <p class="doc-strip__meta">remetente novo</p>
+                    </div>
+                  </div>
+                  <div class="persona-chips">
+                    <span class="persona-chip persona-chip--sealed"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>Banco</span>
+                    <span class="persona-chip persona-chip--sealed"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>E-mail pessoal</span>
+                    <span class="persona-chip persona-chip--sealed"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>Trabalho</span>
+                    <span class="persona-chip persona-chip--on persona-chip--triage">Triagem</span>
+                  </div>
+                  <div class="pwa-window">
+                    <div class="pwa-window__bar">PWA da Triagem</div>
+                    <div class="pwa-window__body">
+                      <div class="doc-line">
+                        <span class="doc-strip__icon"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg></span>
+                        <div><p class="doc-strip__title">Documento do cartório</p><p class="doc-strip__meta">aberto só neste contexto</p></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <figcaption id="ato-4-caption">
+              Ilustração: Personas sensíveis desligadas antes de abrir o documento no contexto de triagem. O PWA Manager não verifica o remetente nem o conteúdo.
+            </figcaption>
+          </figure>
+        </div>
+      </article>
+    </section>
   </main>
+
+  <script src="./app.js" defer></script>
 </body>
 </html>
