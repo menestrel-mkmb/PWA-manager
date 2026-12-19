@@ -24,12 +24,11 @@ export default {
       <div class="d-flex flex-column action-log"
            :class="{ 'h-100': !embedded, 'is-embedded': embedded }">
         <div v-if="!embedded"
-             class="px-3 py-1 d-flex align-items-center"
-             style="flex-shrink:0; background: var(--bs-tertiary-bg);">
+             class="px-3 py-1 d-flex align-items-center log-header">
           <i class="bi bi-terminal-fill text-success me-2" style="font-size:0.8rem;"></i>
           <small class="text-secondary text-uppercase" style="font-size:0.7rem; letter-spacing:0.05em;">{{ t("actionLog.title") }}</small>
         </div>
-        <div ref="container" class="log-scroll flex-grow-1 p-2" style="background:#0d1117; min-height:0;">
+        <div ref="container" class="log-scroll flex-grow-1 p-2" style="min-height:0;">
           <div v-for="(entry, i) in store.log" :key="i" class="log-entry">
             <span class="log-time">[{{ entry.time }}]</span>
             <span v-if="entry.message" :class="entry.ok ? 'text-success' : 'text-danger'">

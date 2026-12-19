@@ -4,11 +4,12 @@ import { nextTick, onMounted, onUnmounted, ref } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
 import { t } from "../lib/i18n.js";
 import LocaleSwitch from "./LocaleSwitch.js";
+import ThemeSwitch from "./ThemeSwitch.js";
 import SecureLockBtn from "./SecureLockBtn.js";
 
 export default {
     name: "AppActions",
-    components: { LocaleSwitch, SecureLockBtn },
+    components: { LocaleSwitch, ThemeSwitch, SecureLockBtn },
     props: {
         variant: { type: String, default: "header" }, // header | sheet
         sheetId: { type: String, default: "pwm-actions-sheet" },
@@ -95,6 +96,7 @@ export default {
           <i class="bi" :class="syncing ? 'bi-arrow-clockwise spin' : 'bi-arrow-repeat'"></i>
           {{ syncing ? t("dashboard.syncing") : t("dashboard.sync") }}
         </button>
+        <ThemeSwitch />
         <LocaleSwitch />
         <SecureLockBtn />
       </div>
@@ -127,6 +129,12 @@ export default {
                 <i class="bi bi-translate me-2"></i>{{ t("common.language") }}
               </span>
               <LocaleSwitch />
+            </div>
+            <div class="actions-sheet-row">
+              <span class="actions-sheet-label">
+                <i class="bi bi-circle-half me-2"></i>{{ t("common.theme") }}
+              </span>
+              <ThemeSwitch variant="row" />
             </div>
             <div class="actions-sheet-divider"></div>
             <SecureLockBtn :confirm-lock="true" :block="true" />

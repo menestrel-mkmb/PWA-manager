@@ -202,8 +202,7 @@ export default {
       <div class="d-flex flex-column pwm-shell" :class="{ 'is-compact': isCompact }"
            style="height:100vh; height:100dvh;">
         <!-- Desktop navbar (≥1024) -->
-        <nav v-if="!isCompact" class="header navbar navbar-dark px-3 d-flex justify-content-between"
-             style="background:#1a1d23;">
+        <nav v-if="!isCompact" class="header navbar navbar-dark px-3 d-flex justify-content-between">
           <div class="d-flex align-items-center gap-3">
             <button class="btn-sidebar-toggle" @click="sidebarOpen = !sidebarOpen">
               <i class="bi" :class="sidebarOpen ? 'bi-layout-sidebar' : 'bi-list'"></i>
