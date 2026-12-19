@@ -1,6 +1,9 @@
 # Landing page do PWA Manager — v1
 
-> **Status: EM IMPLEMENTAÇÃO (2026-12-19)** — branch `feat/landing-page`.
+> **Status: IMPLEMENTADO (2026-12-19)** — branch `feat/landing-page`;
+> commits locais por objetivo; sem push. Publicação e URLs absolutas de
+> `canonical`/OG ficam pendentes da escolha entre GitHub Pages e Cloudflare
+> Workers.
 > **Origem:** pedido do usuário para uma landing pública que explique o que o
 > PWA Manager soluciona, com copy para público técnico e leigo e ligação
 > futura (v2) com um curso de higiene e segurança na internet.
@@ -222,6 +225,23 @@ README e "Voltar ao topo". Sem selo FOSS e sem promessas futuras.
 - Checklist de lançamento: GitHub/README 200; links internos e âncoras; sem
   menção a FOSS enquanto não houver `LICENSE`; sem promessa de curso ou
   instalador facilitado; `canonical`/OG absolutos só quando o host for escolhido.
+
+### Resultado da verificação (2026-12-19)
+
+- `pytest tests/test_landing_static.py`: **13 testes passando**; suíte completa:
+  **889 testes passando**; `ruff check tests/test_landing_static.py` limpo.
+- Preview local em Chromium headless: sem overflow horizontal em
+  320/375/390/768/1024/1280/1440px (inclusive com o bloco de IA aberto);
+  `IntersectionObserver` dispara os quatro atos uma vez; `prefers-reduced-motion`
+  mostra o estado final sem armar transições; botões de copiar funcionam com
+  confirmação e reset; detalhes de IA abre por clique; sem erros de console.
+- Rede: apenas `styles.css`, `app.js` e `assets/mark.svg` locais; sem cookies,
+  `localStorage` ou `sessionStorage`; âncoras internas e ícones SVG resolvem;
+  GitHub e README oficiais respondem 200.
+- Pendências de lançamento (não bloqueiam o código): escolher host e preencher
+  `canonical`/`og:url`/`og:image`; adicionar `LICENSE` antes de qualquer selo
+  FOSS; validação visual em navegador real com leitor de tela fica para o QA
+  humano.
 
 ## 9 · Mapa da v2 (não implementar agora)
 
