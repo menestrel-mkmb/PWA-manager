@@ -5,6 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>PWA Manager — separe seus aplicativos do Firefox por contexto</title>
   <meta name="description" content="O PWA Manager separa seus PWAs do Firefox em contextos: launchers ocultos e Profiles cifrados em repouso. Local, offline e para Linux.">
+  <!-- Deploy: preencher canonical, og:url e og:image com a URL absoluta depois de escolher o host. -->
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="pt_BR">
+  <meta property="og:site_name" content="PWA Manager">
+  <meta property="og:title" content="PWA Manager — Abra o trabalho. Feche o resto.">
+  <meta property="og:description" content="Separe seus PWAs do Firefox por contexto: launchers ocultos e Profiles cifrados em repouso. Local, sem nuvem e para Linux.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="PWA Manager — Abra o trabalho. Feche o resto.">
+  <meta name="twitter:description" content="Separe seus PWAs do Firefox por contexto: launchers ocultos e Profiles cifrados em repouso. Local, sem nuvem e para Linux.">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#2E3440">
   <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
@@ -31,6 +40,16 @@
     <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
       <path d="m5 12.5 4.5 4.5L19 7"/>
     </symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M6 12h12"/>
+    </symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m6 9 6 6 6-6"/>
+    </symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="9" y="9" width="11" height="11" rx="2"/>
+      <path d="M5 15V6a2 2 0 0 1 2-2h9"/>
+    </symbol>
   </svg>
 
   <a class="skip-link" href="#conteudo">Pular para o conteúdo</a>
@@ -50,7 +69,7 @@
 
       <div class="site-header__actions">
         <a class="header-link" href="https://github.com/menestrel-mkmb/PWA-manager" target="_blank" rel="noopener noreferrer">
-          GitHub
+          <span class="header-link__label">GitHub</span>
           <svg class="icon" aria-hidden="true"><use href="#i-external"/></svg>
         </a>
         <a class="button button--small button--ghost" href="#instalar">Instalar</a>
@@ -453,8 +472,263 @@
         </div>
       </article>
     </section>
+
+    <section class="how" id="como-funciona" aria-labelledby="como-title">
+      <div class="container">
+        <header class="section-heading">
+          <p class="section-kicker">O mecanismo</p>
+          <h2 id="como-title">Como funciona</h2>
+          <p class="section-lead">Do gesto de desligar uma Persona ao selo no disco.</p>
+        </header>
+
+        <div class="how__grid">
+          <ol class="steps">
+            <li class="step">
+              <span class="step__num" aria-hidden="true">1</span>
+              <div>
+                <h3>Agrupe</h3>
+                <p>Cada PWA instalado pelo <code>firefoxpwa</code> entra em uma Persona — Trabalho, Pessoal, Triagem, o que fizer sentido.</p>
+              </div>
+            </li>
+            <li class="step">
+              <span class="step__num" aria-hidden="true">2</span>
+              <div>
+                <h3>Ligue ou desligue</h3>
+                <p>Ao desligar uma Persona, o PWA Manager reconcilia o estado desejado: os launchers daquele contexto somem do menu e os Profiles inativos entram na fila de cifragem.</p>
+              </div>
+            </li>
+            <li class="step">
+              <span class="step__num" aria-hidden="true">3</span>
+              <div>
+                <h3>Feche para selar</h3>
+                <p>Profiles inativos são cifrados com AES-256-GCM. Se um PWA ainda está aberto, o launcher some na hora, mas a cifragem daquele Profile fica pendente até ele fechar.</p>
+              </div>
+            </li>
+            <li class="step">
+              <span class="step__num" aria-hidden="true">4</span>
+              <div>
+                <h3>Só sua chave abre</h3>
+                <p>A Senha mestra é derivada no seu navegador com PBKDF2-SHA256 (600 mil iterações). Só a chave derivada de 32 bytes chega ao serviço local em <code>127.0.0.1</code>, e fica em RAM.</p>
+              </div>
+            </li>
+          </ol>
+
+          <aside class="spec" aria-labelledby="spec-title">
+            <div class="spec__head">
+              <h3 id="spec-title">O detalhe técnico</h3>
+              <p>O que sustenta o gesto de desligar uma Persona.</p>
+            </div>
+            <dl class="spec__list">
+              <div class="spec__row">
+                <dt>Profiles</dt>
+                <dd><code>AES-256-GCM</code> em arquivos <code>.aes</code>; só são selados quando o PWA não está em uso.</dd>
+              </div>
+              <div class="spec__row">
+                <dt>Banco</dt>
+                <dd><code>SQLCipher</code>; metadados selados em repouso.</dd>
+              </div>
+              <div class="spec__row">
+                <dt>Senha mestra</dt>
+                <dd>Derivada no navegador com <code>PBKDF2-SHA256</code>, 600 mil iterações; nunca é enviada.</dd>
+              </div>
+              <div class="spec__row">
+                <dt>Chave</dt>
+                <dd>32 bytes, só em RAM; o serviço local recebe a chave derivada.</dd>
+              </div>
+              <div class="spec__row">
+                <dt>Sessão</dt>
+                <dd>Cookie JWT <code>HttpOnly</code>, TTL padrão de 15 minutos.</dd>
+              </div>
+              <div class="spec__row">
+                <dt>Serviço</dt>
+                <dd><code>systemd --user</code> sem <code>sudo</code>; interface em <code>127.0.0.1:8765</code>.</dd>
+              </div>
+              <div class="spec__row">
+                <dt>Nuvem</dt>
+                <dd>Nenhuma conta, nenhum servidor remoto.</dd>
+              </div>
+            </dl>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <section class="limits" id="limites" aria-labelledby="limites-title">
+      <div class="container">
+        <header class="section-heading limits__heading">
+          <p class="section-kicker">Escopo honesto</p>
+          <h2 id="limites-title">O que o <span class="nowrap">PWA Manager</span> não faz</h2>
+          <p class="section-lead">Ele é uma camada de segurança para seus PWAs do Firefox — não a única.</p>
+        </header>
+
+        <ul class="limits__list">
+          <li class="limit-item">
+            <span class="limit-item__mark" aria-hidden="true"><svg class="icon"><use href="#i-minus"/></svg></span>
+            <div>
+              <h3>Não é antivírus nem sandbox</h3>
+              <p>Não inspeciona documentos, links, e-mails ou anexos.</p>
+            </div>
+          </li>
+          <li class="limit-item">
+            <span class="limit-item__mark" aria-hidden="true"><svg class="icon"><use href="#i-minus"/></svg></span>
+            <div>
+              <h3>Não impede cookie hijack no Profile ativo</h3>
+              <p>Também não contém outras falhas dentro do contexto que está ativo e desbloqueado.</p>
+            </div>
+          </li>
+          <li class="limit-item">
+            <span class="limit-item__mark" aria-hidden="true"><svg class="icon"><use href="#i-minus"/></svg></span>
+            <div>
+              <h3>Não é gerenciador de senhas nem cofre de arquivos</h3>
+              <p>Não cifra arquivos fora dos Profiles gerenciados nem a partição inteira do disco. Para o disco todo, use criptografia de disco.</p>
+            </div>
+          </li>
+          <li class="limit-item">
+            <span class="limit-item__mark" aria-hidden="true"><svg class="icon"><use href="#i-minus"/></svg></span>
+            <div>
+              <h3>Não isola a navegação comum do Firefox</h3>
+              <p>O escopo são os PWAs e Profiles gerenciados pelo <code>firefoxpwa</code>.</p>
+            </div>
+          </li>
+          <li class="limit-item">
+            <span class="limit-item__mark" aria-hidden="true"><svg class="icon"><use href="#i-minus"/></svg></span>
+            <div>
+              <h3>Não escolhe a conta certa dentro de um app</h3>
+              <p>Se duas Personas com o mesmo PWA estiverem ativas, os dois launchers ficam disponíveis.</p>
+            </div>
+          </li>
+          <li class="limit-item">
+            <span class="limit-item__mark" aria-hidden="true"><svg class="icon"><use href="#i-minus"/></svg></span>
+            <div>
+              <h3>Não troca Personas por horário</h3>
+              <p>A troca é manual; “Cifra ao sair” fica disponível ao encerrar a sessão.</p>
+            </div>
+          </li>
+          <li class="limit-item">
+            <span class="limit-item__mark" aria-hidden="true"><svg class="icon"><use href="#i-minus"/></svg></span>
+            <div>
+              <h3>Não é navegador nem instalador de PWAs</h3>
+              <p>Ele gerencia os PWAs que já existem no <code>firefoxpwa</code>.</p>
+            </div>
+          </li>
+          <li class="limit-item">
+            <span class="limit-item__mark" aria-hidden="true"><svg class="icon"><use href="#i-minus"/></svg></span>
+            <div>
+              <h3>Não roda em Windows ou macOS nesta versão</h3>
+              <p>Requer Linux com <code>systemd --user</code> e <code>firefoxpwa</code>.</p>
+            </div>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="install" id="instalar" aria-labelledby="instalar-title">
+      <div class="container install__grid">
+        <div class="install__intro">
+          <header class="section-heading">
+            <p class="section-kicker">Instalação</p>
+            <h2 id="instalar-title">Instalar no Linux</h2>
+            <p class="section-lead">Sem cadastro, sem nuvem. O instalador cria o serviço <code>systemd --user</code>, o comando <code>pwm</code> e a interface local.</p>
+          </header>
+
+          <ul class="requirements" aria-label="Requisitos">
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>Linux com <code>systemd --user</code></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>Python 3.11+</li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><code>git</code></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><code>firefoxpwa</code> no <code>PATH</code></li>
+          </ul>
+
+          <p class="install__note">O instalador não pede <code>sudo</code>. As senhas nascem no primeiro acesso pelo navegador.</p>
+
+          <a class="text-link" href="https://github.com/menestrel-mkmb/PWA-manager/blob/main/README.pt-BR.md" target="_blank" rel="noopener noreferrer">
+            Guia completo no GitHub
+            <svg class="icon" aria-hidden="true"><use href="#i-external"/></svg>
+          </a>
+        </div>
+
+        <div class="install__panel">
+          <div class="terminal">
+            <div class="terminal__bar" aria-hidden="true">
+              <span class="stage__dot"></span><span class="stage__dot"></span><span class="stage__dot"></span>
+              <span class="stage__chrome-title">terminal</span>
+            </div>
+            <div class="terminal__body">
+              <pre class="command-block" id="install-commands"><code>git clone https://github.com/menestrel-mkmb/PWA-manager.git
+cd PWA-manager
+./scripts/install-service.sh</code></pre>
+              <div class="terminal__actions">
+                <p class="terminal__after">Depois, abra <code>http://127.0.0.1:8765</code> e crie suas senhas no primeiro acesso.</p>
+                <button class="copy-button" type="button" data-copy-target="install-commands" hidden>
+                  <svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>
+                  <span data-copy-label>Copiar</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <details class="ai-helper">
+            <summary>
+              <span class="ai-helper__badge" aria-hidden="true">IA</span>
+              <span class="ai-helper__summary-text">
+                <strong>Instalar com ajuda de uma IA</strong>
+                <small>Copie um prompt que confere os pré-requisitos e segue o README oficial.</small>
+              </span>
+              <svg class="icon ai-helper__chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
+            </summary>
+            <div class="ai-helper__body">
+              <p class="ai-helper__warning">
+                <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
+                <span>A IA pode errar. Revise cada comando antes de executar; o guia oficial é o README.</span>
+              </p>
+              <div class="prompt-box">
+                <pre id="ai-install-prompt"><code>Quero instalar o PWA Manager no meu Linux. Siga apenas o README oficial:
+https://github.com/menestrel-mkmb/PWA-manager/blob/main/README.pt-BR.md
+
+Antes de sugerir qualquer comando, verifique e me mostre:
+1. se estou em Linux com systemd --user;
+2. se tenho Python 3.11+, git e firefoxpwa no PATH.
+
+Depois, liste os comandos de instalação do README (clone por HTTPS e
+./scripts/install-service.sh), um passo por vez, e espere meu ok antes de
+cada um. Não invente flags, repositórios ou atalhos.</code></pre>
+                <div class="prompt-box__actions">
+                  <button class="copy-button" type="button" data-copy-target="ai-install-prompt" hidden>
+                    <svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>
+                    <span data-copy-label>Copiar prompt</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
   </main>
 
+  <footer class="site-footer">
+    <div class="container site-footer__inner">
+      <div class="site-footer__brand">
+        <a class="brand" href="#top" aria-label="PWA Manager — voltar ao início">
+          <img src="./assets/mark.svg" alt="" width="36" height="36">
+          <span>PWA Manager</span>
+        </a>
+        <p>Seus aplicativos do Firefox, separados por contexto.</p>
+      </div>
+      <nav class="site-footer__links" aria-label="Links do rodapé">
+        <a href="https://github.com/menestrel-mkmb/PWA-manager" target="_blank" rel="noopener noreferrer">
+          GitHub
+          <svg class="icon" aria-hidden="true"><use href="#i-external"/></svg>
+        </a>
+        <a href="https://github.com/menestrel-mkmb/PWA-manager/blob/main/README.pt-BR.md" target="_blank" rel="noopener noreferrer">
+          README
+          <svg class="icon" aria-hidden="true"><use href="#i-external"/></svg>
+        </a>
+        <a href="#top">Voltar ao topo</a>
+      </nav>
+    </div>
+  </footer>
+
+  <p class="visually-hidden" id="copy-status" role="status" aria-live="polite"></p>
   <script src="./app.js" defer></script>
 </body>
 </html>
