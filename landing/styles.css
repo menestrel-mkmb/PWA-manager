@@ -1677,6 +1677,11 @@ code {
   .terminal__actions .copy-button {
     align-self: flex-start;
   }
+
+  .prompt-box pre {
+    max-height: none;
+    overflow: visible;
+  }
 }
 
 @media (max-width: 36rem) {
