@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PWA Manager — separe seus aplicativos do Firefox por contexto</title>
+  <meta name="description" content="O PWA Manager separa seus PWAs do Firefox em contextos: launchers ocultos e Profiles cifrados em repouso. Local, offline e para Linux.">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#2E3440">
+  <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="./assets/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body id="top">
+  <svg class="icon-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="5" y="11" width="14" height="10" rx="2"/>
+      <path d="M8 11V8a4 4 0 0 1 8 0v3"/>
+    </symbol>
+    <symbol id="i-external" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M7 17 17 7M9 7h8v8"/>
+    </symbol>
+  </svg>
+
+  <a class="skip-link" href="#conteudo">Pular para o conteúdo</a>
+
+  <header class="site-header">
+    <div class="container site-header__inner">
+      <a class="brand" href="#top" aria-label="PWA Manager — início">
+        <img src="./assets/mark.svg" alt="" width="36" height="36">
+        <span>PWA Manager</span>
+      </a>
+
+      <nav class="site-nav" aria-label="Navegação principal">
+        <a href="#atos">Atos</a>
+        <a href="#como-funciona">Como funciona</a>
+        <a href="#limites">O que não faz</a>
+      </nav>
+
+      <div class="site-header__actions">
+        <a class="header-link" href="https://github.com/menestrel-mkmb/PWA-manager" target="_blank" rel="noopener noreferrer">
+          GitHub
+          <svg class="icon" aria-hidden="true"><use href="#i-external"/></svg>
+        </a>
+        <a class="button button--small button--ghost" href="#instalar">Instalar</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="conteudo">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="container hero__grid">
+        <div class="hero__copy">
+          <h1 id="hero-title">
+            <span>Abra o trabalho.</span>
+            <span class="hero__h1-accent">Feche o resto.</span>
+          </h1>
+          <p class="hero__lead">
+            O PWA Manager organiza seus PWAs — os aplicativos instalados pelo Firefox — em Personas.
+            Ao desligar uma Persona, os launchers somem do menu e os Profiles daquele contexto ficam
+            cifrados em repouso. No seu computador, sem nuvem.
+          </p>
+          <div class="hero__actions">
+            <a class="button button--primary" href="#instalar">Instalar no Linux</a>
+            <a class="text-link" href="https://github.com/menestrel-mkmb/PWA-manager" target="_blank" rel="noopener noreferrer">
+              Ver no GitHub
+              <svg class="icon" aria-hidden="true"><use href="#i-external"/></svg>
+            </a>
+          </div>
+          <p class="hero__requirements" aria-label="Requisitos">
+            <span>Linux</span>
+            <span>systemd <code>--user</code></span>
+            <span><code>firefoxpwa</code></span>
+          </p>
+        </div>
+
+        <div class="hero__visual">
+          <figure class="stage stage--hero" aria-labelledby="hero-stage-caption">
+            <div class="stage__chrome" aria-hidden="true">
+              <span class="stage__dot"></span>
+              <span class="stage__dot"></span>
+              <span class="stage__dot"></span>
+              <span class="stage__chrome-title">Menu de aplicativos</span>
+            </div>
+            <div class="stage__body" aria-hidden="true">
+              <div class="context-card context-card--on">
+                <div class="context-card__head">
+                  <div class="context-card__title">
+                    Trabalho
+                    <span class="context-chip">Persona ativa</span>
+                  </div>
+                  <span class="toggle toggle--on"></span>
+                </div>
+                <div class="window-list">
+                  <span class="window-chip"><i class="window-chip__mark"></i>E-mail</span>
+                  <span class="window-chip"><i class="window-chip__mark"></i>Docs</span>
+                  <span class="window-chip"><i class="window-chip__mark"></i>Figma</span>
+                </div>
+              </div>
+
+              <div class="context-card context-card--sealed">
+                <div class="context-card__head">
+                  <div class="context-card__title">
+                    Pessoal
+                    <span class="context-chip context-chip--sealed">desligada</span>
+                  </div>
+                  <span class="toggle"></span>
+                </div>
+                <div class="sealed-row">
+                  <span class="lock-badge">
+                    <svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>
+                  </span>
+                  <span class="cipher-bars"><i></i><i></i><i></i></span>
+                  <span class="sealed-label">oculto + cifrado</span>
+                </div>
+              </div>
+            </div>
+            <figcaption id="hero-stage-caption">
+              Ilustração: uma Persona ativa e outra com launchers ocultos e Profile cifrado em repouso.
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
