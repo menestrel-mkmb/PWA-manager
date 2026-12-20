@@ -5,8 +5,8 @@ Vue 3 + Pinia (ESM vendorizado em `ui/vendor/`, sem build e sem CDN); carregada 
 ## i18n (`ui/lib/i18n.js`, `ui/locales/*.json`, `ui/components/LocaleSwitch.js`)
 
 - Catálogos declarativos `ui/locales/pt-br.json` e `ui/locales/en-us.json`, com chaves flat e namespaced; carregados por `fetch()` antes do mount (`initI18n()` em `ui/app.js`).
-- `t(chave, params)` interpola `{param}`; fallback para `en-US` e, sem chave, devolve a própria chave. `setLocale()` valida, persiste em `localStorage["pwm.locale"]` e sincroniza `<html lang>`.
-- Seletor `LocaleSwitch` (bandeira SVG + `PT`/`EN`) aparece nas telas de auth/onboarding e no header desktop ou no bottom sheet **Ações** (`AppActions`) do shell compacto; o `ThemeSwitch` fica ao lado.
+- `t(chave, params)` interpola `{param}`; fallback para `en-US` e, sem chave, devolve a própria chave. `setLocale()` valida, persiste em `localStorage["pwm.locale"]` (`system`, `pt-BR` ou `en-US`) e sincroniza `<html lang>`; o padrão `system` segue `navigator.languages` (`pt*` → `pt-BR`, `en*` → `en-US`, resto → `en-US`) e reage a `languagechange`.
+- Seletor `LocaleSwitch` (monitor `Sistema`, bandeira SVG + `PT`/`EN`) aparece nas telas de auth/onboarding e no header desktop ou no bottom sheet **Ações** (`AppActions`) do shell compacto; o `ThemeSwitch` fica ao lado e os dois usam o mesmo toggle arredondado.
 - `ui/lib/api.js` envia `Accept-Language` com o locale ativo em requests e SSE; o backend devolve `detail.message`/`hint` já localizados.
 - O bloco `terms` guarda substantivos canônicos (`terms.persona`, `terms.script`, `terms.addon`, `terms.pwaManager`); labels de UI flexionados usam chaves próprias.
 - Mensagens do backend/CLI ainda chegam em pt-BR; a tradução dessas mensagens está fora deste contrato (ver `docs/plans/i18n-front.md` §7/§8).
@@ -76,7 +76,7 @@ Promises nativas substituindo as 5 chamadas nativas: `alert → Promise<void>`, 
 - Bootstrap 5.3.3 vendorizado permanece como base; `ui/theme.css` carrega depois do Bootstrap e antes do CSS de layout inline em `ui/index.html`, com tokens semânticos Nord para tema escuro (`:root, [data-bs-theme="dark"]`) e claro (`[data-bs-theme="light"]`) e overrides de variáveis `--bs-*`, botões, formulários, alerts, badges/utilitários, cards, tabs, dropdown, progress e toast.
 - Tokens oficiais Nord + derivados AA documentados em `ui/theme.css` (texto/preenchimento de perigo, borda de controle, acentos e textos de status no claro); `nord3` não é texto, `nord10` não recebe texto claro e Aurora só comunica estado. Contraste coberto por `tests/test_ui_theme_static.py`.
 - Preferência `system | dark | light` em `localStorage["pwm.theme"]` (padrão `system`); script inline no `<head>` aplica `data-bs-theme` antes da primeira pintura, e `initTheme()` mantém o estado reativo e escuta `prefers-color-scheme` quando o modo é `system`. Escolha manual ignora o SO.
-- `ThemeSwitch` (grupo de 3 botões de 44px, `aria-pressed`) fica no header desktop e na linha de Ações do sheet compacto via `AppActions`, além do canto superior das telas de auth junto ao `LocaleSwitch`. Rótulos em `common.theme`, `theme.system`, `theme.dark`, `theme.light`.
+- `ThemeSwitch` (grupo de 3 botões de 44px em toggle arredondado, `aria-pressed`) fica no header desktop e na linha de Ações do sheet compacto via `AppActions`, além do canto superior das telas de auth junto ao `LocaleSwitch`. Rótulos em `common.theme`, `theme.system`, `theme.dark`, `theme.light`.
 - Marca: `ui/assets/mark.svg`, `favicon.svg` e `favicon-32.png` (os mesmos da landing) no Dashboard desktop/compacto, nas telas de auth e como favicon; ícones semânticos existentes permanecem.
 - Foco visível `:focus-visible` 3px/offset 2px; seleção e estados ativos usam `--accent-wash` com texto/realce de contraste validado; `prefers-reduced-motion` preservado.
 
