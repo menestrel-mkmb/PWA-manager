@@ -1461,27 +1461,33 @@ def test_auth_error_tone_warning_for_divergent_master() -> None:
 
 
 def test_responsive_tokens_targets_safe_area_and_motion() -> None:
-    """responsive-ui D10/D11: viewport-fit, tokens de contraste, alvos ≥44px,
+    """responsive-ui D10/D11 + tema Nord: viewport-fit, tokens, alvos ≥44px,
     foco visível, reduced motion e helpers de safe-area."""
     html = (UI / "index.html").read_text(encoding="utf-8")
+    theme = (UI / "theme.css").read_text(encoding="utf-8")
 
     assert "viewport-fit=cover" in html
     for token in (
-        "--pwm-text-secondary: #adb5bd",
-        "--pwm-danger-text: #ff8a92",
-        "--pwm-field-border: #7c858f",
-        "--pwm-disabled-text: #9aa4ae",
         "env(safe-area-inset-top",
         "env(safe-area-inset-bottom",
         "env(safe-area-inset-left",
     ):
         assert token in html, f"token ausente: {token}"
-    assert ":focus-visible" in html and "outline: 2px solid" in html
+    assert '<link href="./theme.css" rel="stylesheet">' in html
+    assert (
+        html.index("./vendor/bootstrap.min.css")
+        < html.index("./theme.css")
+        < html.index("<style>")
+    ), "theme.css precisa ficar entre o Bootstrap e o CSS de layout"
+    assert "--bg: #2e3440" in theme and "--bg: #eceff4" in theme
+    assert "--border-control: #929aaa" in theme
+    assert "--border-control: #4c566a" in theme
+    assert ":focus-visible" in html
+    assert "outline: 3px solid var(--focus-ring)" in html
     assert "outline-offset: 2px" in html
     assert "prefers-reduced-motion: reduce" in html
     assert "transition-duration: 0.01ms !important" in html
     assert ".btn:disabled" in html and "background-color: transparent !important" in html
-    assert ".form-control, .form-select" in html
     assert "min-height: 44px" in html
     assert ".persona-item { min-height: 44px; }" in html
     assert ".card-check-hit, .row-check-hit" in html

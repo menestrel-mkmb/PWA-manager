@@ -8,7 +8,7 @@ A modular manager for "PWAs for Firefox" that makes separating personas easy and
 
 PWA Manager is neither a browser nor a PWA installer: it keeps a local database as the source of truth, reconciles the desired state with the `firefoxpwa` filesystem, and protects Profile data with **zero-knowledge** encryption — the **Master password** never leaves the browser; only the derived key (32 bytes) is sent to the local server.
 
-- **Web interface**: `http://127.0.0.1:8765` (loopback only), dark theme, responsive (desktop, tablet, and mobile), available in `pt-BR` and `en-US`.
+- **Web interface**: `http://127.0.0.1:8765` (loopback only), dark and light themes (System, Dark, or Light), responsive (desktop, tablet, and mobile), available in `pt-BR` and `en-US`.
 - **CLI**: `pwm` for automation, diagnostics, backup, recovery, and service operations.
 - **Service**: `systemd --user` unit, no `sudo`, one service per Linux user.
 
@@ -101,7 +101,11 @@ The images below were generated from the fictional data in the `demo/` sandbox (
 
 ### Security
 
-![Security tab with the password change wizard](docs/screenshots/10-seguranca-en-us.png)
+![Security tab and password change](docs/screenshots/10-seguranca-en-us.png)
+
+### Light theme — dashboard (pt-BR)
+
+![PWA Manager dashboard in the light theme (pt-BR)](docs/screenshots/11-dashboard-light-pt-br.png)
 
 ---
 

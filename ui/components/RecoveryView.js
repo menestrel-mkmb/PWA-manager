@@ -162,6 +162,10 @@ export default {
       <div class="d-flex align-items-center justify-content-center" style="height:100vh;">
         <div class="card shadow" style="width:100%; max-width:600px; max-height:90vh; overflow-y:auto;">
           <div class="card-body p-4">
+            <div class="pwm-auth-brand pwm-auth-brand--start">
+              <img src="./assets/mark.svg" alt="" width="26" height="26">
+              <span>{{ t("app.title") }}</span>
+            </div>
             <h4 class="card-title mb-3">
               <i class="bi bi-exclamation-triangle text-warning me-2"></i>{{ t("recovery.title") }}
             </h4>
