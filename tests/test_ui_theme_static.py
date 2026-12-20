@@ -284,7 +284,8 @@ def test_theme_switch_lives_in_header_sheet_and_auth() -> None:
     html = _read(INDEX)
     assert '<script type="module" src="./components/ThemeSwitch.js"></script>' in html
     assert ".pwm-theme-switch" in html and ".pwm-theme-btn--active" in html
-    assert "width: 44px; min-width: 44px; min-height: 44px;" in html
+    assert "min-width: 44px; min-height: 44px;" in html
+    assert ".pwm-theme-switch .pwm-theme-btn { width: 44px; padding: 0; }" in html
     assert ".locale-auth" in html and "display: flex" in html
 
     pt = json.loads(_read(UI / "locales" / "pt-br.json"))

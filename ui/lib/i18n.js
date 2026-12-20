@@ -4,6 +4,7 @@ import { ref } from "vue";
 
 const STORAGE_KEY = "pwm.locale";
 const FALLBACK = "en-US";
+const SYSTEM = "system";
 const LOCALES = ["pt-BR", "en-US"];
 const FILES = {
     "pt-BR": "../locales/pt-br.json",
@@ -11,6 +12,7 @@ const FILES = {
 };
 
 export const locale = ref(FALLBACK);
+export const localePreference = ref(SYSTEM);
 const catalogs = {};
 const missing = new Set();
 
@@ -26,27 +28,42 @@ function browserLocale() {
     const list = Array.isArray(nav?.languages) && nav.languages.length
         ? nav.languages
         : [nav?.language || ""];
-    return list.some(value => String(value).toLowerCase().startsWith("pt"))
-        ? "pt-BR"
-        : FALLBACK;
+    for (const value of list) {
+        const lower = String(value || "").toLowerCase();
+        if (lower.startsWith("pt")) return "pt-BR";
+        if (lower.startsWith("en")) return "en-US";
+    }
+    return FALLBACK;
 }
 
-function storedLocale() {
+function storedPreference() {
     try {
-        return normalize(localStorage.getItem(STORAGE_KEY));
+        const saved = localStorage.getItem(STORAGE_KEY);
+        if (saved === SYSTEM) return SYSTEM;
+        return normalize(saved) || SYSTEM;
     } catch {
-        return null;
+        return SYSTEM;
     }
 }
 
+function resolveLocale(preference = localePreference.value) {
+    return preference === SYSTEM ? browserLocale() : preference;
+}
+
 export function detectLocale() {
-    return storedLocale() || browserLocale();
+    return resolveLocale(storedPreference());
 }
 
 function applyDocumentLang() {
     if (typeof document !== "undefined") {
         document.documentElement.lang = locale.value;
     }
+}
+
+function applyLocale() {
+    const wanted = resolveLocale();
+    locale.value = catalogs[wanted] ? wanted : FALLBACK;
+    applyDocumentLang();
 }
 
 function interpolate(message, params) {
@@ -60,6 +77,8 @@ async function loadCatalog(loc) {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return response.json();
 }
+
+let watchingBrowserLocale = false;
 
 /**
  * Carrega os dois catálogos e resolve o idioma inicial. Deve ser aguardado
@@ -77,9 +96,14 @@ export async function initI18n() {
             console.error("[i18n] failed to load catalog:", result.reason);
         }
     }
-    const wanted = detectLocale();
-    locale.value = catalogs[wanted] ? wanted : FALLBACK;
-    applyDocumentLang();
+    localePreference.value = storedPreference();
+    applyLocale();
+    if (!watchingBrowserLocale && typeof window !== "undefined") {
+        watchingBrowserLocale = true;
+        window.addEventListener?.("languagechange", () => {
+            if (localePreference.value === SYSTEM) applyLocale();
+        });
+    }
 }
 
 export function t(key, params = {}) {
@@ -97,15 +121,16 @@ export function t(key, params = {}) {
 }
 
 export function setLocale(next) {
-    const value = normalize(next);
-    if (!value || !LOCALES.includes(value)) return false;
-    locale.value = value;
+    const raw = String(next || "");
+    const value = raw.toLowerCase() === SYSTEM ? SYSTEM : normalize(raw);
+    if (!value || (value !== SYSTEM && !LOCALES.includes(value))) return false;
+    localePreference.value = value;
     try {
         localStorage.setItem(STORAGE_KEY, value);
     } catch {
         // Preferência não persiste (modo privado); a UI continua funcionando.
     }
-    applyDocumentLang();
+    applyLocale();
     return true;
 }
 

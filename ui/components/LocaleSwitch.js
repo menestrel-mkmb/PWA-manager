@@ -1,17 +1,24 @@
-// Seletor de idioma: bandeira + código curto, sem depender do JS do Bootstrap.
-import { locale, setLocale, t } from "../lib/i18n.js";
+// Seletor de idioma: Sistema (navegador), PT e EN no mesmo toggle do tema.
+import { localePreference, setLocale, t } from "../lib/i18n.js";
 
 export default {
     name: "LocaleSwitch",
     setup() {
-        return { locale, setLocale, t };
+        return { localePreference, setLocale, t };
     },
     template: `
-      <div class="btn-group btn-group-sm locale-switch" role="group"
+      <div class="locale-switch" role="group"
            :aria-label="t('locale.label')">
-        <button type="button" class="btn locale-btn"
-                :class="locale === 'pt-BR' ? 'btn-primary' : 'btn-outline-secondary'"
-                :aria-pressed="locale === 'pt-BR'"
+        <button type="button" class="locale-btn"
+                :class="{ 'locale-btn--active': localePreference === 'system' }"
+                :aria-pressed="localePreference === 'system' ? 'true' : 'false'"
+                :title="t('locale.system')" :aria-label="t('locale.system')"
+                @click="setLocale('system')">
+          <i class="bi bi-display" aria-hidden="true"></i>
+        </button>
+        <button type="button" class="locale-btn"
+                :class="{ 'locale-btn--active': localePreference === 'pt-BR' }"
+                :aria-pressed="localePreference === 'pt-BR' ? 'true' : 'false'"
                 :title="t('locale.pt')" :aria-label="t('locale.pt')"
                 @click="setLocale('pt-BR')">
           <svg class="locale-flag" viewBox="0 0 28 20" aria-hidden="true">
@@ -23,9 +30,9 @@ export default {
           </svg>
           <span class="locale-code">PT</span>
         </button>
-        <button type="button" class="btn locale-btn"
-                :class="locale === 'en-US' ? 'btn-primary' : 'btn-outline-secondary'"
-                :aria-pressed="locale === 'en-US'"
+        <button type="button" class="locale-btn"
+                :class="{ 'locale-btn--active': localePreference === 'en-US' }"
+                :aria-pressed="localePreference === 'en-US' ? 'true' : 'false'"
                 :title="t('locale.en')" :aria-label="t('locale.en')"
                 @click="setLocale('en-US')">
           <svg class="locale-flag" viewBox="0 0 28 20" aria-hidden="true">
