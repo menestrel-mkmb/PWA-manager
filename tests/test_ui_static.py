@@ -1935,7 +1935,7 @@ def test_locale_switch_mounted() -> None:
     assert "aria-pressed" in switch and "<svg" in switch
     assert "setLocale('system')" in switch
     assert "setLocale('pt-BR')" in switch and "setLocale('en-US')" in switch
-    assert "localePreference" in switch and "bi-display" in switch
+    assert "localePreference" in switch and "bi-globe" in switch
     assert "locale.system" in switch
     assert 'class="locale-switch"' in switch and "btn-group" not in switch
     assert _locale("pt-br.json")["locale.system"] == "Sistema"

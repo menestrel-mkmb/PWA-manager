@@ -6,7 +6,7 @@ Vue 3 + Pinia (ESM vendorizado em `ui/vendor/`, sem build e sem CDN); carregada 
 
 - Catálogos declarativos `ui/locales/pt-br.json` e `ui/locales/en-us.json`, com chaves flat e namespaced; carregados por `fetch()` antes do mount (`initI18n()` em `ui/app.js`).
 - `t(chave, params)` interpola `{param}`; fallback para `en-US` e, sem chave, devolve a própria chave. `setLocale()` valida, persiste em `localStorage["pwm.locale"]` (`system`, `pt-BR` ou `en-US`) e sincroniza `<html lang>`; o padrão `system` segue `navigator.languages` (`pt*` → `pt-BR`, `en*` → `en-US`, resto → `en-US`) e reage a `languagechange`.
-- Seletor `LocaleSwitch` (monitor `Sistema`, bandeira SVG + `PT`/`EN`) aparece nas telas de auth/onboarding e no header desktop ou no bottom sheet **Ações** (`AppActions`) do shell compacto; o `ThemeSwitch` fica ao lado e os dois usam o mesmo toggle arredondado.
+- Seletor `LocaleSwitch` (globo wireframe `Sistema`, bandeira SVG + `PT`/`EN`) aparece nas telas de auth/onboarding e no header desktop ou no bottom sheet **Ações** (`AppActions`) do shell compacto; o `ThemeSwitch` fica ao lado e os dois usam o mesmo toggle arredondado.
 - `ui/lib/api.js` envia `Accept-Language` com o locale ativo em requests e SSE; o backend devolve `detail.message`/`hint` já localizados.
 - O bloco `terms` guarda substantivos canônicos (`terms.persona`, `terms.script`, `terms.addon`, `terms.pwaManager`); labels de UI flexionados usam chaves próprias.
 - Mensagens do backend/CLI ainda chegam em pt-BR; a tradução dessas mensagens está fora deste contrato (ver `docs/plans/i18n-front.md` §7/§8).

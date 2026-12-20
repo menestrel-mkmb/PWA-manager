@@ -14,7 +14,7 @@ export default {
                 :aria-pressed="localePreference === 'system' ? 'true' : 'false'"
                 :title="t('locale.system')" :aria-label="t('locale.system')"
                 @click="setLocale('system')">
-          <i class="bi bi-display" aria-hidden="true"></i>
+          <i class="bi bi-globe" aria-hidden="true"></i>
         </button>
         <button type="button" class="locale-btn"
                 :class="{ 'locale-btn--active': localePreference === 'pt-BR' }"
