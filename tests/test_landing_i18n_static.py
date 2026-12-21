@@ -428,3 +428,12 @@ def test_header_css_fits_locale_switch_and_compact_breakpoints() -> None:
         assert needle in css, f"CSS do header/seletor de idioma sem {needle}"
     assert "pwm-locale-btn--active" in css
     assert "pwm-locale-btn:focus-visible" in css
+
+    switch_block = re.search(
+        r"\.pwm-theme-switch,\n\.pwm-locale-switch \{(.*?)\n\}", css, re.DOTALL
+    )
+    button_block = re.search(
+        r"\.pwm-theme-btn,\n\.pwm-locale-btn \{(.*?)\n\}", css, re.DOTALL
+    )
+    assert switch_block and "border-radius: 999px;" in switch_block.group(1)
+    assert button_block and "border-radius: 999px;" in button_block.group(1)

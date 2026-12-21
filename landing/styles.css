@@ -424,7 +424,7 @@ code {
   gap: 2px;
   padding: 2px;
   border: 1px solid var(--border-soft);
-  border-radius: 0.5rem;
+  border-radius: 999px;
   background: var(--surface);
 }
 
@@ -437,7 +437,7 @@ code {
   align-items: center;
   justify-content: center;
   border: 1px solid transparent;
-  border-radius: 0.375rem;
+  border-radius: 999px;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
