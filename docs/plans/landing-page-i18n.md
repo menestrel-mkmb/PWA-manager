@@ -1,6 +1,6 @@
 # Landing page — versão em inglês (en-US) e seletor de idioma
 
-> **Status: EM EXECUÇÃO (2026-12-21)** — branch `feat/landing-i18n`;
+> **Status: IMPLEMENTADO (2026-12-21)** — branch `feat/landing-i18n`;
 > commits locais por objetivo, sem push.
 > **Origem:** pedido do usuário para ter a landing em inglês, com o inglês
 > na raiz, pt-BR em `/pt-br/` e um switch de idioma no header
@@ -16,7 +16,7 @@
 | D2 | **`x-default` aponta para a raiz em inglês**; cada página declara `hreflang` `en-US`, `pt-BR` e `x-default` absolutos, e `og:locale` + `og:locale:alternate`. |
 | D3 | **Seletor no header com três estados** (`Sistema`, `en-US`, `pt-BR`), no mesmo padrão visual do seletor de tema: `Sistema` usa ícone de globo wireframe; `en-US` e `pt-BR` usam bandeiras inline (EUA e Brasil, mesmas do `LocaleSwitch` do app), sem emoji nem asset remoto. |
 | D4 | **Preferência em `localStorage["pwm.locale"]`** (`system`, `en-US`, `pt-BR`), padrão `system`; `system` resolve por `navigator.languages`/`navigator.language` (`pt*` → `pt-BR`, `en*` → `en-US`, fallback `en-US`). |
-| D5 | **Redirect de pré-pintura**: script inline no `<head>`, antes dos CSS, resolve a preferência e redireciona com `location.replace()` (preservando `location.hash`) quando o idioma resolvido difere da URL da página. Escolha manual vence; URL é a fonte para crawlers e sem JS. |
+| D5 | **Redirect de pré-pintura**: script inline no `<head>`, antes dos CSS, resolve a preferência e redireciona com `location.replace()` (preservando `location.hash`) quando o idioma resolvido difere da URL da página. Escolha manual vence; URL é a fonte para crawlers e sem JS. Com `localStorage` bloqueado, o redirect é ignorado e a URL manda, para os links de bandeira continuarem funcionando. |
 | D6 | **Sem JS**: a opção `Sistema` nasce `hidden`; `en-US`/`pt-BR` continuam como `<a>` reais com `hreflang`/`lang`, marcando o idioma atual. A página nunca fica presa em um idioma por falta do botão. |
 | D7 | **Sem cookies, rede ou analytics**: só storage funcional (`pwm.theme` e `pwm.locale`), sem novas requisições. |
 | D8 | **Conteúdo traduzido por inteiro**, incluindo textos ilustrativos dos palcos, legendas, `aria-label`, `title`, skip link, prompt de IA e feedback do copiar. Termos canônicos do `GLOSSARY.md`; termos técnicos inalterados. |
@@ -94,7 +94,7 @@ landing/
 
 ### Runtime
 
-- **Pré-pintura (inline no `<head>`, antes dos CSS):** lê `pwm.locale`; resolve `system` pela lista de idiomas do navegador; se o idioma resolvido ≠ `data-locale`, faz `location.replace(data-locale-alt + location.hash)`. `try/catch` para storage bloqueado; sem loop (a página de destino é a resolvida).
+- **Pré-pintura (inline no `<head>`, antes dos CSS):** lê `pwm.locale`; resolve `system` pela lista de idiomas do navegador; se o idioma resolvido ≠ `data-locale`, faz `location.replace(data-locale-alt + location.hash)`. `try/catch` para storage bloqueado (sem storage, não redireciona: a URL manda); sem loop (a página de destino é a resolvida).
 - **`app.js` (IIFE próprio):** lê preferência, mostra o botão `Sistema`, marca o estado ativo (`pwm-locale-btn--active`; `aria-pressed` no botão), salva a escolha em `localStorage["pwm.locale"]`; âncoras navegam nativamente (com clique modificado não salvam); `Sistema` navega para o idioma resolvido quando difere da página; `languagechange` reaplica/redireciona com `system`.
 - `app.js` não contém strings de idioma: apenas chaves e seletores.
 
@@ -136,12 +136,57 @@ landing/
 
 ## 10 · Verificação
 
-- **Idioma:** sem preferência → `Sistema` resolve pelo navegador e redireciona se necessário; pt-BR em navegador pt cai em `/pt-br/`; en em navegador en fica na raiz; escolha manual persiste e vence em recarga/URL do outro idioma; clique em `Sistema` volta a seguir o navegador; `languagechange` com `system` redireciona; storage bloqueado não quebra; sem loop.
+- **Idioma:** sem preferência → `Sistema` resolve pelo navegador e redireciona se necessário; pt-BR em navegador pt cai em `/pt-br/`; en em navegador en fica na raiz; escolha manual persiste e vence em recarga/URL do outro idioma; clique em `Sistema` volta a seguir o navegador; `languagechange` com `system` redireciona; storage bloqueado não quebra e a URL manda sem bounce; sem loop.
 - **Sem JS:** `Sistema` oculto, links de bandeira navegam para `/` e `/pt-br/`, `aria-current` no idioma atual; tema escuro e seletor de tema oculto; copiar oculto; atos no estado final.
 - **Visual/responsivo:** 320/360/375/390/430/480/576/640/768/769/980/1024/1280/1440px nos dois temas e dois idiomas; header sem sobreposição/overflow; alvos ≥44px; âncoras visíveis abaixo do header sticky; contraste das bandeiras/estados.
 - **Rede/storage:** apenas requisições locais; nenhum cookie; storage só `pwm.theme` e `pwm.locale`.
 - **Regressões:** copiar nos dois idiomas, atos/reduced motion, tema e suíte completa.
 
-## 11 · Resultado
+## 11 · Resultado (2026-12-21)
 
-_(preenchido ao final da execução)_
+- **Páginas e assets:** `landing/index.html` passou a ser en-US na raiz e
+  `landing/pt-br/index.html` recebeu a página pt-BR com caminhos `../`,
+  `canonical`/`og:url` em `/pt-br/`, `hreflang` recíproco com `x-default` na
+  raiz e metadados por idioma. Novo `landing/assets/og-en.png` (1200×630,
+  mesmo layout Nord, textos em inglês); `og.png` continua pt-BR.
+- **Seletor de idioma:** `Sistema` (globo wireframe `#i-globe`), `en-US`
+  (bandeira dos EUA) e `pt-BR` (bandeira do Brasil) em
+  `.site-header__controls`, antes do seletor de tema. Preferência em
+  `localStorage["pwm.locale"]`; redirect inline de pré-pintura com
+  `location.replace()` preservando hash; clique manual persiste e vence;
+  `Sistema` segue o navegador e reage a `languagechange`. Sem JS, `Sistema`
+  fica oculto e as bandeiras são links reais com `aria-current`; com storage
+  bloqueado, o carregamento não redireciona (a URL manda) e os links
+  continuam navegando.
+- **Copiar:** `data-copied-label`, `data-copy-ok` e `data-copy-fail` em cada
+  botão, nos dois idiomas; nenhum literal pt-BR de feedback restou no
+  `app.js`.
+- **Header responsivo:** nav oculta em `≤70rem`, header em duas linhas em
+  `≤48rem` (`"brand actions"` / `"controls controls"`, `--header-h: 7rem`) e
+  seletores compactados em `≤30rem` mantendo alvos 44×44; em 320px os dois
+  seletores cabem na linha sem sobrepor.
+- **Testes estáticos:** 33 testes de landing (`test_landing_static.py`: 15;
+  `test_landing_theme_static.py`: 11; novo `test_landing_i18n_static.py`: 7)
+  cobrindo duas páginas, metadados/hreflang, seletor com bandeiras,
+  pré-pintura e runtime de idioma, paridade estrutural, vazamento de idioma,
+  strings de copiar e CSS responsivo. `ruff check` limpo nos três arquivos.
+- **Suíte completa:** `.venv/bin/pytest -q` → `920 passed`.
+- **QA em Chromium headless (CDP):**
+  - sistema pt-BR leva `/` para `/pt-br/` e sistema en-US mantém `/`,
+    redirecionando `/pt-br/` para `/`;
+  - preferência manual `en-US`/`pt-BR` persiste, vence a URL do outro idioma
+    e o botão `Sistema` volta a seguir o navegador; `languagechange`
+    redireciona com `system`; hash preservado;
+  - `localStorage` bloqueado: sem redirect no carregamento e links de
+    bandeira navegam normalmente; sem JS: `Sistema` oculto, links reais
+    funcionam, tema escuro e copiar oculto;
+  - larguras 320/360/375/390/430/480/576/640/768/769/800/980/1024/1120/1121/
+    1280/1440px nas duas páginas: sem overflow horizontal, sem sobreposição
+    no header, alvos ≥44px e `scroll-padding-top` acima da altura do header;
+  - screenshots nos temas escuro/claro em 1440px e 320px sem falhas visuais
+    nas bandeiras/estados.
+- **Ajuste extra durante a revisão:** `fix(landing): remember locale on
+  modified link clicks` — cliques com Ctrl/Cmd também gravam a preferência
+  para a nova aba não voltar ao idioma do sistema.
+- **Docs:** `landing/README.md` reescrito para a landing bilíngue e roadmap
+  de `docs/plans/landing-page.md` atualizado.

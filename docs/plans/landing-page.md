@@ -249,11 +249,13 @@ README e "Voltar ao topo". Sem selo FOSS e sem promessas futuras.
 |---|---|---|
 | CTA e caminho do curso | URL pública do curso | Segundo caminho explícito; curso é camada educacional |
 | CTA de instalação facilitada | Plano separado da feature de instalação amigável | Não vira dependência da v1 |
-| en-US + seletor de idioma | Revisão de copy | en-US será o idioma principal; manter strings fora do JS |
 | Selo FOSS / licença no rodapé | Arquivo `LICENSE` no repo | Antes disso, só link para o GitHub |
 | Windows | Roadmap do produto | Landing só menciona quando existir suporte |
 | Cookies funcionais, CDN/fontes remotas | Necessidade real da v2 | Permitidos com fallback local; sem rastreamento |
 | Screenshots reais da UI | App adotar o tema Nord | Hoje a UI está em Bootstrap azul |
 
 O tema claro (`Sistema`/`Escuro`/`Claro`) e os tokens espelhados do app foram
-entregues fora desta v2 em `docs/plans/landing-page-dark-light.md`.
+entregues fora desta v2 em `docs/plans/landing-page-dark-light.md`. A versão
+en-US na raiz (pt-BR em `/pt-br/`), com seletor de idioma
+`Sistema`/bandeiras, OG próprio e strings de copiar fora do JS, foi entregue
+em `docs/plans/landing-page-i18n.md`.
