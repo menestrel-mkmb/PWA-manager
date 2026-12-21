@@ -1931,6 +1931,11 @@ def test_locale_switch_mounted() -> None:
     assert "AppActions" in dash and "<AppActions" in dash
     assert "LocaleSwitch" in actions and "<LocaleSwitch />" in actions
     assert "./components/LocaleSwitch.js" in html
+    assert app.index("<LocaleSwitch />") < app.index("<ThemeSwitch />")
+    header = actions.split("v-else", 1)[0]
+    sheet = actions.split("v-else", 1)[1]
+    assert header.index("<LocaleSwitch />") < header.index("<ThemeSwitch />")
+    assert sheet.index("<LocaleSwitch />") < sheet.index("<ThemeSwitch variant=\"row\" />")
     assert "./components/AppActions.js" in html
     assert "aria-pressed" in switch and "<svg" in switch
     assert "setLocale('system')" in switch

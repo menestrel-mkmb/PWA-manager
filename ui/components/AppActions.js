@@ -96,8 +96,8 @@ export default {
           <i class="bi" :class="syncing ? 'bi-arrow-clockwise spin' : 'bi-arrow-repeat'"></i>
           {{ syncing ? t("dashboard.syncing") : t("dashboard.sync") }}
         </button>
-        <ThemeSwitch />
         <LocaleSwitch />
+        <ThemeSwitch />
         <SecureLockBtn />
       </div>
 
