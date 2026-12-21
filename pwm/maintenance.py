@@ -40,6 +40,7 @@ log = get_logger("maintenance")
 
 LOCK_FILENAME = ".maintenance.lock"
 MARKER_FILENAME = ".maintenance-state.json"
+CANCEL_FILENAME = ".maintenance-cancel"
 
 ACQUIRE_TIMEOUT = 10.0
 LEASE_SECONDS = 600.0
@@ -120,6 +121,10 @@ def marker_path() -> Path:
     return config.DATA_DIR / MARKER_FILENAME
 
 
+def cancel_path() -> Path:
+    return config.DATA_DIR / CANCEL_FILENAME
+
+
 def _read_json(path: Path) -> dict | None:
     if not path.exists():
         return None
@@ -161,14 +166,6 @@ def _write_lock_fd(fd: int, data: dict) -> None:
     os.fsync(fd)
 
 
-def _write_lock_path(data: dict) -> None:
-    fd = _open_lock_fd()
-    try:
-        _write_lock_fd(fd, data)
-    finally:
-        os.close(fd)
-
-
 def read_marker() -> dict | None:
     return _read_json(marker_path())
 
@@ -194,6 +191,7 @@ def touch_marker(**fields: Any) -> None:
 def clear_marker() -> None:
     try:
         marker_path().unlink(missing_ok=True)
+        cancel_path().unlink(missing_ok=True)
     except OSError as e:
         log.warning("could not remove the marker: %s", e)
 
@@ -307,16 +305,26 @@ def reconcile_startup() -> dict | None:
 
 
 def request_cancel(operation_id: str) -> bool:
-    """Pede cancelamento cooperativo; o switch honra antes do rekey."""
+    """Pede cancelamento cooperativo; o switch honra antes do rekey.
+
+    Arquivo próprio (nunca reescreve o lock do heartbeat); o `operation_id`
+    amarra o pedido à operação dona do lock.
+    """
     meta = read_lock()
     if not meta or meta.get("operation_id") != operation_id:
         return False
     if not lock_is_held():
         return False
-    meta["cancel_requested"] = True
-    meta["cancel_requested_at"] = _now()
-    _write_lock_path(meta)
+    _write_json(
+        cancel_path(),
+        {"operation_id": operation_id, "cancel_requested_at": _now()},
+    )
     return True
+
+
+def _cancel_requested(operation_id: str) -> bool:
+    data = _read_json(cancel_path())
+    return bool(data and data.get("operation_id") == operation_id)
 
 
 def status() -> dict:
@@ -390,8 +398,7 @@ class MaintenanceLock:
                 raise MaintenanceLost(
                     "Maintenance exceeded the maximum time; the lock was released."
                 )
-            current = read_lock() or {}
-            if current.get("cancel_requested") and phase in (
+            if _cancel_requested(self.operation_id) and phase in (
                 None, "prepared", "decrypt"
             ):
                 raise MaintenanceCancelled("Maintenance cancelled.")
@@ -402,8 +409,13 @@ class MaintenanceLock:
         with self._lock:
             if self._lost:
                 return False
-            self._metadata["cancel_requested"] = True
-            _write_lock_path(self._metadata)
+            _write_json(
+                cancel_path(),
+                {
+                    "operation_id": self.operation_id,
+                    "cancel_requested_at": _now(),
+                },
+            )
             return True
 
     def _heartbeat(self) -> None:
@@ -432,6 +444,10 @@ class MaintenanceLock:
 
     def release(self, *, state: str | None = None) -> None:
         self._stop.set()
+        try:
+            cancel_path().unlink(missing_ok=True)
+        except OSError:
+            pass
         with self._lock:
             if state:
                 self._metadata["state"] = state
@@ -483,6 +499,7 @@ def acquire(
     if not acquired:  # pragma: no cover - defensivo
         os.close(fd)
         raise MaintenanceLocked(read_lock())
+    cancel_path().unlink(missing_ok=True)
     old = read_lock() or {}
     try:
         generation = int(old.get("generation", 0)) + 1
