@@ -1,4 +1,5 @@
 
+import asyncio
 import uuid
 
 from fastapi import APIRouter, Depends
@@ -69,9 +70,7 @@ def _get_site_ids(conn, persona_id: str) -> list[str]:
     return [r["app_id"] for r in rows]
 
 
-@router.get("", response_model=list[PersonaOut])
-async def list_personas(_: bytes = Depends(get_aes_key)):
-    """Lista personas com seus site_ids. Requer unlock."""
+def _list_personas() -> list[dict]:
     with get_connection() as conn:
         rows = conn.execute(
             "SELECT id, name, enabled, sort_order FROM personas ORDER BY sort_order, name"
@@ -86,6 +85,12 @@ async def list_personas(_: bytes = Depends(get_aes_key)):
                 d["site_ids"] = _get_site_ids(conn, d["id"])
             result.append(d)
     return result
+
+
+@router.get("", response_model=list[PersonaOut])
+async def list_personas(_: bytes = Depends(get_aes_key)):
+    """Lista personas com seus site_ids. Requer unlock."""
+    return await asyncio.to_thread(_list_personas)
 
 
 @router.get("/export")
@@ -149,6 +154,10 @@ async def create_persona(body: CreatePersonaIn, _: bytes = Depends(get_aes_key))
             "SELECT id, name, enabled, sort_order FROM personas WHERE id = ?",
             (persona_id,),
         ).fetchone()
+    from pwm import config as pwm_config
+
+    pwm_config.PROFILES_DIR.mkdir(parents=True, exist_ok=True)
+    (pwm_config.PROFILES_DIR / persona_id).mkdir(exist_ok=True)
     publish_config()
     d = dict(row)
     d["site_ids"] = []
@@ -190,7 +199,8 @@ async def delete_persona(persona_id: str, _: bytes = Depends(get_aes_key)):
         # contar uma persona que já não existe (names vindo de JOIN = vazio).
         conn.execute("DELETE FROM persona_sites WHERE persona_id = ?", (persona_id,))
     publish_config()
-    return {"status": "deleted", "id": persona_id}
+    result = _request_reconcile()
+    return {"status": "deleted", "id": persona_id, **result}
 
 
 @router.post("/{persona_id}/sites")
