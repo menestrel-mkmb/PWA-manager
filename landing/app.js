@@ -64,6 +64,95 @@
 })();
 
 (() => {
+  const STORAGE_KEY = "pwm.locale";
+  const VALID = new Set(["system", "en-US", "pt-BR"]);
+  const root = document.documentElement;
+  const currentLocale = root.getAttribute("data-locale");
+  const otherHref = root.getAttribute("data-locale-alt");
+  const group = document.querySelector(".pwm-locale-switch");
+  const controls = Array.from(document.querySelectorAll("[data-locale-value]"));
+  if (!group || !controls.length || !currentLocale) return;
+
+  function systemLocale() {
+    const list = navigator.languages?.length
+      ? navigator.languages
+      : [navigator.language || ""];
+    for (const value of list) {
+      const code = String(value || "").toLowerCase();
+      if (code.startsWith("pt")) return "pt-BR";
+      if (code.startsWith("en")) return "en-US";
+    }
+    return "en-US";
+  }
+
+  function readPreference() {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (VALID.has(saved)) return saved;
+    } catch {
+      // storage bloqueado: segue o navegador
+    }
+    return "system";
+  }
+
+  const targetLocale = (preference) => (
+    preference === "system" ? systemLocale() : preference
+  );
+
+  let preference = readPreference();
+
+  function applyLocale() {
+    for (const control of controls) {
+      const active = control.dataset.localeValue === preference;
+      control.classList.toggle("pwm-locale-btn--active", active);
+      if (control.tagName === "BUTTON") {
+        control.setAttribute("aria-pressed", active ? "true" : "false");
+      }
+    }
+  }
+
+  function savePreference(value) {
+    if (!VALID.has(value)) return;
+    preference = value;
+    try {
+      localStorage.setItem(STORAGE_KEY, value);
+    } catch {
+      // a escolha vale só para esta página
+    }
+    applyLocale();
+  }
+
+  for (const control of controls) {
+    if (control.tagName === "BUTTON") {
+      control.addEventListener("click", () => {
+        savePreference(control.dataset.localeValue);
+        if (targetLocale(preference) !== currentLocale && otherHref) {
+          window.location.href = otherHref + window.location.hash;
+        }
+      });
+      continue;
+    }
+    control.addEventListener("click", () => {
+      savePreference(control.dataset.localeValue);
+    });
+  }
+
+  const systemButton = controls.find(
+    (control) => control.tagName === "BUTTON"
+      && control.dataset.localeValue === "system",
+  );
+  if (systemButton) systemButton.hidden = false;
+  applyLocale();
+
+  window.addEventListener("languagechange", () => {
+    if (preference !== "system") return;
+    if (systemLocale() !== currentLocale && otherHref) {
+      window.location.replace(otherHref + window.location.hash);
+    }
+  });
+})();
+
+(() => {
   const acts = Array.from(document.querySelectorAll("[data-act]"));
   if (!acts.length) return;
 
@@ -148,15 +237,15 @@
 
       const copied = await copyText(target.textContent.trim());
       if (!copied) {
-        announcer("Não foi possível copiar. Selecione o texto e copie manualmente.");
+        announcer(button.dataset.copyFail || "");
         return;
       }
 
       const label = button.querySelector("[data-copy-label]");
       const original = label ? label.textContent : "";
       button.dataset.copied = "true";
-      if (label) label.textContent = "Copiado";
-      announcer("Copiado para a área de transferência.");
+      if (label) label.textContent = button.dataset.copiedLabel || original;
+      announcer(button.dataset.copyOk || "");
 
       window.clearTimeout(resetTimer);
       resetTimer = window.setTimeout(() => {

@@ -32,8 +32,8 @@ const AppRoot = {
             :class="auth.currentView === 'Dashboard' ? 'pwm-shell-container' : 'container'">
         <div v-if="auth.currentView && auth.currentView !== 'Dashboard'"
              class="locale-auth">
-          <ThemeSwitch />
           <LocaleSwitch />
+          <ThemeSwitch />
         </div>
         <component :is="auth.currentView" />
         <SessionExpiredModal />
