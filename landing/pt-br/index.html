@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="pt-BR" data-theme="dark">
+<html lang="pt-BR" data-theme="dark" data-locale="pt-BR" data-locale-alt="../">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -40,6 +40,34 @@
       document.documentElement.setAttribute("data-theme", theme);
       var meta = document.querySelector('meta[name="theme-color"]');
       if (meta) meta.setAttribute("content", theme === "dark" ? "#2E3440" : "#ECEFF4");
+    })();
+  </script>
+  <script>
+    // Resolve o idioma antes da primeira pintura (preferência salva ou navegador).
+    (function () {
+      var pref = "system";
+      try {
+        var saved = localStorage.getItem("pwm.locale");
+        if (saved === "system" || saved === "en-US" || saved === "pt-BR") pref = saved;
+      } catch (e) { return; /* storage bloqueado: segue a URL */ }
+      var lang = "en-US";
+      if (pref === "en-US" || pref === "pt-BR") {
+        lang = pref;
+      } else {
+        var list = navigator.languages && navigator.languages.length
+          ? navigator.languages
+          : [navigator.language || ""];
+        for (var i = 0; i < list.length; i++) {
+          var code = String(list[i] || "").toLowerCase();
+          if (code.indexOf("pt") === 0) { lang = "pt-BR"; break; }
+          if (code.indexOf("en") === 0) { lang = "en-US"; break; }
+        }
+      }
+      var root = document.documentElement;
+      if (lang !== root.getAttribute("data-locale")) {
+        var alt = root.getAttribute("data-locale-alt");
+        if (alt) window.location.replace(alt + window.location.hash);
+      }
     })();
   </script>
   <link rel="stylesheet" href="../styles.css">
@@ -85,6 +113,11 @@
       <circle cx="12" cy="12" r="4"/>
       <path d="M12 2v2.5M12 19.5V22M4.93 4.93l1.77 1.77M17.3 17.3l1.77 1.77M2 12h2.5M19.5 12H22M4.93 19.07l1.77-1.77M17.3 6.7l1.77-1.77"/>
     </symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="9"/>
+      <path d="M3 12h18"/>
+      <path d="M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9s1.3-6.4 3.8-9Z"/>
+    </symbol>
   </svg>
 
   <a class="skip-link" href="#conteudo">Pular para o conteúdo</a>
@@ -102,19 +135,64 @@
         <a href="#limites">O que não faz</a>
       </nav>
 
-      <div class="pwm-theme-switch" role="group" aria-label="Tema" hidden>
-        <button type="button" class="pwm-theme-btn" data-theme-value="system"
-                aria-pressed="true" aria-label="Sistema" title="Sistema">
-          <svg class="icon" aria-hidden="true"><use href="#i-theme-system"/></svg>
-        </button>
-        <button type="button" class="pwm-theme-btn" data-theme-value="dark"
-                aria-pressed="false" aria-label="Escuro" title="Escuro">
-          <svg class="icon" aria-hidden="true"><use href="#i-theme-dark"/></svg>
-        </button>
-        <button type="button" class="pwm-theme-btn" data-theme-value="light"
-                aria-pressed="false" aria-label="Claro" title="Claro">
-          <svg class="icon" aria-hidden="true"><use href="#i-theme-light"/></svg>
-        </button>
+      <div class="site-header__controls">
+        <div class="pwm-locale-switch" role="group" aria-label="Idioma">
+          <button type="button" class="pwm-locale-btn" data-locale-value="system"
+                  aria-pressed="false" aria-label="Idioma do sistema" title="Seguir idioma do sistema" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg>
+          </button>
+          <a class="pwm-locale-btn" data-locale-value="en-US"
+             href="../" hreflang="en-US" lang="en-US"
+             aria-label="English (US)" title="English (US)">
+            <svg class="pwm-flag" viewBox="0 0 28 20" aria-hidden="true">
+              <rect width="28" height="20" fill="#fff"/>
+              <g fill="#B22234">
+                <rect width="28" height="1.54" y="0"/>
+                <rect width="28" height="1.54" y="3.08"/>
+                <rect width="28" height="1.54" y="6.16"/>
+                <rect width="28" height="1.54" y="9.24"/>
+                <rect width="28" height="1.54" y="12.32"/>
+                <rect width="28" height="1.54" y="15.4"/>
+                <rect width="28" height="1.54" y="18.48"/>
+              </g>
+              <rect width="11.2" height="10.77" fill="#3C3B6E"/>
+              <g fill="#fff">
+                <circle cx="2" cy="2" r="0.55"/><circle cx="5" cy="2" r="0.55"/>
+                <circle cx="8" cy="2" r="0.55"/><circle cx="3.5" cy="4.2" r="0.55"/>
+                <circle cx="6.5" cy="4.2" r="0.55"/><circle cx="9.5" cy="4.2" r="0.55"/>
+                <circle cx="2" cy="6.4" r="0.55"/><circle cx="5" cy="6.4" r="0.55"/>
+                <circle cx="8" cy="6.4" r="0.55"/><circle cx="3.5" cy="8.6" r="0.55"/>
+                <circle cx="6.5" cy="8.6" r="0.55"/><circle cx="9.5" cy="8.6" r="0.55"/>
+              </g>
+            </svg>
+          </a>
+          <a class="pwm-locale-btn pwm-locale-btn--active" data-locale-value="pt-BR"
+             href="./" hreflang="pt-BR" lang="pt-BR" aria-current="page"
+             aria-label="Português (Brasil)" title="Português (Brasil)">
+            <svg class="pwm-flag" viewBox="0 0 28 20" aria-hidden="true">
+              <rect width="28" height="20" fill="#009C3B"/>
+              <path d="M14 2.5 26 10 14 17.5 2 10Z" fill="#FFDF00"/>
+              <circle cx="14" cy="10" r="4.2" fill="#002776"/>
+              <path d="M9.9 8.6a4.2 4.2 0 0 1 7.6 2.9" fill="none"
+                    stroke="#fff" stroke-width="0.8"/>
+            </svg>
+          </a>
+        </div>
+
+        <div class="pwm-theme-switch" role="group" aria-label="Tema" hidden>
+          <button type="button" class="pwm-theme-btn" data-theme-value="system"
+                  aria-pressed="true" aria-label="Sistema" title="Sistema">
+            <svg class="icon" aria-hidden="true"><use href="#i-theme-system"/></svg>
+          </button>
+          <button type="button" class="pwm-theme-btn" data-theme-value="dark"
+                  aria-pressed="false" aria-label="Escuro" title="Escuro">
+            <svg class="icon" aria-hidden="true"><use href="#i-theme-dark"/></svg>
+          </button>
+          <button type="button" class="pwm-theme-btn" data-theme-value="light"
+                  aria-pressed="false" aria-label="Claro" title="Claro">
+            <svg class="icon" aria-hidden="true"><use href="#i-theme-light"/></svg>
+          </button>
+        </div>
       </div>
 
       <div class="site-header__actions">
