@@ -101,7 +101,7 @@ The images below were generated from the fictional data in the `demo/` sandbox (
 
 ### Security
 
-![Security tab and password change](docs/screenshots/10-seguranca-en-us.png)
+![Security tab and password change](docs/screenshots/10-security-en-us.png)
 
 ### Light theme — dashboard (pt-BR)
 

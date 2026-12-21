@@ -79,27 +79,27 @@ As imagens abaixo foram geradas com os dados fictícios do sandbox `demo/` (sem 
 
 ### Persona Familiar
 
-![Página interna da persona Familiar](docs/screenshots/04-persona-familiar-en-us.png)
+![Página interna da persona Familiar](docs/screenshots/04-persona-family-en-us.png)
 
 ### Estado atual
 
-![Visão Estado atual com convergência e pendências](docs/screenshots/05-estado-atual-en-us.png)
+![Visão Estado atual com convergência e pendências](docs/screenshots/05-current-state-en-us.png)
 
 ### Scripts
 
-![Catálogo de Scripts](docs/screenshots/06-scripts-catalogo-en-us.png)
+![Catálogo de Scripts](docs/screenshots/06-scripts-catalog-en-us.png)
 
-![Detalhe de um Script](docs/screenshots/07-script-detalhe-en-us.png)
+![Detalhe de um Script](docs/screenshots/07-script-detail-en-us.png)
 
 ### Add-ons
 
-![Catálogo de Add-ons](docs/screenshots/08-addons-catalogo-en-us.png)
+![Catálogo de Add-ons](docs/screenshots/08-addons-catalog-en-us.png)
 
-![Detalhe do Add-on uBlock Origin](docs/screenshots/09-addon-detalhe-en-us.png)
+![Detalhe do Add-on uBlock Origin](docs/screenshots/09-addon-detail-en-us.png)
 
 ### Segurança
 
-![Aba Segurança e troca de senha](docs/screenshots/10-seguranca-en-us.png)
+![Aba Segurança e troca de senha](docs/screenshots/10-security-en-us.png)
 
 ### Tema claro — dashboard (pt-BR)
 
