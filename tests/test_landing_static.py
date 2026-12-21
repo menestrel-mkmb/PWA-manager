@@ -124,6 +124,14 @@ def test_landing_files_and_assets_exist() -> None:
         assert root.attrib.get("viewBox")
 
 
+def test_landing_brand_assets_match_ui() -> None:
+    ui_assets = ROOT / "ui" / "assets"
+    for name in ("mark.svg", "favicon.svg", "favicon-32.png"):
+        assert (ASSETS / name).read_bytes() == (ui_assets / name).read_bytes(), (
+            f"asset de marca divergente entre landing e ui: {name}"
+        )
+
+
 def test_local_resources_resolve_and_no_remote_runtime_requests() -> None:
     doc = _parse()
     for tag, ref in doc.resources:
