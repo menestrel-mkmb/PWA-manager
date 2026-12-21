@@ -62,17 +62,13 @@ def test_scan_survives_missing_profiles_dir(app_env):
 
 def test_manifest_written_to_redirected_path(app_env):
     m = run_full_scan()
-    saved = json.loads(recovery.MANIFEST_PATH.read_text())
+    saved = json.loads(recovery.manifest_path().read_text())
     assert saved["timestamp"] == m["timestamp"]
 
 
 def test_manifest_lives_under_data_dir_with_0600(app_env):
     """Achado 10: manifesto vai para DATA_DIR (0600), nunca /tmp previsível."""
-    path = (
-        recovery.manifest_path()
-        if hasattr(recovery, "manifest_path")
-        else recovery.MANIFEST_PATH
-    )
+    path = recovery.manifest_path()
     assert Path(path).resolve().is_relative_to(config.DATA_DIR.resolve()), (
         f"audit #10: manifest path is not under DATA_DIR: {path}"
     )

@@ -17,7 +17,7 @@ Lifespan do adapter (`adapter/main.py`) — com FS-mode da Fase 2 (DB em repouso
 
 Não existe `ExecStop=pwm lock`: não há TTY para a senha mestre; o lock do shutdown cifra perfis com a chave que já está na RAM e o DB permanece automático (páginas sob SQLCipher).
 
-Manifesto de recuperação em `/tmp/pwm-recovery-manifest.json` — `{timestamp, requires_auth, anomalies: {…}, integrity: {db_ok, config_ok}}` — gravado por `pwm recovery --full-scan --strict` (exit 1 se `PRAGMA quick_check` falha; anomalies não vazio → `requires_auth=true`; config vivo selado (par `.aes`) → `config_ok: null` — v3).
+Manifesto de recuperação em `DATA_DIR/recovery-manifest.json` (0600) — `{timestamp, requires_auth, anomalies: {…}, integrity: {db_ok, config_ok}}` — gravado por `pwm recovery --full-scan --strict` (exit 1 se `PRAGMA quick_check` falha; anomalies não vazio → `requires_auth=true`; config vivo selado (par `.aes`) → `config_ok: null` — v3).
 
 ## Autenticação e desbloqueio
 
