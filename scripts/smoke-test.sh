@@ -11,6 +11,7 @@ set -euo pipefail
 
 PORT="${PWM_PORT:-8765}"
 PASSWORD="${PWM_TEST_PASSWORD:-test}"
+PYBIN="${PYTHON:-python3}"
 
 ok()   { echo "  [ok]    $1"; }
 info() { echo "  [info]  $1"; }
@@ -88,9 +89,11 @@ CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/auth/login" \
 if [ "$NO_HASH" = "1" ]; then
   info "login skipped — first-run pending (create your passwords in the web UI)"
 else
-  # If the real password was provided and matches, login 200 proves bcrypt end-to-end
-  CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/auth/login" \
-    -H "Content-Type: application/json" -d "{\"password\":\"${PASSWORD}\"}")
+  # If the real password was provided and matches, login 200 proves bcrypt end-to-end.
+  # Body via stdin: the password must never appear in curl argv (ps).
+  CODE=$(PWM_TEST_PASSWORD="$PASSWORD" "$PYBIN" -c 'import json,os; print(json.dumps({"password": os.environ["PWM_TEST_PASSWORD"]}))' \
+    | curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/auth/login" \
+      -H "Content-Type: application/json" --data-binary @-)
   [ "$CODE" = "200" ] && ok "login OK with PWM_TEST_PASSWORD" \
     || echo "  [info]  login skipped (${CODE}) — set PWM_TEST_PASSWORD to validate"
 fi

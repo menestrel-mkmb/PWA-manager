@@ -441,8 +441,8 @@ if [ "$FLAG_SMOKE" -eq 1 ]; then
     BASE="http://127.0.0.1:$PORT"
     JAR="$(mktemp)"; trap 'rm -f "$JAR"' EXIT
     BODY="$(printf '%s' "$PWM_TEST_PASSWORD" | "$PYBIN" -c 'import json,sys; print(json.dumps({"password": sys.stdin.read().strip()}))')"
-    CODE="$(curl -s -o /dev/null -w '%{http_code}' -c "$JAR" -X POST "$BASE/api/auth/login" \
-            -H 'Content-Type: application/json' -d "$BODY")"
+    CODE="$(printf '%s' "$BODY" | curl -s -o /dev/null -w '%{http_code}' -c "$JAR" -X POST "$BASE/api/auth/login" \
+            -H 'Content-Type: application/json' --data-binary @-)"
     [ "$CODE" = "200" ] || fail "login invalid (200 expected, got $CODE)"
     ok "login"
     # /api/actions/apply depends on get_aes_key => the session must unlock.
@@ -456,9 +456,9 @@ dk = hashlib.pbkdf2_hmac("sha256", os.environ["PWM_TEST_PASSWORD"].encode(),
                          base64.b64decode(p["salt_b64"]),
                          int(p["iterations"]), dklen=32)
 print(base64.b64encode(dk).decode())')"
-    UCODE="$(curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X POST "$BASE/api/auth/unlock" \
-            -H 'Content-Type: application/json' \
-            -d "{\"aes_key_b64\":\"$KEY_B64\",\"confirmed\":true}")"
+    UCODE="$(KEY_B64="$KEY_B64" "$PYBIN" -c 'import json,os; print(json.dumps({"aes_key_b64": os.environ["KEY_B64"], "confirmed": True}))' \
+            | curl -s -o /dev/null -w '%{http_code}' -b "$JAR" -X POST "$BASE/api/auth/unlock" \
+              -H 'Content-Type: application/json' --data-binary @-)"
     [ "$UCODE" = "204" ] || fail "unlock returned ${UCODE} (apply requires the key in the session)"
     ok "unlock"
     # Proves ReadWritePaths: apply decrypts/encrypts + touches the menu.
