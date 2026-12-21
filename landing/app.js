@@ -148,15 +148,15 @@
 
       const copied = await copyText(target.textContent.trim());
       if (!copied) {
-        announcer("Não foi possível copiar. Selecione o texto e copie manualmente.");
+        announcer(button.dataset.copyFail || "");
         return;
       }
 
       const label = button.querySelector("[data-copy-label]");
       const original = label ? label.textContent : "";
       button.dataset.copied = "true";
-      if (label) label.textContent = "Copiado";
-      announcer("Copiado para a área de transferência.");
+      if (label) label.textContent = button.dataset.copiedLabel || original;
+      announcer(button.dataset.copyOk || "");
 
       window.clearTimeout(resetTimer);
       resetTimer = window.setTimeout(() => {
