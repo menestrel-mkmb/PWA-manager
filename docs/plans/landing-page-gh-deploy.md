@@ -1,6 +1,6 @@
 # Landing page no GitHub Pages — metadados absolutos e deploy via Actions
 
-> **Status: EM IMPLEMENTAÇÃO (2026-12-20)** — branch
+> **Status: IMPLEMENTADO (2026-12-20)** — branch
 > `feat/landing-on-gh-pages`; commits locais por objetivo, sem push.
 > **Origem:** a landing está pronta em `landing/` (estática, sem build,
 > caminhos relativos), o repositório é público e o Pages ainda não foi
@@ -117,4 +117,17 @@ jobs:
 
 ## 9 · Resultado (2026-12-20)
 
-- Preencher ao final da execução.
+- **`<head>`:** `canonical`, `og:url` e `og:image` absolutos para
+  `https://menestrel-mkmb.github.io/PWA-manager/`; `tests/test_landing_static.py`
+  deixou de tratar `canonical` como recurso de runtime e ganhou
+  `test_deploy_metadata_uses_github_pages_url` (3 asserts).
+- **Workflow:** `.github/workflows/pages.yml` com push na `main` filtrado por
+  `landing/**` + o próprio arquivo, `workflow_dispatch`, permissões de Pages,
+  `concurrency` grupo `pages` e environment `github-pages`.
+- **Testes:** `pytest tests/test_landing_static.py tests/test_landing_theme_static.py`
+  → 25 passed; suíte completa → `910 passed`; `ruff check` limpo; YAML do
+  workflow validado com PyYAML.
+- **Docs:** `landing/README.md` atualizado (URLs preenchidas, workflow e
+  ativação do Pages); seção do Cloudflare intacta.
+- **Não executado neste branch:** ativação em Settings → Pages, push e deploy
+  real — ficam para o merge na `main`.

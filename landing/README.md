@@ -27,8 +27,8 @@ landing/
     └── og.png          # 1200×630, gerado do template HTML/CSS
 ```
 
-Não há configuração de host commitada: a mesma pasta publica em GitHub Pages
-ou Cloudflare Workers, com caminhos relativos.
+A mesma pasta publica em GitHub Pages (workflow commitado em
+`.github/workflows/pages.yml`) ou Cloudflare Workers, com caminhos relativos.
 
 ## Tema
 
@@ -46,9 +46,9 @@ ou Cloudflare Workers, com caminhos relativos.
 
 ## Antes de publicar
 
-1. Escolher o host e preencher no `<head>` de `index.html` os valores
-   absolutos marcados no comentário `Deploy`: `canonical`, `og:url` e
-   `og:image` (`https://SEU-HOST/assets/og.png`).
+1. `canonical`, `og:url` e `og:image` já apontam para
+   `https://menestrel-mkmb.github.io/PWA-manager/`; com domínio próprio,
+   trocar só essas três URLs absolutas no `<head>` de `index.html`.
 2. Conferir se o repositório e o README oficiais respondem 200.
 3. Não usar "FOSS", "open source" ou "software livre" enquanto não houver um
    arquivo `LICENSE` na raiz do repositório.
@@ -65,13 +65,16 @@ ou Cloudflare Workers, com caminhos relativos.
 
 ## Deploy — GitHub Pages
 
-Opção sem arquivo de workflow no repositório: configurar **Settings → Pages →
-Source: GitHub Actions** e criar um workflow que envie apenas `landing/` como
+O workflow `.github/workflows/pages.yml` publica apenas `landing/` como
 artefato de Pages (`actions/upload-pages-artifact` com `path: landing` +
-`actions/deploy-pages`). Também funciona publicando o conteúdo de `landing/`
-em uma branch dedicada.
+`actions/deploy-pages`) a cada push na `main` que toque em `landing/` ou no
+próprio workflow; também roda manualmente via `workflow_dispatch`.
 
-- URL de projeto esperada: `https://menestrel-mkmb.github.io/PWA-manager/`
+1. Uma vez no repositório: **Settings → Pages → Source: GitHub Actions**.
+2. Fazer merge na `main` (ou rodar o workflow à mão) e conferir o run em
+   **Actions**.
+
+- URL de projeto: `https://menestrel-mkmb.github.io/PWA-manager/`
 - Os caminhos relativos de `styles.css`, `app.js` e `assets/` funcionam sem
   ajuste.
 
