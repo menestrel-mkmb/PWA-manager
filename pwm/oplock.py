@@ -12,8 +12,9 @@ um perfil cortado — perda silenciosa de `cookies.sqlite` e de outros dados.
 Garantias:
   * `threading.RLock` serializa as threads do processo;
   * `flock(LOCK_EX)` em `data/.op.lock` serializa entre processos (CLI × adapter);
-  * aninhamento é seguro (o mesmo thread reentra no RLock e o mesmo fd não se
-    auto-bloqueia no flock).
+  * aninhamento é seguro: o mesmo thread reentra no RLock, o `flock` é
+    adquirido/liberado SÓ na transição 0↔1 da profundidade (a chamada interna
+    não solta o lock da externa).
 
 Fase 3 do plano docs/plans/fix-abba.md — watchdog/timeout (nunca espera
 infinita): `profile_ops(timeout=...)` estoura em `OpLockTimeout` (as rotas
@@ -46,6 +47,7 @@ _POLL_S = 0.05       # granularidade do poll do flock quando há timeout
 INTERACTIVE_OPS_TIMEOUT = 10.0
 
 _guard = threading.RLock()
+_local = threading.local()
 _fd: int | None = None
 _fd_path: Path | None = None
 
@@ -103,6 +105,7 @@ def profile_ops(*, timeout: float | None = None) -> Iterator[None]:
         return deadline - time.monotonic()
 
     acquired_guard = False
+    fd: int | None = None
     try:
         # 1. RLock do processo (reentrante no mesmo thread).
         if deadline is None:
@@ -117,55 +120,52 @@ def profile_ops(*, timeout: float | None = None) -> Iterator[None]:
                 raise OpLockTimeout(limit)
         acquired_guard = True
 
-        path = _lock_path()
-        if _fd is None or _fd_path != path:
-            if _fd is not None:
-                os.close(_fd)
-            _fd = _open_fd(path)
-            _fd_path = path
+        depth = int(getattr(_local, "depth", 0) or 0)
+        if depth == 0:
+            path = _lock_path()
+            if _fd is None or _fd_path != path:
+                if _fd is not None:
+                    os.close(_fd)
+                _fd = _open_fd(path)
+                _fd_path = path
+            fd = _fd
 
-        # 2. flock inter-processos: bloqueante sem timeout; LOCK_NB em poll
-        #    até o deadline com timeout (nunca espera infinita).
-        if deadline is None:
-            fcntl.flock(_fd, fcntl.LOCK_EX)
-        else:
-            while True:
-                try:
-                    fcntl.flock(_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except OSError:
-                    remaining = _remaining()
-                    if remaining <= 0:
-                        raise OpLockTimeout(limit)
-                    time.sleep(min(_POLL_S, remaining))
+            # 2. flock inter-processos: bloqueante sem timeout; LOCK_NB em poll
+            #    até o deadline com timeout (nunca espera infinita).
+            if deadline is None:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            else:
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except OSError:
+                        remaining = _remaining()
+                        if remaining <= 0:
+                            raise OpLockTimeout(limit)
+                        time.sleep(min(_POLL_S, remaining))
 
-        waited = time.monotonic() - started
-        if waited > _WAIT_WARN_S:
-            log.warning(
-                "Waiting for profile_ops for %.1fs (%s)", waited, _caller_name()
-            )
+            waited = time.monotonic() - started
+            if waited > _WAIT_WARN_S:
+                log.warning(
+                    "Waiting for profile_ops for %.1fs (%s)", waited, _caller_name()
+                )
+        _local.depth = depth + 1
         held_start = time.monotonic()
         try:
             yield
         finally:
-            fcntl.flock(_fd, fcntl.LOCK_UN)
-            held = time.monotonic() - held_start
-            if held > _HOLD_WARN_S:
-                log.warning(
-                    "profile_ops held for %.1fs (%s)", held, _caller_name()
-                )
+            _local.depth = depth
+            if depth == 0:
+                assert fd is not None
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                held = time.monotonic() - held_start
+                if held > _HOLD_WARN_S:
+                    log.warning(
+                        "profile_ops held for %.1fs (%s)", held, _caller_name()
+                    )
     finally:
         if acquired_guard:
             _guard.release()
 
 
-def reset_for_tests() -> None:
-    """Fecha o fd cacheado (sandbox de teste trocou DATA_DIR)."""
-    global _fd, _fd_path
-    if _fd is not None:
-        try:
-            os.close(_fd)
-        except OSError:
-            pass
-    _fd = None
-    _fd_path = None
