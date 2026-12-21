@@ -1,6 +1,6 @@
 # Resync de docs, screenshots e OG pós-PR #12/#13
 
-> **Status: EM EXECUÇÃO (2026-12-20)** — branch `docs/resync-post-worker`,
+> **Status: IMPLEMENTADO (2026-12-20)** — branch `docs/resync-post-worker`,
 > commits locais por objetivo, sem push.
 > **Origem:** a `main` (`555bdf9`) já integrou o logo/favicons novos (PR #12)
 > e a landing no GitHub Pages (PR #13), mas `landing/assets/og.png`, os
@@ -49,4 +49,16 @@
 
 ## 5 · Resultado
 
-_Pendente ao final da execução._
+- **IMPLEMENTADO (2026-12-20)** na branch `docs/resync-post-worker`, sem push.
+- Commits: `23b3649` (este plano), `06f8694` (OG + `meta description`),
+  `ef51198` (11 screenshots canônicos, remoção dos 6 aliases e rename do 10),
+  `dde3474` (clone HTTPS + copy dos READMEs), `e62618b` (guarda de paridade).
+- `docs/screenshots/`: 11 PNGs 2880×1800 via `demo/run.sh` + Chromium 159 /
+  ChromeDriver headless (1440×900 @2x); 01/11 pt-BR (11 no tema claro), 02–10
+  en-US no tema escuro; logo novo, globo `Sistema` e toggles arredondados.
+- `landing/assets/og.png`: 1200×630 RGB com mark novo, headline e legenda
+  atual; `meta description` da landing igual ao `og:description`.
+- Testes: `pytest tests/test_landing_static.py tests/test_landing_theme_static.py tests/test_ui_theme_static.py tests/test_ui_static.py`
+  verde; `ruff check tests/test_landing_static.py` verde.
+- Sem migrações; scripts temporários de captura/OG ficaram só em
+  `/tmp/opencode` (não versionados) e `.demo/` segue ignorado.
