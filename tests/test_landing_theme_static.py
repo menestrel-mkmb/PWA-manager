@@ -9,11 +9,33 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LANDING = ROOT / "landing"
-INDEX = LANDING / "index.html"
 STYLES = LANDING / "styles.css"
 SCRIPT = LANDING / "app.js"
 UI = ROOT / "ui"
 APP_THEME = UI / "theme.css"
+
+PAGES = (
+    {
+        "name": "en-US",
+        "index": LANDING / "index.html",
+        "lang": "en-US",
+        "stylesheet": "./styles.css",
+        "theme_group": "Theme",
+        "theme_labels": (
+            ("system", "System"), ("dark", "Dark"), ("light", "Light"),
+        ),
+    },
+    {
+        "name": "pt-BR",
+        "index": LANDING / "pt-br" / "index.html",
+        "lang": "pt-BR",
+        "stylesheet": "../styles.css",
+        "theme_group": "Tema",
+        "theme_labels": (
+            ("system", "Sistema"), ("dark", "Escuro"), ("light", "Claro"),
+        ),
+    },
+)
 
 SHARED_TOKENS = (
     "bg", "surface", "surface-2", "border", "border-soft", "border-control",
@@ -205,67 +227,87 @@ def test_no_raw_colors_outside_token_blocks() -> None:
 
 
 def test_prepaint_script_sets_theme_and_meta_before_css() -> None:
-    html = _read(INDEX)
-    assert '<html lang="pt-BR" data-theme="dark">' in html
-    assert '<meta name="color-scheme" content="dark light">' in html
-    assert '<meta name="theme-color" content="#2E3440">' in html
+    for page in PAGES:
+        html = _read(page["index"])
+        assert re.search(
+            rf'<html lang="{re.escape(page["lang"])}"[^>]*data-theme="dark"', html
+        ), page["name"]
+        assert '<meta name="color-scheme" content="dark light">' in html
+        assert '<meta name="theme-color" content="#2E3440">' in html
 
-    script_start = html.index('localStorage.getItem("pwm.theme")')
-    css_start = html.index('<link rel="stylesheet" href="./styles.css">')
-    assert script_start < css_start, "pré-pintura precisa rodar antes do CSS"
-    prepaint = html[html.rfind("<script>", 0, script_start) : html.index("</script>", script_start)]
-    for needle in (
-        'localStorage.getItem("pwm.theme")',
-        '"system"', '"dark"', '"light"',
-        "matchMedia",
-        'setAttribute("data-theme", theme)',
-        'querySelector(\'meta[name="theme-color"]\')',
-        '"#2E3440"', '"#ECEFF4"',
-        "catch",
-    ):
-        assert needle in prepaint, f"pré-pintura sem {needle}"
+        script_start = html.index('localStorage.getItem("pwm.theme")')
+        css_start = html.index(
+            f'<link rel="stylesheet" href="{page["stylesheet"]}">'
+        )
+        assert script_start < css_start, (
+            f'{page["name"]}: pré-pintura precisa rodar antes do CSS'
+        )
+        prepaint = html[
+            html.rfind("<script>", 0, script_start) : html.index("</script>", script_start)
+        ]
+        for needle in (
+            'localStorage.getItem("pwm.theme")',
+            '"system"', '"dark"', '"light"',
+            "matchMedia",
+            'setAttribute("data-theme", theme)',
+            'querySelector(\'meta[name="theme-color"]\')',
+            '"#2E3440"', '"#ECEFF4"',
+            "catch",
+        ):
+            assert needle in prepaint, f'{page["name"]}: pré-pintura sem {needle}'
 
 
 def test_theme_switch_markup_is_accessible_and_no_js_safe() -> None:
-    html = _read(INDEX)
-    assert '<div class="pwm-theme-switch" role="group" aria-label="Tema" hidden>' in html
-    assert html.index('class="pwm-theme-switch"') > html.index("</nav>")
-    assert html.index('class="pwm-theme-switch"') < html.index('class="site-header__actions"')
-
-    for value, label in (("system", "Sistema"), ("dark", "Escuro"), ("light", "Claro")):
-        button = re.search(
-            rf'<button[^>]*data-theme-value="{value}"[^>]*>', html, re.DOTALL
+    for page in PAGES:
+        html = _read(page["index"])
+        assert (
+            f'<div class="pwm-theme-switch" role="group" '
+            f'aria-label="{page["theme_group"]}" hidden>' in html
+        ), page["name"]
+        assert html.index('class="pwm-theme-switch"') > html.index("</nav>")
+        assert html.index('class="pwm-theme-switch"') < html.index(
+            'class="site-header__actions"'
         )
-        assert button, f"botão de tema ausente: {value}"
-        tag = button.group(0)
-        assert 'type="button"' in tag
-        assert 'aria-pressed=' in tag
-        assert f'aria-label="{label}"' in tag and f'title="{label}"' in tag
-    assert 'data-theme-value="system"' in html and 'aria-pressed="true"' in html
-    assert html.count('data-theme-value="') == 3
 
-    for symbol in ("i-theme-system", "i-theme-dark", "i-theme-light"):
-        assert f'<symbol id="{symbol}"' in html
-        assert f'href="#{symbol}"' in html
+        for value, label in page["theme_labels"]:
+            button = re.search(
+                rf'<button[^>]*data-theme-value="{value}"[^>]*>', html, re.DOTALL
+            )
+            assert button, f'{page["name"]}: botão de tema ausente: {value}'
+            tag = button.group(0)
+            assert 'type="button"' in tag
+            assert 'aria-pressed=' in tag
+            assert f'aria-label="{label}"' in tag and f'title="{label}"' in tag
+        assert 'data-theme-value="system"' in html and 'aria-pressed="true"' in html
+        assert html.count('data-theme-value="') == 3, page["name"]
+
+        for symbol in ("i-theme-system", "i-theme-dark", "i-theme-light"):
+            assert f'<symbol id="{symbol}"' in html
+            assert f'href="#{symbol}"' in html
 
 
 def test_switch_css_and_two_line_header() -> None:
     css = _read(STYLES)
     for needle in (
-        ".pwm-theme-switch {",
-        ".pwm-theme-btn {",
+        ".pwm-theme-switch,\n.pwm-locale-switch {",
+        ".pwm-theme-btn,\n.pwm-locale-btn {",
+        ".pwm-flag {",
         "width: 44px;",
         "height: 44px;",
         ".pwm-theme-btn--active,",
+        ".pwm-locale-btn--active,",
         "background: var(--accent-wash);",
         "border-color: var(--accent-deep);",
-        ".pwm-theme-btn:focus-visible",
+        ".pwm-theme-btn:focus-visible,",
+        ".pwm-locale-btn:focus-visible",
         "outline: 3px solid var(--focus-ring);",
         "outline-offset: 2px;",
+        "@media (max-width: 70rem)",
+        "@media (max-width: 48rem)",
         "@media (max-width: 30rem)",
         '"brand actions"',
-        '"theme theme"',
-        "--header-h: 6.6rem;",
+        '"controls controls"',
+        "--header-h: 7rem;",
         "[hidden] {",
     ):
         assert needle in css, f"CSS do seletor/header sem {needle}"
@@ -291,7 +333,9 @@ def test_app_js_theme_runtime_is_local_and_system_aware() -> None:
         "catch",
     ):
         assert needle in js, f"runtime do tema sem {needle}"
-    assert js.count("localStorage") == 2, "localStorage só para a preferência de tema"
+    assert js.count("localStorage") == 4, (
+        "localStorage só para as preferências de tema e idioma"
+    )
     for forbidden in (
         "document.cookie",
         "fetch(",
@@ -305,14 +349,19 @@ def test_app_js_theme_runtime_is_local_and_system_aware() -> None:
 
 
 def test_fallback_without_javascript_is_dark_and_hides_switch() -> None:
-    html = _read(INDEX)
-    # O HTML inicial é escuro; o seletor nasce hidden e os botões de copiar idem.
-    assert 'data-theme="dark"' in html.split(">", 2)[1]
-    assert html.count('class="pwm-theme-btn"') == 3
-    assert 'class="pwm-theme-switch" role="group" aria-label="Tema" hidden' in html
-    assert html.count("data-copy-target") >= 2
-    for match in re.finditer(r'<button[^>]*data-copy-target="[^"]+"[^>]*>', html):
-        assert " hidden" in match.group(0)
-    # Nenhum CSS tenta exibir o switch ignorando [hidden].
     css = _read(STYLES)
     assert "[hidden] {\n  display: none !important;\n}" in css
+    for page in PAGES:
+        html = _read(page["index"])
+        # O HTML inicial é escuro; os seletores de tema nascem hidden e os de copiar idem.
+        assert re.search(
+            rf'<html lang="{re.escape(page["lang"])}"[^>]*data-theme="dark"', html
+        ), page["name"]
+        assert html.count('class="pwm-theme-btn"') == 3, page["name"]
+        assert (
+            f'class="pwm-theme-switch" role="group" '
+            f'aria-label="{page["theme_group"]}" hidden' in html
+        ), page["name"]
+        assert html.count("data-copy-target") >= 2
+        for match in re.finditer(r'<button[^>]*data-copy-target="[^"]+"[^>]*>', html):
+            assert " hidden" in match.group(0), page["name"]
