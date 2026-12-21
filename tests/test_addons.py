@@ -641,3 +641,44 @@ def test_addon_storageless_detected_by_xpi_content(app_env):
     # sem XPI ⇒ desconhecido (UI mantém a mensagem de store ausente)
     addons._STORAGELESS_CACHE.clear()
     assert addons.addon_storageless("desconhecido@x") is None
+
+
+# ------------------------------------------------- auditoria (achado 14)
+
+
+def test_rollback_rejects_backup_ts_traversal(app_env, tmp_path):
+    """Achado 14: `to` absoluto/../ não pode apontar para fora dos backups."""
+    _make_profile(app_env, rows=_rows_config())
+    root = config.BACKUP_DIR / "addon-store" / PROFILE / ADDON.replace("/", "_")
+    root.mkdir(parents=True)
+    outside = tmp_path / "escape-backup"
+    outside.mkdir()
+    (outside / "manifest.json").write_text(
+        json.dumps({"files": []}), encoding="utf-8"
+    )
+    with pytest.raises(addons.AddonError):
+        addons.rollback_addon(PROFILE, ADDON, to=str(outside))
+
+
+def test_restore_backup_rejects_manifest_path_escape(app_env, tmp_path):
+    """Achado 14: manifest com `../` não pode escrever fora do perfil."""
+    pdir, _ = _make_profile(app_env)
+    backup = tmp_path / "evil-backup"
+    backup.mkdir()
+    payload = tmp_path / "escaped.txt"
+    payload.write_text("x", encoding="utf-8")
+    digest = hashlib.sha256(b"x").hexdigest()
+    (backup / "manifest.json").write_text(
+        json.dumps({
+            "files": [{
+                "path": "../escaped.txt",
+                "size": 1,
+                "sha256": digest,
+            }]
+        }),
+        encoding="utf-8",
+    )
+    escaped_target = profiles_io.REAL_PROFILES_DIR.parent / "escaped.txt"
+    with pytest.raises(addons.AddonError):
+        addons.restore_backup(backup, pdir)
+    assert not escaped_target.exists()

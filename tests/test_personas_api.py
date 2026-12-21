@@ -215,3 +215,40 @@ async def test_enable_all_idempotent(client):
     second = second_r.json()
     assert second["enabled"] == 0
     assert second["reconcile_pending"] is True
+
+
+# ------------------------------------------------- auditoria (achados 3 e 4)
+
+
+async def test_create_persona_leaves_no_missing_profile_anomaly(client, api_env):
+    """Achado 3: persona nova não gera missing_profile no recovery."""
+    init_db()
+    await _auth(client)
+    r = await client.post("/api/personas", json={"name": "QA"})
+    assert r.status_code == 200
+    pid = r.json()["id"]
+
+    manifest = (await client.get("/api/recovery/manifest")).json()
+    assert manifest["requires_auth"] is False
+    assert all(
+        not (a["type"] == "missing_profile" and a["entity_id"] == pid)
+        for a in manifest["anomalies"]
+    )
+
+
+async def test_delete_persona_marks_reconcile_pending(client, api_env):
+    """Achado 4: apagar persona habilitada marca reconciliação pendente."""
+    init_db()
+    add_persona("all", "Todos", enabled=False, sort=0)
+    add_persona("p", "Pessoa", enabled=True, sort=1)
+    add_site("site-a", "Site A")
+    assign("p", "site-a")
+    await _auth(client)
+
+    from pwm.effective import reconcile_pending, set_reconcile_pending
+
+    set_reconcile_pending(False)
+    resp = await client.post("/api/personas/p/delete")
+    assert resp.status_code == 200
+    assert resp.json().get("reconcile_pending") is True
+    assert reconcile_pending() is True

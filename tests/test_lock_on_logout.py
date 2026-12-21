@@ -118,3 +118,60 @@ async def test_lifespan_shutdown_respects_disabled_flag(client, api_env):
     assert get_session_store()._store == {}
     assert not profiles_io.archive_path("shutdown-me").exists()
     assert profiles_io.profile_path("shutdown-me").is_dir()
+
+
+async def test_lock_stream_disconnect_still_wipes_session(
+    client, api_env, monkeypatch
+):
+    """Achado 2: fechar a aba durante o lock não deixa a sessão viva."""
+    import threading
+
+    from starlette.requests import Request
+
+    from adapter.dependencies import get_session_store
+    from adapter.routes.actions import secure_lock_sse
+    from pwm import meta
+    from pwm.progress import Progress
+
+    init_db()
+    key = b"\x02" * 32
+    store = get_session_store()
+    sid = store.create_session()
+    store.set_key(sid, key)
+
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    sealed: list[bytes] = []
+
+    def fake_lock_all(vault_key, progress_cb=None, **kwargs):
+        started.set()
+        if progress_cb:
+            progress_cb(0, 2, Progress("progress.encrypting", {"label": "P1"}))
+        release.wait(2)
+        finished.set()
+        return {"encrypted": ["P1"], "failed": [], "skipped": []}
+
+    def fake_seal(vault_key):
+        sealed.append(vault_key)
+        return {"sealed": [], "skipped": [], "failed": []}
+
+    monkeypatch.setattr("pwm.effective.lock_all", fake_lock_all)
+    monkeypatch.setattr(meta, "seal_all", fake_seal)
+
+    request = Request({"type": "http", "method": "POST", "path": "/api/actions/lock", "headers": []})
+    response = await secure_lock_sse(request, key, sid, store)
+    iterator = response.body_iterator
+    first = await iterator.__anext__()
+    assert "event: progress" in first
+
+    # Cliente fecha a aba: o gerador é cancelado no meio do stream.
+    await iterator.aclose()
+    release.set()
+    assert finished.wait(2)
+    await __import__("asyncio").sleep(0.05)
+
+    assert sealed == [key], "audit #2: metadata was not sealed after disconnect"
+    assert store.get_key(sid) is None, (
+        "audit #2: session key survived a client disconnect during lock"
+    )

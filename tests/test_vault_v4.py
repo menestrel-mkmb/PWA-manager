@@ -224,3 +224,19 @@ def test_switch_removes_sentinel_before_reconfirm(app_env, monkeypatch):
     # O DB antigo ainda é a fonte de verdade; a chave antiga recria o sentinel.
     vault.create_sentinel(old_key)
     assert vault.verify_sentinel(old_key)
+
+
+def test_request_cancel_does_not_rewrite_lock_metadata(app_env):
+    """Achado 15: cancelar não pode reescrever o arquivo do lock."""
+    lock = maintenance.acquire(operation_id="op-cancel", timeout=0.2)
+    try:
+        lock_path = maintenance.lock_path()
+        before = lock_path.read_bytes()
+        assert maintenance.request_cancel("op-cancel") is True
+        assert lock_path.read_bytes() == before, (
+            "audit #15: request_cancel rewrote the lock metadata file"
+        )
+        with pytest.raises(maintenance.MaintenanceCancelled):
+            lock.check("decrypt")
+    finally:
+        lock.release()

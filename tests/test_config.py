@@ -63,3 +63,24 @@ def test_overwrite_admin_hash_wins_over_loaded_env(app_env, monkeypatch):
         b"new-password", get_settings().admin_password_hash.encode()
     )
     assert not bcrypt.checkpw(b"old", get_settings().admin_password_hash.encode())
+
+
+def test_overwrite_admin_hash_preserves_other_env_keys(app_env, monkeypatch):
+    """Achado 6: trocar a senha de admin não pode apagar o resto do .env."""
+    env = app_env.parent / ".env"
+    env.write_text(
+        "PBKDF2_ITERATIONS=100000\n"
+        "SESSION_TTL_SECONDS=300\n"
+        "ADMIN_PASSWORD_HASH=old\n"
+    )
+    monkeypatch.delenv("PBKDF2_ITERATIONS", raising=False)
+    monkeypatch.delenv("SESSION_TTL_SECONDS", raising=False)
+    get_settings.cache_clear()
+
+    overwrite_admin_hash("new-password")
+
+    text = env.read_text()
+    assert "PBKDF2_ITERATIONS=100000" in text
+    assert "SESSION_TTL_SECONDS=300" in text
+    assert "ADMIN_PASSWORD_HASH=" in text
+    assert stat.S_IMODE(env.stat().st_mode) == 0o600
