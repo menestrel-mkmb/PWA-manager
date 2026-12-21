@@ -22,6 +22,7 @@ GITHUB_REPO = "https://github.com/menestrel-mkmb/PWA-manager"
 GITHUB_README = (
     "https://github.com/menestrel-mkmb/PWA-manager/blob/main/README.pt-BR.md"
 )
+PAGES_BASE = "https://menestrel-mkmb.github.io/PWA-manager/"
 ALLOWED_EXTERNAL = {GITHUB_REPO, GITHUB_README}
 
 
@@ -31,6 +32,7 @@ class _Collector(HTMLParser):
         self.ids: set[str] = set()
         self.links: list[dict[str, str]] = []
         self.resources: list[tuple[str, str]] = []
+        self.canonical = ""
         self.images: list[dict[str, str]] = []
         self.buttons: list[dict[str, str]] = []
         self.metas: dict[str, str] = {}
@@ -58,7 +60,9 @@ class _Collector(HTMLParser):
             key = data.get("name") or data.get("property")
             if key:
                 self.metas[key] = data.get("content", "")
-        if tag in {"script", "link"}:
+        if tag == "link" and data.get("rel") == "canonical":
+            self.canonical = data.get("href", "")
+        elif tag in {"script", "link"}:
             ref = data.get("src") or data.get("href")
             if ref:
                 self.resources.append((tag, ref))
@@ -158,6 +162,13 @@ def test_local_resources_resolve_and_no_remote_runtime_requests() -> None:
     html_lower = INDEX.read_text(encoding="utf-8").lower()
     for tracker in ("googletagmanager", "gtag(", "google-analytics", "facebook.net", "hotjar"):
         assert tracker not in html_lower
+
+
+def test_deploy_metadata_uses_github_pages_url() -> None:
+    doc = _parse()
+    assert doc.canonical == PAGES_BASE
+    assert doc.metas["og:url"] == PAGES_BASE
+    assert doc.metas["og:image"] == f"{PAGES_BASE}assets/og.png"
 
 
 def test_external_links_are_only_github_repo_and_readme() -> None:
