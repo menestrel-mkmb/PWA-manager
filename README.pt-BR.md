@@ -119,7 +119,7 @@ As imagens abaixo foram geradas com os dados fictícios do sandbox `demo/` (sem 
 ### Produção (recomendado)
 
 ```bash
-git clone git@github.com:menestrel-mkmb/PWA-manager.git
+git clone https://github.com/menestrel-mkmb/PWA-manager.git
 cd PWA-manager
 ./scripts/install-service.sh
 ```
@@ -156,7 +156,7 @@ Atualização: execute `./scripts/install-service.sh` novamente no checkout atua
 ### Desenvolvimento
 
 ```bash
-git clone git@github.com:menestrel-mkmb/PWA-manager.git
+git clone https://github.com/menestrel-mkmb/PWA-manager.git
 cd PWA-manager
 python3 -m venv .venv
 source .venv/bin/activate
@@ -367,7 +367,7 @@ Portas e caminhos vivem na unit (`Environment=`); `PWM_PORT` no `.env` derruba o
 - Erros seguem o envelope `{"detail": {"code", "message", "params"}}`; `message` é localizada por `Accept-Language` (`pt-BR` / `en-US`).
 - SSE por `POST` sobre `fetch` para `POST /api/actions/apply`, `/api/actions/lock` e `/api/vault/password-switch`, com heartbeats de 0,5 s.
 - `GET /api/status` expõe `reconcile_pending`, `pending`, `firefoxpwa_ok`, progresso e último apply; clientes externos fazem polling a cada 2,5 s.
-- A UI usa um shell responsivo: desktop ≥ 1024 px com navbar, abas e sidebar contextual; compacto < 1024 px com app bar, bottom taskbar e sheet **Ações**. O seletor de idioma PT/EN aparece nas telas de autenticação e no header/sheet.
+- A UI usa um shell responsivo: desktop ≥ 1024 px com navbar, abas e sidebar contextual; compacto < 1024 px com app bar, bottom taskbar e sheet **Ações**. O seletor de idioma (Sistema, PT ou EN) aparece nas telas de autenticação e no header/sheet.
 - A UI é servida pelo próprio `adapter` (same-origin), com assets vendorizados localmente para funcionar sem rede e sem executar código de terceiros na tela de senha.
 
 Superfície completa de rotas, schemas e erros em [`docs/reference/api.md`](docs/reference/api.md) e contratos de UI em [`docs/reference/ui.md`](docs/reference/ui.md).

@@ -1,7 +1,5 @@
 # PWA Manager
 
-> Leia esse documento em Português (Brasil): [README.pt-BR.md](README.pt-BR.md)
-
 > Read this document in Portuguese (Brazil): [README.pt-BR.md](README.pt-BR.md)
 
 A modular manager for "PWAs for Firefox" that makes separating personas easy and can protect the user from cookie hijacking.
@@ -121,7 +119,7 @@ The images below were generated from the fictional data in the `demo/` sandbox (
 ### Production (recommended)
 
 ```bash
-git clone git@github.com:menestrel-mkmb/PWA-manager.git
+git clone https://github.com/menestrel-mkmb/PWA-manager.git
 cd PWA-manager
 ./scripts/install-service.sh
 ```
@@ -158,7 +156,7 @@ Upgrade: run `./scripts/install-service.sh` again from the updated checkout. The
 ### Development
 
 ```bash
-git clone git@github.com:menestrel-mkmb/PWA-manager.git
+git clone https://github.com/menestrel-mkmb/PWA-manager.git
 cd PWA-manager
 python3 -m venv .venv
 source .venv/bin/activate
@@ -369,7 +367,7 @@ Ports and paths live in the unit (`Environment=`); `PWM_PORT` in `.env` breaks b
 - Errors use the envelope `{"detail": {"code", "message", "params"}}`; `message` is localized via `Accept-Language` (`pt-BR` / `en-US`).
 - SSE over `POST` using `fetch` for `POST /api/actions/apply`, `/api/actions/lock`, and `/api/vault/password-switch`, with 0.5 s heartbeats.
 - `GET /api/status` exposes `reconcile_pending`, `pending`, `firefoxpwa_ok`, progress, and last apply; external clients poll every 2.5 s.
-- The UI uses a responsive shell: desktop ≥ 1024 px with navbar, tabs, and contextual sidebar; compact < 1024 px with app bar, bottom taskbar, and **Actions** sheet. The PT/EN language switcher appears on auth screens and in the header/sheet.
+- The UI uses a responsive shell: desktop ≥ 1024 px with navbar, tabs, and contextual sidebar; compact < 1024 px with app bar, bottom taskbar, and **Actions** sheet. The language switcher (System, PT, or EN) appears on auth screens and in the header/sheet.
 - The UI is served by the `adapter` itself (same-origin), with locally vendored assets so it works offline without executing third-party code on the password screen.
 
 Full route surface, schemas, and errors in [`docs/reference/api.md`](docs/reference/api.md) and UI contracts in [`docs/reference/ui.md`](docs/reference/ui.md).
