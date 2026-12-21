@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
@@ -87,9 +88,10 @@ def _edit_at(user_js: Path, operations: list[Operation], *, create: bool = False
                     content += "\n"
                 lines[line_idx] = content
 
-        # Validação sintática básica (parênteses balanceados)
+        # Validação sintática básica (parênteses fora de strings JS)
         final = "".join(lines)
-        if final.count("(") != final.count(")"):
+        code_only = re.sub(r'"(?:[^"\\]|\\.)*"', '""', final)
+        if code_only.count("(") != code_only.count(")"):
             raise SyntaxError("Unbalanced parentheses after edit")
 
         user_js.write_bytes(final.encode("utf-8"))
