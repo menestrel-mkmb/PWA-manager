@@ -1902,8 +1902,22 @@ def test_i18n_fallback_is_en_us() -> None:
 def test_i18n_locale_persistence() -> None:
     src = I18N_JS.read_text(encoding="utf-8")
     assert 'const STORAGE_KEY = "pwm.locale"' in src
+    assert 'const SYSTEM = "system"' in src
+    assert "export const localePreference = ref(SYSTEM)" in src
     assert "localStorage.setItem(STORAGE_KEY, value)" in src
     assert "document.documentElement.lang = locale.value" in src
+    assert "languagechange" in src and "localePreference.value === SYSTEM" in src
+
+
+def test_i18n_system_is_default_and_falls_back_to_en_us() -> None:
+    src = I18N_JS.read_text(encoding="utf-8")
+    assert "return normalize(saved) || SYSTEM;" in src
+    assert "localePreference.value = storedPreference();" in src
+    assert "function browserLocale()" in src
+    assert 'if (lower.startsWith("pt")) return "pt-BR";' in src
+    assert 'if (lower.startsWith("en")) return "en-US";' in src
+    assert "return FALLBACK;" in src
+    assert "setLocale('system')" in LOCALE_SWITCH.read_text(encoding="utf-8")
 
 
 def test_locale_switch_mounted() -> None:
@@ -1919,7 +1933,24 @@ def test_locale_switch_mounted() -> None:
     assert "./components/LocaleSwitch.js" in html
     assert "./components/AppActions.js" in html
     assert "aria-pressed" in switch and "<svg" in switch
+    assert "setLocale('system')" in switch
     assert "setLocale('pt-BR')" in switch and "setLocale('en-US')" in switch
+    assert "localePreference" in switch and "bi-globe" in switch
+    assert "locale.system" in switch
+    assert 'class="locale-switch"' in switch and "btn-group" not in switch
+    assert _locale("pt-br.json")["locale.system"] == "Sistema"
+    assert _locale("en-us.json")["locale.system"] == "System"
+
+
+def test_theme_and_locale_selectors_use_rounded_toggle() -> None:
+    html = (UI / "index.html").read_text(encoding="utf-8")
+    style = re.search(r"<style>(.*?)</style>", html, re.DOTALL).group(1)
+    compact = re.sub(r"\s+", " ", style)
+    assert ".pwm-theme-switch, .locale-switch {" in compact
+    assert ".pwm-theme-switch .pwm-theme-btn, .locale-switch .locale-btn {" in compact
+    assert "border-radius: 999px" in compact
+    assert ".locale-switch .locale-btn--active" in compact
+    assert ".pwm-theme-switch .pwm-theme-btn--active" in compact
 
 
 def test_i18n_no_html_values() -> None:
