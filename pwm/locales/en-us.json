@@ -514,5 +514,6 @@
   "vault.unlinked_sites_changed": "The list of sites without a persona changed.",
   "vault.unlinked_sites_changed.hint": "Review and confirm again.",
   "vault.unlinked_sites_required": "There are sites without a linked persona that do not enter the backup.",
-  "vault.unlinked_sites_required.hint": "Link them or check 'Continue without linking'."
+  "vault.unlinked_sites_required.hint": "Link them or check 'Continue without linking'.",
+  "addons.backup.path_escape": "Backup manifest path escapes the profile directory."
 }

@@ -112,6 +112,7 @@ class AddonError(PwmError, ValueError):
 
     code = "addons.invalid_request"
     default_message = "Invalid add-on data."
+    backup_ts: str | None = None
 
 
 def _pair(data: int, tag: int) -> bytes:
@@ -264,9 +265,6 @@ def _encode(v: Any) -> bytes:
     raise _SCError(f"value outside subset: {type(v).__name__}")
 
 
-def encode_clone(value: Any) -> bytes:
-    """Valor (subconjunto JSON-ish) → clone SM completo."""
-    return _pair(3, _SCTAG_HEADER) + _encode(value)
 
 
 # ------------------------------------------------------------------- snappy
@@ -643,19 +641,33 @@ def restore_backup(
         )
     manifest = json.loads(mpath.read_text(encoding="utf-8"))
     files = manifest.get("files", [])
+
+    def _safe(base: Path, rel: str) -> Path:
+        if not isinstance(rel, str) or not rel or Path(rel).is_absolute():
+            raise AddonError(
+                code="addons.backup.path_escape", params={"path": rel}
+            )
+        candidate = base / rel
+        if not candidate.resolve().is_relative_to(base.resolve()):
+            raise AddonError(
+                code="addons.backup.path_escape", params={"path": rel}
+            )
+        return candidate
+
     if verify_hash:
         for meta in files:
-            p = backup_dir / meta["path"]
+            rel = meta.get("path")
+            p = _safe(backup_dir, rel)
             if not p.is_file() or _sha256(p) != meta["sha256"]:
                 raise AddonError(
                     code="addons.backup.hash_mismatch",
-                    params={"path": meta["path"]},
+                    params={"path": rel},
                 )
     kept = {meta["path"] for meta in files}
     roots: set[Path] = set()
     for meta in files:
-        p = backup_dir / meta["path"]
-        dst = profile_dir / meta["path"]
+        p = _safe(backup_dir, meta["path"])
+        dst = _safe(profile_dir, meta["path"])
         dst.parent.mkdir(parents=True, exist_ok=True)
         roots.add(dst.parent)
         if dst.is_file():
@@ -1133,8 +1145,12 @@ def rollback_addon(
         )
     candidates = sorted(d for d in root.iterdir() if d.is_dir())
     if to:
-        chosen = root / to
-        if not chosen.is_dir():
+        chosen = root / to if re.fullmatch(r"\d{8}T\d{6}Z(?:-\d+)?", to) else None
+        if (
+            chosen is None
+            or not chosen.resolve().is_relative_to(root.resolve())
+            or not chosen.is_dir()
+        ):
             names = ", ".join(d.name for d in candidates)
             raise AddonError(
                 code="addons.rollback.backup_missing",
@@ -1385,8 +1401,6 @@ def ensure_xpi_cache(addon_id: str) -> Path:
     return dest
 
 
-def xpi_cache_path(addon_id: str) -> Path:
-    return _xpi_cache_dir() / f"{addon_id}.xpi"
 
 
 # -------------------------------------------------- estado de instalação

@@ -11,6 +11,10 @@ UUID = "dd5233b1-0c93-4963-ae82-7d66cec583c7"
 PROFILE = "01KVATX7SSE5Z7Z0T58RSPB0E3"
 DB_NAME = "3647222921wleabcEoxlt-eengsairo.sqlite"
 
+
+def encode_clone(value):
+    return addons._pair(3, addons._SCTAG_HEADER) + addons._encode(value)
+
 # Vetor real: /version = "1.75.0" (blob do store storage-local-data)
 CLONE_VERSION = bytes.fromhex("030000000000f1ff060000800400ffff312e37352e300000")
 
@@ -48,7 +52,7 @@ def _make_store(profile_dir: Path, addon_id: str, uuid: str, rows: list[tuple]) 
     for key, value, file_ids, external in rows:
         if external:
             data = sqlite3.Binary(
-                addons.snappy_compress(addons.encode_clone({"x": "cache"}))
+                addons.snappy_compress(encode_clone({"x": "cache"}))
             )
             con.execute(
                 "INSERT INTO object_data VALUES (1, ?, NULL, ?, ?)",
@@ -60,7 +64,7 @@ def _make_store(profile_dir: Path, addon_id: str, uuid: str, rows: list[tuple]) 
                 (
                     addons.obfuscate(key),
                     file_ids,
-                    sqlite3.Binary(addons.snappy_compress(addons.encode_clone(value))),
+                    sqlite3.Binary(addons.snappy_compress(encode_clone(value))),
                 ),
             )
     con.commit()

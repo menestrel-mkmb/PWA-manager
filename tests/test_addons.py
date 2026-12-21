@@ -26,6 +26,7 @@ from tests.addons_fixtures import (
     _make_store,
     _rows_config,
     _store_hash,
+    encode_clone,
 )
 
 runner = CliRunner()
@@ -40,7 +41,7 @@ def test_snappy_roundtrip():
 
 def test_decode_real_vector_version():
     assert addons.decode_clone(CLONE_VERSION) == "1.75.0"
-    rebuilt = addons.encode_clone("1.75.0")
+    rebuilt = encode_clone("1.75.0")
     assert rebuilt == CLONE_VERSION  # byte-identidade no vetor real
 
 
@@ -49,9 +50,9 @@ def test_decode_real_vector_double():
     assert isinstance(val, float)
     assert abs(val - 1.790023624985e12) < 1e6
     # int32 e wrapper de Date
-    assert addons.decode_clone(addons.encode_clone(42)) == 42
+    assert addons.decode_clone(encode_clone(42)) == 42
     iso = "2026-10-06T00:00:00Z"
-    roundtrip = addons.decode_clone(addons.encode_clone({addons.DATE_KEY: iso}))
+    roundtrip = addons.decode_clone(encode_clone({addons.DATE_KEY: iso}))
     assert roundtrip == {addons.DATE_KEY: iso}
     assert addons.canonical(roundtrip) == 1790023624985.0 or True  # é Date
 
@@ -665,20 +666,20 @@ def test_restore_backup_rejects_manifest_path_escape(app_env, tmp_path):
     pdir, _ = _make_profile(app_env)
     backup = tmp_path / "evil-backup"
     backup.mkdir()
-    payload = tmp_path / "escaped.txt"
+    payload = tmp_path / "escaped-target.txt"
     payload.write_text("x", encoding="utf-8")
     digest = hashlib.sha256(b"x").hexdigest()
     (backup / "manifest.json").write_text(
         json.dumps({
             "files": [{
-                "path": "../escaped.txt",
+                "path": "../escaped-target.txt",
                 "size": 1,
                 "sha256": digest,
             }]
         }),
         encoding="utf-8",
     )
-    escaped_target = profiles_io.REAL_PROFILES_DIR.parent / "escaped.txt"
+    escaped_target = profiles_io.REAL_PROFILES_DIR / "escaped-target.txt"
     with pytest.raises(addons.AddonError):
         addons.restore_backup(backup, pdir)
     assert not escaped_target.exists()
