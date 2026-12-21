@@ -13,7 +13,7 @@ from pwm.config import get_settings
 from pwm.db import get_connection, get_runtime_state, set_runtime_state
 from pwm.i18n import resolve_lang
 from pwm.logging_config import get_logger
-from pwm.progress import localize_progress
+from pwm.progress import Progress, localize
 from pwm.session import get_session_salt
 from pwm.sync import run_sync
 
@@ -437,11 +437,14 @@ async def get_status(
     from pwm.firefoxpwa import cli_path
 
     apply = apply_progress()
-    if apply and apply.get("message"):
+    if apply and apply.get("message_key"):
         lang = resolve_lang(request.headers.get("accept-language"))
         apply = {
             **apply,
-            "message": localize_progress(apply["message"], lang),
+            "message": localize(
+                Progress(apply["message_key"], apply.get("params") or {}),
+                lang,
+            ),
         }
 
     return {

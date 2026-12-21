@@ -10,6 +10,7 @@ from starlette.requests import Request
 from adapter.errors import error_detail
 from adapter.routes.actions import _progress_payload
 from pwm.i18n import available_languages, catalog, resolve_lang, tr
+from pwm.progress import Progress
 
 
 def _request(accept_language: str | None = None) -> Request:
@@ -28,6 +29,8 @@ def test_resolve_lang_defaults_and_fallback() -> None:
     assert resolve_lang("fr-FR, en;q=0.8") == "en-US"
     assert resolve_lang("fr-FR") == "en-US"
     assert resolve_lang("pt-BR;q=0.5, en-US;q=0.9") == "en-US"
+    assert resolve_lang("pt-BR;q=0") == "en-US"
+    assert resolve_lang("pt-BR;q=0, en-US;q=0.5") == "en-US"
 
 
 def test_catalogs_have_same_keys() -> None:
@@ -122,27 +125,32 @@ async def test_api_validation_error_is_localized(api_env):
 
 
 def test_progress_payload_is_structured() -> None:
-    en = _progress_payload(1, 2, "Encrypting Trabalho...", None, "en-US")
+    en = _progress_payload(
+        1, 2, Progress("progress.encrypting", {"label": "Trabalho"}), None, "en-US"
+    )
     assert en["message_key"] == "progress.encrypting"
     assert en["params"] == {"label": "Trabalho"}
     assert en["message"] == "Encrypting Trabalho..."
 
-    pt = _progress_payload(1, 2, "Decrypting Trabalho...", None, "pt-BR")
+    pt = _progress_payload(
+        1, 2, Progress("progress.decrypting", {"label": "Trabalho"}), None, "pt-BR"
+    )
     assert pt["message_key"] == "progress.decrypting"
     assert pt["message"] == "Descriptografando Trabalho..."
 
     starting = _progress_payload(
-        0, 0, "Starting reconciliation...", None, "en-US"
+        0, 0, Progress("progress.starting"), None, "en-US"
     )
     assert starting["message_key"] == "progress.starting"
     assert starting["message"] == "Starting reconciliation..."
 
     replanning = _progress_payload(
-        0, 0, "Changes detected — replanning...", None, "en-US"
+        0, 0, Progress("progress.replanning_plain"), None, "en-US"
     )
     assert replanning["message_key"] == "progress.replanning_plain"
     assert replanning["message"] == "Changes detected — replanning..."
 
+    # Texto legado (persistido antes do refactor) passa intacto.
     unknown = _progress_payload(0, 0, "custom", None, "en-US")
     assert "message_key" not in unknown
     assert unknown["message"] == "custom"

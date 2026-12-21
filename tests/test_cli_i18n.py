@@ -19,8 +19,8 @@ from pwm.cli_i18n import (
     set_cli_lang,
 )
 from pwm.errors import PwmError
-from pwm.i18n import catalog
-from pwm.progress import localize_progress
+from pwm.i18n import catalog, tr_map
+from pwm.progress import Progress, localize
 
 ROOT = Path(__file__).resolve().parents[1]
 _ENV_KEYS = ("PWM_LANG", "LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG")
@@ -228,24 +228,16 @@ def test_strength_codes_and_progress_keys() -> None:
         assert f"cli.strength.{code}" in catalog("en-US")
         assert f"cli.strength.{code}" in catalog("pt-BR")
 
+    encrypting = Progress("progress.encrypting", {"label": "LABEL"})
+    skipping = Progress("progress.deadline_skipped", {"label": "LABEL"})
     set_cli_lang("en-US")
-    assert (
-        localize_progress("Encrypting LABEL...", cli_lang())
-        == "Encrypting LABEL..."
-    )
-    assert (
-        localize_progress("Deadline reached — skipping LABEL", cli_lang())
-        == "Deadline reached — skipping LABEL"
-    )
+    assert localize(encrypting, cli_lang()) == "Encrypting LABEL..."
+    assert tr_map(encrypting.key, cli_lang(), encrypting.params) == "Encrypting LABEL..."
+    assert localize(skipping, cli_lang()) == "Deadline reached — skipping LABEL"
     set_cli_lang("pt-BR")
-    assert (
-        localize_progress("Encrypting LABEL...", cli_lang())
-        == "Criptografando LABEL..."
-    )
-    assert (
-        localize_progress("Deadline reached — skipping LABEL", cli_lang())
-        == "Deadline atingido — pulando LABEL"
-    )
+    assert localize(encrypting, cli_lang()) == "Criptografando LABEL..."
+    assert localize(skipping, cli_lang()) == "Deadline atingido — pulando LABEL"
+    assert localize("texto legado", cli_lang()) == "texto legado"
 
 
 def test_every_literal_cli_key_exists_in_both_catalogs() -> None:
