@@ -49,7 +49,6 @@ ENVELOPES_DIR = "addon-envelopes"
 POLICY_BACKUPS_DIR = "policy-backups"
 ADDON_STORE_DIRNAME = "addon-store"
 TAR_AES_SUFFIX = ".tar.aes"
-JSON_AES_SUFFIX = ".json.aes"
 
 
 def derive_meta_key(vault_key: bytes) -> bytes:

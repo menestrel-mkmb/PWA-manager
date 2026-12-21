@@ -30,7 +30,7 @@ Aplicação HTTP que expõe a API do PWA Manager e serve a UI estática. Símbol
 - **@contract**
   - `post_unlock_warmup(aes_key)`: **PRIMEIRO `meta.unseal_all(aes_key)`** (v3: o selo dos metadados precisa abrir antes do config vivo ser lido) → `db.set_database_key(derive_db_key(aes_key))` → migração se o DB for plaintext (`db.migrate_db_to_cipher`, idempotente — falha logada e retratada no próximo unlock, nunca derruba o 204) → `initialize_db()` → imports/sync do config vivo → flags (`reconcile_pending`, `apply_progress` reset) → watcher quando install-mode. Cada passo tolerante a falha com log.
   - `post_lock_cleanup()`: `db.clear_database_key()` + reset do estado de warm-up (o arquivo em repouso fica seguro).
-  - `warmup_pending()`/`reset_warmup_state()`: idempotência entre múltiplos unlocks.
+  - `reset_warmup_state()`: idempotência entre múltiplos unlocks.
 - **@constraints** Chamado pelo `/auth/unlock` após `store.set_key` e pelo lock/shutdown.
 
 ### `db_locked_handler` (exception handler em `adapter/main.py`)

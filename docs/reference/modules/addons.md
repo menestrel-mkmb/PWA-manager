@@ -54,13 +54,6 @@ Subconjunto de valores decodificado/encodado: `string`, `number`, `bool`, `null`
 - **@purpose** Converte um clone SM completo em valor Python.
 - **@contract** inputs: bytes do clone com par HEADER inicial; outputs: valor do subconjunto; errors: `_SCError` — clone sem header ou bytes restantes após o valor.
 
-### `encode_clone(value: Any) -> bytes`
-
-- **@purpose** Converte um valor do subconjunto JSON-ish em clone SM completo.
-- **@contract** outputs: bytes com HEADER + serialização; errors: `_SCError` — valor fora do subconjunto (tipo desconhecido).
-
-## Snappy
-
 ### `snappy_decompress(blob: bytes) -> bytes`
 
 - **@purpose** Descomprime stream Snappy raw-format (o mesmo que o Gecko usa para `object_data.data`).
@@ -241,10 +234,6 @@ entry = import_addon(envelope, profile_id="01ABC...")
 
 - **@purpose** Copia o XPI resolvido para o cache durável do data dir (`DATA_DIR/addon-xpi/`), usado por `file://` (modo diálogo) e pela rota `/api/addons/xpi/` (modo silencioso).
 - **@contract** outputs: caminho do XPI em cache; errors: `AddonError` — XPI indisponível ou falha no filesystem.
-
-### `xpi_cache_path(addon_id: str) -> Path`
-
-- **@purpose** Caminho esperado do XPI em cache (sem garantia de existência).
 
 ### `launch_dialog_install(profile_id: str, addon_id: str) -> dict`
 

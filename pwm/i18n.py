@@ -12,7 +12,6 @@ from importlib import resources
 from typing import Any
 
 DEFAULT_LANG = "en-US"
-DEFAULT_LOCALE = "en-us"
 _LOCALE_PACKAGE = "pwm.locales"
 _PARAM = re.compile(r"\{(\w+)\}")
 
@@ -80,25 +79,6 @@ def catalog(lang: str) -> dict[str, str]:
     return json.loads(raw)
 
 
-@cache
-def available_languages() -> tuple[str, ...]:
-    """Lista os idiomas disponíveis por arquivos `*.json` no pacote."""
-    try:
-        entries = resources.files(_LOCALE_PACKAGE).iterdir()
-    except (FileNotFoundError, ModuleNotFoundError):
-        return (DEFAULT_LANG,)
-    languages = []
-    for entry in entries:
-        if not entry.name.endswith(".json"):
-            continue
-        normalized = normalize_lang(entry.name.removesuffix(".json"))
-        if normalized:
-            languages.append(normalized)
-    if DEFAULT_LANG not in languages:
-        languages.append(DEFAULT_LANG)
-    return tuple(sorted(set(languages)))
-
-
 def _interpolate(message: str, params: dict[str, Any]) -> str:
     def replace(match: re.Match[str]) -> str:
         name = match.group(1)
@@ -123,7 +103,3 @@ def tr(key: str, lang: str | None = None, **params: Any) -> str:
     return tr_map(key, lang, params)
 
 
-def tr_for_request(request, code: str, params: dict[str, Any] | None = None) -> str:
-    """Traduz usando o `Accept-Language` de uma `Request` do FastAPI."""
-    header = request.headers.get("accept-language") if request is not None else None
-    return tr_map(code, resolve_lang(header), params)

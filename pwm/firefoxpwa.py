@@ -7,7 +7,6 @@ na Fase 6). Detecção é sempre read-only.
 import json
 import os
 import shutil
-import subprocess
 from pathlib import Path
 
 from pwm import external
@@ -65,33 +64,3 @@ def cli_path() -> str | None:
     return shutil.which("firefoxpwa")
 
 
-def list_profiles_cli() -> list[str] | None:
-    """IDs de profile via `firefoxpwa profile list`, ou None se indisponível.
-
-    Complementa a leitura do config.json: detecta profiles que existem sem
-    sites instalados e é resiliente a mudanças de schema do arquivo.
-    """
-    exe = cli_path()
-    if not exe:
-        return None
-    try:
-        result = subprocess.run(
-            [exe, "profile", "list"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as e:
-        log.warning("firefoxpwa profile list failed: %s", e)
-        return None
-    if result.returncode != 0:
-        return None
-
-    import re
-
-    ids: set[str] = set()
-    for line in result.stdout.splitlines():
-        for token in re.findall(r"[0-9A-Za-z]{20,}", line):
-            ids.add(token)
-    return sorted(ids)

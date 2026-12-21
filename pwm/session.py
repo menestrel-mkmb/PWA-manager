@@ -1,8 +1,7 @@
-import io
 import shutil
 import tarfile
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,15 +11,12 @@ from pwm.crypto import (
     decrypt_profile_to_file,
     encrypt_profile_from_file,
 )
-from pwm.db import set_runtime_state
 from pwm.logging_config import get_logger
 from pwm.oplock import OpLockTimeout, profile_ops
-from pwm.profiles import CACHE_DIRS, clean_cache
-from pwm.progress import Progress
+from pwm.profiles import CACHE_DIRS
 
 log = get_logger("session")
 
-ProgressCallback = Callable[[int, int, Progress], None]  # current, total, event
 
 # Marcadores de profile em uso: `.parentlock` (Firefox real) + legados
 LOCK_MARKERS = (".parentlock", "lock", ".lock")
@@ -65,17 +61,6 @@ def _pack_into(tar: tarfile.TarFile, profile_dir: Path) -> None:
         tar.add(f, arcname=str(f.relative_to(profile_dir)), recursive=False)
 
 
-def _pack_profile(profile_dir: Path) -> bytes:
-    """Empacota o perfil em TAR determinístico (formato parseável), em RAM.
-
-    API `bytes` — payloads pequenos e testes. Caminhos de produção usam
-    `_pack_profile_to` (TAR em disco, memória constante). Substitui o formato
-    legado `path\\x00content`, ambíguo com NUL (caches/SQLite do Firefox).
-    """
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as tar:
-        _pack_into(tar, profile_dir)
-    return buffer.getvalue()
 
 
 def _pack_profile_to(profile_dir: Path, dest_tar: Path) -> None:
@@ -89,16 +74,6 @@ def _pack_profile_to(profile_dir: Path, dest_tar: Path) -> None:
         _pack_into(tar, profile_dir)
 
 
-def _unpack_profile(blob: bytes, dest_dir: Path) -> None:
-    """Extrai um blob de _pack_profile. TAR (novo) ou legado best-effort."""
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    with io.BytesIO(blob) as buffer:
-        if tarfile.is_tarfile(buffer):
-            buffer.seek(0)
-            with tarfile.open(fileobj=buffer, mode="r") as tar:
-                vault.safe_extractall(tar, dest_dir)
-            return
-    _unpack_profile_legacy()
 
 
 def _unpack_profile_from(tar_path: Path, dest_dir: Path) -> None:
@@ -166,11 +141,6 @@ def _pack_manifest(profile_dir: Path) -> tuple[int, int]:
     return count, size
 
 
-def _tar_manifest(blob: bytes) -> tuple[int, int]:
-    """Mesmo par `(entradas, bytes)` lido a partir do blob TAR."""
-    with tarfile.open(fileobj=io.BytesIO(blob), mode="r") as tar:
-        members = tar.getmembers()
-    return len(members), sum(m.size for m in members if m.isreg())
 
 
 def _tar_manifest_from(tar_path: Path) -> tuple[int, int]:
@@ -180,13 +150,6 @@ def _tar_manifest_from(tar_path: Path) -> tuple[int, int]:
     return len(members), sum(m.size for m in members if m.isreg())
 
 
-def _verify_pack(blob: bytes, expected: tuple[int, int], profile_id: str) -> None:
-    got = _tar_manifest(blob)
-    if got != expected:
-        raise ProfileIntegrityError(
-            f"Pack for {profile_id} is incomplete or inconsistent: "
-            f"disk={expected} pack={got}"
-        )
 
 
 def _verify_pack_file(
@@ -295,28 +258,6 @@ def restore_profile(
 
 
 
-def restore_profiles(
-    profile_ids: Iterable[str],
-    vault_key: bytes,
-    *,
-    ops_timeout: float | None = None,
-) -> dict:
-    """Restaura vários perfis; uma falha não aborta os demais.
-
-    `OpLockTimeout` PROPAGA (não vira item de `failed`): é falha global de
-    contenda do lock, não falha do perfil — a rota interativa devolve 409 e
-    o usuário tenta de novo (Fase 3 do plano fix-abba).
-    """
-    results: dict[str, list] = {"restored": [], "failed": []}
-    for pid in profile_ids:
-        try:
-            restore_profile(pid, vault_key, ops_timeout=ops_timeout)
-            results["restored"].append(pid)
-        except OpLockTimeout:
-            raise
-        except Exception as e:  # noqa: BLE001 — batch: reporta por perfil
-            results["failed"].append({"id": pid, "error": str(e)})
-    return results
 
 
 def restore_one(
@@ -620,121 +561,3 @@ def unlock_profile(
 
 
 
-def secure_lock(
-    master_password: bytes,
-    progress_cb: ProgressCallback | None = None,
-    force: bool = False,
-    deadline_seconds: float | None = None,
-) -> dict:
-    """Criptografa todos os perfis descriptografados e limpa estado.
-
-    master_password aqui é na prática a CHAVE AES da sessão (bytes) —
-    nunca é logada ou impressa. deadline_seconds: limite global de
-    wall-clock; perfis não iniciados viram skipped ("deadline").
-    """
-    start = time.monotonic()
-    results: dict[str, list] = {"encrypted": [], "failed": [], "skipped": []}
-
-    # Lista perfis descriptografados
-    decrypted_dirs = []
-    if PROFILES_DIR.exists():
-        decrypted_dirs = [
-            d for d in PROFILES_DIR.iterdir()
-            if d.is_dir() and not d.name.startswith('.')
-        ]
-
-    # Guarda de chave (docs/fix-vault-key-mismatch.md §3.2): só pergunta se
-    # há algo a cifrar; falhou => nada é cifrado e a razão vai em `failed`.
-    if decrypted_dirs:
-        from pwm.vault import VaultKeyMismatch, assert_key_matches_archives
-
-        try:
-            assert_key_matches_archives(master_password)
-        except VaultKeyMismatch as e:
-            log.warning("Secure lock aborted (key mismatch): %s", e)
-            results["failed"].append({"id": "vault_key", "error": str(e)})
-            return results
-
-    total = len(decrypted_dirs)
-    log.info("Secure lock started: %d profiles to encrypt", total)
-    with profile_ops():
-        for i, profile_dir in enumerate(decrypted_dirs):
-            profile_id = profile_dir.name
-
-            if deadline_seconds is not None and time.monotonic() - start > deadline_seconds:
-                if progress_cb:
-                    progress_cb(
-                        i, total,
-                        Progress("progress.deadline_skipped", {"label": profile_id}),
-                    )
-                results["skipped"].append({
-                    "id": profile_id,
-                    "reason": "deadline",
-                })
-                continue
-
-            event = Progress("progress.encrypting", {"label": profile_id})
-            if progress_cb:
-                progress_cb(i, total, event)
-
-            try:
-                # Verifica se perfil está em uso (parentlock/lock reais do Firefox)
-                if not force and _has_lock_marker(profile_dir):
-                    results["skipped"].append({
-                        "id": profile_id,
-                        "reason": "profile in use (lock present)",
-                    })
-                    continue
-
-                # Fase 11 (F11-D2): pack conferido contra o disco antes de cifrar
-                aes_path = PROFILES_DIR / f"{profile_id}.aes"
-                tar_tmp = PROFILES_DIR / f".pack-{profile_id}.tar"
-                try:
-                    before = _snapshot_dir(profile_dir)
-                    before_pack = _pack_manifest(profile_dir) if not force else (0, 0)
-                    _pack_profile_to(profile_dir, tar_tmp)
-                    if not force:
-                        if before != _snapshot_dir(profile_dir):
-                            raise ProfileIntegrityError(
-                                f"Profile {profile_id} changed during pack (in use?)"
-                            )
-                        _verify_pack_file(tar_tmp, before_pack, profile_id)
-
-                    # Criptografa atomicamente (garantia da Fase 1)
-                    encrypt_profile_from_file(tar_tmp, master_password, aes_path)
-
-                    if not force and _snapshot_dir(profile_dir) != before:
-                        aes_path.unlink(missing_ok=True)
-                        raise ProfileIntegrityError(
-                            f"Profile {profile_id} changed after encryption; "
-                            "archive discarded"
-                        )
-                finally:
-                    tar_tmp.unlink(missing_ok=True)
-
-                # Limpa cache e remove dir descriptografado
-                clean_cache(profile_id)
-                shutil.rmtree(profile_dir)
-
-                log.info("Locked %s (%d/%d)", profile_id, i + 1, total)
-                results["encrypted"].append(profile_id)
-
-            except Exception as e:  # noqa: BLE001 — batch: um perfil falho não derruba os demais
-                results["failed"].append({"id": profile_id, "error": str(e)})
-
-
-    # Runtime state honesto: só locked se nada falhou E nada ficou pendente
-    log.info(
-        "Secure lock: %d ok, %d failed, %d skipped (deadline=%s)",
-        len(results["encrypted"]), len(results["failed"]),
-        len(results["skipped"]), deadline_seconds,
-    )
-    locked = not results["failed"] and not results["skipped"]
-    set_runtime_state("session_status", {
-        "locked": locked,
-        "encrypted_count": len(results["encrypted"]),
-        "failed_count": len(results["failed"]),
-        "skipped_count": len(results["skipped"]),
-    })
-
-    return results

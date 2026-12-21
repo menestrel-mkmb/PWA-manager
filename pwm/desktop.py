@@ -59,10 +59,6 @@ def find_desktop(app_id: str) -> Path | None:
     return None
 
 
-def desktop_path(app_id: str, hidden: bool) -> Path:
-    """Caminho canônico desejado (prefixo FFPWA-)."""
-    suffix = SUFFIX_HIDDEN if hidden else SUFFIX_VISIBLE
-    return APPS_DIR / f"{DESKTOP_PREFIX}{app_id}{suffix}"
 
 
 def _get_desktop_path(app_id: str) -> Path:

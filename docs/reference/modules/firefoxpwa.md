@@ -37,15 +37,3 @@ instalados = site_ids()
 - **@purpose** localizar o binário `firefoxpwa` no PATH.
 - **@contract** inputs: —; outputs: caminho do executável via `shutil.which`, ou `None` quando indisponível; errors: —; sideEffects: —.
 
-### `list_profiles_cli() -> list[str] | None`
-
-- **@purpose** listar os ids de profile existentes via `firefoxpwa profile list`.
-- **@contract** inputs: —; outputs: lista ordenada de ids (tokens alfanuméricos de 20+ caracteres extraídos da saída), ou `None` quando a CLI não está disponível, falha, timeout (5s) ou returncode != 0; errors: —; sideEffects: `log.warning` em falha de execução.
-- **@constraints** complementa a leitura do `config.json`: detecta profiles sem sites instalados e é resiliente a mudanças de schema do arquivo.
-- **@example**
-
-```python
-from pwm.firefoxpwa import list_profiles_cli, site_ids
-ids_cli = list_profiles_cli() or []
-sem_sites = set(ids_cli) - site_ids()
-```

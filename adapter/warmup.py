@@ -17,18 +17,13 @@ log = get_logger("warmup")
 
 # Idempotência do watcher/warm-up: múltiplos unlocks não duplicam trabalho.
 _warmup_done = False
-_warmup_failed = False
 
 
 def reset_warmup_state() -> None:
-    global _warmup_done, _warmup_failed
+    global _warmup_done
     _warmup_done = False
-    _warmup_failed = False
 
 
-def warmup_pending() -> bool:
-    """True quando o boot FS-mode não completou e o warmup não rodou."""
-    return not _warmup_done or _warmup_failed
 
 
 def post_unlock_warmup(aes_key: bytes) -> None:

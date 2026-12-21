@@ -7,9 +7,10 @@ import shutil
 
 import pytest
 from db_helpers import add_persona, init_db
+from session_helpers import lock_manager_profiles
 
 from pwm import vault
-from pwm.session import restore_profile, secure_lock
+from pwm.session import restore_profile
 
 
 def test_rescue_after_format(app_env):
@@ -23,7 +24,7 @@ def test_rescue_after_format(app_env):
     # 1. Usuário deriva a chave da senha e faz o lock
     master = b"minha-master-password"
     key = vault.derive_vault_key(master)
-    secure_lock(key)
+    lock_manager_profiles(app_env / "profiles", key)
     assert (app_env / "profiles" / "work.aes").exists()
 
     # 2. Simula formatação: só profiles/ + vault.json sobrevivem
@@ -58,7 +59,7 @@ def test_rescue_wrong_password_fails_cleanly(app_env):
     (d / "user.js").write_text("x")
 
     key = vault.derive_vault_key(b"certa")
-    secure_lock(key)
+    lock_manager_profiles(app_env / "profiles", key)
 
     wrong = vault.derive_vault_key(b"errada")
     assert wrong != key

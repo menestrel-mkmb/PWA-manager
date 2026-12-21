@@ -98,7 +98,7 @@ def test_clear_scanner_cache_rescans(app_env, monkeypatch):
         profiles_io, "_scan_running_profile_dirs",
         lambda: frozenset({Path("/mock-profile")}),
     )
-    profiles_io.clear_scanner_cache()
+    profiles_io._scan_cache["ts"] = 0.0
     assert profiles_io.running_profile_dirs() == frozenset({Path("/mock-profile")})
 
 
