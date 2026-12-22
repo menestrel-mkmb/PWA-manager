@@ -10,7 +10,6 @@ import AddonsSidebar from "./AddonsSidebar.js";
 import AppChecklist from "./AppChecklist.js";
 import ActionLog from "./ActionLog.js";
 import SecureLockBtn from "./SecureLockBtn.js";
-import InstallModeToggle from "./InstallModeToggle.js";
 import LockOnLogoutToggle from "./LockOnLogoutToggle.js";
 import PendingPanel from "./PendingPanel.js";
 import ResultanteView from "./ResultanteView.js";
@@ -26,7 +25,7 @@ export default {
     name: "Dashboard",
     components: {
         PersonaSidebar, ScriptsSidebar, AddonsSidebar, AppChecklist, ActionLog,
-        SecureLockBtn, InstallModeToggle, LockOnLogoutToggle, PendingPanel,
+        SecureLockBtn, LockOnLogoutToggle, PendingPanel,
         ResultanteView, PersonasView, ScriptsView, AddonsView, Toaster,
         ChangePasswordWizard, LocaleSwitch, AppActions,
     },
@@ -212,7 +211,6 @@ export default {
               {{ t("app.title") }}
             </span>
             <span v-if="store.currentMode === 'edit'" class="badge bg-warning text-dark">{{ t("dashboard.editBadge") }}</span>
-            <span v-if="store.currentMode === 'install'" class="badge bg-info">{{ t("dashboard.installBadge") }}</span>
           </div>
           <AppActions variant="header" />
         </nav>
@@ -358,12 +356,11 @@ export default {
           <!-- Main -->
           <div class="main-area">
             <div class="content-card d-flex flex-column" style="overflow:hidden;">
-              <!-- Toolbar de EDICÃO: exceção à regra D3 (normalize-ui) — as
-                   toggles Normal/Instalação e cifra ao sair vivem no header
-                   do catálogo de personas; em modo edição só há esta página. -->
+              <!-- Toolbar de EDIÇÃO: exceção à regra D3 (normalize-ui) —
+                   o toggle de cifra ao sair vive no header do catálogo de
+                   personas; em modo edição só há esta página. -->
               <div v-if="store.mainTab === 'personas' && store.currentMode === 'edit'"
                    class="px-3 py-2 border-bottom d-flex align-items-center gap-3 flex-shrink-0">
-                <InstallModeToggle />
                 <LockOnLogoutToggle />
               </div>
 
@@ -379,7 +376,7 @@ export default {
                           @click="store.selectPersonaCatalog()">
                     <i class="bi bi-grid"></i>{{ t("nav.catalog") }}
                   </button>
-                  <button v-if="!store.installMode" type="button"
+                  <button type="button"
                           :class="{ active: store.personaPage === 'estado' }"
                           :aria-pressed="store.personaPage === 'estado' ? 'true' : 'false'"
                           @click="store.selectEstadoAtual()">

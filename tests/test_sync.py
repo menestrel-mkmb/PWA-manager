@@ -149,29 +149,20 @@ def test_desktop_visibility_drift_detected(app_env):
     assert AnomalyType.DESKTOP_VISIBILITY_DRIFT.value in _types(report)
 
 
-def test_stale_site_detected_via_firefoxpwa_config(app_env, monkeypatch):
-    """Site no DB mas ausente do config.json do firefoxpwa -> stale_site.
-
-    Reconcilição on-demand (fora do modo instalação) via pwm.firefoxpwa.
-    """
+def test_stale_site_is_no_longer_a_recovery_anomaly(app_env, monkeypatch):
+    """Remoção externa vira evento no runtime sync (não anomaly de recovery)."""
     import json
 
     from db_helpers import add_site
 
     init_db()
-    add_site("installed")
     add_site("removido")
-
     cfg = app_env.parent / "fw.json"
-    cfg.write_text(json.dumps({"sites": {"installed": {}}}))
+    cfg.write_text(json.dumps({"sites": {}}))
     monkeypatch.setenv("PWM_FIREFOX_CONFIG", str(cfg))
 
     report = run_sync()
-
-    assert AnomalyType.STALE_SITE.value in _types(report)
-    stale = next(a for a in report.anomalies if a["type"] == "stale_site")
-    assert stale["entity_id"] == "removido"
-
+    assert "stale_site" not in _types(report)
 
 def _site_with_profile(app_id: str, profile_id: str) -> None:
     from db_helpers import add_site

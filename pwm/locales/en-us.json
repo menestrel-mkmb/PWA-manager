@@ -517,5 +517,8 @@
   "vault.unlinked_sites_required.hint": "Link them or check 'Continue without linking'.",
   "addons.backup.path_escape": "Backup manifest path escapes the profile directory.",
   "addons.install.consent_required": "Silent mode requires explicit consent.",
-  "addons.install.settings_empty": "Provide mode and/or consent."
+  "addons.install.settings_empty": "Provide mode and/or consent.",
+  "personas.all_not_toggleable": "The 'no persona' view is derived and always active.",
+  "sites.event_not_found": "Sync event not found.",
+  "sites.reinstall_failed": "Failed to reinstall PWA: {error}"
 }

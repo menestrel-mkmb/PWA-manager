@@ -5,33 +5,19 @@ from pathlib import Path
 from typing import Any
 
 from pwm import external
-from pwm.db import get_connection, get_runtime_state
+from pwm.db import get_connection
 from pwm.logging_config import get_logger
 from pwm.oplock import profile_ops
 
 log = get_logger("merge")
-
-INSTALL_MODE_KEY = "install_mode"
-
-
-def _install_mode_active() -> bool:
-    """True quando o modo instalação está ativo no runtime_state."""
-    state = get_runtime_state(INSTALL_MODE_KEY)
-    return bool(state and state.get("enabled"))
-
 
 def generate_config() -> dict[str, Any]:
     """Gera config.complete.json a partir do DB.
 
     Retorna dict com chaves ordenadas alfabeticamente em TODOS os níveis.
     Somente leitura: nunca escreve em disco (escrita é do caller).
-
-    Quando o modo instalação está ativo, TODAS as personas são consideradas
-    habilitadas (ignora o flag enabled do DB) para que sites recém-instalados
-    sejam reconhecidos e atribuídos independentemente do estado atual.
     """
-    install_mode = _install_mode_active()
-    where_filter = "" if install_mode else "WHERE enabled = 1"
+    where_filter = "WHERE enabled = 1 AND id NOT IN ('all', 'temp-new')"
 
     with get_connection() as conn:
         personas = conn.execute(f"""

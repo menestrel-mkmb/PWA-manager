@@ -59,15 +59,9 @@ export default {
           <div v-if="all" class="persona-item"
                :class="{ active: store.personaPage === 'lista' && store.activePersonaId === all.id }"
                @click="store.selectPersona(all.id)">
-            <label v-if="store.currentMode === 'runtime'" class="row-check-hit"
-                   :aria-label="all.name" @click.stop>
-              <input class="form-check-input" type="checkbox"
-                     :checked="all.enabled"
-                     :aria-label="all.name"
-                     @click.stop @change="store.togglePersona(all.id)">
-            </label>
             <i class="bi bi-infinity"></i>
             <span class="persona-name">{{ all.name }}</span>
+            <span class="badge bg-secondary">{{ (all.site_ids || []).length }}</span>
           </div>
         </template>
 

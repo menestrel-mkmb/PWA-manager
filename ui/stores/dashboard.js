@@ -1,4 +1,4 @@
-// Estado do dashboard: personas, sites, install-mode, edit-mode e log
+// Estado do dashboard: personas, sites, edit-mode e log
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { Api, onLog } from "../lib/api.js";
@@ -9,7 +9,6 @@ export const useDashboardStore = defineStore("dashboard", () => {
     const personas = ref([]);
     const sites = ref([]);
     const activePersonaId = ref(null);
-    const installMode = ref(false);
     // Fase 11 (F11-E1): cifrar todos os perfis ao encerrar sessão (default sim)
     const lockOnLogout = ref(true);
     const loaded = ref(false);
@@ -78,7 +77,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
         });
     }
 
-    // 3-mode state machine: runtime | edit | install
+    // 2-mode state machine: runtime | edit
     const currentMode = ref("runtime");
     const editingPersonaId = ref(null);
     // Seção ativa (docs/sidebar-reimagined.md, D1-D3): o menu lateral e o
@@ -134,10 +133,9 @@ export const useDashboardStore = defineStore("dashboard", () => {
     async function load() {
         error.value = "";
         try {
-            const [p, s, im, lol, pend, st, ais] = await Promise.all([
+            const [p, s, lol, pend, st, ais] = await Promise.all([
                 Api.get("/personas"),
                 Api.get("/sites"),
-                Api.get("/settings/install-mode"),
                 Api.get("/settings/lock-on-logout").catch(() => ({ enabled: true })),
                 Api.get("/actions/pending").catch(() => ({ items: [] })),
                 Api.get("/status").catch(() => ({ reconcile_pending: false, firefoxpwa_ok: true })),
@@ -145,23 +143,11 @@ export const useDashboardStore = defineStore("dashboard", () => {
             ]);
             personas.value = p;
             sites.value = s;
-            installMode.value = im.enabled;
             lockOnLogout.value = lol.enabled !== false;
             if (ais) _applyAddonInstallSettings(ais);
             pending.value = pend.items || [];
             reconcilePending.value = !!st.reconcile_pending;
             firefoxpwaOk.value = st.firefoxpwa_ok !== false;
-            // Modo edição não é sobrescrito pelo estado do modo instalação
-            // (docs/refactor-async-life-cycles.md, §2.2): alternar o toggle
-            // durante a edição chamaria load() e derrubaria o edit silencioso.
-            if (!editingPersonaId.value) {
-                if (im.enabled) {
-                    currentMode.value = "install";
-                } else if (currentMode.value === "install") {
-                    currentMode.value = "runtime";
-                }
-            }
-
             // Decisão 2: apply em andamento (F5/restart/outro cliente) não
             // pode deixar o usuário cego -> indicador em fase "externo" +
             // polling de /status até running=false (guarda de reentrada do
@@ -237,7 +223,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
 
     // ES-D2: expiração de sessão apaga TUDO que a aba carregou — o Dashboard
     // é desmontado em seguida, então nada resta no DOM. Preferências
-    // persistidas (installMode, lockOnLogout, addons) permanecem.
+    // persistidas (lockOnLogout, addons) permanecem.
     function reset() {
         stopExternalPolling();
         lastProgressAt = 0;
@@ -274,6 +260,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
             addLog(t("personas.log.editModeExit"));
             return;
         }
+        if (personaId === "all") return; // visão "sem persona" é sempre ativa
         const p = personas.value.find(x => x.id === personaId);
         if (!p) return;
         const prev = p.enabled;
@@ -426,31 +413,6 @@ export const useDashboardStore = defineStore("dashboard", () => {
         } catch (e) {
             addLog(t("personas.log.importFailed", { error: e.message }), false);
             pushToast(t("personas.toast.importFailed", { error: e.message }), "danger");
-        }
-    }
-
-    async function setInstallMode(enabled) {
-        if (activity.value.running) return; // reentrada (toggle ficava clicável)
-        addLog(t("dashboard.install.toggling"));
-        try {
-            // POST rápido: flag + marcador, sem apply inline (era o bug do
-            // POST que "sumia" por minutos sem indicador nenhum)
-            const resp = await Api.post("/settings/install-mode", { enabled });
-            installMode.value = resp.enabled;
-            currentMode.value = resp.enabled ? "install" : "runtime";
-            addLog(t(resp.enabled
-                ? "dashboard.install.enabled"
-                : "dashboard.install.disabled"));
-            await runApply({
-                title: t(resp.enabled
-                    ? "dashboard.install.applyEnabled"
-                    : "dashboard.install.applyDisabled"),
-            });
-        } catch (e) {
-            addLog(t("dashboard.install.failed", { error: e.message }), false);
-            pushToast(t("dashboard.install.failed", { error: e.message }), "danger");
-        } finally {
-            await load();
         }
     }
 
@@ -1388,7 +1350,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
     }
 
     return {
-        personas, sites, activePersonaId, installMode, lockOnLogout,
+        personas, sites, activePersonaId, lockOnLogout,
         loaded, error, log, pending, resultante, mainTab, personaPage,
         currentMode, editingPersonaId,
         activity, toasts, reconcilePending, firefoxpwaOk,
@@ -1402,7 +1364,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
         reset,
         exportPersonas, importPersonas,
         enterEditMode, exitEditMode, savePersonaSites,
-        setInstallMode, setLockOnLogout, selectPersona, selectEstadoAtual,
+        setLockOnLogout, selectPersona, selectEstadoAtual,
         selectPersonaCatalog,
         retryPending, closePending,
         runApply, runLock, syncSites, pushToast, loadResultante,

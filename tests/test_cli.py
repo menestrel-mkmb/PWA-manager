@@ -375,7 +375,6 @@ def test_persona_export_import_cli_roundtrip(app_env, tmp_path):
     init_db()
     add_persona("trab", "Trabalho", enabled=True, sort=1)
     add_persona("pessoal", "Pessoal", enabled=False, sort=2)
-    add_persona("all", "Todos os sites", enabled=True, sort=0)
     add_site("site-a", "Site A")
     from pwm.db import get_connection
 
@@ -391,12 +390,11 @@ def test_persona_export_import_cli_roundtrip(app_env, tmp_path):
     assert payload["format"] == "pwm-personas" and payload["version"] == 1
     assert {p["id"] for p in payload["personas"]} == {"trab", "pessoal"}
     assert "all" not in {p["id"] for p in payload["personas"]}
-    assert payload["all_enabled"] is True
     assert {s["app_id"] for s in payload["sites"]} == {"site-a"}
 
     with get_connection() as conn:
         conn.execute("DELETE FROM persona_sites")
-        conn.execute("DELETE FROM personas WHERE id != 'all'")
+        conn.execute("DELETE FROM personas")
         conn.execute("DELETE FROM sites")
     result = runner.invoke(app, ["persona", "import", str(out)])
     assert result.exit_code == 0, result.output
@@ -491,7 +489,6 @@ def test_persona_import_replace_cli(app_env, tmp_path):
     init_db()
     add_persona("trab", "Trabalho")
     add_persona("pessoal", "Pessoal")
-    add_persona("all", "Todos os sites", enabled=True)
     out = tmp_path / "pwm-personas.json"
     runner.invoke(app, ["persona", "export", str(out)])
     add_persona("extra", "Extra")
@@ -502,7 +499,7 @@ def test_persona_import_replace_cli(app_env, tmp_path):
     assert "removidos=1" in result.output  # extra some; all protegida
     with get_connection() as conn:
         ids = {x["id"] for x in conn.execute("SELECT id FROM personas").fetchall()}
-    assert ids == {"trab", "pessoal", "all"}
+    assert ids == {"trab", "pessoal"}
 
 
 def test_persona_import_errors_cli(app_env, tmp_path):

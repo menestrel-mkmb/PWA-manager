@@ -17,7 +17,6 @@ class AnomalyType(str, Enum):
     EXTERNAL_INSTALL = "external_install"
     CONFIG_DRIFT = "config_drift"
     PENDING_DECRYPT = "pending_decrypt"  # dir + .aes coexistindo (ciclo interrompido)
-    STALE_SITE = "stale_site"  # site no DB mas não no config.json do firefoxpwa
     DESKTOP_VISIBILITY_DRIFT = "desktop_visibility_drift"  # .desktop recriado
     REAL_PENDING_DECRYPT = "real_pending_decrypt"  # profile real: dir + .aes
     REAL_MISSING_PROFILE = "real_missing_profile"  # profile real ausente
@@ -62,9 +61,6 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
             "SELECT app_id, name, url FROM sites"
         ).fetchall()
     db_sites = {r["app_id"] for r in site_rows}
-    site_info = {
-        r["app_id"]: {"name": r["name"], "url": r["url"]} for r in site_rows
-    }
 
     # 2. Scan filesystem (fora de qualquer conexão)
     if PROFILES_DIR.exists():
@@ -116,34 +112,6 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
         )
 
     _ = db_sites  # external_installs: detecção completa na Fase 3 (adapter)
-
-    # 3b. Detecta sites stale (no DB mas não no config.json do firefoxpwa)
-    from pwm import catalog
-    from pwm.firefoxpwa import find_config_path, read_sites
-
-    fw_config_path = find_config_path()
-    if fw_config_path:
-        try:
-            fw_site_ids = set(read_sites(fw_config_path).keys())
-            # Sites suspensos pelo catalog lock saíram de propósito: não
-            # são stale (Fase 9). Só é stale o que sumiu externamente.
-            suspended = catalog.suspended_sites()
-            candidates = db_sites - fw_site_ids - suspended
-            # F12-D5: o que ainda tem launcher não desapareceu — o
-            # apply_catalog reconstrói a entrada (F12-D4b) e o site segue
-            # vivo. Stale é só o que não tem mais rastro nenhum.
-            stale = candidates - catalog.restorable_sites(candidates)
-            for site_id in sorted(stale):
-                info = site_info.get(site_id)
-                report.add_anomaly(
-                    AnomalyType.STALE_SITE, site_id,
-                    {
-                        "name": info["name"] if info else site_id,
-                        "url": info["url"] if info else None,
-                    },
-                )
-        except (json.JSONDecodeError, OSError):
-            pass  # config.json ilegível: não detecta stale
 
     # 4. Valida config vivo contra DB
     if live_cfg.exists():
@@ -340,15 +308,6 @@ def resolve_pending_discard(profile_id: str) -> Path:
         raise FileNotFoundError(f"Dir {d} not found")
     _shutil.rmtree(d)
     return PROFILES_DIR / f"{profile_id}.aes"
-
-
-def resolve_stale_forget(site_id: str) -> None:
-    """Remove site stale do DB (removido do firefoxpwa externamente)."""
-    with get_connection() as conn:
-        conn.execute("DELETE FROM persona_sites WHERE app_id = ?", (site_id,))
-        cur = conn.execute("DELETE FROM sites WHERE app_id = ?", (site_id,))
-        if cur.rowcount == 0:
-            raise FileNotFoundError(f"Site {site_id} not found in the DB")
 
 
 def resolve_real_pending_complete(profile_id: str) -> Path:

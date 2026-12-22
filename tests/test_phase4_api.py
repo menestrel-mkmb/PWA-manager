@@ -1,4 +1,4 @@
-"""Guardas das rotas de recovery, sites, crypto-params e install-mode."""
+"""Guardas das rotas de recovery, sites e crypto-params."""
 import base64
 
 from db_helpers import add_persona, add_site, assign, init_db
@@ -358,23 +358,6 @@ async def test_crypto_params_iterations_match_vault(client):
     params = (await client.get("/api/config/crypto-params")).json()
 
     assert params["iterations"] == get_vault_iterations()
-
-
-async def test_install_mode_roundtrip_persisted(client):
-    init_db()
-    await _auth(client)
-
-    initial = (await client.get("/api/settings/install-mode")).json()
-    assert initial["enabled"] is False
-
-    r = await client.post("/api/settings/install-mode", json={"enabled": True})
-    assert r.json()["enabled"] is True
-
-    after = (await client.get("/api/settings/install-mode")).json()
-    assert after["enabled"] is True
-
-
-# ------------------------------------------------------------------ Fase 10
 
 
 async def test_sites_sync_applies_state(client, api_env):

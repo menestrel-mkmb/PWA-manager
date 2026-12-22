@@ -1,5 +1,5 @@
 // Catálogo de personas (docs/plans/normalize-ui.md, D3/D4/D9): página inicial
-// da seção — toggles "Cifra ao sair" e "Instalação/Normal" + botão Novo no
+// da seção — toggle "Cifra ao sair" + botão Novo no
 // header, separador, e a zona dinâmica (balde All destacado + personas A→z,
 // cada uma com checkbox de ativar/desativar — D1). Clique no card entra na
 // página interna da persona. Ações de backup (docs/plans/personas-backup.md):
@@ -10,12 +10,11 @@ import { useDashboardStore } from "../stores/dashboard.js";
 import { useDialogStore } from "../stores/dialog.js";
 import { t } from "../lib/i18n.js";
 import CatalogView from "./CatalogView.js";
-import InstallModeToggle from "./InstallModeToggle.js";
 import LockOnLogoutToggle from "./LockOnLogoutToggle.js";
 
 export default {
     name: "PersonasView",
-    components: { CatalogView, InstallModeToggle, LockOnLogoutToggle },
+    components: { CatalogView, LockOnLogoutToggle },
     setup() {
         const store = useDashboardStore();
         const dialog = useDialogStore();
@@ -95,7 +94,6 @@ export default {
                    :empty-text="t('personas.empty')">
         <template #tools>
           <LockOnLogoutToggle />
-          <InstallModeToggle />
         </template>
 
         <template #actions>
@@ -147,13 +145,6 @@ export default {
                   </h6>
                   <div class="d-flex align-items-center gap-2 flex-shrink-0">
                     <span class="badge bg-secondary">{{ siteCount(all) }}</span>
-                    <label class="card-check-hit" :title="t('personas.allTitle')"
-                           @click.stop>
-                      <input class="form-check-input" type="checkbox"
-                             :checked="all.enabled"
-                             :aria-label="t('personas.allTitle')"
-                             @click.stop @change="store.togglePersona(all.id)" />
-                    </label>
                   </div>
                 </div>
                 <p class="card-text small text-secondary mb-0">

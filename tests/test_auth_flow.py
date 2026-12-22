@@ -150,7 +150,14 @@ async def test_personas_after_unlock_200_empty(client):
     resp = await client.get("/api/personas")
 
     assert resp.status_code == 200
-    assert resp.json() == []
+    # Sem personas reais: só a visão derivada "sem persona" (sem linha no DB).
+    assert resp.json() == [{
+        "id": "all",
+        "name": "All",
+        "enabled": True,
+        "sort_order": 0,
+        "site_ids": [],
+    }]
 
 
 # ------------------------------------------------------------------ CORS

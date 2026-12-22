@@ -24,7 +24,6 @@ async def _auth(client):
 def _seed():
     init_db()
     add_persona("trab", "Trabalho", enabled=True, sort=1)
-    add_persona("all", "Todos os sites", enabled=True, sort=0)
     add_site("site-a", "Site A")
     assign("trab", "site-a")
 
@@ -128,7 +127,7 @@ async def test_import_default_merge_keeps_others(client):
     assert resp.json()["removed"] == 0
     with get_connection() as conn:
         ids = {x["id"] for x in conn.execute("SELECT id FROM personas").fetchall()}
-    assert ids == {"trab", "all"}
+    assert ids == {"trab"}
 
 
 async def test_import_with_profile_links_uses_session_key(client):
@@ -171,7 +170,7 @@ async def test_import_replace_via_api_removes_and_protects_all(client):
     assert resp.json()["removed"] == 1  # pessoal some
     with get_connection() as conn:
         ids = {x["id"] for x in conn.execute("SELECT id FROM personas").fetchall()}
-    assert ids == {"trab", "all"}  # balde protegido
+    assert ids == {"trab"}
 
 
 # ---------------------------------------------------- enable-all (plano §11)
@@ -241,7 +240,6 @@ async def test_create_persona_leaves_no_missing_profile_anomaly(client, api_env)
 async def test_delete_persona_marks_reconcile_pending(client, api_env):
     """Achado 4: apagar persona habilitada marca reconciliação pendente."""
     init_db()
-    add_persona("all", "Todos", enabled=False, sort=0)
     add_persona("p", "Pessoa", enabled=True, sort=1)
     add_site("site-a", "Site A")
     assign("p", "site-a")

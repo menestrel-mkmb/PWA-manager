@@ -517,5 +517,8 @@
   "vault.unlinked_sites_required.hint": "Vincule-os ou marque 'Continuar sem vincular'.",
   "addons.backup.path_escape": "Caminho do manifesto de backup escapa do diretório do perfil.",
   "addons.install.consent_required": "Modo silencioso exige consentimento explícito.",
-  "addons.install.settings_empty": "Informe modo e/ou consentimento."
+  "addons.install.settings_empty": "Informe modo e/ou consentimento.",
+  "personas.all_not_toggleable": "A visão 'sem persona' é derivada e sempre ativa.",
+  "sites.event_not_found": "Evento de sync não encontrado.",
+  "sites.reinstall_failed": "Falha ao reinstalar o PWA: {error}"
 }

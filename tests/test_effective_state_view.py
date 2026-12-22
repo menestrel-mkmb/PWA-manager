@@ -2,7 +2,7 @@
 
 Cobre `effective_view()` (sites/pendências/resumo), o marcador
 `apply_progress`/`last_apply` no `runtime_state` e os contratos novos das
-rotas: install-mode rápido, `/status` com marcador, SSE com identidade de
+rotas: `/status` com marcador, SSE com identidade de
 perfil e toggle de persona sem apply inline.
 """
 import pytest
@@ -155,12 +155,10 @@ def test_view_pending_decrypt_sorted_az(app_env):
     assert view["pending_encrypt"] == []
 
 
-def test_view_orphan_only_in_all_bucket(app_env):
-    """Órfão (só balde `all`) é ativo quando `all` está habilitada."""
+def test_view_unassigned_site_is_active_and_orphan(app_env):
+    """Sem persona: visão derivada, sempre ativa — sem depender de `all`."""
     init_db()
-    add_persona("all", enabled=True)
     add_site("app.one", name="Órfão")
-    assign("all", "app.one")
     _set_profile_id("app.one", "P1")
     profiles_io.profile_path("P1").mkdir(parents=True)
 
@@ -172,18 +170,19 @@ def test_view_orphan_only_in_all_bucket(app_env):
     assert row["active"] is True
 
 
-def test_view_orphan_inactive_when_all_disabled(app_env):
+def test_view_unassigned_site_stays_active_with_disabled_personas(app_env):
     init_db()
-    add_persona("all", enabled=False)
+    add_persona("p", enabled=False)
     add_site("app.one", name="Órfão")
-    assign("all", "app.one")
     _set_profile_id("app.one", "P1")
+    add_site("app.two", name="Ligado")
+    assign("p", "app.two")
 
     view = effective_view()
 
     row = next(s for s in view["sites"] if s["app_id"] == "app.one")
     assert row["orphan"] is True
-    assert row["active"] is False
+    assert row["active"] is True
     assert view["summary"]["inactive"] == 1
 
 
@@ -208,7 +207,7 @@ def test_view_summary_counts_sites_vs_unique_profiles(app_env):
     assert s["profiles_unicos"] == 2
     assert s["decrypted"] == 1
     assert s["missing"] == 1
-    assert s["active"] == 2  # os dois da persona `p`; órfão sem `all` fica fora
+    assert s["active"] == 3  # os dois da persona `p` + o sem persona (sempre ativo)
 
 
 def test_view_in_use_conflict_marked(app_env):
@@ -229,29 +228,6 @@ def test_view_in_use_conflict_marked(app_env):
     assert pend["in_use"] is True
     assert pend["reason"] == "in_use"
     assert view["summary"]["conflicts"] == 1
-
-
-def test_view_install_mode_flag_and_override(app_env):
-    init_db()
-    add_persona("p", enabled=False)
-    add_site("app.one")
-    assign("p", "app.one")
-    _set_profile_id("app.one", "P1")
-    profiles_io.profile_path("P1").mkdir(parents=True)
-    set_runtime_state("install_mode", {"enabled": True})
-    try:
-        view = effective_view()
-    finally:
-        set_runtime_state("install_mode", {"enabled": False})
-
-    assert view["install_mode"] is True
-    assert view["sites"][0]["active"] is True  # override: tudo ativo
-    assert view["pending_encrypt"] == []
-
-
-# ------------------------------------------------------------------
-# Marcador durável: apply_progress / last_apply / reconcile
-# ------------------------------------------------------------------
 
 
 def test_apply_marker_lifecycle_on_success(app_env):
@@ -309,29 +285,6 @@ def test_apply_marker_on_failure_keeps_reconcile_pending(app_env):
 # ------------------------------------------------------------------
 # Contratos de rota
 # ------------------------------------------------------------------
-
-
-async def test_install_mode_post_is_fast_and_does_not_apply_inline(client, api_env):
-    """POST não cifra nada (era o bug do POST que sumia por minutos)."""
-    init_db()
-    add_persona("p", enabled=False)
-    add_site("app.one", name="App Um")
-    assign("p", "app.one")
-    _set_profile_id("app.one", "P1")
-    d = profiles_io.profile_path("P1")
-    d.mkdir(parents=True)
-    (d / "user.js").write_text("x")
-
-
-    await _auth(client)
-    resp = await client.post("/api/settings/install-mode", json={"enabled": False})
-
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["enabled"] is False
-    assert body["reconcile_pending"] is True
-    assert "locked" not in body  # apply inline removido
-    assert d.is_dir()  # perfil intacto: apply fica para /actions/apply
 
 
 async def test_status_exposes_apply_marker_and_last_apply(client, api_env):

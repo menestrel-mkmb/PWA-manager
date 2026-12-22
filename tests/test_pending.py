@@ -169,18 +169,6 @@ def test_clear_pending(app_env):
     assert get_pending() == []
 
 
-def test_install_mode_does_not_lock(app_env):
-    _setup(app_env, enabled=False)
-    from pwm.db import set_runtime_state
-    set_runtime_state("install_mode", {"enabled": True})
-    try:
-        report = apply_state(vault_key=derive_vault_key(b"pw"))
-        assert report.locked == []
-        assert profiles_io.profile_path("P1").is_dir()
-    finally:
-        set_runtime_state("install_mode", {"enabled": False})
-
-
 # ------------------------------------------------------------------ Fase 7: lock_all
 
 

@@ -26,11 +26,9 @@ def _seed():
     init_db()
     add_persona("trab", "Trabalho", enabled=True, sort=1)
     add_persona("pessoal", "Pessoal", enabled=False, sort=2)
-    add_persona("all", "Todos os sites", enabled=True, sort=0)
     add_site("site-a", "Site A")
-    add_site("site-orph", "Órfão (só no all)")
+    add_site("site-orph", "Órfão (sem persona)")
     assign("trab", "site-a")
-    assign("all", "site-orph")
 
 
 # ------------------------------------------------------------------ export
@@ -45,7 +43,6 @@ def test_export_excludes_all_and_orphans(app_env):
     site_ids = {s["app_id"] for s in payload["sites"]}
     assert "site-a" in site_ids
     assert "site-orph" not in site_ids  # órfão (só em all) fica de fora
-    assert payload["all_enabled"] is True
     assert payload["format"] == EXPORT_FORMAT
     assert payload["version"] == EXPORT_VERSION
     assert payload["exported_at"]
@@ -185,7 +182,7 @@ def test_import_unknown_site_ref_writes_nothing(app_env):
         assert conn.execute("SELECT COUNT(*) FROM personas").fetchone()[0] == 0
 
 
-def test_import_replace_removes_others_protects_all(app_env):
+def test_import_replace_removes_others_and_ignores_legacy_all(app_env):
     _seed()
     payload = {
         "format": EXPORT_FORMAT,
@@ -195,10 +192,10 @@ def test_import_replace_removes_others_protects_all(app_env):
         "sites": [],
     }
     r = import_personas(payload, replace=True)
-    assert r["removed"] == 1  # pessoal some; all fica
+    assert r["removed"] == 1  # pessoal some
     with get_connection() as conn:
         ids = {x["id"] for x in conn.execute("SELECT id FROM personas").fetchall()}
-    assert ids == {"trab", "all"}
+    assert ids == {"trab"}
     # site órfão não é removido pelo replace
     with get_connection() as conn:
         assert conn.execute(
@@ -206,28 +203,17 @@ def test_import_replace_removes_others_protects_all(app_env):
         ).fetchone()[0] == 1
 
 
-def test_import_all_enabled_absent_does_not_touch_all(app_env):
-    _seed()
-    payload = {"format": EXPORT_FORMAT, "version": EXPORT_VERSION,
-               "personas": [], "sites": []}
-    import_personas(payload)
-    with get_connection() as conn:
-        enabled = conn.execute(
-            "SELECT enabled FROM personas WHERE id='all'"
-        ).fetchone()["enabled"]
-    assert enabled == 1  # não mexeu
-
-
-def test_import_all_enabled_false(app_env):
+def test_import_ignores_legacy_all_enabled_field(app_env):
     _seed()
     payload = {"format": EXPORT_FORMAT, "version": EXPORT_VERSION,
                "all_enabled": False, "personas": [], "sites": []}
     import_personas(payload)
     with get_connection() as conn:
-        enabled = conn.execute(
-            "SELECT enabled FROM personas WHERE id='all'"
-        ).fetchone()["enabled"]
-    assert enabled == 0
+        assert conn.execute(
+            "SELECT 1 FROM personas WHERE id='all'"
+        ).fetchone() is None
+        ids = {x["id"] for x in conn.execute("SELECT id FROM personas").fetchall()}
+    assert ids == {"trab", "pessoal"}
 
 
 # ------------------------------------------------- vínculos site→perfil
@@ -327,13 +313,13 @@ def test_export_import_roundtrip(app_env, tmp_path):
     # "novo banco": limpa personas/sites e religa a partir do arquivo
     with get_connection() as conn:
         conn.execute("DELETE FROM persona_sites")
-        conn.execute("DELETE FROM personas WHERE id != 'all'")
+        conn.execute("DELETE FROM personas")
         conn.execute("DELETE FROM sites")
     r = import_personas(json.loads(dump.read_text(encoding="utf-8")))
     assert r["created"] == 2
     with get_connection() as conn:
         ids = {x["id"] for x in conn.execute("SELECT id FROM personas").fetchall()}
-    assert ids == {"trab", "pessoal", "all"}
+    assert ids == {"trab", "pessoal"}
 
 
 def test_import_replace_retires_removed_persona_artifacts(app_env):

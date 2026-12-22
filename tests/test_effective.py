@@ -1,16 +1,15 @@
 """Guardas do estado efetivo (Fase 6, decisão D3): OU por site.
 
-Regra: site ativo se QUALQUER persona habilitada o contém; `all` não conta;
-a unidade criptográfica é o profile real (cai só quando todos os sites caem).
+Regra: site ativo se QUALQUER persona habilitada o contém ou se não tem
+persona (visão "sem persona" sempre ativa); a unidade criptográfica é o
+profile real (cai só quando todos os sites caem).
 """
 from db_helpers import add_persona, add_site, assign, init_db
 
 from pwm import profiles_io
-from pwm.db import set_runtime_state
 from pwm.effective import (
     apply_state,
     compute_effective_state,
-    install_mode_active,
     lock_all,
     plan_actions,
 )
@@ -50,8 +49,8 @@ def test_site_inactive_only_when_all_personas_disabled(app_env):
     assert "wpp" in state.inactive_sites
 
 
-def test_all_persona_is_ignored_in_calculation(app_env):
-    """`all` é view auto-gerenciada; se contasse, nada nunca desativaria."""
+def test_synthetic_all_link_is_ignored_in_calculation(app_env):
+    """`all` não é persona real: site só nela é "sem persona" e fica ativo."""
     init_db()
     add_persona("all", name="All", enabled=True)
     add_persona("trabalho", enabled=False)
@@ -61,6 +60,8 @@ def test_all_persona_is_ignored_in_calculation(app_env):
 
     state = _state()
 
+    # vínculo com persona desabilitada ainda é vínculo real (trabalho);
+    # o link sintético all é ignorado.
     assert "s1" in state.inactive_sites
 
 
@@ -98,23 +99,6 @@ def test_profile_inactive_when_all_its_sites_inactive(app_env):
     state = _state()
 
     assert "REAL_B" in state.inactive_profiles
-
-
-def test_install_mode_activates_everything(app_env):
-    init_db()
-    add_persona("off", enabled=False)
-    add_site("s1")
-    assign("off", "s1")
-
-    set_runtime_state("install_mode", {"enabled": True})
-    try:
-        state = _state()
-        assert install_mode_active() is True
-        assert "s1" in state.active_sites
-        assert state.inactive_sites == frozenset()
-        assert state.inactive_profiles == frozenset()
-    finally:
-        set_runtime_state("install_mode", {"enabled": False})
 
 
 def test_plan_actions_encrypts_real_profile_dir(app_env):
@@ -180,12 +164,10 @@ def test_plan_actions_hides_ffpwa_named_desktop(app_env):
     assert "01ABC" in plan.hide_sites
 
 
-def test_all_only_site_is_active_while_all_enabled(app_env):
-    """F12-D3: `all` é o balde de não atribuídos — site só nela fica ativo."""
+def test_unassigned_site_is_always_active(app_env):
+    """Sem persona (visão derivada) não há master switch: sempre ativo."""
     init_db()
-    add_persona("all", name="All", enabled=True)
     add_site("novo")
-    assign("all", "novo")
 
     state = _state()
 
@@ -193,14 +175,12 @@ def test_all_only_site_is_active_while_all_enabled(app_env):
     assert state.inactive_sites == frozenset()
 
 
-def test_all_only_site_is_inactive_when_all_disabled(app_env):
-    """F12-D2/D3: desligar `all` desliga o balde (master switch dos órfãos)."""
+def test_unassigned_site_stays_active_with_disabled_personas(app_env):
     init_db()
-    add_persona("all", name="All", enabled=False)
+    add_persona("off", enabled=False)
     add_site("novo")
-    assign("all", "novo")
 
-    assert "novo" in _state().inactive_sites
+    assert "novo" in _state().active_sites
 
 
 # ------------------- guarda de chave (docs/fix-vault-key-mismatch) -----------

@@ -544,16 +544,13 @@ def _profile_state(profile_id: str) -> str:
 def _snapshot_from_conn(conn: Any) -> dict:
     """Snapshot canônico numa única conexão (v4).
 
-    Inclui personas reais, sites vinculados, vínculo de profiles, `all_enabled`
-    e scripts. Exclui `all` e sites só em `all` (warning separado).
+    Inclui personas reais, sites vinculados, vínculo de profiles e scripts.
+    Exclui `all`/`temp-new` e sites sem persona (warning separado).
     """
     persona_rows = conn.execute(
         "SELECT id, name, enabled, sort_order FROM personas"
-        " WHERE id != 'all' ORDER BY sort_order, name"
+        " WHERE id NOT IN ('all', 'temp-new') ORDER BY sort_order, name"
     ).fetchall()
-    all_row = conn.execute(
-        "SELECT enabled FROM personas WHERE id = 'all'"
-    ).fetchone()
 
     personas: list[dict] = []
     linked_site_ids: set[str] = set()
@@ -613,7 +610,6 @@ def _snapshot_from_conn(conn: Any) -> dict:
         "personas": personas,
         "sites": sites,
         "profiles": profiles,
-        "all_enabled": bool(all_row["enabled"]) if all_row is not None else False,
         "scripts": scripts,
     }
 
@@ -627,7 +623,6 @@ def _canonical_snapshot(snapshot: dict) -> dict:
             {"app_id": p.get("app_id"), "profile_id": p.get("profile_id")}
             for p in snapshot.get("profiles", [])
         ],
-        "all_enabled": bool(snapshot.get("all_enabled")),
         "scripts": snapshot.get("scripts", []),
     }
 
@@ -797,7 +792,6 @@ def backup_personas_scripts(
         "personas": snapshot["personas"],
         "sites": snapshot["sites"],
         "profiles": snapshot["profiles"],
-        "all_enabled": snapshot["all_enabled"],
     }
     scripts_payload = {
         "format": "pwm-scripts",
@@ -865,7 +859,6 @@ def _snapshot_from_backup(personas_payload: dict, scripts_payload: dict) -> dict
         "personas": personas_payload.get("personas", []),
         "sites": personas_payload.get("sites", []),
         "profiles": personas_payload.get("profiles", []),
-        "all_enabled": bool(personas_payload.get("all_enabled")),
         "scripts": scripts_payload.get("scripts", []),
     }
 
@@ -945,7 +938,6 @@ def _diff_snapshot(backup: dict, current: dict) -> dict:
         "scripts_added": [],
         "scripts_removed": [],
         "scripts_changed": [],
-        "all_enabled_changed": False,
         "profiles_changed": [],
     }
     b_personas = by_id(backup.get("personas", []), "id")
@@ -972,9 +964,6 @@ def _diff_snapshot(backup: dict, current: dict) -> dict:
         if b_scripts[sid] != c_scripts[sid]:
             diffs["scripts_changed"].append(sid)
 
-    diffs["all_enabled_changed"] = bool(backup.get("all_enabled")) != bool(
-        current.get("all_enabled")
-    )
     b_profiles = {
         (p.get("app_id"), p.get("profile_id"))
         for p in backup.get("profiles", [])
@@ -1094,7 +1083,6 @@ def restore_pre_switch_backup(
         personas_payload,
         replace=True,
         key=key,
-        protected_ids={"all", "temp-new"},
     )
     s_report = scripts_mod.import_scripts(scripts_payload, replace=True)
     admin_restored = False

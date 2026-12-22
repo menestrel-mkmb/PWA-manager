@@ -1,9 +1,9 @@
 """Estado efetivo do sistema: quais sites/profiles devem estar ativos.
 
-Regra de negócio (Fase 6, decisão D3): um site está ativo se QUALQUER
-persona habilitada o contém. A persona `all` é uma view auto-gerenciada e
-NÃO entra no cálculo (senão nada nunca desativaria). A criptografia é por
-profile real, então um profile só cai quando todos os seus sites caem.
+Regra de negócio: um site está ativo se estiver sem persona (visão
+"Sem persona", sempre ativa) ou se QUALQUER persona habilitada o contém.
+A criptografia é por profile real, então um profile só cai quando todos os
+seus sites caem.
 """
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -14,16 +14,10 @@ from pwm.progress import Progress
 
 log = get_logger("effective")
 
-INSTALL_MODE_KEY = "install_mode"
 RECONCILE_KEY = "reconcile_pending"
 APPLY_PROGRESS_KEY = "apply_progress"
 LAST_APPLY_KEY = "last_apply"
 APPLY_GEN_KEY = "apply_gen"
-
-
-def install_mode_active() -> bool:
-    state = get_runtime_state(INSTALL_MODE_KEY)
-    return bool(state and state.get("enabled"))
 
 
 def apply_generation() -> int:
@@ -50,7 +44,7 @@ def set_reconcile_pending(pending: bool) -> None:
     """Sinaliza que o estado efetivo precisa de reconciliação (F10-D4).
 
     Ponto único de bump da geração: todo endpoint de mutação (toggle,
-    salvar sites, install-mode, boot) já passa por aqui —
+    salvar sites, boot) já passa por aqui —
     `docs/fix-reconciliate-trigger.md` §2.1. Limpar a bandeira não bumpa.
     """
     from pwm.db import set_runtime_state
@@ -201,7 +195,6 @@ class EffectiveState:
     inactive_sites: frozenset[str]
     active_profiles: frozenset[str]
     inactive_profiles: frozenset[str]
-    install_mode: bool
     site_profiles: dict[str, str] = field(default_factory=dict)
     site_names: dict[str, str] = field(default_factory=dict)
 
@@ -215,8 +208,6 @@ class ActionPlan:
 
 
 def compute_effective_state() -> EffectiveState:
-    install_mode = install_mode_active()
-
     with get_connection() as conn:
         site_rows = conn.execute(
             "SELECT app_id, profile_id, name FROM sites"
@@ -227,34 +218,23 @@ def compute_effective_state() -> EffectiveState:
         site_names = {r["app_id"]: r["name"] for r in site_rows}
         all_sites = set(site_profiles)
 
-        if install_mode:
-            active_sites = set(all_sites)
-        else:
-            # F12-D3: `all` continua fora do OU para sites com outras personas
-            # (Fase 6/D3: se contasse, nada jamais desativaria), mas vale como
-            # **balde de não atribuídos**: um site cuja ÚNICA persona é `all`
-            # está ativo enquanto a `all` estiver habilitada. É o destino dos
-            # sites instalados fora do manager (Fase 12) — sem essa regra eles
-            # nasceriam inativos: ocultos, cifrados e com o `config.json` do
-            # firefoxpwa suspenso.
-            rows = conn.execute("""
-                SELECT DISTINCT ps.app_id
-                FROM persona_sites ps
+        # "Sem persona" (nenhum vínculo real) é sempre ativo; com vínculo,
+        # ativo se qualquer persona habilitada o contém.
+        rows = conn.execute("""
+            SELECT s.app_id FROM sites s
+            WHERE NOT EXISTS (
+                SELECT 1 FROM persona_sites ps
                 JOIN personas p ON p.id = ps.persona_id
-                WHERE p.enabled = 1 AND p.id != 'all'
-                UNION
-                SELECT ps.app_id
-                FROM persona_sites ps
-                WHERE ps.persona_id = 'all'
-                  AND NOT EXISTS (
-                      SELECT 1 FROM persona_sites o
-                      WHERE o.app_id = ps.app_id AND o.persona_id != 'all'
-                  )
-                  AND EXISTS (
-                      SELECT 1 FROM personas WHERE id = 'all' AND enabled = 1
-                  )
-            """).fetchall()
-            active_sites = {r["app_id"] for r in rows} & all_sites
+                WHERE ps.app_id = s.app_id
+                  AND p.id NOT IN ('all', 'temp-new')
+            )
+            UNION
+            SELECT DISTINCT ps.app_id
+            FROM persona_sites ps
+            JOIN personas p ON p.id = ps.persona_id
+            WHERE p.enabled = 1 AND p.id NOT IN ('all', 'temp-new')
+        """).fetchall()
+        active_sites = {r["app_id"] for r in rows} & all_sites
 
     inactive_sites = all_sites - active_sites
 
@@ -271,7 +251,6 @@ def compute_effective_state() -> EffectiveState:
         inactive_sites=frozenset(inactive_sites),
         active_profiles=frozenset(active_profiles),
         inactive_profiles=frozenset(inactive_profiles),
-        install_mode=install_mode,
         site_profiles=site_profiles,
         site_names=site_names,
     )
@@ -937,7 +916,6 @@ def effective_view() -> dict:
     }
 
     return {
-        "install_mode": state.install_mode,
         "sites": sites,
         "pending_encrypt": pending_encrypt,
         "pending_decrypt": pending_decrypt,

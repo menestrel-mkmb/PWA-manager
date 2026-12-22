@@ -226,24 +226,16 @@ def test_unlock_view_focuses_input_on_mount() -> None:
 RESULTANTE_VIEW = UI / "components" / "ResultanteView.js"
 PENDING_ACTIONS = UI / "components" / "PendingActions.js"
 PENDING_PANEL = UI / "components" / "PendingPanel.js"
-INSTALL_TOGGLE = UI / "components" / "InstallModeToggle.js"
 
 
-def test_install_mode_toggle_disabled_spinner_no_alert() -> None:
-    """Sem apply inline, o toggle trava durante a aplicação e avisa por toast.
-
-    Guard de modo edição foi retirado (docs/refactor-async-life-cycles.md, §2.2);
-    o guarda restante é reentrância/OOM (docs/fix-oom-crypt.md).
-    """
-    src = INSTALL_TOGGLE.read_text(encoding="utf-8")
-
-    assert ":disabled=\"store.activity.running\"" in src
-    assert "currentMode === 'edit'" not in src, "guard de edição de volta no toggle"
-    assert "spinner-border" in src, "spinner durante activity ausente"
-    assert "alert(" not in src, "alert() nativo ainda presente"
-    assert "store.pushToast" in src, "toast de erro ausente"
-    # guarda de reentrada do apply continua (reconciliação é barata)
-    assert "activity.value.running" in DASHBOARD_STORE.read_text(encoding="utf-8")
+def test_install_mode_toggle_removed() -> None:
+    """O modo instalação explícito saiu: sincronização é automática."""
+    assert not (UI / "components" / "InstallModeToggle.js").exists()
+    dash = DASHBOARD_JS.read_text(encoding="utf-8")
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+    assert "InstallModeToggle" not in dash
+    assert '"/settings/install-mode"' not in store
+    assert "function setInstallMode" not in store
 
 
 def test_persona_edit_released_and_install_edit_guard_removed() -> None:
@@ -259,16 +251,15 @@ def test_persona_edit_released_and_install_edit_guard_removed() -> None:
     assert "editingId !== p.id && !p.enabled" not in sidebar
 
 
-def test_resultante_view_sections_and_install_mode_hidden() -> None:
-    """Sub-abas e labels da conferência (decisão 1: oculta em instalação)."""
+def test_resultante_view_sections_without_install_mode() -> None:
+    """Sub-abas e labels da conferência (sem modo instalação)."""
     src = RESULTANTE_VIEW.read_text(encoding="utf-8")
 
     assert 't("resultante.currentState")' in src
     assert 't("resultante.pendingEncrypt"' in src
     assert 't("resultante.pendingDecrypt"' in src
-    assert "v-if=\"!store.installMode\"" in src, (
-        "sub-aba 'Estado atual' não some no modo instalação"
-    )
+    assert "store.installMode" not in src, "resquício de modo instalação"
+    assert "v-if=\"sub === 'estado' && v\"" in src
     assert 't("resultante.nonePending")' in src
     assert 't("resultante.noPersona")' in src, "badge de órfão ausente"
 
@@ -329,7 +320,6 @@ def test_store_polls_status_and_loads_effective_state() -> None:
     # POST rápido + runApply com título customizado (toggle/persona/sites)
     assert "function runApply(opts = {})" in store
     assert "await runApply({" in store
-    assert "dashboard.install.applyEnabled" in store
     # marcador lido no load()
     assert "st.apply" in store
 
@@ -728,14 +718,13 @@ def test_smart_sidebar_switches_by_section() -> None:
 
 
 def test_persona_toggles_move_to_section_toolbar() -> None:
-    """D4: Normal/Instalação e cifra ao sair saem do header global e viram
-    toolbar da seção Personas (visível em todas as páginas de Personas)."""
+    """D4: cifra ao sair sai do header global e vira toolbar da seção
+    Personas; modo instalação não existe mais."""
     src = DASHBOARD_JS.read_text(encoding="utf-8")
 
     header = src.split("</nav>")[0]
-    assert "<InstallModeToggle />" not in header, "toggle ainda no header"
+    assert "<InstallModeToggle />" not in src, "toggle de instalação ainda presente"
     assert "<LockOnLogoutToggle />" not in header, "toggle ainda no header"
-    assert "<InstallModeToggle />" in src, "toggle fora da toolbar"
     assert "<LockOnLogoutToggle />" in src, "toggle fora da toolbar"
     # toolbar visível também em modo edição (docs/refactor-async-life-cycles.md, §2.2)
     assert "store.mainTab === 'personas' && store.currentMode !== 'edit'" \
@@ -934,7 +923,7 @@ def test_personas_catalog_view() -> None:
     # superseded por docs/plans/personas-backup.md — export/import reais)
     assert "<CatalogView" in src, "não usa o catálogo genérico"
     assert "<LockOnLogoutToggle />" in src, "toggle cifra ao sair fora do catálogo"
-    assert "<InstallModeToggle />" in src, "toggle Normal/Instalação fora do catálogo"
+    assert "<InstallModeToggle />" not in src, "toggle de instalação ainda no catálogo"
     assert "Novo" in src, "botão Novo ausente"
     assert "Exportar" in src and "Importar" in src, (
         "ações de backup portátil ausentes (personas-backup.md)"
@@ -1055,7 +1044,7 @@ def test_persona_toggles_toolbar_only_in_edit_mode() -> None:
     só existe como exceção em modo edição (a única página da seção)."""
     src = DASHBOARD_JS.read_text(encoding="utf-8")
 
-    toolbar = src.split("InstallModeToggle />")[0].rsplit("<div", 1)[-1]
+    toolbar = src.split("LockOnLogoutToggle />")[0].rsplit("<div", 1)[-1]
     assert "store.currentMode === 'edit'" in toolbar, (
         "toolbar sem o v-if de modo edição"
     )
@@ -1499,7 +1488,7 @@ def test_responsive_shell_two_modes_and_actions_sheet() -> None:
     assert "aria-controls=\"pwm-actions-sheet\"" in dash
     assert ":aria-expanded=\"actionsOpen" in dash
     assert "store.selectPersonaCatalog()" in dash and "store.selectEstadoAtual()" in dash
-    assert "!store.installMode" in dash
+    assert "store.installMode" not in dash
     assert "selectPersonaCatalog" in persona_side and "selectEstadoAtual" in persona_side
     assert 'v-if="!isCompact && store.mainTab !== \'seguranca\'"' in dash
     # a sidebar desktop continua montando os 3 wrappers

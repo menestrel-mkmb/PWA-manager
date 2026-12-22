@@ -1,4 +1,4 @@
-"""Rotas de sistema: crypto-params, install-mode, sync e importação de sites."""
+"""Rotas de sistema: crypto-params, preferências, sync e importação de sites."""
 import asyncio
 import base64
 import json
@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from adapter.dependencies import get_aes_key, get_session_id
 from adapter.errors import ApiError
 from pwm.config import get_settings
-from pwm.db import get_connection, get_runtime_state, set_runtime_state
+from pwm.db import get_runtime_state, set_runtime_state
 from pwm.i18n import resolve_lang
 from pwm.logging_config import get_logger
 from pwm.progress import Progress, localize
@@ -65,17 +65,9 @@ class EnabledBody(BaseModel):
     enabled: bool
 
 
-INSTALL_MODE_KEY = "install_mode"
-
-
-def _read_install_mode() -> bool:
-    state = get_runtime_state(INSTALL_MODE_KEY)
-    return bool(state and state.get("enabled"))
-
-
 # ------------------------------------------------------------------
-# Background file-watcher: monitora config.json do firefoxpwa enquanto
-# o modo instalação está ativo. Rode em asyncio.Task.
+# Background file-watcher: monitora config.json do firefoxpwa continuamente
+# (sync automático do runtime). Rode em asyncio.Task.
 # ------------------------------------------------------------------
 _watcher_task: asyncio.Task | None = None
 _last_mtime: float = 0.0
@@ -94,9 +86,14 @@ async def _config_watcher_loop():
                 if stat.st_mtime != _last_mtime or stat.st_size != _last_size:
                     _last_mtime = stat.st_mtime
                     _last_size = stat.st_size
-                    await asyncio.to_thread(_import_sites_from_config)
-                    await asyncio.to_thread(_sync_live_config)
-                    log.info("Watcher: config.json updated, sites imported")
+                    result = await asyncio.to_thread(_import_sites_from_config)
+                    if result.get("changed"):
+                        await asyncio.to_thread(_sync_live_config)
+                        log.info(
+                            "Watcher: runtime sync (%d added, %d removed)",
+                            result.get("imported", 0),
+                            result.get("removed", 0),
+                        )
         except Exception:
             log.exception("Watcher: error checking config.json")
         await asyncio.sleep(_WATCH_INTERVAL)
@@ -143,37 +140,6 @@ def _sync_live_config():
         current = {}
     if current != expected:
         publish_config()
-
-
-@router.get("/settings/install-mode")
-async def get_install_mode(_: bytes = Depends(get_aes_key)):
-    return {"enabled": _read_install_mode()}
-
-
-@router.post("/settings/install-mode")
-async def set_install_mode(body: EnabledBody, aes_key: bytes = Depends(get_aes_key)):
-    """Grava o flag e prepara a reconciliação — SEM rodar `apply_state` aqui.
-
-    Antes o POST bloqueava minutos (criptografando/descriptografando tudo)
-    sem nenhum indicador na UI e era clicável de novo no meio (duplo-clique do
-    incidente de 2026-10-01). Agora a UI chama `POST` (rápido, feedback
-    imediato no toggle) e em seguida `/actions/apply` (SSE, com progresso);
-    `reconcile_pending` cobre o caso de a UI morrer entre os dois passos.
-    docs/uxui-enhance-loading-state.md §0.1/§2.2.
-    """
-    set_runtime_state(INSTALL_MODE_KEY, {"enabled": body.enabled})
-    if body.enabled:
-        _start_watcher()
-    else:
-        _stop_watcher()
-    # Sync completo nos dois sentidos: importa sites + sincroniza config vivo
-    await asyncio.to_thread(_import_sites_from_config)
-    await asyncio.to_thread(_sync_live_config)
-
-    from pwm.effective import set_reconcile_pending
-
-    set_reconcile_pending(True)
-    return {"enabled": body.enabled, "reconcile_pending": True}
 
 
 # ------------------------------------------------------------------
@@ -264,156 +230,15 @@ def _find_firefoxpwa_config() -> Path | None:
 
 
 def _import_sites_from_config() -> dict:
-    """Lê config.json do firefoxpwa e popula tabela sites + persona 'All'.
+    """Reconcilia sites do runtime (config.json) ↔ DB.
 
-    Cria estrutura de perfis completa que o sistema espera:
-    - data/profiles/{persona_id}/  (diretório vazio para personas novas)
-    - persona_sites junction table
-
-    Fase 12: todo site órfão (sem persona) vai para a balde `all` — ou para
-    uma persona TEMP ativa quando a `all` estiver desabilitada — e o
-    config.complete.json é republicado na hora (integração seamless dos sites
-    instalados com o manager desligado).
-
-    Returns dict com estatísticas da importação.
+    Delega a `pwm.runtime_sync.sync_runtime_sites`: novos PWAs entram sem
+    persona (ativos), removidos externamente saem com evento no histórico,
+    suspensões intencionais do catálogo são preservadas.
     """
-    from pwm import firefoxpwa
-    from pwm.config import PROFILES_DIR
+    from pwm.runtime_sync import sync_runtime_sites
 
-    config_path = _find_firefoxpwa_config()
-    if not config_path or not config_path.exists():
-        return {"error": "firefoxpwa config.json not found", "imported": 0}
-
-    raw_sites = firefoxpwa.read_sites(config_path)
-    imported = 0
-    skipped = 0
-    profiles_created = 0
-
-    with get_connection() as conn:
-        for site_id, site_data in raw_sites.items():
-            # Extrai nome: config.name > manifest.name > manifest.short_name
-            config_block = site_data.get("config", {})
-            manifest_block = site_data.get("manifest", {})
-            name = (
-                config_block.get("name")
-                or manifest_block.get("name")
-                or manifest_block.get("short_name")
-                or "Unnamed"
-            )
-            url = (
-                config_block.get("document_url")
-                or manifest_block.get("start_url")
-                or ""
-            )
-            icon_url = config_block.get("icon_url") or ""
-            profile_id = site_data.get("profile", "")
-
-            # Pega primeiro ícone do manifest se não tiver icon_url
-            if not icon_url and manifest_block.get("icons"):
-                icon_url = manifest_block["icons"][0].get("src", "")
-
-            # UPSERT atômico: evita corrida SELECT-then-INSERT entre o watcher
-            # e o endpoint de sync importando ao mesmo tempo (UNIQUE violation)
-            existing = conn.execute(
-                "SELECT 1 FROM sites WHERE app_id = ?", (site_id,)
-            ).fetchone()
-            conn.execute(
-                "INSERT INTO sites (app_id, profile_id, name, url, icon_url, source)"
-                " VALUES (?, ?, ?, ?, ?, 'imported')"
-                " ON CONFLICT(app_id) DO UPDATE SET"
-                " name = excluded.name, url = excluded.url,"
-                " icon_url = excluded.icon_url, profile_id = excluded.profile_id",
-                (site_id, profile_id, name, url, icon_url),
-            )
-            if existing:
-                skipped += 1
-            else:
-                imported += 1
-
-        # Cria persona "All" se não existir (balde de não atribuídos)
-        conn.execute(
-            "INSERT OR IGNORE INTO personas (id, name, enabled, sort_order)"
-            " VALUES ('all', 'All', 1, 0)"
-        )
-
-        # F12-D1: sites sem NENHUMA persona entram no balde `all`. A regra
-        # antiga ("só se a `all` estiver vazia") era um tiro único: sites
-        # instalados pelo firefoxpwa com o manager desligado ficavam sem casa
-        # — fora do config.complete.json, inativos (ocultos/cifrados) e com a
-        # entrada suspensa no config.json do firefoxpwa, virando `stale_site`.
-        orphans = [
-            r["app_id"]
-            for r in conn.execute(
-                "SELECT s.app_id FROM sites s"
-                " WHERE NOT EXISTS (SELECT 1 FROM persona_sites ps"
-                "                   WHERE ps.app_id = s.app_id)"
-            ).fetchall()
-        ]
-        assigned = 0
-        for sid in orphans:
-            assigned += conn.execute(
-                "INSERT OR IGNORE INTO persona_sites (persona_id, app_id)"
-                " VALUES ('all', ?)",
-                (sid,),
-            ).rowcount
-
-        # F12-D2: se a `all` estiver desabilitada, ela é um balde OFF — os
-        # órfãos nasceriam inativos. Cria (ou reaproveita) uma persona TEMP
-        # ativa para os sites novos serem integrados, não "errados".
-        temp_persona: str | None = None
-        all_row = conn.execute(
-            "SELECT enabled FROM personas WHERE id = 'all'"
-        ).fetchone()
-        if orphans and all_row is not None and not all_row["enabled"]:
-            conn.execute(
-                "INSERT OR IGNORE INTO personas (id, name, enabled, sort_order)"
-                " VALUES ('temp-new', 'Novos sites', 1, 9999)"
-            )
-            temp_persona = "temp-new"
-            for sid in orphans:
-                conn.execute(
-                    "INSERT OR IGNORE INTO persona_sites (persona_id, app_id)"
-                    " VALUES (?, ?)",
-                    (temp_persona, sid),
-                )
-
-    # Cria estrutura de perfis para todas as personas
-    # Se já existe .aes, NÃO cria o diretório (evita "ciclo interrompido")
-    PROFILES_DIR.mkdir(parents=True, exist_ok=True)
-    with get_connection() as conn:
-        all_personas = [r["id"] for r in conn.execute("SELECT id FROM personas").fetchall()]
-
-    for persona_id in all_personas:
-        persona_dir = PROFILES_DIR / persona_id
-        aes_path = PROFILES_DIR / f"{persona_id}.aes"
-        if not persona_dir.exists() and not aes_path.exists():
-            persona_dir.mkdir(parents=True, exist_ok=True)
-            profiles_created += 1
-        elif persona_dir.exists() and aes_path.exists():
-            # Conflito: ambos existem → remove o diretório vazio
-            import shutil
-            if not any(persona_dir.iterdir()):  # diretório vazio
-                shutil.rmtree(persona_dir)
-                log.info("Removed conflicting empty directory: %s", persona_dir)
-
-    # F12-D1: publica snapshot + config vivo junto com o import, para o site
-    # recém-mapeado já nascer no config.complete.json (e não só no DB).
-    if imported or assigned:
-        try:
-            from pwm.merge import publish_config
-
-            publish_config()
-        except Exception as e:  # noqa: BLE001 — nunca derruba o import
-            log.warning("Failed to publish config.complete.json: %s", e)
-
-    return {
-        "imported": imported,
-        "updated": skipped,
-        "total_in_config": len(raw_sites),
-        "profiles_created": profiles_created,
-        "assigned": assigned,
-        "temp_persona": temp_persona,
-    }
+    return sync_runtime_sites(_find_firefoxpwa_config())
 
 
 @router.post("/sites/sync")

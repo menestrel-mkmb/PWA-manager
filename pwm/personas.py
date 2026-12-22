@@ -105,11 +105,8 @@ def export_personas(*, include_profiles: bool = False) -> dict:
     with get_connection() as conn:
         rows = conn.execute(
             "SELECT id, name, enabled, sort_order FROM personas"
-            " WHERE id != 'all' ORDER BY sort_order, name"
+            " WHERE id NOT IN ('all', 'temp-new') ORDER BY sort_order, name"
         ).fetchall()
-        all_row = conn.execute(
-            "SELECT enabled FROM personas WHERE id = 'all'"
-        ).fetchone()
 
         personas: list[dict] = []
         site_ids: set[str] = set()
@@ -158,8 +155,6 @@ def export_personas(*, include_profiles: bool = False) -> dict:
         "personas": personas,
         "sites": sites,
     }
-    if all_row is not None:
-        payload["all_enabled"] = bool(all_row["enabled"])
     if include_profiles:
         payload["profiles"] = profiles
     return payload
@@ -201,7 +196,7 @@ def _validate_persona_entry(entry: Any, index: int) -> dict:
             code="personas.persona.id_text", params={"index": index}
         )
     pid = (pid or "").strip()
-    if pid == "all":
+    if pid in ("all", "temp-new"):
         raise PersonaError(
             code="personas.persona.synthetic_all", params={"index": index}
         )
@@ -431,21 +426,12 @@ def import_personas(
                     (pid, app_id),
                 )
 
-        # Passo 4: all_enabled opcional (ausente = não mexe na `all`)
-        all_enabled = payload.get("all_enabled")
-        if isinstance(all_enabled, bool):
-            conn.execute(
-                "UPDATE personas SET enabled = ?, updated_at = CURRENT_TIMESTAMP"
-                " WHERE id = 'all'",
-                (int(all_enabled),),
-            )
-
         # Passo 5: replace — remove personas não listadas (protege `all`;
         # sites nunca saem). `persona_sites` manual porque o FK cascade
         # não está ligado (mesma lição de delete_persona).
         removed_ids: list[str] = []
         if replace:
-            keep = sorted(seen | {"all"} | set(protected_ids or ()))
+            keep = sorted(seen | set(protected_ids or ()))
             removed_ids = sorted(existing_personas - set(keep))
             placeholders = ",".join("?" * len(keep))
             cur = conn.execute(
