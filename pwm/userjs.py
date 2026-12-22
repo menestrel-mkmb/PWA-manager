@@ -168,7 +168,10 @@ def set_prefs(path: Path, prefs: Mapping[str, Any]) -> bool:
         new_lines: list[str] = []
 
         for key, value in prefs.items():
-            content = f'user_pref("{key}", {rendered[key]});{eol}'
+            content = (
+                f"user_pref({json.dumps(key, ensure_ascii=False)}, "
+                f"{rendered[key]});{eol}"
+            )
             if key in current:
                 if _value_eq(value, current[key]):
                     continue

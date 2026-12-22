@@ -1,5 +1,4 @@
 import json
-import re
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,6 +25,45 @@ def _parse_pref_value(raw: str) -> str:
         return json.dumps(raw, ensure_ascii=False)  # string com escaping correto
 
 
+def _parens_balanced(text: str) -> bool:
+    """Parênteses fora de strings JS (aspas simples/dupla) e comentários."""
+    depth = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c in ('"', "'"):
+            quote = c
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    i += 2
+                    continue
+                if text[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if c == "/" and i + 1 < n:
+            nxt = text[i + 1]
+            if nxt == "/":
+                nl = text.find("\n", i + 2)
+                i = n if nl < 0 else nl + 1
+                continue
+            if nxt == "*":
+                end = text.find("*/", i + 2)
+                i = n if end < 0 else end + 2
+                continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth < 0:
+                return False
+        i += 1
+    return depth == 0
+
+
 def _edit_at(user_js: Path, operations: list[Operation], *, create: bool = False) -> Path:
     """Edita um `user.js` arbitrário com backup prévio e rollback on error.
 
@@ -47,6 +85,10 @@ def _edit_at(user_js: Path, operations: list[Operation], *, create: bool = False
         backup_dir.mkdir(exist_ok=True, mode=0o700)
         ts = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
         backup_path = backup_dir / f"user.js.{ts}"
+        n = 0
+        while backup_path.exists():
+            n += 1
+            backup_path = backup_dir / f"user.js.{ts}-{n}"
         shutil.copy2(user_js, backup_path)
         for old in sorted(backup_dir.glob("user.js.*"))[:-USERJS_BACKUP_KEEP]:
             old.unlink(missing_ok=True)
@@ -88,10 +130,9 @@ def _edit_at(user_js: Path, operations: list[Operation], *, create: bool = False
                     content += "\n"
                 lines[line_idx] = content
 
-        # Validação sintática básica (parênteses fora de strings JS)
+        # Validação sintática básica (parênteses fora de strings/comentários)
         final = "".join(lines)
-        code_only = re.sub(r'"(?:[^"\\]|\\.)*"', '""', final)
-        if code_only.count("(") != code_only.count(")"):
+        if not _parens_balanced(final):
             raise SyntaxError("Unbalanced parentheses after edit")
 
         user_js.write_bytes(final.encode("utf-8"))
