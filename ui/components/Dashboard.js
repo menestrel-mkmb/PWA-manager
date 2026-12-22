@@ -372,13 +372,15 @@ export default {
                           :class="{ active: store.personaPage === 'catalogo' }"
                           :aria-pressed="store.personaPage === 'catalogo' ? 'true' : 'false'"
                           @click="store.selectPersonaCatalog()">
-                    <i class="bi bi-grid"></i>{{ t("nav.catalog") }}
+                    <i class="bi" :class="store.personaPage === 'catalogo'
+                        ? 'bi-grid-fill' : 'bi-grid'"></i>{{ t("nav.catalog") }}
                   </button>
                   <button type="button"
                           :class="{ active: store.personaPage === 'estado' }"
                           :aria-pressed="store.personaPage === 'estado' ? 'true' : 'false'"
                           @click="store.selectEstadoAtual()">
-                    <i class="bi bi-speedometer2"></i>{{ t("nav.currentState") }}
+                    <i class="bi" :class="store.personaPage === 'estado'
+                        ? 'bi-clipboard-data-fill' : 'bi-clipboard-data'"></i>{{ t("nav.currentState") }}
                   </button>
                 </div>
               </div>
@@ -391,25 +393,29 @@ export default {
                           :class="{ active: store.configPage === 'geral' }"
                           :aria-pressed="store.configPage === 'geral' ? 'true' : 'false'"
                           @click="store.selectConfigPage('geral')">
-                    <i class="bi bi-sliders"></i>{{ t("config.general") }}
+                    <i class="bi" :class="store.configPage === 'geral'
+                        ? 'bi-gear-fill' : 'bi-gear'"></i>{{ t("config.general") }}
                   </button>
                   <button type="button"
                           :class="{ active: store.configPage === 'perfis' }"
                           :aria-pressed="store.configPage === 'perfis' ? 'true' : 'false'"
                           @click="store.selectConfigPage('perfis')">
-                    <i class="bi bi-person-badge"></i>{{ t("config.profiles") }}
+                    <i class="bi" :class="store.configPage === 'perfis'
+                        ? 'bi-person-badge-fill' : 'bi-person-badge'"></i>{{ t("config.profiles") }}
                   </button>
                   <button type="button"
                           :class="{ active: store.configPage === 'dados' }"
                           :aria-pressed="store.configPage === 'dados' ? 'true' : 'false'"
                           @click="store.selectConfigPage('dados')">
-                    <i class="bi bi-box-seam"></i>{{ t("config.data") }}
+                    <i class="bi" :class="store.configPage === 'dados'
+                        ? 'bi-box-seam-fill' : 'bi-box-seam'"></i>{{ t("config.data") }}
                   </button>
                   <button type="button"
                           :class="{ active: store.configPage === 'senhas' }"
                           :aria-pressed="store.configPage === 'senhas' ? 'true' : 'false'"
                           @click="store.selectConfigPage('senhas')">
-                    <i class="bi bi-key"></i>{{ t("config.passwords") }}
+                    <i class="bi" :class="store.configPage === 'senhas'
+                        ? 'bi-key-fill' : 'bi-key'"></i>{{ t("config.passwords") }}
                   </button>
                 </div>
               </div>
@@ -477,28 +483,32 @@ export default {
                       :class="{ active: store.mainTab === 'personas' }"
                       :aria-current="store.mainTab === 'personas' ? 'page' : null"
                       @click="selectTab('personas')">
-                <i class="bi bi-people-fill"></i>
+                <i class="bi" :class="store.mainTab === 'personas'
+                    ? 'bi-people-fill' : 'bi-people'"></i>
                 <span>{{ t("nav.personas") }}</span>
               </button>
               <button type="button" class="compact-nav-item"
                       :class="{ active: store.mainTab === 'scripts' }"
                       :aria-current="store.mainTab === 'scripts' ? 'page' : null"
                       @click="selectTab('scripts')">
-                <i class="bi bi-code-square"></i>
+                <i class="bi" :class="store.mainTab === 'scripts'
+                    ? 'bi-terminal-fill' : 'bi-terminal'"></i>
                 <span>{{ t("nav.scripts") }}</span>
               </button>
               <button type="button" class="compact-nav-item"
                       :class="{ active: store.mainTab === 'addons' }"
                       :aria-current="store.mainTab === 'addons' ? 'page' : null"
                       @click="selectTab('addons')">
-                <i class="bi bi-puzzle"></i>
+                <i class="bi" :class="store.mainTab === 'addons'
+                    ? 'bi-puzzle-fill' : 'bi-puzzle'"></i>
                 <span>{{ t("nav.addons") }}</span>
               </button>
               <button type="button" class="compact-nav-item"
                       :class="{ active: store.mainTab === 'config' }"
                       :aria-current="store.mainTab === 'config' ? 'page' : null"
                       @click="selectTab('config')">
-                <i class="bi bi-gear"></i>
+                <i class="bi" :class="store.mainTab === 'config'
+                    ? 'bi-gear-fill' : 'bi-gear'"></i>
                 <span>{{ t("nav.config") }}</span>
               </button>
             </div>

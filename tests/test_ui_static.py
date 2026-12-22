@@ -2188,6 +2188,61 @@ def test_config_section_sidebar_and_views_wired() -> None:
         assert call in store, f"store sem chamada {call}"
 
 
+def test_compact_nav_and_subnav_icons_follow_active_state() -> None:
+    """Taskbar e subabas: ícone outline por padrão, sólido só na aba ativa."""
+    dash = DASHBOARD_JS.read_text(encoding="utf-8")
+    persona_side = (UI / "components" / "PersonaSidebar.js").read_text(encoding="utf-8")
+    config_side = (UI / "components" / "ConfigSidebar.js").read_text(encoding="utf-8")
+    css = (UI / "vendor" / "bootstrap-icons" / "bootstrap-icons.min.css").read_text(
+        encoding="utf-8"
+    )
+
+    # taskbar compacta: 4 seções com par outline → sólido
+    for fill, outline in (
+        ("bi-people-fill", "bi-people"),
+        ("bi-terminal-fill", "bi-terminal"),
+        ("bi-puzzle-fill", "bi-puzzle"),
+        ("bi-gear-fill", "bi-gear"),
+    ):
+        assert f"'{fill}' : '{outline}'" in dash, f"ícone da taskbar sem par: {fill}"
+
+    # subabas inline de Personas e Configuração
+    for fill, outline in (
+        ("bi-grid-fill", "bi-grid"),
+        ("bi-clipboard-data-fill", "bi-clipboard-data"),
+        ("bi-person-badge-fill", "bi-person-badge"),
+        ("bi-box-seam-fill", "bi-box-seam"),
+        ("bi-key-fill", "bi-key"),
+    ):
+        assert f"'{fill}' : '{outline}'" in dash, f"ícone de subaba sem par: {fill}"
+
+    # sidebars desktop usam o mesmo estado ativo
+    for src, pairs in (
+        (persona_side, (("bi-grid-fill", "bi-grid"),
+                        ("bi-clipboard-data-fill", "bi-clipboard-data"))),
+        (config_side, (("bi-gear-fill", "bi-gear"),
+                       ("bi-person-badge-fill", "bi-person-badge"),
+                       ("bi-box-seam-fill", "bi-box-seam"),
+                       ("bi-key-fill", "bi-key"))),
+    ):
+        for fill, outline in pairs:
+            assert f"'{fill}' : '{outline}'" in src, f"sidebar sem par de ícones: {fill}"
+    assert "bi-speedometer2" not in dash and "bi-speedometer2" not in persona_side
+    assert "bi-sliders" not in dash and "bi-sliders" not in config_side
+
+    # classes existem no CSS vendorizado (nenhum ícone vazio)
+    available = set(re.findall(r'\.bi-([a-z0-9-]+)::before', css))
+    for name in (
+        "people", "people-fill", "terminal", "terminal-fill",
+        "puzzle", "puzzle-fill", "gear", "gear-fill",
+        "grid", "grid-fill", "clipboard-data", "clipboard-data-fill",
+        "person-badge", "person-badge-fill", "box-seam", "box-seam-fill",
+        "key", "key-fill",
+    ):
+        assert name in available, f"ícone ausente no CSS vendorizado: bi-{name}"
+
+
+
 def test_addon_install_actions_allow_open_pwa_but_direct_writes_require_closed() -> None:
     view = _addons_view_src()
 

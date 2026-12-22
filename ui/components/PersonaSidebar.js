@@ -42,14 +42,16 @@ export default {
           <div class="persona-item"
                :class="{ active: store.personaPage === 'catalogo' }"
                @click="store.selectPersonaCatalog()">
-            <i class="bi bi-grid"></i>
+            <i class="bi" :class="store.personaPage === 'catalogo'
+                ? 'bi-grid-fill' : 'bi-grid'"></i>
             <span class="persona-name">{{ t("nav.catalog") }}</span>
           </div>
 
           <div class="persona-item"
                :class="{ active: store.personaPage === 'estado' }"
                @click="store.selectEstadoAtual()">
-            <i class="bi bi-speedometer2"></i>
+            <i class="bi" :class="store.personaPage === 'estado'
+                ? 'bi-clipboard-data-fill' : 'bi-clipboard-data'"></i>
             <span class="persona-name">{{ t("nav.currentState") }}</span>
             <span v-if="pendingCount" class="badge bg-warning text-dark">
               {{ pendingCount }}

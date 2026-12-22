@@ -23,25 +23,29 @@ export default {
           <div class="persona-item"
                :class="{ active: store.configPage === 'geral' }"
                @click="store.selectConfigPage('geral')">
-            <i class="bi bi-sliders"></i>
+            <i class="bi" :class="store.configPage === 'geral'
+                ? 'bi-gear-fill' : 'bi-gear'"></i>
             <span class="persona-name">{{ t("config.general") }}</span>
           </div>
           <div class="persona-item"
                :class="{ active: store.configPage === 'perfis' }"
                @click="store.selectConfigPage('perfis')">
-            <i class="bi bi-person-badge"></i>
+            <i class="bi" :class="store.configPage === 'perfis'
+                ? 'bi-person-badge-fill' : 'bi-person-badge'"></i>
             <span class="persona-name">{{ t("config.profiles") }}</span>
           </div>
           <div class="persona-item"
                :class="{ active: store.configPage === 'dados' }"
                @click="store.selectConfigPage('dados')">
-            <i class="bi bi-box-seam"></i>
+            <i class="bi" :class="store.configPage === 'dados'
+                ? 'bi-box-seam-fill' : 'bi-box-seam'"></i>
             <span class="persona-name">{{ t("config.data") }}</span>
           </div>
           <div class="persona-item"
                :class="{ active: store.configPage === 'senhas' }"
                @click="store.selectConfigPage('senhas')">
-            <i class="bi bi-key"></i>
+            <i class="bi" :class="store.configPage === 'senhas'
+                ? 'bi-key-fill' : 'bi-key'"></i>
             <span class="persona-name">{{ t("config.passwords") }}</span>
           </div>
         </template>
