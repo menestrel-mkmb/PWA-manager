@@ -4,7 +4,7 @@ Aplicação HTTP que expõe a API do PWA Manager e serve a UI estática. Símbol
 
 ## Aplicação (`adapter/main.py`)
 
-- **@purpose** Instância FastAPI `title="PWA Manager v2 API"` com `lifespan` próprio, CORS restrito a localhost, 10 roteadores registrados e mount de UI estática por último (não sombreia `/api`).
+- **@purpose** Instância FastAPI `title="PWA Manager v2 API"` com `lifespan` próprio, CORS restrito a localhost, roteadores registrados (inclui `runtime_profiles`) e mount de UI estática por último (não sombreia `/api`).
 - **@contract** Ver contratos de `lifespan` abaixo.
 
 ### `lifespan(app)`
@@ -14,7 +14,7 @@ Aplicação HTTP que expõe a API do PWA Manager e serve a UI estática. Símbol
   - **start**:
     1. `setup_logging()`.
     2. `initialize_db()` — idempotente; `DatabaseLockedError` (DB cipher sem chave) → log "boot FS-mode" e desvio adiante.
-    3. Com DB openable (`_db_openable()`): `_import_sites_from_config()` + `_sync_live_config()`, flags (`set_reconcile_pending(has_encrypted_active_profiles())`, reset `apply_progress`), `_start_watcher()` se install-mode — MESMO COMPORTAMENTO histórico.
+    3. Com DB openable (`_db_openable()`): `_import_sites_from_config()` + `_sync_live_config()`, flags (`set_reconcile_pending(has_encrypted_active_profiles())`, reset `apply_progress`), `_start_watcher()` sempre ativo (runtime sync contínuo).
     4. Sem DB openable: passos (3) ADIADOS ao primeiro unlock (`adapter/warmup.py`).
   - **shutdown** (nesta ordem):
     1. `_stop_watcher()`.
@@ -28,7 +28,7 @@ Aplicação HTTP que expõe a API do PWA Manager e serve a UI estática. Símbol
 
 - **@purpose** Passos que o boot FS-mode adiou, executados pós-unlock.
 - **@contract**
-  - `post_unlock_warmup(aes_key)`: **PRIMEIRO `meta.unseal_all(aes_key)`** (v3: o selo dos metadados precisa abrir antes do config vivo ser lido) → `db.set_database_key(derive_db_key(aes_key))` → migração se o DB for plaintext (`db.migrate_db_to_cipher`, idempotente — falha logada e retratada no próximo unlock, nunca derruba o 204) → `initialize_db()` → imports/sync do config vivo → flags (`reconcile_pending`, `apply_progress` reset) → watcher quando install-mode. Cada passo tolerante a falha com log.
+  - `post_unlock_warmup(aes_key)`: **PRIMEIRO `meta.unseal_all(aes_key)`** (v3: o selo dos metadados precisa abrir antes do config vivo ser lido) → `db.set_database_key(derive_db_key(aes_key))` → migração se o DB for plaintext (`db.migrate_db_to_cipher`, idempotente — falha logada e retratada no próximo unlock, nunca derruba o 204) → `initialize_db()` → imports/sync do config vivo (`runtime_sync`) → flags (`reconcile_pending`, `apply_progress` reset) → watcher sempre ativo. Cada passo tolerante a falha com log.
   - `post_lock_cleanup()`: `db.clear_database_key()` + reset do estado de warm-up (o arquivo em repouso fica seguro).
   - `reset_warmup_state()`: idempotência entre múltiplos unlocks.
 - **@constraints** Chamado pelo `/auth/unlock` após `store.set_key` e pelo lock/shutdown.
@@ -65,6 +65,10 @@ Um roteador por arquivo em `adapter/routes/`, todos com prefixo `/api` no nível
 | `effective` | `/api/effective` | `effective` |
 | `scripts` | `/api/scripts` | `scripts` |
 | `addons` | `/api/addons` | `addons` |
+| `vault` | `/api/vault` | `vault` |
+| `runtime_profiles` | `/api/runtime/profiles` | `runtime-profiles` |
+| `vault` | `/api/vault` | `vault` |
+| `runtime_profiles` | `/api/runtime/profiles` | `runtime-profiles` |
 
 Contrato completo das rotas: [../api.md](../api.md).
 

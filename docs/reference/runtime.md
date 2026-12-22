@@ -126,7 +126,7 @@ Lidas em `pwm/config.py` (raiz de dados) e `pwm/external.py` (stores host). `.en
 | Lock travado em perfil em uso | `pwm lock --force`; perfis por deadline recuperáveis com sessão aberta via `pwm retry` |
 | Sessão expirada (15 min) | modal → OK → re-login |
 | Instalação virgem sem senha | abrir a UI → onboarding (`SetupView`); senha única criada no browser (zero-knowledge) |
-| Trocar a senha mestra | UI: aba **Segurança** (wizard SSE, sessão invalidada no fim → re-login); CLI: `pwm vault change-master-password` |
+| Trocar a senha mestra | UI: **Configuração → Trocar senhas** (wizard SSE, sessão invalidada no fim → re-login); CLI: `pwm vault change-master-password` |
 | Loop de recovery | `pwm resolve --type <t> --id <i> --action <a>` por anomalia |
 | Página em branco | refresh forçado; `scripts/validate_phase4.sh` (dev) |
 | Login após reboot | Autostart XDG roda `pwm service enable` depois do mount do home; o serviço fica `active` |

@@ -20,9 +20,40 @@ conjunto.
 _Avoid_: perfil, grupo, coleção
 
 **Profile**:
-Perfil de navegador do Firefox PWA associado a um **PWA**; unidade que pode
-ser criptografada ou descriptografada.
-_Avoid_: persona, conta
+Perfil de navegador do Firefox PWA associado a um **PWA**. O diretório do
+perfil permanece no disco (prefs, histórico e caches); apenas o conjunto
+sensível (cookies, logins, armazenamento web e estado de extensões) é
+trancado em um pacote `.lock.aes`.
+_Avoid_: persona, conta, unidade criptografada
+
+**Perfil compartilhado**:
+**Profile** usado por mais de um **PWA** (por exemplo o `Default`).
+_Avoid_: perfil misto
+
+**Perfil dedicado**:
+**Profile** usado por um único **PWA**, normalmente criado por **Extração**.
+_Avoid_: perfil exclusivo, perfil isolado
+
+**Ocultar** (Hide):
+Suspender um **PWA** do catálogo do runtime e esconder seu launcher, sem tocar
+nos dados do **Profile**; ação reversível.
+_Avoid_: trancar, criptografar, desinstalar
+
+**Trancar** (Lock):
+Selar os dados sensíveis do **Profile** em `.lock.aes` e removê-los do
+diretório; o diretório do perfil continua no disco e pode ser restaurado no
+desbloqueio.
+_Avoid_: ocultar, desinstalar, apagar o perfil
+
+**Extrair** (Extract):
+Mover um **PWA** de um perfil compartilhado para um **Perfil dedicado** novo e
+vazio, mantendo o mesmo `app_id` e sem copiar dados do perfil antigo.
+_Avoid_: clonar, copiar perfil, migrar dados
+
+**Clonar** (Clone):
+Copiar os dados de um **Profile** para outro. O PWA Manager não clona perfis;
+a extração cria um perfil vazio.
+_Avoid_: extrair
 
 **Script**:
 Conjunto declarativo de preferências `user.js` aplicado a **PWAs**/perfis.
@@ -61,3 +92,14 @@ _Avoid_: resultante, status
 **Pendência** (Pending):
 Item de lock ou criptografia que ainda precisa de ação.
 _Avoid_: fila, backlog
+
+**Configuração** (Settings):
+Seção da UI com `Geral` (cifra ao sair e modo de instalação de add-ons),
+`Perfis` (perfis do runtime, extração e histórico) e `Trocar senhas` (wizard e
+log de atividade).
+_Avoid_: Segurança (nome antigo da seção)
+
+**Instalação silenciosa** (Silent install):
+Modo de instalação de add-on que registra uma policy temporária no runtime
+(`policies.json`); exige consentimento explícito e pode ser revogado.
+_Avoid_: instalação forçada

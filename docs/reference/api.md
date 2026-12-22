@@ -48,12 +48,14 @@ Toda resposta de erro humana usa `detail` como **objeto**:
 |---|---|---|
 | `GET /sync` | — | `{anomalies, db_consistent, fs_consistent, config_valid, requires_resolution}` (run_sync, somente leitura) |
 | `GET /config/crypto-params` | JWT only | `{iterations, hash: "SHA-256", key_size: 32, salt_b64}` |
-| `GET /settings/install-mode` | JWT | `{enabled}` |
-| `POST /settings/install-mode` | `{enabled}` | `{enabled, reconcile_pending: true}` — grava runtime_state, liga/desliga watcher, importa sites, sincroniza config |
+| `GET /settings/addon-install` | JWT | `{mode: "dialog"\|"silent", consent: bool, managed_policies: [{addon_id, ts, install_url, active}]}` |
+| `POST /settings/addon-install` | `{mode?, consent?}` | idem — grava `runtime_state.addon_install`; `silent` sem consentimento → 400; consent `false` sem modo rebaixa para `dialog`; corpo vazio → 400 |
 | `GET /settings/lock-on-logout` | JWT | `{enabled}` (default true) |
 | `POST /settings/lock-on-logout` | `{enabled}` | `{enabled}` |
-| `POST /sites/sync?reconcile=bool` | — | com `reconcile=true`: + `{locked, unlocked, hidden, shown, pending, failed, config_synced, imported, updated, total_in_config, profiles_created, assigned, temp_persona?}`; sempre incrementa `apply_gen` |
+| `POST /sites/sync?reconcile=bool` | — | `{imported, updated, removed, removed_ids, added_ids, total_in_config, changed, config_synced, ...}`; com `reconcile=true`: + `{locked, unlocked, hidden, shown, pending, failed}`; sempre incrementa `apply_gen` |
 | `GET /status` | — | `{reconcile_pending, pending, firefoxpwa_ok, apply, last_apply}` |
+
+O watcher do `config.json` do firefoxpwa roda continuamente no processo (intervalo ~3 s), independentemente de modo instalação: cada mudança chama `pwm.runtime_sync.sync_runtime_sites()` e republica o config vivo. `install-mode` foi removido; o consentimento/modo de add-ons vive em `runtime_state.addon_install` e é exposto por `/settings/addon-install`.
 
 ## Setup — `/api/setup` (`get_session_id`; JWT válido, pré-unlock)
 
@@ -99,29 +101,41 @@ Wizard de troca de senha — mestra e administrador (ciclo v3, plano
 | Rota | Req | Res |
 |---|---|---|
 | `GET /manifest` | — | `{requires_auth, anomalies, fs_consistent, config_valid}` |
-| `POST /resolve` | `{type, entity_id, action, target_persona_id?, target?}` | `{"status": <por par tipo×ação>}` — matriz completa em [state-machines.md](state-machines.md#recuperação--anomalia--ação); erros: 400 par inválido, 404 ausente, 409 permissão/vault |
+| `POST /resolve` | `{type, entity_id, action, target_persona_id?, target?}` | `{"status": <por par tipo×ação>}` — matriz completa em [state-machines.md](state-machines.md#recuperação--anomalia--ação); erros: 400 par inválido, 404 ausente, 409 permissão/vault. `stale_site` deixou de existir: remoções externas viram eventos em `/api/sites/events` |
 | `POST /finalize` | — | `{requires_auth, anomalies}` |
 
 ## Personas — `/api/personas` (`get_aes_key`)
 
 | Rota | Req | Res | Erros |
 |---|---|---|---|
-| `GET ""` | — | `[PersonaOut {id, name, enabled, sort_order, site_ids}]` (persona `all` recebe todos os ids) | — |
+| `GET ""` | — | `[PersonaOut {id, name, enabled, sort_order, site_ids}]` — personas reais do DB + objeto virtual `{id: "all", name: "All", enabled: true, sort_order: 0, site_ids: [não atribuídos]}` sem linha no DB | — |
 | `POST ""` | `{name}` | PersonaOut (id `uuid4().hex[:8]`) | 400 nome vazio |
-| `POST /{id}/rename` | `{name}` | `{status, id, name}` | 400 se `all`; 404 |
-| `POST /{id}/delete` | — | `{status: "deleted", id}` | 400 se `all`; 404; cascatada de `persona_sites` |
-| `POST /{id}/sites` | `{site_ids[]}` | `{status: "saved", id, count, reconcile_pending: true}` | 404 |
-| `POST /{id}/toggle` | — | `{status: "toggled", id, reconcile_pending}` | 404 |
-| `POST /enable-all` | — | `{status: "enabled_all", enabled, reconcile_pending}` — ativa TODAS (`UPDATE ... WHERE enabled = 0`; `enabled` = alteradas, 0 = idempotente) + `publish_config` + reconcile (plano §11.3 — botão "Descriptografar tudo" da aba Segurança; a aplicação via SSE `/actions/apply` segue sendo da UI) | — |
-| `GET /export?profiles=` | — | envelope `pwm-personas` v1 + `Content-Disposition: attachment; filename="pwm-personas.json"`; `profiles=true` acrescenta vínculos site→perfil com estado computado no FS (`decrypted`/`locked`/`missing`) | — |
-| `POST /import` | `{personas[], sites[], profiles?[], replace=false}` | `{status: "imported", created, updated, removed, sites_created, sites_updated, linked, unlinked, reconcile_pending}` (merge por id; `replace` é CLI-only) | 400 `PersonaError` (formato/versão desconhecidos, `Entrada #N`, balde `all`, id duplicado) |
+| `POST /{id}/rename` | `{name}` | `{status, id, name}` | 400 se `id` for `all`/`temp-new` (vista derivada legada); 404 |
+| `POST /{id}/delete` | — | `{status: "deleted", id}` | 400 se `all`/`temp-new`; 404; cascatada de `persona_sites` |
+| `POST /{id}/sites` | `{site_ids[]}` | `{status: "saved", id, count, reconcile_pending: true}` | 400 se `all`/`temp-new`; 404 |
+| `POST /{id}/toggle` | — | `{status: "toggled", id, reconcile_pending}` | 400 se `all`/`temp-new` (vista derivada sempre ativa); 404 |
+| `POST /enable-all` | — | `{status: "enabled_all", enabled, reconcile_pending}` — ativa personas reais desabilitadas (`enabled` = alteradas, 0 = idempotente) + `publish_config` + reconcile (botão "Descriptografar tudo" em Configuração → Trocar senhas; a aplicação via SSE `/actions/apply` segue sendo da UI) | — |
+| `GET /export?profiles=` | — | envelope `pwm-personas` v1 + `Content-Disposition: attachment; filename="pwm-personas.json"`; `profiles=true` acrescenta vínculos site→perfil com estado computado no FS (`decrypted`/`locked`/`missing`); exclui `all`/`temp-new` e sites sem persona | — |
+| `POST /import` | `{personas[], sites[], profiles?[], replace=false}` | `{status: "imported", created, updated, removed, sites_created, sites_updated, linked, unlinked, reconcile_pending}` (merge por id; `replace` é CLI-only e ignora linhas sintéticas legadas; `all_enabled` é ignorado) | 400 `PersonaError` (formato/versão desconhecidos, `Entrada #N`, id sintético `all`/`temp-new`, id duplicado) |
 
 ## Sites / Effective
 
 | Rota | Req | Res |
 |---|---|---|
-| `GET /api/sites?persona_id=` | — | `[{app_id, name, url, icon_url, source, profile_id, persona_count, persona_names, unassigned}]` (contagem exclui balde `all`; ORDER BY name NOCASE) |
-| `GET /api/effective/state` | `get_aes_key` | `effective_view()`: sites com `profile_state ∈ {both, decrypted, encrypted, missing}`, pendências, summary, last_apply, install_mode |
+| `GET /api/sites?persona_id=` | — | `[{app_id, name, url, icon_url, source, profile_id, persona_count, persona_names, unassigned}]` (contagem exclui `all`/`temp-new`; ORDER BY name NOCASE) |
+| `GET /api/sites/events` | `get_aes_key` | `{items: [{id, kind: "added"\|"removed", ts, app_id, name, url, icon_url, profile_id, persona_ids, resolved?, reinstalled_app_id?}]}` — histórico recente (máx. 30) do runtime sync, mais novo primeiro |
+| `POST /api/sites/events/{event_id}/dismiss` | — | remove só o evento; perfil e `.lock.aes` ficam intactos; 404 `sites.event_not_found` |
+| `POST /api/sites/events/{event_id}/reinstall` | — | executa `firefoxpwa site install` no mesmo perfil, restaura vínculos de persona e sincroniza; 404 evento ausente; 400 `sites.reinstall_failed` em falha |
+| `GET /api/effective/state` | `get_aes_key` | `effective_view()`: sites com `profile_state ∈ {both, decrypted, encrypted, missing}`, pendências, summary, last_apply (sem `install_mode`) |
+
+## Runtime profiles — `/api/runtime/profiles` (`get_aes_key`)
+
+Listagem e extração dos perfis reais do runtime (`config.json` do firefoxpwa; fonte da verdade é o runtime, não o DB):
+
+| Rota | Req | Res |
+|---|---|---|
+| `GET ""` | — | `{profiles: [{profile_id, name, description, is_default, shared, site_count, sites: [{app_id, name, url}]}]}` — `shared` = mais de um PWA; `is_default` = perfil `Default` |
+| `POST "/{app_id}/extract"` | `{name?}` | `{status: "extracted", app_id, profile_id, name, source_profile_id, source_shared, backup, db_updated}` — cria perfil NOVO vazio via `firefoxpwa profile create`, move o MESMO `app_id` no `config.json` sob `profile_ops` e atualiza `sites.profile_id`; sem cópia de dados; 409 `runtime_profiles.in_use`/`already_dedicated`, 404 `site_not_found`; backup em `data/backups/runtime-profiles/` + `config.json.pwm.bak` |
 
 ## Actions — `/api/actions` (`get_aes_key`)
 
@@ -153,9 +167,9 @@ Wizard de troca de senha — mestra e administrador (ciclo v3, plano
 | Rota | Req | Res |
 |---|---|---|
 | `GET ""` | — | `overview()` |
-| `POST /capture` | `{addon_id, profile_id?}` | envelope |
-| `POST /apply` | `{addon_id, source_profile?, envelope?, targets[], install=false}` | `{applied[{profile_id,state,written,kept,backup_ts,seeded}], skipped, failed[{profile_id,error}]}` |
-| `POST /install` | `{addon_id, targets[], mode="seed"\|"dialog"\|"silent"}` | por modo: dialog exige exatamente 1 alvo (400); `{installed[{profile_id, uuid, xpi}], skipped, failed}` |
+| `POST /capture` | `{addon_id, profile_id?}` | envelope `pwm-addon-storage` v2 (`{format, version: 2, addon_id, keys, sync_keys, skipped}`) |
+| `POST /apply` | `{addon_id, source_profile?, envelope?, targets[], install=false}` | escrita direta no perfil (exige PWA fechado); aceita envelope v1/v2; `{applied[{profile_id,state,written,kept,backup_ts,seeded}], skipped, failed[{profile_id,error}]}` |
+| `POST /install` | `{addon_id, targets[], mode="seed"\|"dialog"\|"silent"}` | por modo: dialog exige exatamente 1 alvo (400); `{installed[{profile_id, uuid, xpi}], skipped, failed}`; dialog/silent aceitam PWA aberto (seed e escritas diretas exigem fechado) |
 | `POST /install-status` | `{addon_id}` | payload de detecção/conclusão (polling UI 2 s) |
 | `POST /install-cancel` | `{addon_id, profile_id?}` | cancela pendência |
 | `POST /policy-remove` | `{addon_id}` | `{policy_removed, cancelled, done}` |

@@ -16,7 +16,6 @@ A matriz completa anomalia × ação de resolução vive em `../state-machines.m
   - `EXTERNAL_INSTALL` = `"external_install"` — instalação externa (detecção completa na Fase 3, adapter).
   - `CONFIG_DRIFT` = `"config_drift"` — config vivo diverge do DB, ou JSON inválido.
   - `PENDING_DECRYPT` = `"pending_decrypt"` — dir + `.aes` coexistindo (ciclo interrompido, namespace gerenciado).
-  - `STALE_SITE` = `"stale_site"` — site no DB mas não no `config.json` do firefoxpwa.
   - `DESKTOP_VISIBILITY_DRIFT` = `"desktop_visibility_drift"` — `.desktop` recriado externamente (firefoxpwa site update).
   - `REAL_PENDING_DECRYPT` = `"real_pending_decrypt"` — profile real do firefoxpwa com dir + `.aes` coexistindo.
   - `REAL_MISSING_PROFILE` = `"real_missing_profile"` — profile real do firefoxpwa ausente (sem dir e sem `.aes`).
@@ -45,7 +44,7 @@ A matriz completa anomalia × ação de resolução vive em `../state-machines.m
 - **@contract** inputs: caminho alternativo do config vivo (default: `LIVE_CONFIG_PATH`); outputs: `SyncReport` preenchido; errors: nenhum tipado — config ilegível vira anomalia, não exceção.
 - **@constraints** Cobertura da varredura:
   1. FS do namespace gerenciado (`PROFILES_DIR`): órfãos (`orphan_archive`), descriptografados não gerenciados (`unmanaged_decrypted`), personas sem rastro (`missing_profile`) e ciclo interrompido (`pending_decrypt`).
-  2. Sites: `stale_site` só para o que o firefoxpwa removeu externamente — sites suspensos pelo catalog lock e sites que ainda têm launcher (restoráveis) não são stale; config ilegível pula a checagem.
+  2. Sites: remoções externas deixaram de ser anomalia (`stale_site` removido); `runtime_sync.sync_runtime_sites` reconcilia o `config.json` e registra eventos no histórico.
   3. Config vivo: comparado ao `generate_config()`; JSON inválido vira `config_drift` com `error`, divergência com `diff_summary`.
   4. `.desktop`: `desktop_visibility_drift` por app detectado, detalhes incluem hint de resolução.
   5. Catálogo: um único item `catalog_drift` agregado (`entity_id="*"`, sites amostrados em até 20 + hint), já que a resolução é global.
@@ -148,7 +147,6 @@ Cada função corrige UMA anomalia; nenhuma é destrutiva para dados além do qu
 | `missing_profile` | `resolve_missing_forget` / `resolve_missing_relink` / `resolve_missing_restore_archive` |
 | `config_drift` | `regenerate_config` / `restore_snapshot` |
 | `pending_decrypt` | `resolve_pending_complete` / `resolve_pending_discard` |
-| `stale_site` | `resolve_stale_forget` |
 | `desktop_visibility_drift` | `pwm.desktop.reapply_visibility` (rota `/api/recovery/resolve`, ação `reapply` conforme hint do relatório) |
 | `real_pending_decrypt` | `resolve_real_pending_complete` / `resolve_real_pending_discard` |
 | `real_missing_profile` | `resolve_real_missing_forget` / restore de bundle |

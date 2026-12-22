@@ -72,7 +72,7 @@ Entrada: `pwm = "pwm.cli:main"` (Typer, `pyproject.toml`). Convenções: saída 
 | Comando | Efeito |
 |---|---|
 | `export [dest] [--with-profiles]` | envelope `pwm-personas` v1 (JSON puro, não sensível); `dest` default `personas.json`, `-` = stdout; `--with-profiles` = backup completo, com vínculos site→perfil (estado computado no FS) |
-| `import <src> [--replace/--merge]` | merge upsert por id (default); `--replace` remove as personas não listadas (exclusivo CLI; balde `all` protegido; sites nunca removidos); religa vínculos de perfil só quando o dado local é prova (dir → direto; `.aes` → `decrypt_check` com a chave do gate; sem chave → skip com aviso); `publish_config()` + `set_reconcile_pending` no sucesso |
+| `import <src> [--replace/--merge]` | merge upsert por id (default); `--replace` remove as personas não listadas (exclusivo CLI; as linhas sintéticas legadas `all`/`temp-new` não são personas reais e são ignoradas; sites nunca removidos); religa vínculos de perfil só quando o dado local é prova (dir → direto; `.aes` → `decrypt_check` com a chave do gate; sem chave → skip com aviso); `publish_config()` + `set_reconcile_pending` no sucesso |
 
 ## `pwm addon`
 
