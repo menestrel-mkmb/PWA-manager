@@ -174,7 +174,7 @@ The UI is same-origin; open `http://127.0.0.1:8770`. By default, `scripts/dev.sh
 # open http://127.0.0.1:8766 — password: pwa-demo-2026
 ```
 
-The demo recreates `.demo/` from scratch on every run (7 Personas + `All`, 29 sites, 29 fictional Profiles, 2 Scripts, and the fake `uBlock Origin` Add-on), with a `firefoxpwa` stub on `PATH`. It neither reads nor writes real data and aborts if port `8766` is busy. English data is the default; `--lang=pt-BR` selects Portuguese.
+The demo recreates `.demo/` from scratch on every run (7 Personas, the derived “No persona” view, 29 sites, 29 fictional Profiles, 2 Scripts, and the fake `uBlock Origin` Add-on), with a `firefoxpwa` stub on `PATH`. It neither reads nor writes real data and aborts if port `8766` is busy. English data is the default; `--lang=pt-BR` selects Portuguese.
 
 ---
 
