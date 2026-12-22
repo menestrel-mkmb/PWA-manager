@@ -333,11 +333,17 @@ def reinstall_event(event_id: str) -> dict:
             publish_config()
             set_reconcile_pending(True)
             sync["changed"] = True
-    # Marca o evento como reinstalado (histórico permanece visível)
-    event["resolved"] = True
-    event["reinstalled_app_id"] = app_id
-    event["reinstalled_at"] = _now()
-    save_events(items)
+    # Relê o histórico: `sync_runtime_sites()` acabou de anexar o evento
+    # `added` do novo app_id e ele não pode ser perdido pelo save.
+    latest = load_events()
+    target = next((e for e in latest if e.get("id") == event_id), None)
+    if target is None:
+        target = dict(event)
+        latest.append(target)
+    target["resolved"] = True
+    target["reinstalled_app_id"] = app_id
+    target["reinstalled_at"] = _now()
+    save_events(latest)
     return {
         "status": "reinstalled",
         "app_id": app_id,

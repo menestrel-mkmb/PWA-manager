@@ -94,9 +94,13 @@ def test_reinstall_event_same_profile_restores_personas(app_env, tmp_path, monke
         ).fetchall()
     assert site["name"] == "Sumiu" and site["profile_id"] == "P1"
     assert [r["persona_id"] for r in links] == ["p"]
-    stored = next(e for e in load_events() if e["id"] == ev["id"])
+    events = load_events()
+    stored = next(e for e in events if e["id"] == ev["id"])
     assert stored["resolved"] is True
     assert stored["reinstalled_app_id"] == "NOVOID"
+    assert any(
+        e["kind"] == "added" and e["app_id"] == "NOVOID" for e in events
+    ), "evento added do PWA reinstalado foi perdido"
 
 
 async def test_events_api_list_dismiss_and_reinstall_errors(client, api_env):
