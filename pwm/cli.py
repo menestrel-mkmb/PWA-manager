@@ -1141,7 +1141,7 @@ def addon_export(
         help=cli_tr("cli.option.addon.output.help"),
     ),
 ):
-    """Exporta a config do addon (storage.local) como envelope JSON."""
+    """Exporta a config do addon (storage.local + storage.sync) em JSON."""
     _ensure_db_key()
     import json
 
@@ -1161,7 +1161,7 @@ def addon_export(
     path.write_text(text + "\n", encoding="utf-8")
     skipped = envelope["skipped"]
     console.print(
-        f"[green]✅ {cli_tr('cli.addon.exported', keys=len(envelope['keys']), skipped=len(skipped))}[/] -> {path}"
+        f"[green]✅ {cli_tr('cli.addon.exported', keys=len(envelope['keys']) + len(envelope.get('sync_keys', {})), skipped=len(skipped))}[/] -> {path}"
     )
 
 

@@ -10,6 +10,7 @@ ADDON = "uBlock0@raymondhill.net"
 UUID = "dd5233b1-0c93-4963-ae82-7d66cec583c7"
 PROFILE = "01KVATX7SSE5Z7Z0T58RSPB0E3"
 DB_NAME = "3647222921wleabcEoxlt-eengsairo.sqlite"
+SYNC_DB_NAME = "storage-sync-v2.sqlite"
 
 
 def encode_clone(value):
@@ -124,3 +125,18 @@ def _store_hash(store: Path) -> str:
 
 def store_hash(store: Path) -> str:
     return _store_hash(store)
+
+
+def _make_sync_db(profile_dir: Path, addon_id: str, data: dict, counter: int = 1) -> Path:
+    """Fixture do storage.sync: `<profile>/storage-sync-v2.sqlite`."""
+    path = profile_dir / SYNC_DB_NAME
+    con = sqlite3.connect(path)
+    con.executescript(addons._SYNC_SCHEMA)
+    con.execute(
+        "INSERT OR REPLACE INTO storage_sync_data"
+        " (ext_id, data, sync_change_counter) VALUES (?, ?, ?)",
+        (addon_id, json.dumps(data, ensure_ascii=False), counter),
+    )
+    con.commit()
+    con.close()
+    return path
