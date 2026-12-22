@@ -18,7 +18,7 @@ Subconjunto de valores decodificado/encodado: `string`, `number`, `bool`, `null`
 
 ### `FORMAT` / `FORMAT_VERSION`
 
-- **@purpose** Identidade do envelope (`"pwm-addon-storage"` / `1`); `_validate_envelope` rejeita qualquer par diferente — mesmo contrato em `export_addon` e `import_addon`.
+- **@purpose** Identidade do envelope (`"pwm-addon-storage"` / v2); `LEGACY_FORMAT_VERSIONS = (1,)` continua aceito; `_validate_envelope` rejeita versões desconhecidas — mesmo contrato em `export_addon` e `import_addon`. O v2 separa as áreas `keys` (`storage.local`) e `sync_keys` (`storage.sync`, lido de `storage-sync-v2.sqlite`) e marca `skipped` (`cache-blob`, `unsupported-clone`, `sync-unreadable`).
 
 ### `STORE_NAME`
 
@@ -26,7 +26,7 @@ Subconjunto de valores decodificado/encodado: `string`, `number`, `bool`, `null`
 
 ### `CACHE_PREFIXES`
 
-- **@purpose** Prefixos de chave considerados cache (`("/cache/", "/filters/")`): inline ou blob externo — o addon rebaixa/recompila esses dados, então não vão para o envelope.
+- **@purpose** Prefixos de chave considerados cache (`("/cache/", "/filters/")`): inline ou blob externo — o addon rebaixa/recompila esses dados, então não vão para o envelope (v2 inclui `storage-sync-v2.sqlite`, linha JSON, além de `storage.local`).
 
 ### `HISTORY_LIMIT`
 
@@ -144,15 +144,15 @@ Arquivo único: `DATA_DIR/addon-state.json`, mapa por chave `<profile_id>|<addon
 ### `guard_profile(profile_id: str) -> Path`
 
 - **@purpose** Garante perfil real utilizável antes de qualquer operação.
-- **@contract** outputs: diretório do perfil; errors: `AddonError` — perfil ausente/criptografado, ou perfil em uso (mensagem pede fechar o PWA).
-- **@constraints** Perfil criptografado tem detecção pela existência do `.aes` irmão.
+- **@contract** inputs: `profile_id`, `require_closed=True` (default); outputs: diretório do perfil; errors: `AddonError` — perfil ausente/criptografado, ou perfil em uso quando `require_closed=True`.
+- **@constraints** Escrita direta no perfil (captura/injeção/rollback/seed) exige PWA fechado (`require_closed=True`); instalação por diálogo/policy usa `require_closed=False` e aceita PWA aberto. Perfil criptografado/selado tem detecção pela existência do `.lock.aes` irmão.
 
 ### `export_addon(addon_id: str, profile_id: str | None = None) -> dict`
 
 - **@purpose** Lê o store do addon e monta o envelope.
-- **@contract** inputs: id do addon; sem `profile_id`, a lookup localiza perfis com o addon — se em mais de um perfil, erro pede perfil explícito; outputs: envelope `{"format", "version", "addon_id", "addon_name", "source_profile", "captured_at", "keys": {...}, "skipped": [{"key", "reason"}]}`; errors: `AddonError` — addon não encontrado, múltiplos perfis, perfil indisponível, store ausente, clone ilegível.
+- **@contract** inputs: id do addon; sem `profile_id`, a lookup localiza perfis com o addon — se em mais de um perfil, erro pede perfil explícito; outputs: envelope `{"format", "version": 2, "addon_id", "addon_name", "source_profile", "captured_at", "keys": {...}, "sync_keys": {...}, "skipped": [{"key", "reason"}]}`; errors: `AddonError` — addon não encontrado, múltiplos perfis, perfil indisponível, store ausente, clone ilegível.
 - **@sideEffects** Persiste o envelope (`persist_envelope`) e registra o estado (`exported` ou `exported (partial)`).
-- **@constraints** Chaves com prefixo `CACHE_PREFIXES` ou blob externo vão para `skipped` com `reason=CACHE_REASON` (`"cache-blob"`) e não entram em `keys`.
+- **@constraints** Chaves com prefixo `CACHE_PREFIXES` ou blob externo vão para `skipped` com `reason=CACHE_REASON` (`"cache-blob"`); clones fora do subconjunto viram `unsupported-clone`; `storage-sync-v2.sqlite` ilegível vira `sync-unreadable` — nenhum dos três entra nas áreas do envelope.
 - **@example**
 
 ```python
