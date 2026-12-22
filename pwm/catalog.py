@@ -101,7 +101,8 @@ def restorable_sites(candidate_ids) -> set[str]:
     Sinal de que a entrada saiu por suspensão do manager (que mexe só no
     `config.json`, preservando `.desktop`/`.deskcrypt` e o profile) e não por
     um `firefoxpwa site uninstall` (que apaga o launcher). São os que
-    `apply_catalog` reconstrói — logo, **não** são `stale_site`.
+    `apply_catalog` reconstrói — logo, não são remoção externa (o runtime
+    sync cuida de remoções sem rastro).
     """
     from pwm.desktop import find_desktop
 
@@ -191,7 +192,7 @@ def _extend_backup(
 
     Sem isso, um site instalado DEPOIS do snapshot único do backup (F11-D6)
     que fosse suspenso sairia do catálogo sem deixar rastro: a reativação
-    não o encontrava e `suspended_sites()` não o conhecia → `stale_site`
+    não o encontrava e `suspended_sites()` não o conhecia → remoção externa
     falso (Fase 12, incidente 2026-09-24).
     """
     full = load_catalog(bak) if bak and bak.exists() else {}
@@ -374,7 +375,7 @@ def catalog_drift(expected_inactive) -> list[str]:
 def suspended_sites() -> set[str]:
     """App IDs removidos pelo lock: presentes no backup, ausentes no atual.
 
-    Usado para não confundir site suspenso intencionalmente com `stale_site`.
+    Usado para distinguir suspensão intencional de remoção externa.
     """
     bak = backup_path()
     if not bak or not bak.exists():

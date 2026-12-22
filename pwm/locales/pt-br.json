@@ -364,7 +364,7 @@
   "maintenance.lost": "Lock de manutenção perdido; tente de novo.",
   "personas.all_delete": "A visão 'sem persona' não pode ser excluída.",
   "personas.all_rename": "A visão 'sem persona' não pode ser renomeada.",
-  "personas.all_sites_managed": "A visão 'sem persona' é derivada automaticamente dos sites sem vínculo.",
+  "personas.all_sites_managed": "A visão 'sem persona' é derivada dos sites sem vínculo.",
   "personas.format_unknown": "Formato desconhecido: {format}.",
   "personas.id.duplicate": "ID duplicado no arquivo: {id}.",
   "personas.invalid_request": "Dados de persona inválidos.",
