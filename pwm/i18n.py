@@ -45,7 +45,7 @@ def _split_accept_language(header: str) -> list[tuple[float, str]]:
                 except ValueError:
                     quality = 0.0
         lang = normalize_lang(pieces[0])
-        if lang:
+        if lang and quality > 0:
             choices.append((quality, lang))
     return choices
 

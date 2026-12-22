@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 from pwm.db import get_connection, get_runtime_state
 from pwm.logging_config import get_logger
+from pwm.progress import Progress
 
 log = get_logger("effective")
 
@@ -94,15 +95,22 @@ def _start_apply_marker(total: int) -> None:
         "since": _dt.datetime.now(_dt.UTC).isoformat(),
         "current": 0,
         "total": total,
-        "message": "Starting reconciliation...",
+        "message_key": "progress.starting",
+        "params": {},
     })
 
 
-def _tick_apply_marker(current: int, message: str) -> None:
+def _tick_apply_marker(current: int, event: Progress) -> None:
     from pwm.db import set_runtime_state
 
     marker = get_runtime_state(APPLY_PROGRESS_KEY) or {}
-    marker.update({"current": current, "message": message, "running": True})
+    marker.update({
+        "current": current,
+        "message_key": event.key,
+        "params": dict(event.params),
+        "running": True,
+    })
+    marker.pop("message", None)
     set_runtime_state(APPLY_PROGRESS_KEY, marker)
 
 
@@ -163,8 +171,10 @@ def _finish_apply_marker(
     if ok and not stable:
         marker.update({
             "running": True,
-            "message": "Changes detected — replanning...",
+            "message_key": "progress.replanning_plain",
+            "params": {},
         })
+        marker.pop("message", None)
     else:
         marker.update({
             "running": False,
@@ -478,11 +488,11 @@ def apply_state(
             done = 0
             _start_apply_marker(total)
 
-            def _progress(message: str, extra: dict | None = None) -> None:
+            def _progress(event: Progress, extra: dict | None = None) -> None:
                 nonlocal done
                 if progress_cb:
-                    progress_cb(done, total, message, extra)
-                _tick_apply_marker(done, message)
+                    progress_cb(done, total, event, extra)
+                _tick_apply_marker(done, event)
                 done += 1
 
             # Em modo instalação inactive_profiles/inactive_sites são vazios,
@@ -516,7 +526,9 @@ def apply_state(
                     if apply_generation() != gen_start:
                         break
                     meta = _profile_meta(state, pid)
-                    _progress(f"Encrypting {meta['label']}...", {
+                    _progress(Progress(
+                        "progress.encrypting", {"label": meta["label"]}
+                    ), {
                         "profile_id": pid,
                         "action": "encrypt",
                         "label": meta["label"],
@@ -541,7 +553,9 @@ def apply_state(
                     if apply_generation() != gen_start:
                         break
                     meta = _profile_meta(state, pid)
-                    _progress(f"Decrypting {meta['label']}...", {
+                    _progress(Progress(
+                        "progress.decrypting", {"label": meta["label"]}
+                    ), {
                         "profile_id": pid,
                         "action": "decrypt",
                         "label": meta["label"],
@@ -664,8 +678,11 @@ def converge_state(
         if apply_generation() == gen_start:
             break  # estado estável: nenhuma mutação durante a rodada
         if progress_cb:
-            progress_cb(0, 0, f"Changes detected — replanning (round {rounds + 1})...",
-                        {"action": "replan", "iter": rounds + 1})
+            progress_cb(
+                0, 0,
+                Progress("progress.replanning", {"round": rounds + 1}),
+                {"action": "replan", "iter": rounds + 1},
+            )
     merged.rounds = rounds
     _write_last_apply(merged, True)
     log.info("converge_state: %d round(s), locked=%d, unlocked=%d",
@@ -693,7 +710,7 @@ def retry_pending(
 def lock_all(
     vault_key: bytes,
     force: bool = False,
-    progress_cb: Callable[[int, int, str], None] | None = None,
+    progress_cb: Callable[[int, int, Progress], None] | None = None,
     deadline_seconds: float | None = None,
 ) -> dict:
     """Encerramento de sessão: criptografa TODOS os profiles reais e oculta o menu.
@@ -731,7 +748,7 @@ def lock_all(
 def _lock_all_locked(
     vault_key: bytes,
     force: bool = False,
-    progress_cb: Callable[[int, int, str], None] | None = None,
+    progress_cb: Callable[[int, int, Progress], None] | None = None,
     deadline_seconds: float | None = None,
 ) -> dict:
     """Corpo do lock global (caller segura `profile_ops()`).
@@ -757,11 +774,16 @@ def _lock_all_locked(
         if deadline_seconds is not None and time.monotonic() - start > deadline_seconds:
             results["skipped"].append({"id": pid, "reason": "deadline"})
             if progress_cb:
-                progress_cb(i, total, f"Deadline reached — skipping {pid}")
+                progress_cb(
+                    i, total,
+                    Progress("progress.deadline_skipped", {"label": pid}),
+                )
             continue
 
         if progress_cb:
-            progress_cb(i, total, f"Encrypting {pid}...")
+            progress_cb(
+                i, total, Progress("progress.encrypting", {"label": pid})
+            )
         try:
             res = lock_profile(pid, vault_key, force=force)
         except Exception as e:  # noqa: BLE001 — batch: reporta por perfil

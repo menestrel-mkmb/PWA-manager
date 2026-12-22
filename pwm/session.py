@@ -16,10 +16,11 @@ from pwm.db import set_runtime_state
 from pwm.logging_config import get_logger
 from pwm.oplock import OpLockTimeout, profile_ops
 from pwm.profiles import CACHE_DIRS, clean_cache
+from pwm.progress import Progress
 
 log = get_logger("session")
 
-ProgressCallback = Callable[[int, int, str], None]  # current, total, message
+ProgressCallback = Callable[[int, int, Progress], None]  # current, total, event
 
 # Marcadores de profile em uso: `.parentlock` (Firefox real) + legados
 LOCK_MARKERS = (".parentlock", "lock", ".lock")
@@ -662,16 +663,19 @@ def secure_lock(
 
             if deadline_seconds is not None and time.monotonic() - start > deadline_seconds:
                 if progress_cb:
-                    progress_cb(i, total, f"Deadline reached — skipping {profile_id}")
+                    progress_cb(
+                        i, total,
+                        Progress("progress.deadline_skipped", {"label": profile_id}),
+                    )
                 results["skipped"].append({
                     "id": profile_id,
                     "reason": "deadline",
                 })
                 continue
 
-            msg = f"Encrypting {profile_id}..."
+            event = Progress("progress.encrypting", {"label": profile_id})
             if progress_cb:
-                progress_cb(i, total, msg)
+                progress_cb(i, total, event)
 
             try:
                 # Verifica se perfil está em uso (parentlock/lock reais do Firefox)

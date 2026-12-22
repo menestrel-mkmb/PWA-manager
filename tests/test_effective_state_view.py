@@ -363,7 +363,8 @@ async def test_status_localizes_durable_apply_progress(client, api_env):
             "running": True,
             "current": 1,
             "total": 3,
-            "message": "Encrypting Trabalho...",
+            "message_key": "progress.encrypting",
+            "params": {"label": "Trabalho"},
         },
     )
     assert await status("en-US") == "Encrypting Trabalho..."
@@ -371,18 +372,19 @@ async def test_status_localizes_durable_apply_progress(client, api_env):
 
     set_runtime_state(
         "apply_progress",
-        {"running": True, "message": "Starting reconciliation..."},
+        {"running": True, "message_key": "progress.starting", "params": {}},
     )
     assert await status("en-US") == "Starting reconciliation..."
     assert await status("pt-BR") == "Iniciando reconciliação..."
 
     set_runtime_state(
         "apply_progress",
-        {"running": True, "message": "Changes detected — replanning..."},
+        {"running": True, "message_key": "progress.replanning_plain", "params": {}},
     )
     assert await status("en-US") == "Changes detected — replanning..."
     assert await status("pt-BR") == "Mudanças detectadas — replanejando..."
 
+    # Marcador legado (texto cru persistido antes do refactor) passa intacto.
     set_runtime_state(
         "apply_progress",
         {"running": True, "message": "custom progress"},

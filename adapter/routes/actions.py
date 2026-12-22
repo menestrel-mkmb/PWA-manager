@@ -9,10 +9,10 @@ from adapter.dependencies import get_aes_key, get_current_session, get_session_s
 from adapter.errors import ApiError
 from adapter.session_store import SecureSessionStore
 from pwm import oplock
-from pwm.i18n import resolve_lang, tr, tr_map
+from pwm.i18n import resolve_lang, tr
 from pwm.logging_config import get_logger
 from pwm.oplock import OpLockTimeout
-from pwm.progress import progress_key
+from pwm.progress import Progress, localize
 from pwm.session import restore_all, restore_many
 
 log = get_logger("actions")
@@ -24,19 +24,17 @@ DELETE_COOKIE_HEADER = "pwm_session=; Max-Age=0; Path=/; HttpOnly; SameSite=stri
 def _progress_payload(
     current: int,
     total: int,
-    message: str,
+    event: Progress | str,
     extra: dict | None,
     lang: str,
 ) -> dict:
-    payload = {"current": current, "total": total}
-    mapped = progress_key(message)
-    if mapped:
-        key, params = mapped
-        payload["message_key"] = key
-        payload["params"] = params
-        payload["message"] = tr_map(key, lang, params)
+    payload: dict = {"current": current, "total": total}
+    if isinstance(event, Progress):
+        payload["message_key"] = event.key
+        payload["params"] = dict(event.params)
+        payload["message"] = localize(event, lang)
     else:
-        payload["message"] = message
+        payload["message"] = event
     if extra:
         payload.update(extra)
     return payload
@@ -178,9 +176,10 @@ async def apply_effective_sse(
         # `extra` ({profile_id, action, label}) vira parte do payload: a UI
         # loga nome humano e atualiza a aba Resultante a cada perfil.
         def sync_progress(
-            current: int, total: int, msg: str, extra: dict | None = None
+            current: int, total: int, event: Progress | str,
+            extra: dict | None = None,
         ) -> None:
-            payload = _progress_payload(current, total, msg, extra, lang)
+            payload = _progress_payload(current, total, event, extra, lang)
             queue.put_nowait(("progress", payload))
 
         from pwm.effective import converge_state
@@ -265,11 +264,13 @@ async def secure_lock_sse(
         queue: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
 
         # Callback síncrono -> bridge para async queue (thread-safe via loop)
-        def sync_progress(current: int, total: int, msg: str) -> None:
+        def sync_progress(
+            current: int, total: int, event: Progress | str
+        ) -> None:
             queue.put_nowait(
                 (
                     "progress",
-                    _progress_payload(current, total, msg, None, lang),
+                    _progress_payload(current, total, event, None, lang),
                 )
             )
 

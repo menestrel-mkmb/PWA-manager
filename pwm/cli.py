@@ -20,8 +20,9 @@ from pwm.config import ENV_FILE, ensure_directories, get_settings
 from pwm.crypto import decrypt_profile, encrypt_profile
 from pwm.db import initialize_db
 from pwm.errors import PwmError
+from pwm.i18n import tr_map
 from pwm.logging_config import get_logger, setup_logging
-from pwm.progress import localize_progress
+from pwm.progress import Progress
 from pwm.recovery import run_full_scan
 
 bootstrap_argv_lang()
@@ -671,10 +672,12 @@ def lock(
         ).encode()
         key = derive_vault_key(pwd)
 
-    def progress(current: int, total: int, msg: str) -> None:
-        console.print(
-            f"[{current + 1}/{total}] {localize_progress(msg, cli_lang())}"
+    def progress(current: int, total: int, event: Progress | str) -> None:
+        text = (
+            tr_map(event.key, cli_lang(), event.params)
+            if isinstance(event, Progress) else event
         )
+        console.print(f"[{current + 1}/{total}] {text}")
 
     results = lock_all(key, progress_cb=progress, force=force, deadline_seconds=timeout)
 
