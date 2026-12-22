@@ -943,6 +943,25 @@ def test_personas_catalog_view() -> None:
     assert not NATIVE_DIALOG.search(src), "diálogo nativo em PersonasView.js"
 
 
+def test_derived_all_persona_label_visible() -> None:
+    """Visão derivada 'all' (sem linha no DB) aparece rotulada no catálogo e
+    na sidebar, com descrição explícita do papel dinâmico."""
+    catalog = PERSONAS_VIEW.read_text(encoding="utf-8")
+    sidebar = (UI / "components" / "PersonaSidebar.js").read_text(encoding="utf-8")
+    for src in (catalog, sidebar):
+        assert 't("personas.unassigned")' in src, "visão All sem rótulo"
+        assert 'p.id === "all"' in src, "visão derivada all fora do seletor"
+    assert 'v-if="all"' in catalog, "card da visão all não renderizado"
+    pt = _locale("pt-br.json")
+    en = _locale("en-us.json")
+    assert pt["personas.unassigned"] == "Sem persona (All)"
+    assert en["personas.unassigned"] == "No persona (All)"
+    assert pt["personas.allTitle"] == "PWAs sem persona (All)"
+    assert en["personas.allTitle"] == "PWAs without a persona (All)"
+    assert "All" in pt["personas.allDescription"]
+    assert "All" in en["personas.allDescription"]
+
+
 def test_personas_backup_actions() -> None:
     """Backup portátil de personas (docs/plans/personas-backup.md): store
     exportPersonas/importPersonas + catálogo com dropdown Vue puro (o
