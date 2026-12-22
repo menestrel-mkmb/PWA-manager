@@ -1,7 +1,8 @@
 // Aba Add-ons (docs/addons-ui-v2.md): detalhe do add-on em DOIS GRUPOS —
 // "Instalado" (captura por linha → injetar config) e "Não instalado"
 // (instalação D14: modo padrão = diálogo 1-a-1 no Gecko; modo silencioso =
-// policy temporária com consentimento). A linha só migra de grupo com prova
+// policy temporária com consentimento; o seletor global vive em
+// Configuração → Geral). A linha só migra de grupo com prova
 // em disco (uuid no prefs) — nunca por mutação de memória. Rollback de seed
 // legado segue (uninstall); pendentes de install têm Cancelar.
 // Estados: never | installed | awaiting | cancelled | exported | verified |
@@ -286,26 +287,6 @@ export default {
                 return false;
             }
             return true;
-        }
-
-        async function toggleMode(mode) {
-            await store.syncAddonInstallMode();
-            if (mode === store.addonInstallMode) return;
-            if (mode === "dialog") {
-                try {
-                    await store.setAddonInstallMode("dialog");
-                } catch (e) {
-                    store.pushToast(t("addons.toast.modeFailed", { error: e.message }), "danger");
-                }
-                return;
-            }
-            if (await consentSilent()) {
-                try {
-                    await store.setAddonInstallMode("silent");
-                } catch (e) {
-                    store.pushToast(t("addons.toast.modeFailed", { error: e.message }), "danger");
-                }
-            }
         }
 
         function syncRows() {
@@ -605,7 +586,7 @@ export default {
             selectAddon, closeDetail, cardSummary, installedCount,
             captureRow, injectRow,
             injectSelectedInstalled,
-            toggleMode, reopenDetailStatus,
+            reopenDetailStatus,
             installDialogRow, installDialogSelected,
             installSilentRow, installSilentSelected,
             cancelRowPending,
@@ -628,29 +609,6 @@ export default {
                      :empty="!store.addonsList.length"
                      empty-icon="bi-puzzle"
                      :empty-text="t('addons.empty')">
-          <template #tools>
-            <!-- Modo global de instalação vive no catálogo, como os toggles
-                 globais de Personas (evita duplicata no detalhe). -->
-            <div class="btn-group btn-group-sm" role="group"
-                 :aria-label="t('addons.mode.aria')">
-              <button type="button"
-                      class="btn"
-                      :class="store.addonInstallMode === 'dialog'
-                          ? 'btn-success' : 'btn-outline-success'"
-                      :title="t('addons.mode.dialogTitle')"
-                      @click="toggleMode('dialog')">
-                <i class="bi bi-window-dock me-1"></i>{{ t("addons.mode.dialog") }}
-              </button>
-              <button type="button"
-                      class="btn"
-                      :class="store.addonInstallMode === 'silent'
-                          ? 'btn-warning' : 'btn-outline-warning'"
-                      :title="t('addons.mode.silentTitle')"
-                      @click="toggleMode('silent')">
-                <i class="bi bi-shield-lock me-1"></i>{{ t("addons.mode.silent") }}
-              </button>
-            </div>
-          </template>
           <div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3">
             <div class="col" v-for="a in store.sortedAddons" :key="a.addon_id">
               <button type="button"
@@ -902,7 +860,7 @@ export default {
                 <template v-if="p.state !== 'awaiting'">
                   <button v-if="store.addonInstallMode === 'dialog'"
                           class="btn btn-sm btn-outline-primary"
-                          :disabled="running || p.in_use || p.archived"
+                          :disabled="running || p.archived"
                           @click="installDialogRow(p)">
                     <i class="bi bi-window-dock me-1"></i>
                     {{ t("addons.installOne") }}

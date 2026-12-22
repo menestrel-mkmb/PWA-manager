@@ -1,8 +1,8 @@
 // Catálogo de personas (docs/plans/normalize-ui.md, D3/D4/D9): página inicial
-// da seção — toggle "Cifra ao sair" + botão Novo no
-// header, separador, e a zona dinâmica (balde All destacado + personas A→z,
-// cada uma com checkbox de ativar/desativar — D1). Clique no card entra na
-// página interna da persona. Ações de backup (docs/plans/personas-backup.md):
+// da seção — botão Novo no header, separador, e a zona dinâmica (visão "sem
+// persona" derivada + personas A→z, cada uma com checkbox de ativar/desativar
+// — D1). Clique no card entra na página interna da persona. Ações de backup
+// (docs/plans/personas-backup.md):
 // dropdown "Exportar" (Vue puro — o bootstrap.bundle JS não está carregado,
 // só o CSS) + "Importar" com file input escondido.
 import { computed, onMounted, onUnmounted, ref } from "vue";
@@ -10,11 +10,10 @@ import { useDashboardStore } from "../stores/dashboard.js";
 import { useDialogStore } from "../stores/dialog.js";
 import { t } from "../lib/i18n.js";
 import CatalogView from "./CatalogView.js";
-import LockOnLogoutToggle from "./LockOnLogoutToggle.js";
 
 export default {
     name: "PersonasView",
-    components: { CatalogView, LockOnLogoutToggle },
+    components: { CatalogView },
     setup() {
         const store = useDashboardStore();
         const dialog = useDialogStore();
@@ -92,10 +91,6 @@ export default {
                    :empty="!store.personas.length"
                    empty-icon="bi-people"
                    :empty-text="t('personas.empty')">
-        <template #tools>
-          <LockOnLogoutToggle />
-        </template>
-
         <template #actions>
           <button class="btn btn-sm btn-primary" @click="create">
             <i class="bi bi-plus-lg me-1"></i>{{ t("personas.new") }}
@@ -134,14 +129,14 @@ export default {
         </template>
 
         <div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3 persona-grid">
-          <!-- Balde All: fixo/destacado, sem ações destrutivas -->
+          <!-- Visão derivada "sem persona": fixa, sem ações destrutivas -->
           <div class="col" v-if="all">
             <div class="card persona-card h-100 border-secondary"
-                 :title="all.name" @click="open(all.id)">
+                 :title="t('personas.unassigned')" @click="open(all.id)">
               <div class="card-body">
                 <div class="d-flex justify-content-between align-items-start gap-2">
                   <h6 class="card-title mb-1 text-truncate">
-                    <i class="bi bi-infinity me-1"></i>{{ all.name }}
+                    <i class="bi bi-infinity me-1"></i>{{ t("personas.unassigned") }}
                   </h6>
                   <div class="d-flex align-items-center gap-2 flex-shrink-0">
                     <span class="badge bg-secondary">{{ siteCount(all) }}</span>

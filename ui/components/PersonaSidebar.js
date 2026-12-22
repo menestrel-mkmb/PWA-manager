@@ -1,5 +1,5 @@
 // Sidebar de personas normalizada (docs/plans/normalize-ui.md, D6): entradas
-// fixas Catálogo · Estado atual · All → separador → personas A→z com
+// fixas Catálogo · Estado atual · Sem persona → separador → personas A→z com
 // checkbox de ativar/desativar (D1). O CRUD (novo/renomear/editar/excluir)
 // vive no catálogo e na página interna da persona.
 import { computed } from "vue";
@@ -60,7 +60,7 @@ export default {
                :class="{ active: store.personaPage === 'lista' && store.activePersonaId === all.id }"
                @click="store.selectPersona(all.id)">
             <i class="bi bi-infinity"></i>
-            <span class="persona-name">{{ all.name }}</span>
+            <span class="persona-name">{{ t("personas.unassigned") }}</span>
             <span class="badge bg-secondary">{{ (all.site_ids || []).length }}</span>
           </div>
         </template>

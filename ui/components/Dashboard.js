@@ -10,7 +10,9 @@ import AddonsSidebar from "./AddonsSidebar.js";
 import AppChecklist from "./AppChecklist.js";
 import ActionLog from "./ActionLog.js";
 import SecureLockBtn from "./SecureLockBtn.js";
-import LockOnLogoutToggle from "./LockOnLogoutToggle.js";
+import ConfigSidebar from "./ConfigSidebar.js";
+import ConfigGeneralView from "./ConfigGeneralView.js";
+import ConfigProfilesView from "./ConfigProfilesView.js";
 import PendingPanel from "./PendingPanel.js";
 import ResultanteView from "./ResultanteView.js";
 import PersonasView from "./PersonasView.js";
@@ -25,9 +27,9 @@ export default {
     name: "Dashboard",
     components: {
         PersonaSidebar, ScriptsSidebar, AddonsSidebar, AppChecklist, ActionLog,
-        SecureLockBtn, LockOnLogoutToggle, PendingPanel,
-        ResultanteView, PersonasView, ScriptsView, AddonsView, Toaster,
-        ChangePasswordWizard, LocaleSwitch, AppActions,
+        SecureLockBtn, ConfigSidebar, ConfigGeneralView, ConfigProfilesView,
+        PendingPanel, ResultanteView, PersonasView, ScriptsView, AddonsView,
+        Toaster, ChangePasswordWizard, LocaleSwitch, AppActions,
     },
     setup() {
         const auth = useAuthStore();
@@ -147,6 +149,9 @@ export default {
             store.mainTab = name;
             if (name === "scripts") store.loadScripts();
             if (name === "addons") store.loadAddons();
+            if (name === "config" && store.configPage === "perfis") {
+                store.loadRuntimeProfiles();
+            }
             if (name === "personas" && store.personaPage === "estado") {
                 store.loadResultante();
             }
@@ -336,34 +341,26 @@ export default {
             </li>
             <li class="nav-item">
               <button class="nav-link py-1"
-                      :class="{ active: store.mainTab === 'seguranca' }"
-                      @click="selectTab('seguranca')">{{ t("nav.security") }}</button>
+                      :class="{ active: store.mainTab === 'config' }"
+                      @click="selectTab('config')">{{ t("nav.config") }}</button>
             </li>
           </ul>
         </template>
 
         <!-- Body -->
         <div class="body">
-          <!-- Sidebar inteligente desktop: a lista muda com a seção ativa
-               (Segurança é um wizard full-width, sem sidebar) -->
+          <!-- Sidebar inteligente desktop: a lista muda com a seção ativa -->
           <div class="sidebar" :class="{ collapsed: !sidebarOpen }"
-               v-if="!isCompact && store.mainTab !== 'seguranca'">
+               v-if="!isCompact">
             <PersonaSidebar v-if="store.mainTab === 'personas'" />
             <ScriptsSidebar v-else-if="store.mainTab === 'scripts'" />
-            <AddonsSidebar v-else />
+            <AddonsSidebar v-else-if="store.mainTab === 'addons'" />
+            <ConfigSidebar v-else />
           </div>
 
           <!-- Main -->
           <div class="main-area">
             <div class="content-card d-flex flex-column" style="overflow:hidden;">
-              <!-- Toolbar de EDIÇÃO: exceção à regra D3 (normalize-ui) —
-                   o toggle de cifra ao sair vive no header do catálogo de
-                   personas; em modo edição só há esta página. -->
-              <div v-if="store.mainTab === 'personas' && store.currentMode === 'edit'"
-                   class="px-3 py-2 border-bottom d-flex align-items-center gap-3 flex-shrink-0">
-                <LockOnLogoutToggle />
-              </div>
-
               <!-- Subnavegação inline de Personas no compacto (D5) -->
               <div v-if="isCompact && store.mainTab === 'personas'
                         && store.personaPage !== 'lista'
@@ -385,6 +382,31 @@ export default {
                 </div>
               </div>
 
+              <!-- Subnavegação inline de Configuração no compacto -->
+              <div v-if="isCompact && store.mainTab === 'config'"
+                   class="persona-subnav px-3 py-2 border-bottom flex-shrink-0">
+                <div class="pwm-segmented" role="group" :aria-label="t('nav.config')">
+                  <button type="button"
+                          :class="{ active: store.configPage === 'geral' }"
+                          :aria-pressed="store.configPage === 'geral' ? 'true' : 'false'"
+                          @click="store.selectConfigPage('geral')">
+                    <i class="bi bi-sliders"></i>{{ t("config.general") }}
+                  </button>
+                  <button type="button"
+                          :class="{ active: store.configPage === 'perfis' }"
+                          :aria-pressed="store.configPage === 'perfis' ? 'true' : 'false'"
+                          @click="store.selectConfigPage('perfis')">
+                    <i class="bi bi-person-badge"></i>{{ t("config.profiles") }}
+                  </button>
+                  <button type="button"
+                          :class="{ active: store.configPage === 'senhas' }"
+                          :aria-pressed="store.configPage === 'senhas' ? 'true' : 'false'"
+                          @click="store.selectConfigPage('senhas')">
+                    <i class="bi bi-key"></i>{{ t("config.passwords") }}
+                  </button>
+                </div>
+              </div>
+
               <div class="flex-grow-1 overflow-hidden" style="min-height:0;">
                 <AppChecklist
                   v-if="store.currentMode === 'edit' ||
@@ -395,11 +417,17 @@ export default {
                   v-else-if="store.mainTab === 'personas' && store.personaPage === 'estado'" />
                 <ScriptsView v-else-if="store.mainTab === 'scripts'" />
                 <AddonsView v-else-if="store.mainTab === 'addons'" />
-                <ChangePasswordWizard v-else-if="store.mainTab === 'seguranca'" />
+                <ConfigGeneralView
+                  v-else-if="store.mainTab === 'config' && store.configPage === 'geral'" />
+                <ConfigProfilesView
+                  v-else-if="store.mainTab === 'config' && store.configPage === 'perfis'" />
+                <ChangePasswordWizard
+                  v-else-if="store.mainTab === 'config' && store.configPage === 'senhas'" />
               </div>
 
-              <!-- Log de atividade embutido na aba Segurança (D9) -->
-              <div v-if="store.mainTab === 'seguranca'" class="security-log-panel">
+              <!-- Log de atividade embutido em Configuração → Trocar senhas (D9) -->
+              <div v-if="store.mainTab === 'config' && store.configPage === 'senhas'"
+                   class="security-log-panel">
                 <div class="security-log-bar">
                   <button type="button" class="security-log-toggle"
                           :aria-expanded="logOpen ? 'true' : 'false'"
@@ -458,11 +486,11 @@ export default {
                 <span>{{ t("nav.addons") }}</span>
               </button>
               <button type="button" class="compact-nav-item"
-                      :class="{ active: store.mainTab === 'seguranca' }"
-                      :aria-current="store.mainTab === 'seguranca' ? 'page' : null"
-                      @click="selectTab('seguranca')">
-                <i class="bi bi-shield-lock"></i>
-                <span>{{ t("nav.security") }}</span>
+                      :class="{ active: store.mainTab === 'config' }"
+                      :aria-current="store.mainTab === 'config' ? 'page' : null"
+                      @click="selectTab('config')">
+                <i class="bi bi-gear"></i>
+                <span>{{ t("nav.config") }}</span>
               </button>
             </div>
           </nav>

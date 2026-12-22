@@ -88,6 +88,12 @@ export const useDashboardStore = defineStore("dashboard", () => {
     // personas com Novo + toggles); 'estado' = Resultante; 'lista' = página
     // interna da persona (instalados / modo edição).
     const personaPage = ref("catalogo"); // "catalogo" | "estado" | "lista"
+    // Página dentro da seção Configuração (Geral · Perfis · Trocar senhas).
+    const configPage = ref("geral"); // "geral" | "perfis" | "senhas"
+    // Perfis reais do runtime + histórico recente de mudanças (sync).
+    const runtimeProfiles = ref([]);
+    const syncEvents = ref([]);
+    const runtimeProfilesLoading = ref(false);
 
     // Log
     const log = ref([]);
@@ -248,6 +254,10 @@ export const useDashboardStore = defineStore("dashboard", () => {
         currentMode.value = "runtime";
         mainTab.value = "personas";
         personaPage.value = "catalogo";
+        configPage.value = "geral";
+        runtimeProfiles.value = [];
+        syncEvents.value = [];
+        runtimeProfilesLoading.value = false;
         reconcilePending.value = false;
         firefoxpwaOk.value = true;
         activity.value = { running: false, phase: "", current: 0, total: 0, message: "" };
@@ -429,6 +439,93 @@ export const useDashboardStore = defineStore("dashboard", () => {
     // Entrada fixa "Catálogo" do menu lateral (normalize-ui, D9)
     function selectPersonaCatalog() {
         personaPage.value = "catalogo";
+    }
+
+    function selectConfigPage(page) {
+        configPage.value = page;
+    }
+
+    // Configuração → Perfis: perfis reais do runtime + eventos recentes.
+    async function loadRuntimeProfiles() {
+        runtimeProfilesLoading.value = true;
+        try {
+            const [profilesResp, eventsResp] = await Promise.all([
+                Api.get("/runtime/profiles"),
+                Api.get("/sites/events").catch(() => ({ items: [] })),
+            ]);
+            runtimeProfiles.value = profilesResp.profiles || [];
+            syncEvents.value = eventsResp.items || [];
+        } catch (e) {
+            addLog(t("profiles.log.loadFailed", { error: e.message }), false);
+        } finally {
+            runtimeProfilesLoading.value = false;
+        }
+    }
+
+    async function extractRuntimeProfile(appId, name) {
+        try {
+            const r = await Api.post(
+                `/runtime/profiles/${encodeURIComponent(appId)}/extract`,
+                { name },
+            );
+            addLog(t("profiles.log.extracted", {
+                name: r.name || appId, profile: r.profile_id,
+            }));
+            pushToast(t("profiles.toast.extracted", {
+                name: r.name || appId,
+            }), "success");
+            await loadRuntimeProfiles();
+            await load();
+            await loadResultante();
+            return r;
+        } catch (e) {
+            addLog(t("profiles.log.extractFailed", { error: e.message }), false);
+            pushToast(t("profiles.toast.extractFailed", {
+                error: e.message,
+            }), "danger");
+            return null;
+        }
+    }
+
+    async function dismissSyncEvent(eventId) {
+        try {
+            await Api.post(
+                `/sites/events/${encodeURIComponent(eventId)}/dismiss`,
+            );
+            addLog(t("profiles.log.eventDismissed"));
+            await loadRuntimeProfiles();
+            return true;
+        } catch (e) {
+            addLog(t("profiles.log.eventFailed", { error: e.message }), false);
+            pushToast(t("profiles.toast.eventFailed", {
+                error: e.message,
+            }), "danger");
+            return false;
+        }
+    }
+
+    async function reinstallSyncEvent(eventId) {
+        try {
+            const r = await Api.post(
+                `/sites/events/${encodeURIComponent(eventId)}/reinstall`,
+            );
+            addLog(t("profiles.log.reinstalled", {
+                name: r.name || r.app_id || eventId,
+            }));
+            pushToast(t("profiles.toast.reinstalled", {
+                name: r.name || r.app_id || eventId,
+            }), "success");
+            await loadRuntimeProfiles();
+            await load();
+            await loadResultante();
+            return r;
+        } catch (e) {
+            addLog(t("profiles.log.reinstallFailed", { error: e.message }), false);
+            pushToast(t("profiles.toast.reinstallFailed", {
+                error: e.message,
+            }), "danger");
+            return null;
+        }
     }
 
     // Fase 11 (F11-E1): opcional "criptografar tudo ao encerrar"
@@ -1352,6 +1449,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
     return {
         personas, sites, activePersonaId, lockOnLogout,
         loaded, error, log, pending, resultante, mainTab, personaPage,
+        configPage, runtimeProfiles, syncEvents, runtimeProfilesLoading,
         currentMode, editingPersonaId,
         activity, toasts, reconcilePending, firefoxpwaOk,
         sortedPersonas, activePersona, editingPersona, sitesForActivePersona,
@@ -1365,7 +1463,9 @@ export const useDashboardStore = defineStore("dashboard", () => {
         exportPersonas, importPersonas,
         enterEditMode, exitEditMode, savePersonaSites,
         setLockOnLogout, selectPersona, selectEstadoAtual,
-        selectPersonaCatalog,
+        selectPersonaCatalog, selectConfigPage,
+        loadRuntimeProfiles, extractRuntimeProfile,
+        dismissSyncEvent, reinstallSyncEvent,
         retryPending, closePending,
         runApply, runLock, syncSites, pushToast, loadResultante,
         loadScripts, loadScriptStatus, selectScript, closeScriptDetail,
