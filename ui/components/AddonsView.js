@@ -116,15 +116,48 @@ export default {
         // capturar/exportar/injetar — o detalhe vira só controlo de instalação
         // (pedido do usuário 2026-10-13).
         const isStorageless = computed(() => !!item.value?.storageless);
+        function _keysCount(src) {
+            if (!src) return 0;
+            return Object.keys(src.keys || {}).length
+                + Object.keys(src.sync_keys || {}).length;
+        }
+        function _formatValue(value) {
+            try {
+                return JSON.stringify(value, null, 2);
+            } catch {
+                return String(value);
+            }
+        }
+        function _areaEntries(keys) {
+            return Object.keys(keys || {}).sort().map(key => ({
+                key,
+                pretty: _formatValue(keys[key]),
+            }));
+        }
         const configSummary = computed(() =>
             configSource.value
-                ? t("addons.keysCount", {
-                    count: Object.keys(configSource.value.keys || {}).length,
-                })
+                ? t("addons.keysCount", { count: _keysCount(configSource.value) })
                 : null
         );
+        const configAreas = computed(() => {
+            const src = configSource.value;
+            if (!src) return [];
+            return [
+                {
+                    id: "local",
+                    title: t("addons.areaLocal"),
+                    entries: _areaEntries(src.keys),
+                },
+                {
+                    id: "sync",
+                    title: t("addons.areaSync"),
+                    entries: _areaEntries(src.sync_keys),
+                },
+            ];
+        });
+        const configSkipped = computed(() => configSource.value?.skipped || []);
         const configIsPartial = computed(
-            () => (configSource.value?.skipped || []).length > 0
+            () => configSkipped.value.length > 0
         );
         const sourceLabel = computed(() => {
             const src = configSource.value;
@@ -451,7 +484,7 @@ export default {
                     return;
                 }
                 importedEnvelope.value = data;
-                const n = Object.keys(data.keys || {}).length;
+                const n = _keysCount(data);
                 store.addLog(t("addons.envelopeLoadedLog", {
                     keys: n,
                     skipped: (data.skipped || []).length,
@@ -556,7 +589,8 @@ export default {
             item, rows, running,
             groupInstalled, groupNew, instActionable, newActionable,
             allInstalled, allNew, selInstalled, selNew,
-            configSource, hasConfig, configSummary, configIsPartial, sourceLabel,
+            configSource, hasConfig, configSummary, configIsPartial,
+            configAreas, configSkipped, sourceLabel,
             isStorageless,
             stage0Backup, seededInSession,
             selectAddon, closeDetail, cardSummary, installedCount,
@@ -680,6 +714,37 @@ export default {
               </span>
             </span>
           </div>
+          <details v-if="configSource" class="addon-config-panel small mb-3">
+            <summary>
+              <i class="bi bi-file-earmark-code me-1"></i>
+              {{ t("addons.configContents", {
+                  local: Object.keys(configSource.keys || {}).length,
+                  sync: Object.keys(configSource.sync_keys || {}).length,
+              }) }}
+            </summary>
+            <div v-for="area in configAreas" :key="area.id"
+                 class="addon-config-area mt-2">
+              <div class="fw-semibold small">{{ area.title }} ({{ area.entries.length }})</div>
+              <div v-if="!area.entries.length" class="text-secondary">
+                {{ t("addons.configEmptyArea") }}
+              </div>
+              <details v-for="entry in area.entries" :key="area.id + entry.key"
+                       class="addon-config-key">
+                <summary><code>{{ entry.key }}</code></summary>
+                <pre class="addon-config-value">{{ entry.pretty }}</pre>
+              </details>
+            </div>
+            <div v-if="configSkipped.length" class="mt-2">
+              <div class="fw-semibold small">
+                {{ t("addons.configSkipped", { count: configSkipped.length }) }}
+              </div>
+              <ul class="mb-0 ps-3">
+                <li v-for="sk in configSkipped" :key="sk.key + sk.reason">
+                  <code>{{ sk.key }}</code> — {{ sk.reason }}
+                </li>
+              </ul>
+            </div>
+          </details>
           <div v-if="rows.filter(p => p.in_use).length"
                class="alert alert-warning py-2 small mb-2">
             <i class="bi bi-exclamation-triangle-fill me-1"></i>

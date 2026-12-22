@@ -710,5 +710,10 @@
   "actionLog.copy": "Copy",
   "actionLog.clear": "Clear",
   "security.adminVerified": "Administrator password verified",
-  "addons.hint.inUseInstall": "PWA open — install/register policy stays allowed; effect appears when the app opens/reopens."
+  "addons.hint.inUseInstall": "PWA open — install/register policy stays allowed; effect appears when the app opens/reopens.",
+  "addons.configContents": "Configuration contents ({local} local + {sync} sync)",
+  "addons.areaLocal": "storage.local",
+  "addons.areaSync": "storage.sync",
+  "addons.configEmptyArea": "No keys in this area.",
+  "addons.configSkipped": "Skipped keys ({count}):"
 }

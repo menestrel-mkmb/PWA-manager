@@ -710,5 +710,10 @@
   "actionLog.copy": "Copiar",
   "actionLog.clear": "Limpar",
   "security.adminVerified": "Senha de administrador verificada",
-  "addons.hint.inUseInstall": "PWA aberto — instalar/registrar policy continua permitido; o efeito aparece ao abrir/reabrir o app."
+  "addons.hint.inUseInstall": "PWA aberto — instalar/registrar policy continua permitido; o efeito aparece ao abrir/reabrir o app.",
+  "addons.configContents": "Conteúdo da configuração ({local} local + {sync} sync)",
+  "addons.areaLocal": "storage.local",
+  "addons.areaSync": "storage.sync",
+  "addons.configEmptyArea": "Nenhuma chave nesta área.",
+  "addons.configSkipped": "Chaves ignoradas ({count}):"
 }

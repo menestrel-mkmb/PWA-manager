@@ -934,7 +934,8 @@ export const useDashboardStore = defineStore("dashboard", () => {
 
     function _addonSummary(r) {
         return t("addons.summary.capture", {
-            keys: Object.keys(r.keys || {}).length,
+            keys: Object.keys(r.keys || {}).length
+                + Object.keys(r.sync_keys || {}).length,
             skipped: (r.skipped || []).length,
         });
     }

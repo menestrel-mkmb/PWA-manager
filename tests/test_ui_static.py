@@ -2007,3 +2007,27 @@ def test_delete_persona_runs_apply() -> None:
     assert "runApply" in snippet, (
         "audit #4: deletePersona does not call runApply after deleting"
     )
+
+
+def test_addons_config_panel_is_read_only_local_and_sync() -> None:
+    """Painel de config explicita storage.local e storage.sync, chave→valor
+    (pre/JSON), ignoradas e origem — sem edição inline."""
+    view = ADDONS_VIEW.read_text(encoding="utf-8")
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+    pt = _locale("pt-br.json")
+    en = _locale("en-us.json")
+
+    for key in (
+        "addons.configContents",
+        "addons.areaLocal",
+        "addons.areaSync",
+        "addons.configEmptyArea",
+        "addons.configSkipped",
+    ):
+        assert key in view, f"painel sem chave i18n: {key}"
+        assert key in pt and key in en
+    assert 'configAreas' in view and 'configSkipped' in view
+    assert '<details v-if="configSource" class="addon-config-panel' in view
+    assert 'entry.pretty' in view and '<pre' in view
+    assert "sync_keys" in view and "sync_keys" in store
+    assert "contenteditable" not in view and "<textarea" not in view.split("addon-config-panel")[1]
