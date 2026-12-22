@@ -520,5 +520,15 @@
   "addons.install.settings_empty": "Provide mode and/or consent.",
   "personas.all_not_toggleable": "The 'no persona' view is derived and always active.",
   "sites.event_not_found": "Sync event not found.",
-  "sites.reinstall_failed": "Failed to reinstall PWA: {error}"
+  "sites.reinstall_failed": "Failed to reinstall PWA: {error}",
+  "runtime_profiles.already_dedicated": "This PWA already lives in a dedicated profile.",
+  "runtime_profiles.cli_failed": "firefoxpwa failed to create the profile: {error}",
+  "runtime_profiles.cli_missing": "firefoxpwa binary not found — cannot create profiles.",
+  "runtime_profiles.config_missing": "firefoxpwa config.json not found.",
+  "runtime_profiles.config_unreadable": "firefoxpwa config.json is unreadable.",
+  "runtime_profiles.in_use": "Profile '{profile}' is in use. Close its PWAs and try again.",
+  "runtime_profiles.oplock_timeout": "Another operation is using the profiles; try again.",
+  "runtime_profiles.permission_denied": "Not allowed to change the firefoxpwa runtime catalog.",
+  "runtime_profiles.site_not_found": "PWA not found in the firefoxpwa runtime.",
+  "runtime_profiles.host_store_blocked": "Write blocked on the firefoxpwa host store — authorize host stores first."
 }

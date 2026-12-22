@@ -17,6 +17,7 @@ from adapter.routes import (
     effective,
     personas,
     recovery,
+    runtime_profiles,
     scripts,
     setup,
     sites,
@@ -322,6 +323,7 @@ app.include_router(personas.router)
 app.include_router(actions.router)
 app.include_router(system.router)
 app.include_router(recovery.router)
+app.include_router(runtime_profiles.router)
 app.include_router(sites.router)
 app.include_router(effective.router)
 app.include_router(scripts.router)
