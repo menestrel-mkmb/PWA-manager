@@ -285,9 +285,9 @@ def import_personas(
 
     - merge (default): personas existentes são sobrescritas pelo id, as
       demais permanecem intactas;
-    - `replace=True`: personas não listadas são removidas (o balde `all`
-      é protegido; `protected_ids` permite preservar `temp-new` no restore
-      pré-troca; sites nunca são removidos);
+    - `replace=True`: personas não listadas são removidas (linhas sintéticas
+      legadas `all`/`temp-new` são ignoradas; `protected_ids` preserva ids
+      explícitos; sites nunca são removidos);
     - id duplicado NO arquivo → `PersonaError` (export nunca gera; arquivo
       editado à mão é erro do usuário, último não deve "vencer" em
       silêncio);
