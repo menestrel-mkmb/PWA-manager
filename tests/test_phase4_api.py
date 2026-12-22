@@ -21,6 +21,7 @@ async def _auth(client):
 async def test_manifest_requires_auth_flag(client, api_env):
     init_db()
     (api_env / "profiles" / "stray").mkdir()
+    (api_env / "profiles" / "stray" / "user.js").write_text("x")
     await _auth(client)
 
     resp = await client.get("/api/recovery/manifest")

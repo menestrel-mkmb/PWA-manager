@@ -266,3 +266,20 @@ def test_real_pending_discard_refuses_when_in_use(app_env):
 
     assert d.exists()
     assert aes.exists()
+
+
+def test_empty_orphan_dir_is_ignored(app_env):
+    init_db()
+    (app_env / "profiles" / "ghost").mkdir()
+    report = run_sync()
+    assert "unmanaged_decrypted" not in _types(report)
+    assert report.requires_resolution is False
+
+
+def test_empty_managed_dir_still_counts_as_present(app_env):
+    init_db()
+    add_persona("p")
+    (app_env / "profiles" / "p").mkdir()
+    report = run_sync()
+    assert "missing_profile" not in _types(report)
+    assert "unmanaged_decrypted" not in _types(report)

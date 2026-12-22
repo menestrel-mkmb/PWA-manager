@@ -152,12 +152,16 @@ def run_full_scan(strict: bool = False) -> dict:
             if f.is_dir() and not f.name.startswith('.')
         }
         both = archives & decrypted  # ciclo interrompido
+        decrypted_nonempty = {
+            name for name in decrypted
+            if any((PROFILES_DIR / name).iterdir())
+        }
 
         manifest["anomalies"]["orphan_archives"] = sorted(
             (archives - decrypted) - db_profiles
         )
         manifest["anomalies"]["unmanaged_decrypted"] = sorted(
-            (decrypted - archives) - db_profiles
+            (decrypted_nonempty - archives) - db_profiles
         )
         manifest["anomalies"]["missing_profiles"] = sorted(
             db_profiles - archives - decrypted

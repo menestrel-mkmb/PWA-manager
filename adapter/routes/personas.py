@@ -16,6 +16,7 @@ from pwm.personas import (
     PersonaError,
     export_personas,
     import_personas,
+    retire_persona_artifacts,
 )
 
 router = APIRouter(prefix="/api/personas", tags=["personas"])
@@ -190,11 +191,15 @@ async def delete_persona(persona_id: str, _: bytes = Depends(get_aes_key)):
     if persona_id == "all":
         raise ApiError(400, "personas.all_delete")
     with get_connection() as conn:
-        cur = conn.execute("DELETE FROM personas WHERE id = ?", (persona_id,))
-        if cur.rowcount == 0:
-            raise ApiError(
-                404, "personas.not_found", params={"id": persona_id}
-            )
+        exists = conn.execute(
+            "SELECT 1 FROM personas WHERE id = ?", (persona_id,)
+        ).fetchone()
+    if not exists:
+        raise ApiError(404, "personas.not_found", params={"id": persona_id})
+    # Antes do DB: falha ao arquivar/mover não apaga a persona pela metade.
+    retire_persona_artifacts(persona_id)
+    with get_connection() as conn:
+        conn.execute("DELETE FROM personas WHERE id = ?", (persona_id,))
         # Sem isto sobram persona_sites órfãs: a tag de contagem passaria a
         # contar uma persona que já não existe (names vindo de JOIN = vazio).
         conn.execute("DELETE FROM persona_sites WHERE persona_id = ?", (persona_id,))

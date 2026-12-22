@@ -73,9 +73,14 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
             f.name for f in PROFILES_DIR.iterdir()
             if f.is_dir() and not f.name.startswith('.')
         }
+        fs_decrypted_nonempty = {
+            name for name in fs_decrypted
+            if any((PROFILES_DIR / name).iterdir())
+        }
     else:
         fs_archives = set()
         fs_decrypted = set()
+        fs_decrypted_nonempty = set()
 
     # 3. Detecta anomalias FS
     both = fs_archives & fs_decrypted  # dir + .aes juntos: ciclo interrompido
@@ -86,7 +91,7 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
             {"path": str(PROFILES_DIR / f"{archive}.aes")},
         )
 
-    for decrypted in fs_decrypted - db_profiles - both:
+    for decrypted in fs_decrypted_nonempty - db_profiles - both:
         report.add_anomaly(
             AnomalyType.UNMANAGED_DECRYPTED, decrypted,
             {"path": str(PROFILES_DIR / decrypted)},

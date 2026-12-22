@@ -331,3 +331,22 @@ def test_export_import_roundtrip(app_env, tmp_path):
     with get_connection() as conn:
         ids = {x["id"] for x in conn.execute("SELECT id FROM personas").fetchall()}
     assert ids == {"trab", "pessoal", "all"}
+
+
+def test_import_replace_retires_removed_persona_artifacts(app_env):
+    _seed()
+    pdir = config.PROFILES_DIR / "pessoal"
+    pdir.mkdir()
+    (pdir / "user.js").write_text("x")
+    payload = {
+        "format": EXPORT_FORMAT,
+        "version": EXPORT_VERSION,
+        "personas": [{"id": "trab", "name": "Trabalho", "enabled": True,
+                      "sort_order": 1, "site_ids": ["site-a"]}],
+        "sites": [],
+    }
+    r = import_personas(payload, replace=True)
+    assert r["removed"] == 1
+    assert not pdir.exists()
+    backups = list((config.BACKUP_DIR / "deleted-personas").iterdir())
+    assert any((b / "pessoal" / "user.js").exists() for b in backups)

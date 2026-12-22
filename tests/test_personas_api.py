@@ -252,3 +252,43 @@ async def test_delete_persona_marks_reconcile_pending(client, api_env):
     assert resp.status_code == 200
     assert resp.json().get("reconcile_pending") is True
     assert reconcile_pending() is True
+
+
+async def test_delete_persona_removes_empty_manager_profile_dir(client, api_env):
+    """Apagar persona remove a pasta vazia do namespace do manager."""
+    init_db()
+    await _auth(client)
+    created = await client.post("/api/personas", json={"name": "QA Delete"})
+    pid = created.json()["id"]
+    assert (config.PROFILES_DIR / pid).is_dir()
+
+    resp = await client.post(f"/api/personas/{pid}/delete")
+
+    assert resp.status_code == 200
+    assert not (config.PROFILES_DIR / pid).exists()
+    manifest = (await client.get("/api/recovery/manifest")).json()
+    assert manifest["requires_auth"] is False
+    assert not any(a["entity_id"] == pid for a in manifest["anomalies"])
+
+
+async def test_delete_persona_archives_nonempty_dir_and_aes(client, api_env):
+    """Dados legados no namespace do manager vão para backup, não recovery."""
+    init_db()
+    add_persona("p", "Legado")
+    await _auth(client)
+    pdir = config.PROFILES_DIR / "p"
+    pdir.mkdir()
+    (pdir / "user.js").write_text("x")
+    aes = config.PROFILES_DIR / "p.aes"
+    aes.write_bytes(b"legacy-aes")
+
+    resp = await client.post("/api/personas/p/delete")
+
+    assert resp.status_code == 200
+    assert not pdir.exists() and not aes.exists()
+    backups = list((config.BACKUP_DIR / "deleted-personas").iterdir())
+    assert len(backups) == 1
+    assert (backups[0] / "p" / "user.js").read_text() == "x"
+    assert (backups[0] / "p.aes").read_bytes() == b"legacy-aes"
+    manifest = (await client.get("/api/recovery/manifest")).json()
+    assert manifest["requires_auth"] is False

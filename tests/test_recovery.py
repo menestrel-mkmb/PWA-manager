@@ -4,6 +4,7 @@ import stat
 from pathlib import Path
 
 import pytest
+from db_helpers import init_db
 
 from pwm import config, recovery
 from pwm.recovery import run_full_scan
@@ -48,10 +49,19 @@ def test_strict_aborts_when_aes_without_db(app_env):
 def test_orphans_and_unmanaged_detected(app_env):
     (app_env / "profiles" / "orphan.aes").write_bytes(b"\x00" * 64)
     (app_env / "profiles" / "stray-dir").mkdir()
+    (app_env / "profiles" / "stray-dir" / "user.js").write_text("x")
     m = run_full_scan()
     assert "orphan" in m["anomalies"]["orphan_archives"]
     assert "stray-dir" in m["anomalies"]["unmanaged_decrypted"]
     assert m["requires_auth"] is True
+
+
+def test_empty_orphan_dir_is_not_anomaly(app_env):
+    init_db()
+    (app_env / "profiles" / "ghost").mkdir()
+    m = run_full_scan()
+    assert m["anomalies"]["unmanaged_decrypted"] == []
+    assert m["requires_auth"] is False
 
 
 def test_scan_survives_missing_profiles_dir(app_env):

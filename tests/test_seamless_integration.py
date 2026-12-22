@@ -334,3 +334,49 @@ async def test_api_sites_flags_site_without_persona(client):
     assert by_id["com-persona"]["unassigned"] is False
     assert by_id["com-persona"]["persona_count"] == 1
     assert by_id["com-persona"]["persona_names"] == ["Pessoal"]
+
+
+# ------------------------------------------------------------------ F12-D2 delete
+
+
+async def test_delete_temp_persona_leaves_no_recovery_anomaly(
+    client, api_env, tmp_path, monkeypatch
+):
+    """Excluir a persona auxiliar `temp-new` não deixa sobra nem RecoveryView."""
+    from test_phase4_api import _auth
+
+    from adapter.routes.system import _import_sites_from_config
+    from pwm import config, profiles_io
+    from pwm.effective import apply_state, reconcile_pending, set_reconcile_pending
+
+    init_db()
+    add_persona("all", name="All", enabled=False)
+    cfg_path = _fw_path(tmp_path, monkeypatch)
+    _write_fw(cfg_path, {
+        "novo": _entry("novo", "Novo", "https://novo.example", profile="P-novo")
+    })
+    result = _import_sites_from_config()
+    assert result["temp_persona"] == "temp-new"
+    assert (config.PROFILES_DIR / "temp-new").is_dir()
+
+    real_profile = profiles_io.profile_path("P-novo")
+    real_profile.mkdir(parents=True)
+    (real_profile / "user.js").write_text("x")
+
+    await _auth(client)
+    set_reconcile_pending(False)
+    resp = await client.post("/api/personas/temp-new/delete")
+
+    assert resp.status_code == 200
+    assert resp.json()["reconcile_pending"] is True
+    assert reconcile_pending() is True
+    assert not (config.PROFILES_DIR / "temp-new").exists()
+
+    report = apply_state(vault_key=base64.b64decode(KEY_B64))
+    assert "P-novo" in report.locked
+    assert profiles_io.archive_path("P-novo").exists()
+    assert not real_profile.exists()
+
+    manifest = (await client.get("/api/recovery/manifest")).json()
+    assert manifest["requires_auth"] is False
+    assert not any(a["entity_id"] == "temp-new" for a in manifest["anomalies"])

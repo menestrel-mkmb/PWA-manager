@@ -14,11 +14,13 @@ reportado, nunca sobrescrevendo vínculo local existente sem prova.
 """
 from __future__ import annotations
 
+import shutil
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
-from pwm import profiles_io
+from pwm import config, profiles_io
 from pwm.crypto import decrypt_check
 from pwm.db import get_connection
 from pwm.errors import PwmError
@@ -35,6 +37,49 @@ class PersonaError(PwmError, ValueError):
 
     code = "personas.invalid_request"
     default_message = "Invalid persona data."
+
+
+def retire_persona_artifacts(persona_id: str) -> list[Path]:
+    """Retira artefatos de `PROFILES_DIR` de uma persona apagada.
+
+    Diretório vazio some; diretório com dados ou `.aes` legado vai para
+    `BACKUP_DIR/deleted-personas/<id>-<ts>/` — silencioso, fora do recovery.
+    Retorna os caminhos movidos para backup.
+    """
+    profiles_dir = config.PROFILES_DIR
+    dir_path = profiles_dir / persona_id
+    aes_path = profiles_dir / f"{persona_id}.aes"
+    has_dir = dir_path.is_dir()
+    has_aes = aes_path.exists()
+
+    if has_dir and not any(dir_path.iterdir()):
+        dir_path.rmdir()
+        log.info("Empty persona profile dir removed: %s", persona_id)
+        has_dir = False
+    if not has_dir and not has_aes:
+        return []
+
+    backup_root = config.BACKUP_DIR / "deleted-personas"
+    backup_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    dest = backup_root / f"{persona_id}-{ts}"
+    n = 0
+    while dest.exists():
+        n += 1
+        dest = backup_root / f"{persona_id}-{ts}-{n}"
+    dest.mkdir(parents=True, mode=0o700)
+
+    moved: list[Path] = []
+    if has_aes:
+        target = dest / aes_path.name
+        shutil.move(str(aes_path), str(target))
+        moved.append(target)
+    if has_dir:
+        target = dest / dir_path.name
+        shutil.move(str(dir_path), str(target))
+        moved.append(target)
+    log.info("Persona profile artifacts archived: %s -> %s", persona_id, dest)
+    return moved
 
 
 # --------------------------------------------------------------- export
@@ -398,8 +443,10 @@ def import_personas(
         # Passo 5: replace — remove personas não listadas (protege `all`;
         # sites nunca saem). `persona_sites` manual porque o FK cascade
         # não está ligado (mesma lição de delete_persona).
+        removed_ids: list[str] = []
         if replace:
             keep = sorted(seen | {"all"} | set(protected_ids or ()))
+            removed_ids = sorted(existing_personas - set(keep))
             placeholders = ",".join("?" * len(keep))
             cur = conn.execute(
                 f"DELETE FROM personas WHERE id NOT IN ({placeholders})", keep
@@ -407,6 +454,12 @@ def import_personas(
             removed = cur.rowcount
             conn.execute("DELETE FROM persona_sites WHERE persona_id NOT IN"
                          " (SELECT id FROM personas)")
+
+    for pid in removed_ids:
+        try:
+            retire_persona_artifacts(pid)
+        except OSError as e:
+            log.warning("Persona artifacts not retired (%s): %s", pid, e)
 
     # Passo 6: vínculos de perfil (fora do bloco: envolve FS + decrypt_check
     # em streaming — pode demorar e nunca deve segurar a conexão).
