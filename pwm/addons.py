@@ -758,18 +758,18 @@ def backup_store(
     seen = {meta["path"] for meta in files_meta}
     absent: list[str] = []
     for extra in extra_files or ():
-        rel = str(extra.relative_to(profile_dir))
-        if rel in seen or rel in absent:
+        extra_rel = str(extra.relative_to(profile_dir))
+        if extra_rel in seen or extra_rel in absent:
             continue
         if not extra.is_file():
-            absent.append(rel)
+            absent.append(extra_rel)
             continue
-        dst = base / rel
+        dst = base / extra_rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(extra, dst)
         files_meta.append(
             {
-                "path": rel,
+                "path": extra_rel,
                 "size": dst.stat().st_size,
                 "sha256": _sha256(dst),
             }
