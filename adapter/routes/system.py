@@ -177,6 +177,48 @@ async def set_install_mode(body: EnabledBody, aes_key: bytes = Depends(get_aes_k
 
 
 # ------------------------------------------------------------------
+# Modo de instalação de add-ons (Diálogo × Silenciosa) + consentimento
+# ------------------------------------------------------------------
+
+class AddonInstallBody(BaseModel):
+    mode: str | None = None
+    consent: bool | None = None
+
+
+def _addon_install_payload() -> dict:
+    from pwm.addons import addon_install_settings
+    from pwm.policy import managed_entries
+
+    payload = addon_install_settings()
+    payload["managed_policies"] = managed_entries()
+    return payload
+
+
+@router.get("/settings/addon-install")
+async def get_addon_install(_: bytes = Depends(get_aes_key)):
+    return await asyncio.to_thread(_addon_install_payload)
+
+
+@router.post("/settings/addon-install")
+async def set_addon_install(
+    body: AddonInstallBody, _: bytes = Depends(get_aes_key)
+):
+    from pwm.addons import AddonError, set_addon_install_settings
+
+    if body.mode is None and body.consent is None:
+        raise ApiError(400, "addons.install.settings_empty")
+    try:
+        await asyncio.to_thread(
+            set_addon_install_settings,
+            mode=body.mode,
+            consent=body.consent,
+        )
+    except AddonError as e:
+        raise ApiError(400, e.code, params=e.params) from e
+    return await asyncio.to_thread(_addon_install_payload)
+
+
+# ------------------------------------------------------------------
 # Lock no logout (Fase 11 / F11-E1)
 # ------------------------------------------------------------------
 LOCK_ON_LOGOUT_KEY = "lock_on_logout"

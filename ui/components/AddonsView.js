@@ -269,10 +269,9 @@ export default {
         const SILENT_WARNING = () => t("addons.silentWarning");
 
         async function consentSilent() {
-            // Fonte da verdade é o disco (limpeza de localStorage no meio da
-            // sessão não pode silenciar este modal) — se ficou silenciosa
-            // sem consentimento, o sync rebaixa e o guard abaixo falha.
-            store.syncAddonInstallMode();
+            // Estado vem do backend; relê antes de decidir para não usar
+            // memória velha entre abas/sessões.
+            await store.syncAddonInstallMode();
             if (store.silentConsent) return true;
             const ok = await dialog.confirm(SILENT_WARNING(), {
                 danger: true,
@@ -280,23 +279,33 @@ export default {
                 cancelLabel: t("addons.consent.cancel"),
             });
             if (!ok) return false;
-            store.setSilentConsent(true);
+            try {
+                await store.setSilentConsent(true);
+            } catch (e) {
+                store.pushToast(t("addons.toast.modeFailed", { error: e.message }), "danger");
+                return false;
+            }
             return true;
         }
 
-        function toggleMode(mode) {
-            // Sincroniza ANTES do early-return: com o modo "silent" velho em
-            // memória (localStorage limpo sem reload), o clique em "Silenciosa"
-            // viraria no-op e nunca chegaria aqui (ciclo do consentimento).
-            store.syncAddonInstallMode();
+        async function toggleMode(mode) {
+            await store.syncAddonInstallMode();
             if (mode === store.addonInstallMode) return;
             if (mode === "dialog") {
-                store.setAddonInstallMode("dialog");
+                try {
+                    await store.setAddonInstallMode("dialog");
+                } catch (e) {
+                    store.pushToast(t("addons.toast.modeFailed", { error: e.message }), "danger");
+                }
                 return;
             }
-            consentSilent().then(ok => {
-                if (ok) store.setAddonInstallMode("silent");
-            });
+            if (await consentSilent()) {
+                try {
+                    await store.setAddonInstallMode("silent");
+                } catch (e) {
+                    store.pushToast(t("addons.toast.modeFailed", { error: e.message }), "danger");
+                }
+            }
         }
 
         function syncRows() {

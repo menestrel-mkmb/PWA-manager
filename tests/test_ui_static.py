@@ -598,9 +598,8 @@ def test_addons_view_wired_to_store() -> None:
     assert 'Api.post("/addons/install-status"' not in store
     assert '_postTolerant("/addons/install-status"' in store
     assert '_postTolerant("/addons/install-cancel"' in store
-    assert (
-        'localStorage.getItem("pwm.addons.installMode")' in store
-    )  # Q4: modo/consent persistem em localStorage
+    assert 'Api.get("/settings/addon-install")' in store
+    assert 'Api.post("/settings/addon-install"' in store
     assert 'mode: "dialog"' in store and 'mode: "silent"' in store
     assert 't("addons.installSelected"' in view
     assert 't("addons.dialog.registerPolicy")' in view
@@ -792,57 +791,43 @@ def _addons_view_src() -> str:
     return (UI / "components" / "AddonsView.js").read_text(encoding="utf-8")
 
 
-def test_addon_install_mode_sync_invariant() -> None:
-    """syncAddonInstallMode: disco é a fonte da verdade + invariante
-    'silenciosa exige consentimento' ⇒ rebaixa para diálogo."""
+def test_addon_install_mode_backend_source_of_truth() -> None:
+    """Modo/consentimento vivem no backend (runtime_state), não em localStorage."""
     src = _dashboard_store_src()
     assert "function syncAddonInstallMode(" in src, "helper ausente"
-    # invariante regenerativo (modo silencioso sem consentimento → diálogo)
-    assert 'mode === "silent" && !consent ? "dialog"' in src, (
-        "invariante do invariante ausente"
-    )
-    # persiste a correção (idempotente) e devolve corrected p/ log no login
-    assert "localStorage.setItem(\"pwm.addons.installMode\", saneado)" in src
-    assert "corrected: saneado !== mode" in src
-    # exportado p/ a view decidir com dado fresco
+    assert "async function syncAddonInstallMode" in src
+    assert 'Api.get("/settings/addon-install")' in src
+    assert 'Api.post("/settings/addon-install"' in src
+    assert "localStorage" not in src.split("addonInstallMode = ref", 1)[1][:1200]
     assert "syncAddonInstallMode," in src, "helper não exportado da store"
 
 
 def test_addon_mode_synced_at_login_and_before_decisions() -> None:
-    """load() (toda entrada pós-login/unlock/expiração) + toggleMode e
-    consentSilent sincronizam ANTES de decidir — nunca só a memória."""
+    """load() busca o modo do backend; toggle/consent releem antes de decidir."""
     store = _dashboard_store_src()
-    load_body = store.split("async function load()", 1)[1][:900]
-    assert "syncAddonInstallMode()" in load_body, "load() não ressincroniza"
-    assert load_body.index("syncAddonInstallMode()") < load_body.index(
-        "Promise.all"
-    ), "sync precisa rodar antes do fetch (mesmo se a rede falhar)"
+    load_body = store.split("async function load()", 1)[1][:1200]
+    assert 'Api.get("/settings/addon-install")' in load_body
 
     view = _addons_view_src()
     consent_body = view.split("async function consentSilent()", 1)[1].split(
-        "function toggleMode(", 1
+        "async function toggleMode(", 1
     )[0]
-    assert "store.syncAddonInstallMode()" in consent_body, (
-        "consentSilent decide com estado em memória"
-    )
-    assert consent_body.index("store.syncAddonInstallMode()") < consent_body.index(
+    assert "await store.syncAddonInstallMode()" in consent_body
+    assert consent_body.index("await store.syncAddonInstallMode()") < consent_body.index(
         "if (store.silentConsent)"
-    ), "sync tem que vir antes do guard do modal"
+    )
 
-    toggle_body = view.split("function toggleMode(", 1)[1].split(
+    toggle_body = view.split("async function toggleMode(", 1)[1].split(
         "function syncRows(", 1
     )[0]
-    assert "store.syncAddonInstallMode()" in toggle_body, (
-        "toggleMode não ressincroniza"
-    )
-    assert toggle_body.index("store.syncAddonInstallMode()") < toggle_body.index(
+    assert "await store.syncAddonInstallMode()" in toggle_body
+    assert toggle_body.index("await store.syncAddonInstallMode()") < toggle_body.index(
         "if (mode === store.addonInstallMode)"
-    ), "sync tem que vir antes do early-return (clique vira no-op sem modal)"
+    )
 
 
 def test_silent_mode_only_set_after_consent_path() -> None:
-    """'Silenciosa' só é ativado dentro do .then do consentSilent — não
-    existe caminho que ative o modo sem passar pelo aviso/consentimento."""
+    """'Silenciosa' só é ativado depois de consentSilent — nunca sem aviso."""
     hits = []
     for path in UI.rglob("*.js"):
         src = path.read_text(encoding="utf-8")
@@ -850,8 +835,8 @@ def test_silent_mode_only_set_after_consent_path() -> None:
             hits.append(path.name)
     assert hits == ["AddonsView.js"], f"caminhos suspeitos: {hits}"
     src = _addons_view_src()
-    assert "consentSilent().then(" in src
-    assert src.index("consentSilent().then(") < src.index(
+    assert "if (await consentSilent())" in src
+    assert src.index("if (await consentSilent())") < src.index(
         'setAddonInstallMode("silent")'
     )
 

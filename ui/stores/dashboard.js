@@ -132,26 +132,22 @@ export const useDashboardStore = defineStore("dashboard", () => {
 
     // Actions
     async function load() {
-        // Regeneração pós-limpeza de dados locais: roda em toda entrada no
-        // dashboard (login/unlock/expiração de sessão — Dashboard remonta).
-        const sync = syncAddonInstallMode();
-        if (sync.corrected) {
-            addLog(t("dashboard.log.addonModeReset"), false);
-        }
         error.value = "";
         try {
-            const [p, s, im, lol, pend, st] = await Promise.all([
+            const [p, s, im, lol, pend, st, ais] = await Promise.all([
                 Api.get("/personas"),
                 Api.get("/sites"),
                 Api.get("/settings/install-mode"),
                 Api.get("/settings/lock-on-logout").catch(() => ({ enabled: true })),
                 Api.get("/actions/pending").catch(() => ({ items: [] })),
                 Api.get("/status").catch(() => ({ reconcile_pending: false, firefoxpwa_ok: true })),
+                Api.get("/settings/addon-install").catch(() => null),
             ]);
             personas.value = p;
             sites.value = s;
             installMode.value = im.enabled;
             lockOnLogout.value = lol.enabled !== false;
+            if (ais) _applyAddonInstallSettings(ais);
             pending.value = pend.items || [];
             reconcilePending.value = !!st.reconcile_pending;
             firefoxpwaOk.value = st.firefoxpwa_ok !== false;
@@ -254,6 +250,9 @@ export const useDashboardStore = defineStore("dashboard", () => {
         scripts.value = [];
         addonsList.value = [];
         addonCapture.value = null;
+        addonInstallMode.value = "dialog";
+        silentConsent.value = false;
+        addonManagedPolicies.value = [];
         scriptStatus.value = null;
         scriptRun.value = null;
         selectedScriptId.value = null;
@@ -870,40 +869,43 @@ export const useDashboardStore = defineStore("dashboard", () => {
     const selectedAddonId = ref(null);
     // Modos de instalação (docs/addons-ui-v2.md §0/D14): padrão = diálogo
     // (autorização 1 a 1 no Gecko) × silencioso = policy (consentimento
-    // explícito, literal "bloatware"). Persistem em localStorage (Q4).
-    const addonInstallMode = ref(
-        localStorage.getItem("pwm.addons.installMode") || "dialog"
-    );
-    const silentConsent = ref(
-        localStorage.getItem("pwm.addons.silentConsent") === "1"
-    );
+    // explícito). Estado no backend (runtime_state), não em localStorage.
+    const addonInstallMode = ref("dialog");
+    const silentConsent = ref(false);
+    const addonManagedPolicies = ref([]);
 
-    // Ciclo regenerativo (docs/addons-ui-v2.md "Bug do ciclo de
-    // consentimento"): as chaves são relidas a cada decisão de modo e no
-    // login — limpeza de dados locais nunca silencia o modal nem deixa o
-    // modo silencioso sem consentimento em disco.
-    function syncAddonInstallMode() {
-        const mode = localStorage.getItem("pwm.addons.installMode") || "dialog";
-        const consent = localStorage.getItem("pwm.addons.silentConsent") === "1";
-        // Invariante: silenciosa exige consentimento em disco; divergência
-        // (limpeza parcial) rebaixa para o default seguro.
-        const saneado = mode === "silent" && !consent ? "dialog" : mode;
-        if (saneado !== mode) {
-            localStorage.setItem("pwm.addons.installMode", saneado);
+    function _applyAddonInstallSettings(r) {
+        addonInstallMode.value = r.mode === "silent" ? "silent" : "dialog";
+        silentConsent.value = !!r.consent;
+        addonManagedPolicies.value = r.managed_policies || [];
+    }
+
+    async function refreshAddonInstallSettings() {
+        const r = await Api.get("/settings/addon-install");
+        _applyAddonInstallSettings(r);
+        return r;
+    }
+
+    async function syncAddonInstallMode() {
+        try {
+            const r = await refreshAddonInstallSettings();
+            return { mode: addonInstallMode.value, consent: silentConsent.value, corrected: false, ...r };
+        } catch (e) {
+            addLog(t("addons.log.loadFailed", { error: e.message }), false);
+            return { mode: addonInstallMode.value, consent: silentConsent.value, corrected: false };
         }
-        addonInstallMode.value = saneado;
-        silentConsent.value = consent;
-        return { mode: saneado, consent, corrected: saneado !== mode };
     }
 
-    function setAddonInstallMode(mode) {
-        addonInstallMode.value = mode;
-        localStorage.setItem("pwm.addons.installMode", mode);
+    async function setAddonInstallMode(mode) {
+        const r = await Api.post("/settings/addon-install", { mode });
+        _applyAddonInstallSettings(r);
+        return r;
     }
 
-    function setSilentConsent(ok) {
-        silentConsent.value = ok;
-        if (ok) localStorage.setItem("pwm.addons.silentConsent", "1");
+    async function setSilentConsent(ok) {
+        const r = await Api.post("/settings/addon-install", { consent: !!ok });
+        _applyAddonInstallSettings(r);
+        return r;
     }
 
     async function loadAddons() {
@@ -1393,7 +1395,8 @@ export const useDashboardStore = defineStore("dashboard", () => {
         sortedPersonas, activePersona, editingPersona, sitesForActivePersona,
         scripts, sortedScripts, selectedScriptId, scriptStatus, scriptRun,
         addonsList, sortedAddons, addonCapture, selectedAddonId,
-        addonInstallMode, silentConsent, syncAddonInstallMode,
+        addonInstallMode, silentConsent, addonManagedPolicies,
+        syncAddonInstallMode, refreshAddonInstallSettings,
         setAddonInstallMode, setSilentConsent,
         load, addLog, clearLog, togglePersona, createPersona, renamePersona, deletePersona,
         reset,

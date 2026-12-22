@@ -715,5 +715,6 @@
   "addons.areaLocal": "storage.local",
   "addons.areaSync": "storage.sync",
   "addons.configEmptyArea": "Nenhuma chave nesta área.",
-  "addons.configSkipped": "Chaves ignoradas ({count}):"
+  "addons.configSkipped": "Chaves ignoradas ({count}):",
+  "addons.toast.modeFailed": "Falha ao alterar modo de instalação: {error}"
 }

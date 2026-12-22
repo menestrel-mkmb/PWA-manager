@@ -715,5 +715,6 @@
   "addons.areaLocal": "storage.local",
   "addons.areaSync": "storage.sync",
   "addons.configEmptyArea": "No keys in this area.",
-  "addons.configSkipped": "Skipped keys ({count}):"
+  "addons.configSkipped": "Skipped keys ({count}):",
+  "addons.toast.modeFailed": "Failed to change installation mode: {error}"
 }

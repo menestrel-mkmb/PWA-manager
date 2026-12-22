@@ -515,5 +515,7 @@
   "vault.unlinked_sites_changed.hint": "Revise e confirme novamente.",
   "vault.unlinked_sites_required": "Há sites sem persona vinculada que não entram no backup.",
   "vault.unlinked_sites_required.hint": "Vincule-os ou marque 'Continuar sem vincular'.",
-  "addons.backup.path_escape": "Caminho do manifesto de backup escapa do diretório do perfil."
+  "addons.backup.path_escape": "Caminho do manifesto de backup escapa do diretório do perfil.",
+  "addons.install.consent_required": "Modo silencioso exige consentimento explícito.",
+  "addons.install.settings_empty": "Informe modo e/ou consentimento."
 }

@@ -142,6 +142,27 @@ def managed_entry(addon_id: str) -> dict | None:
     return _load_managed().get(addon_id)
 
 
+def managed_entries() -> list[dict]:
+    """Entradas gerenciadas por nós (com `active` no policies.json atual)."""
+    managed = _load_managed()
+    active: set[str] = set()
+    try:
+        ext = _load_policy().get("policies", {}).get("ExtensionSettings", {})
+        active = set(ext.keys())
+    except PolicyError:
+        pass
+    out = []
+    for addon_id in sorted(managed):
+        info = managed[addon_id] if isinstance(managed[addon_id], dict) else {}
+        out.append({
+            "addon_id": addon_id,
+            "ts": info.get("ts"),
+            "install_url": info.get("install_url"),
+            "active": addon_id in active,
+        })
+    return out
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 

@@ -458,3 +458,46 @@ async def test_addons_xpi_route_public(api_env, client):
     resp = await client.get("/api/addons/xpi/nonexistent@x.com")
     assert resp.status_code == 404
     assert "XPI indisponível" in resp.json()["detail"]["message"]
+
+
+async def test_addon_install_settings_backend_and_consent(api_env, client):
+    """Modo/consentimento em runtime_state; silent sem consent ⇒ 400."""
+    init_db()
+    await _auth(client)
+
+    resp = await client.get("/api/settings/addon-install")
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "mode": "dialog", "consent": False, "managed_policies": [],
+    }
+
+    # sem consentimento explícito não ativa o silencioso
+    resp = await client.post(
+        "/api/settings/addon-install", json={"mode": "silent"}
+    )
+    assert resp.status_code == 400
+    assert "consent" in resp.json()["detail"]["message"].lower()
+
+    # consent + silent juntos
+    resp = await client.post(
+        "/api/settings/addon-install",
+        json={"consent": True, "mode": "silent"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["mode"] == "silent"
+    assert resp.json()["consent"] is True
+
+    # revogar consentimento rebaixa o modo
+    resp = await client.post(
+        "/api/settings/addon-install", json={"consent": False}
+    )
+    assert resp.json()["mode"] == "dialog"
+    assert resp.json()["consent"] is False
+
+    # modo desconhecido e corpo vazio
+    resp = await client.post(
+        "/api/settings/addon-install", json={"mode": "magico"}
+    )
+    assert resp.status_code == 400
+    resp = await client.post("/api/settings/addon-install", json={})
+    assert resp.status_code == 400

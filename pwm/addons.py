@@ -2284,6 +2284,51 @@ def uninstall_seed(profile_id: str, addon_id: str) -> dict:
     }
 
 
+# ------------------------------------------ settings: modo de instalação (D14)
+ADDON_INSTALL_KEY = "addon_install"
+
+
+def addon_install_settings() -> dict:
+    """Modo de instalação global + consentimento (runtime_state).
+
+    Invariante: `silent` exige `consent=true`; estado divergente degrada
+    para `dialog` na leitura.
+    """
+    from pwm.db import get_runtime_state
+
+    state = get_runtime_state(ADDON_INSTALL_KEY) or {}
+    mode = state.get("mode", "dialog")
+    if mode not in ("dialog", "silent"):
+        mode = "dialog"
+    consent = bool(state.get("consent", False))
+    if mode == "silent" and not consent:
+        mode = "dialog"
+    return {"mode": mode, "consent": consent}
+
+
+def set_addon_install_settings(
+    *, mode: str | None = None, consent: bool | None = None
+) -> dict:
+    """Atualiza modo e/ou consentimento; nunca aceita silent sem consent."""
+    from pwm.db import set_runtime_state
+
+    cur = addon_install_settings()
+    new_consent = cur["consent"] if consent is None else bool(consent)
+    new_mode = cur["mode"] if mode is None else mode
+    if new_mode not in ("dialog", "silent"):
+        raise AddonError(
+            code="addons.install.mode_unknown", params={"mode": new_mode}
+        )
+    if consent is False and mode is None:
+        new_mode = "dialog"
+    if new_mode == "silent" and not new_consent:
+        raise AddonError(code="addons.install.consent_required")
+    set_runtime_state(
+        ADDON_INSTALL_KEY, {"mode": new_mode, "consent": new_consent}
+    )
+    return addon_install_settings()
+
+
 # ------------------------------------------------------------------ overview (D-3)
 
 _STORAGELESS_CACHE: dict[str, tuple[int, bool]] = {}
