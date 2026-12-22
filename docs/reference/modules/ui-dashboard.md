@@ -34,7 +34,7 @@ Store Pinia (setup style) do dashboard: personas, sites, modos, atividade (apply
 | `currentMode` | `Ref<string>` | `"runtime"` | `"runtime" \| "edit"`. |
 | `editingPersonaId` | `Ref<string\|null>` | `null` | Persona em edição (modo `edit`). |
 | `mainTab` | `Ref<string>` | `"personas"` | Seção ativa do menu lateral: personas, scripts, addons ou config (Configuração). |
-| `configPage` | `Ref<string>` | `"geral"` | Página em Configuração: `"geral"` \| `"perfis"` \| `"senhas"`. |
+| `configPage` | `Ref<string>` | `"geral"` | Página em Configuração: `"geral"` \| `"perfis"` \| `"dados"` \| `"senhas"`. |
 | `personaPage` | `Ref<string>` | `"catalogo"` | Página dentro da seção Personas: `"catalogo"` \| `"estado"` \| `"lista"` (default = catálogo — `normalize-ui.md` D9). |
 
 ### Aba Scripts
