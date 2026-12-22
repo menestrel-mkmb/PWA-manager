@@ -1,25 +1,29 @@
 # pwm/runtime_profiles
 
-- **@purpose** Ler os perfis reais do runtime (`config.json` do firefoxpwa) e extrair um PWA para um perfil dedicado novo, sem copiar dados.
+- **@purpose** Lê os perfis reais do runtime `firefoxpwa` (`config.json`) para a página Perfis e extrai um PWA para um perfil dedicado novo, sem copiar dados do perfil antigo.
 
 ## Erros e constantes
 
 ### `class RuntimeProfileError(Exception)`
 
-- **@contract** campos `code: str`, `status: int` (default 400), `params: dict`; as rotas mapeiam para `ApiError(status, code, params)`.
-- **@constraints** códigos estáveis: `runtime_profiles.config_missing`/`config_unreadable`/`cli_missing`/`cli_failed` (409), `site_not_found` (404), `in_use`/`already_dedicated` (409).
+- **@contract** campos `code`, `status` (400/404/409) e `params`; as rotas convertem em `ApiError`.
+- **@constraints** códigos: `runtime_profiles.config_missing`/`config_unreadable`/`cli_missing`/`cli_failed`/`in_use`/`already_dedicated` (409), `site_not_found` (404).
 
-### `BACKUP_SUBDIR = "runtime-profiles"`
+### `BACKUP_SUBDIR`
 
-- **@purpose** subdiretório em `BACKUP_DIR` para os snapshots timestampados do `config.json` antes de cada extração (0600).
+- **@purpose** subdiretório de `BACKUP_DIR` para snapshots `config.json` antes de extrair (`backups/runtime-profiles/<app_id>-<ts>-<rand>.json`).
 
 ## Funções
 
 ### `list_profiles() -> list[dict]`
 
-- **@contract** outputs: perfis do runtime (Default primeiro, depois por nome) com `{profile_id, name, description, is_default, shared, site_count, sites: [{app_id, name, url}]}`; `shared=True` quando mais de um PWA usa o perfil; erros: `RuntimeProfileError` para config ausente/ilegível.
+- **@purpose** Lista perfis do `config.json` com contagem/lista de PWAs e badges (`is_default`, `shared`).
+- **@contract** outputs: `[{profile_id, name, description, is_default, shared, site_count, sites: [{app_id, name, url}]}]` ordenado (Default primeiro, depois nome casefold); erros: `RuntimeProfileError` para config ausente/ilegível.
+- **@constraints** `shared=True` quando o perfil tem mais de um PWA; contagem derivada do campo `profile` de `sites`; perfis sem metadados em `profiles` são sintetizados a partir dos sites.
 
 ### `extract_site_profile(app_id: str, name: str | None = None) -> dict`
 
-- **@contract** inputs: id do PWA e nome opcional do novo perfil; outputs: `{status: "extracted", app_id, profile_id, name, source_profile_id, source_shared, backup, db_updated}`; errors: `site_not_found` (404), `already_dedicated` (409 — perfil não-Default com um único PWA), `in_use` (409 — `profiles_io.is_profile_in_use` no perfil de origem), `cli_missing`/`cli_failed` (409).
-- **@sideEffects** Roda sob `profile_ops(timeout=INTERACTIVE_OPS_TIMEOUT)`; grava backup timestampado + `config.json.pwm.bak`; cria um perfil NOVO vazio via `firefoxpwa profile create --name` (sem `--template`), move o MESMO `app_id` em `sites[app_id].profile` e nas listas `profiles[*].sites` do `config.json` com escrita atômica; atualiza `sites.profile_id` no DB. Nenhum dado do perfil antigo é copiado e o perfil/arquivo antigo permanece intacto; em falha após o backup o config original é restaurado.
+- **@purpose** Cria um perfil novo e vazio via `firefoxpwa profile create --name` e move o MESMO `app_id` para ele no `config.json` + DB.
+- **@contract** inputs: `app_id`, nome opcional (default: nome do site); outputs: `{status: "extracted", app_id, profile_id, name, source_profile_id, source_shared, backup, db_updated}`; errors: `RuntimeProfileError` (`site_not_found` 404, `already_dedicated`/`in_use` 409, `cli_missing`/`cli_failed` 409); `OpLockTimeout` propaga.
+- **@sideEffects** Roda sob `profile_ops(timeout=INTERACTIVE_OPS_TIMEOUT)`; grava snapshot timestampado + `config.json.pwm.bak`; o CLI cria o perfil vazio; `save_catalog` atômico atualiza `sites[app_id].profile` e as listas `profiles[*].sites`; `UPDATE sites SET profile_id` no DB; em erro restaura o snapshot. Nenhum dado é copiado; o perfil/diretório antigo permanece.
+- **@constraints** Recusa perfil de origem em uso e perfil não-Default que já é dedicado; `source_shared` indica origem com mais de um PWA.
