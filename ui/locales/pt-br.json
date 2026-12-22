@@ -110,7 +110,6 @@
   "recovery.type.missing_profile": "Perfil faltante",
   "recovery.type.config_drift": "Configuração dessincronizada",
   "recovery.type.pending_decrypt": "Ciclo interrompido (dir + .aes)",
-  "recovery.type.stale_site": "Site removido do Firefox PWA",
   "recovery.type.desktop_visibility_drift": "Entrada de menu recriada externamente",
   "recovery.type.real_pending_decrypt": "Profile real com dir + .aes (ciclo interrompido)",
   "recovery.type.real_missing_profile": "Profile real ausente (sem dir e sem .aes)",

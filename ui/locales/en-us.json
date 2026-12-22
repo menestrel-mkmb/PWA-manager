@@ -110,7 +110,6 @@
   "recovery.type.missing_profile": "Missing profile",
   "recovery.type.config_drift": "Out-of-sync configuration",
   "recovery.type.pending_decrypt": "Interrupted cycle (dir + .aes)",
-  "recovery.type.stale_site": "Site removed from Firefox PWA",
   "recovery.type.desktop_visibility_drift": "Menu entry recreated externally",
   "recovery.type.real_pending_decrypt": "Real profile with dir + .aes (interrupted cycle)",
   "recovery.type.real_missing_profile": "Real profile missing (no dir and no .aes)",

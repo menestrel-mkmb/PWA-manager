@@ -13,7 +13,6 @@ const TYPE_LABELS = {
     missing_profile: "recovery.type.missing_profile",
     config_drift: "recovery.type.config_drift",
     pending_decrypt: "recovery.type.pending_decrypt",
-    stale_site: "recovery.type.stale_site",
     desktop_visibility_drift: "recovery.type.desktop_visibility_drift",
     real_pending_decrypt: "recovery.type.real_pending_decrypt",
     real_missing_profile: "recovery.type.real_missing_profile",
@@ -77,10 +76,6 @@ export default {
                     return [
                         { action: "complete", label: t("recovery.action.completeCycle"), cls: "primary" },
                         { action: "discard", label: t("recovery.action.discardPartial"), cls: "outline-danger" },
-                    ];
-                case "stale_site":
-                    return [
-                        { action: "forget", label: t("recovery.action.removeDb"), cls: "outline-danger" },
                     ];
                 case "desktop_visibility_drift":
                     return [
