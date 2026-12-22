@@ -79,7 +79,7 @@ export default {
         );
         const newActionable = computed(() =>
             groupNew.value.filter(
-                p => !p.in_use && !p.archived && p.state !== "awaiting",
+                p => !p.archived && p.state !== "awaiting",
             )
         );
         const allInstalled = computed({
@@ -495,7 +495,11 @@ export default {
         // Hover explica POR QUE a linha está acionável ou não (pedido do
         // usuário 2026-10-13); vazio = tooltip nativa desnecessária.
         function rowHint(p) {
-            if (p.in_use) return t("addons.hint.inUseRow");
+            if (p.in_use) {
+                return p.installed
+                    ? t("addons.hint.inUseRow")
+                    : t("addons.hint.inUseInstall");
+            }
             if (p.archived) return t("addons.hint.encryptedRow");
             if (!p.has_store && p.installed) {
                 return item.value?.storageless === true
@@ -812,7 +816,7 @@ export default {
               <label class="row-check-hit" :aria-label="profileLabel(p)">
                 <input type="checkbox" :value="p.profile_id" v-model="selNew"
                        :aria-label="profileLabel(p)"
-                       :disabled="running || p.in_use || p.archived
+                       :disabled="running || p.archived
                            || p.state === 'awaiting'" />
               </label>
               <span class="app-name" :title="p.profile_id">{{ profileLabel(p) }}</span>
@@ -831,7 +835,7 @@ export default {
                   </button>
                   <button v-else
                           class="btn btn-sm btn-outline-warning"
-                          :disabled="running || p.in_use || p.archived"
+                          :disabled="running || p.archived"
                           @click="installSilentRow(p)">
                     <i class="bi bi-shield-lock me-1"></i>{{ t("addons.dialog.registerPolicy") }}
                   </button>

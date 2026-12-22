@@ -788,7 +788,13 @@ def _profiles_with_addon(addon_id: str) -> list[str]:
     ]
 
 
-def guard_profile(profile_id: str) -> Path:
+def guard_profile(profile_id: str, *, require_closed: bool = True) -> Path:
+    """Perfil disponível para operação de add-on.
+
+    Escrita direta no perfil (captura/injeção/rollback/seed) exige o PWA
+    fechado; instalação por diálogo ou policy é feita pelo próprio Firefox e
+    aceita PWA aberto (`require_closed=False`).
+    """
     d = profiles_io.profile_path(profile_id)
     if not d.is_dir():
         if profiles_io.archive_path(profile_id).exists():
@@ -798,7 +804,7 @@ def guard_profile(profile_id: str) -> Path:
         raise AddonError(
             code="addons.profile.missing", params={"profile": profile_id}
         )
-    if profiles_io.is_profile_in_use(profile_id):
+    if require_closed and profiles_io.is_profile_in_use(profile_id):
         raise AddonError(
             code="addons.profile.in_use", params={"profile": profile_id}
         )
@@ -1570,7 +1576,8 @@ def launch_dialog_install(profile_id: str, addon_id: str) -> dict:
     """Modo padrão (D14): copia o XPI para o cache e lança o PWA na URL do
     XPI ⇒ o Gecko mostra o diálogo "Adicionar X?" e a instalação é REAL
     (extensions.json + prefs + store criados pelo próprio Firefox)."""
-    profile_dir = guard_profile(profile_id)
+    # O Gecko é quem instala; o PWA pode estar aberto (abre janela/diálogo).
+    profile_dir = guard_profile(profile_id, require_closed=False)
     if _uuid_for_addon(profile_dir, addon_id):
         raise AddonError(
             code="addons.install.already_installed",
@@ -1635,7 +1642,9 @@ def install_silent(addon_id: str, targets: list[str]) -> dict:
     )
     known = sec["targets"]
     for pid in targets:
-        profile_dir = guard_profile(pid)
+        # Policy é global e o Gecko aplica na próxima abertura: não exige
+        # PWA fechado (nem toca no perfil).
+        profile_dir = guard_profile(pid, require_closed=False)
         external.assert_writable(profiles_io.REAL_PROFILES_DIR)
         if _uuid_for_addon(profile_dir, addon_id):
             continue  # já instalado — nada a registrar

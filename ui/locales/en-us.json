@@ -419,7 +419,7 @@
   "addons.injectSelected": "Inject config into selected ({count})",
   "addons.installSelected": "Install selected (1-by-1 queue: {count})",
   "addons.registerPolicySelected": "Register in policy ({count})",
-  "addons.inUseWarning": "{count} profile(s) are in use and will be skipped. Close the PWA and try again.",
+  "addons.inUseWarning": "{count} profile(s) in use: config capture/injection and rollback are blocked; install and register policy remain allowed.",
   "addons.capture": "Capture config",
   "addons.inject": "Inject config",
   "addons.rollback": "Rollback",
@@ -709,5 +709,6 @@
   "actionLog.debugTitle": "Activity log (debug)",
   "actionLog.copy": "Copy",
   "actionLog.clear": "Clear",
-  "security.adminVerified": "Administrator password verified"
+  "security.adminVerified": "Administrator password verified",
+  "addons.hint.inUseInstall": "PWA open — install/register policy stays allowed; effect appears when the app opens/reopens."
 }

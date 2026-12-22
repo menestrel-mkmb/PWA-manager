@@ -419,7 +419,7 @@
   "addons.injectSelected": "Injetar config nos selecionados ({count})",
   "addons.installSelected": "Instalar nos selecionados (fila 1-a-1: {count})",
   "addons.registerPolicySelected": "Registrar na policy ({count})",
-  "addons.inUseWarning": "{count} perfil(ns) estão em uso e serão pulados. Feche o PWA e tente novamente.",
+  "addons.inUseWarning": "{count} perfil(ns) em uso: captura/injeção de config e rollback ficam bloqueados; instalar e registrar policy continuam permitidos.",
   "addons.capture": "Capturar config",
   "addons.inject": "Injetar config",
   "addons.rollback": "Rollback",
@@ -709,5 +709,6 @@
   "actionLog.debugTitle": "Log de atividade (debug)",
   "actionLog.copy": "Copiar",
   "actionLog.clear": "Limpar",
-  "security.adminVerified": "Senha de administrador verificada"
+  "security.adminVerified": "Senha de administrador verificada",
+  "addons.hint.inUseInstall": "PWA aberto — instalar/registrar policy continua permitido; o efeito aparece ao abrir/reabrir o app."
 }
