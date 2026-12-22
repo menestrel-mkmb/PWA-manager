@@ -33,13 +33,124 @@ def profile_path(profile_id: str) -> Path:
     return REAL_PROFILES_DIR / profile_id
 
 
-def archive_path(profile_id: str) -> Path:
-    """Arquivo `.aes` do profile real, sob `data/real-profiles/` (Fase 7).
+ARCHIVE_SUFFIX = ".lock.aes"
 
-    Mantido dentro de `data/` para entrar no bundle de rescue; o plaintext
-    continua em REAL_PROFILES_DIR (store real do firefoxpwa).
+# Conjunto sensível do Profile (lock parcial): sessão/credenciais, armazenamento
+# web e estado de extensões. Histórico/bookmarks/prefs/caches ficam em claro.
+SENSITIVE_FILES = (
+    "extensions.json",
+    "addons.json",
+    "addonStartup.json.lz4",
+    "extension-preferences.json",
+    "extension-settings.json",
+)
+SENSITIVE_GLOBS = (
+    "cookies.sqlite*",
+    "key4.db",
+    "key3.db",
+    "logins.db*",
+    "logins.json*",
+    "logins-backup.json*",
+    "storage.sqlite*",
+    "storage-sync-v2.sqlite*",
+    "webappsstore.sqlite*",
+    "sessionstore.jsonlz4*",
+    "formhistory.sqlite*",
+)
+SENSITIVE_DIRS = (
+    "storage",
+    "extensions",
+    "browser-extension-data",
+    "extension-store",
+    "extension-store-menus",
+    "extension-store-userscripts",
+    "sessionstore-backups",
+)
+
+
+def archive_path(profile_id: str) -> Path:
+    """Pacote selado dos dados sensíveis do profile real.
+
+    Fica em `data/real-profiles/<id>.lock.aes` (junto ao cofre, dentro do
+    inventário de backup); o diretório do profile permanece em claro com o
+    restante dos arquivos.
     """
-    return config.REAL_ARCHIVE_DIR / f"{profile_id}.aes"
+    return config.REAL_ARCHIVE_DIR / f"{profile_id}{ARCHIVE_SUFFIX}"
+
+
+def archive_paths(directory: Path | None = None) -> list[Path]:
+    """Pacotes selados reais (`.lock.aes`), ordenados por nome."""
+    root = directory or config.REAL_ARCHIVE_DIR
+    if not root.exists():
+        return []
+    return sorted(root.glob(f"*{ARCHIVE_SUFFIX}"))
+
+
+def archive_ids(directory: Path | None = None) -> list[str]:
+    path = Path(directory) if directory is not None else config.REAL_ARCHIVE_DIR
+    if not path.exists():
+        return []
+    return [
+        p.name[: -len(ARCHIVE_SUFFIX)] for p in sorted(path.glob(f"*{ARCHIVE_SUFFIX}"))
+    ]
+
+
+def sensitive_entries(profile_dir: Path) -> list[Path]:
+    """Entradas sensíveis de primeiro nível existentes no diretório."""
+    if not profile_dir.is_dir():
+        return []
+    found: dict[str, Path] = {}
+    for name in SENSITIVE_FILES:
+        p = profile_dir / name
+        if p.exists() or p.is_symlink():
+            found[name] = p
+    for pattern in SENSITIVE_GLOBS:
+        for p in profile_dir.glob(pattern):
+            found[p.name] = p
+    for name in SENSITIVE_DIRS:
+        p = profile_dir / name
+        if p.exists() or p.is_symlink():
+            found[name] = p
+    return [found[k] for k in sorted(found)]
+
+
+def sensitive_file_paths(profile_dir: Path) -> list[Path]:
+    """Arquivos/symlinks sob as entradas sensíveis (o que vai para o tar)."""
+    out: list[Path] = []
+    for entry in sensitive_entries(profile_dir):
+        if entry.is_symlink() or entry.is_file():
+            out.append(entry)
+            continue
+        if entry.is_dir():
+            for f in sorted(entry.rglob("*")):
+                if f.is_symlink() or f.is_file():
+                    out.append(f)
+    return out
+
+
+def has_sensitive_data(profile_dir: Path) -> bool:
+    return bool(sensitive_entries(profile_dir))
+
+
+def is_sealed(profile_id: str) -> bool:
+    """Pacote existe e não há dados sensíveis planos no diretório."""
+    if not archive_path(profile_id).exists():
+        return False
+    return not has_sensitive_data(profile_path(profile_id))
+
+
+def remove_sensitive_data(profile_dir: Path) -> int:
+    """Remove entradas sensíveis do diretório (arquivos e diretórios)."""
+    import shutil
+
+    removed = 0
+    for entry in sensitive_entries(profile_dir):
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink(missing_ok=True)
+        removed += 1
+    return removed
 
 
 # ------------------------------------------------------------------

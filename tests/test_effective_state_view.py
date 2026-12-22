@@ -93,7 +93,7 @@ def test_view_active_encrypted_profile_pending_decrypt(app_env):
     d.mkdir(parents=True)
     (d / "user.js").write_text("x")
     lock_profile("P1", derive_vault_key(b"pw"), force=True)
-    assert not d.exists()
+    assert d.is_dir()
 
     view = effective_view()
 
@@ -147,7 +147,7 @@ def test_view_pending_decrypt_sorted_az(app_env):
         pid = _seed_site(app_id, name)
         assign("on", app_id)
         lock_profile(pid, key, force=True)
-        assert not profiles_io.profile_path(pid).exists()
+        assert profiles_io.profile_path(pid).is_dir()
 
     view = effective_view()
 

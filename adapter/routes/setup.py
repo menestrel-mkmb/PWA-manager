@@ -28,6 +28,7 @@ VAULT_MISMATCH = "incorrect or missing salt or master password"
 
 def _setup_state() -> dict:
     """Snapshot do estado do cofre — única fonte da visão de saúde (P1)."""
+    from pwm import profiles_io
     from pwm.config import PROFILES_DIR, REAL_ARCHIVE_DIR, get_settings
     from pwm.vault import load_vault, read_vault_state, sentinel_exists
 
@@ -46,8 +47,7 @@ def _setup_state() -> dict:
         "archives": {
             "manager": len(list(PROFILES_DIR.glob("*.aes")))
             if PROFILES_DIR.exists() else 0,
-            "real": len(list(REAL_ARCHIVE_DIR.glob("*.aes")))
-            if REAL_ARCHIVE_DIR.exists() else 0,
+            "real": len(profiles_io.archive_paths(REAL_ARCHIVE_DIR)),
         },
         "vault_state": vault_state,
     }

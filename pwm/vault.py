@@ -289,10 +289,12 @@ def archived_profiles() -> list[Path]:
     `config.*` lido em tempo de chamada para respeitar monkeypatch/env nos
     testes (`tests/conftest.py:38-39`).
     """
+    from pwm import profiles_io
+
     paths: list[Path] = []
-    for directory in (config.REAL_ARCHIVE_DIR, config.PROFILES_DIR):
-        if directory.exists():
-            paths.extend(directory.glob("*.aes"))
+    paths.extend(profiles_io.archive_paths(config.REAL_ARCHIVE_DIR))
+    if config.PROFILES_DIR.exists():
+        paths.extend(config.PROFILES_DIR.glob("*.aes"))
     return sorted(paths, key=lambda p: p.stat().st_size)
 
 
@@ -494,11 +496,7 @@ def remediation_state() -> dict:
     from pwm import profiles_io
     from pwm.db import managed_profile_ids
 
-    sealed_real = (
-        len(list(config.REAL_ARCHIVE_DIR.glob("*.aes")))
-        if config.REAL_ARCHIVE_DIR.exists()
-        else 0
-    )
+    sealed_real = len(profiles_io.archive_paths(config.REAL_ARCHIVE_DIR))
     sealed_manager = (
         len(list(config.PROFILES_DIR.glob("*.aes")))
         if config.PROFILES_DIR.exists()
@@ -536,10 +534,10 @@ _BACKUP_REQUIRED_FILES = ("personas.json", "scripts.json")
 def _profile_state(profile_id: str) -> str:
     from pwm import profiles_io
 
-    if profiles_io.profile_path(profile_id).is_dir():
-        return "decrypted"
     if profiles_io.archive_path(profile_id).exists():
         return "locked"
+    if profiles_io.profile_path(profile_id).is_dir():
+        return "decrypted"
     return "missing"
 
 
@@ -1235,9 +1233,7 @@ def _switch_decrypt(old_key: bytes) -> dict:
     results: dict[str, list] = {"decrypted": [], "skipped": [], "failed": []}
     from pwm import config as _config
 
-    real_ids: list[str] = []
-    if _config.REAL_ARCHIVE_DIR.exists():
-        real_ids = sorted(p.stem for p in _config.REAL_ARCHIVE_DIR.glob("*.aes"))
+    real_ids: list[str] = profiles_io.archive_ids(_config.REAL_ARCHIVE_DIR)
     for pid in real_ids:
         try:
             res = session.unlock_profile(pid, old_key)
@@ -1313,11 +1309,13 @@ def bundle_archive_counts(
     real_archive_dir: Path | None = None,
 ) -> dict[str, int]:
     """Contagem de `.aes` dos dois namespaces (manager + perfis reais)."""
+    from pwm import profiles_io
+
     profiles = profiles_dir or config.PROFILES_DIR
     real_archives = real_archive_dir or config.REAL_ARCHIVE_DIR
     return {
         "aes_manager": len(list(profiles.glob("*.aes"))) if profiles.exists() else 0,
-        "aes_real": len(list(real_archives.glob("*.aes"))) if real_archives.exists() else 0,
+        "aes_real": len(profiles_io.archive_paths(real_archives)),
     }
 
 

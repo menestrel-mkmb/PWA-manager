@@ -133,8 +133,10 @@ async def test_import_default_merge_keeps_others(client):
 
 async def test_import_with_profile_links_uses_session_key(client):
     init_db()
-    config.REAL_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
-    encrypt_profile(b"cifrado", KEY, config.REAL_ARCHIVE_DIR / "p1.aes")
+    from pwm import profiles_io
+    p1 = profiles_io.archive_path("p1")
+    p1.parent.mkdir(parents=True, exist_ok=True)
+    encrypt_profile(b"cifrado", KEY, p1)
     await _auth(client)
     body = {
         "personas": [{"id": "trab", "name": "T", "site_ids": ["site-a"]}],

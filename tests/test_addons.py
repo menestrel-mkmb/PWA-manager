@@ -790,3 +790,17 @@ def test_restore_backup_rejects_manifest_path_escape(app_env, tmp_path):
     with pytest.raises(addons.AddonError):
         addons.restore_backup(backup, pdir)
     assert not escaped_target.exists()
+
+
+def test_addon_guard_rejects_sealed_partial_profile(app_env):
+    """Perfil com pacote `.lock.aes` está selado mesmo com diretório presente."""
+    _make_profile(app_env, rows=_rows_config())
+    pdir = profiles_io.profile_path(PROFILE)
+    aes = profiles_io.archive_path(PROFILE)
+    aes.parent.mkdir(parents=True, exist_ok=True)
+    aes.write_bytes(b"fake")
+    with pytest.raises(addons.AddonError, match="encrypted"):
+        addons.export_addon(ADDON)
+    with pytest.raises(addons.AddonError, match="encrypted"):
+        addons.guard_profile(PROFILE, require_closed=False)
+    assert pdir.is_dir()

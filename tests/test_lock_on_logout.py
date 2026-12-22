@@ -24,6 +24,7 @@ def _make_real_profile(pid: str) -> None:
     d = profiles_io.profile_path(pid)
     d.mkdir(parents=True)
     (d / "user.js").write_text('pref("x", 1);\n')
+    (d / "cookies.sqlite").write_bytes(b"cookies")
     add_site(pid)
     with get_connection() as conn:
         conn.execute("UPDATE sites SET profile_id = app_id")
@@ -99,7 +100,8 @@ async def test_lock_endpoint_encrypts_when_enabled(client, api_env):
     assert "disabled" not in complete
     assert "pa" in complete["encrypted"]
     assert profiles_io.archive_path("pa").exists()
-    assert not profiles_io.profile_path("pa").exists()
+    d = profiles_io.profile_path("pa")
+    assert d.is_dir() and not (d / "cookies.sqlite").exists()
 
 
 async def test_lifespan_shutdown_respects_disabled_flag(client, api_env):

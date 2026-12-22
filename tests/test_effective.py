@@ -231,7 +231,9 @@ def _foreign_archive(key: bytes, pid: str = "P0") -> None:
     from pwm.crypto import encrypt_profile
 
     config.REAL_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
-    encrypt_profile(b"conteudo de outra chave", key, config.REAL_ARCHIVE_DIR / f"{pid}.aes")
+    encrypt_profile(
+        b"conteudo de outra chave", key, profiles_io.archive_path(pid)
+    )
 
 
 def test_apply_state_aborts_encryption_when_key_opens_nothing(app_env):

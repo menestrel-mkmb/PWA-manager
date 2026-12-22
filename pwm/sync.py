@@ -190,23 +190,24 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
             },
         )
 
-    # 6. Store real do firefoxpwa: dir + .aes coexistem ou profile sumiu
+    # 6. Store real do firefoxpwa: conflito (selado + planos) ou profile sumiu
     from pwm import profiles_io
     from pwm.db import managed_profile_ids
 
     for pid in sorted(managed_profile_ids()):
-        has_dir = profiles_io.profile_path(pid).is_dir()
-        has_aes = profiles_io.archive_path(pid).exists()
-        if has_dir and has_aes:
+        d = profiles_io.profile_path(pid)
+        has_dir = d.is_dir()
+        has_archive = profiles_io.archive_path(pid).exists()
+        has_plain = has_dir and profiles_io.has_sensitive_data(d)
+        if has_archive and has_plain:
             report.add_anomaly(
                 AnomalyType.REAL_PENDING_DECRYPT, pid,
-                {"dir": str(profiles_io.profile_path(pid)),
-                 "archive": str(profiles_io.archive_path(pid))},
+                {"dir": str(d), "archive": str(profiles_io.archive_path(pid))},
             )
-        elif not has_dir and not has_aes:
+        elif not has_dir and not has_archive:
             report.add_anomaly(
                 AnomalyType.REAL_MISSING_PROFILE, pid,
-                {"hint": "real profile missing: restore from a bundle (.aes)"},
+                {"hint": "real profile missing: restore from a bundle (.lock.aes)"},
             )
 
     return report
@@ -351,36 +352,17 @@ def resolve_stale_forget(site_id: str) -> None:
 
 
 def resolve_real_pending_complete(profile_id: str) -> Path:
-    """Conclui um ciclo interrompido: mantém o dir e remove o `.aes`."""
-    from pwm import profiles_io
+    """Conflito selado × dados planos: mantém o pacote e guarda o plano em backup."""
+    from pwm.session import quarantine_plain_sensitive
 
-    aes = profiles_io.archive_path(profile_id)
-    if not aes.exists():
-        raise FileNotFoundError(f"File {aes} not found")
-    aes.unlink()
-    return profiles_io.profile_path(profile_id)
+    return quarantine_plain_sensitive(profile_id)
 
 
 def resolve_real_pending_discard(profile_id: str) -> Path:
-    """Descarta o dir parcial e mantém o `.aes` (fonte confiável).
+    """Descarta os dados sensíveis planos (vão para backup), mantém o pacote."""
+    from pwm.session import quarantine_plain_sensitive
 
-    Fase 9 (F9-D4): recusa se o profile estiver em uso — nunca faz rmtree de
-    um diretório que o Firefox está usando.
-    """
-    from pwm import external, profiles_io
-
-    external.assert_writable(profiles_io.REAL_PROFILES_DIR)  # ES-3
-    d = profiles_io.profile_path(profile_id)
-    if not d.is_dir():
-        raise FileNotFoundError(f"Directory {d} not found")
-    if profiles_io.is_profile_in_use(profile_id):
-        raise PermissionError(
-            f"Profile {profile_id} in use: close the app before discarding"
-        )
-    import shutil as _shutil
-
-    _shutil.rmtree(d)
-    return profiles_io.archive_path(profile_id)
+    return quarantine_plain_sensitive(profile_id)
 
 
 def resolve_real_missing_forget(profile_id: str) -> int:

@@ -9,7 +9,7 @@ import base64
 import pytest
 from db_helpers import InUse, add_site, init_db, make_profile
 
-from pwm import config, profiles_io
+from pwm import profiles_io
 from pwm.db import get_connection
 
 KEY_B64 = base64.b64encode(b"\x02" * 32).decode()
@@ -141,8 +141,9 @@ async def test_status_per_site_and_template(client, api_env, monkeypatch):
     make_profile(real, "profile-missing", 'user_pref("keep", 1);\n')
     make_profile(real, "profile-div", 'user_pref("browser.cache.disk.capacity", 999);\n')
     in_use_dir = make_profile(real, "profile-inuse", 'user_pref("keep", 1);\n')
-    config.REAL_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
-    (config.REAL_ARCHIVE_DIR / "profile-encrypted.aes").write_bytes(b"x")
+    enc = profiles_io.archive_path("profile-encrypted")
+    enc.parent.mkdir(parents=True, exist_ok=True)
+    enc.write_bytes(b"x")
 
     for app_id in ("ok", "missing", "div", "encrypted", "gone", "inuse"):
         add_site(app_id, name=f"Site {app_id}")
@@ -195,8 +196,9 @@ async def test_apply_batch_skips_unavailable_and_is_idempotent(
     real = profiles_io.REAL_PROFILES_DIR
     make_profile(real, "profile-ok", 'user_pref("keep", 1);\n')
     make_profile(real, "profile-inuse", 'user_pref("keep", 1);\n')
-    config.REAL_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
-    (config.REAL_ARCHIVE_DIR / "profile-enc.aes").write_bytes(b"x")
+    enc = profiles_io.archive_path("profile-enc")
+    enc.parent.mkdir(parents=True, exist_ok=True)
+    enc.write_bytes(b"x")
     for app_id in ("ok", "inuse", "enc"):
         add_site(app_id, name=f"Site {app_id}")
     with get_connection() as conn:
@@ -453,3 +455,42 @@ def test_import_scripts_service_rejects_unknown_envelope(app_env):
         import_scripts({"format": "pwm-scripts", "version": 9, "scripts": []})
     with pytest.raises(ScriptError, match="scripts' list"):
         import_scripts({"format": "pwm-scripts", "version": 1})
+
+
+async def test_scripts_allowed_on_sealed_profile(client, api_env, monkeypatch):
+    """Lock parcial: user.js fica em claro; scripts continuam disponíveis."""
+    from pwm.session import lock_profile
+
+    init_db()
+    await _auth(client)
+    sid = await _create_script(client)
+
+    pid = "profile-sealed"
+    d = profiles_io.profile_path(pid)
+    d.mkdir(parents=True)
+    (d / "cookies.sqlite").write_bytes(b"cookies-sensiveis")
+    (d / "user.js").write_text('user_pref("keep", 1);\n')
+    add_site("sealed", name="Site selado")
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE sites SET profile_id = ? WHERE app_id = 'sealed'", (pid,)
+        )
+    assert lock_profile(pid, b"\x02" * 32).status == "locked"
+    assert profiles_io.archive_path(pid).exists()
+    assert not (d / "cookies.sqlite").exists()
+    assert (d / "user.js").exists()
+
+    template = api_env.parent / "tmpl"
+    template.mkdir()
+    monkeypatch.setenv("PWM_TEMPLATE_DIR", str(template))
+    body = (await client.get(f"/api/scripts/{sid}/status")).json()
+    row = next(i for i in body["items"] if i["app_id"] == "sealed")
+    assert row["status"] == "missing"
+    resp = await client.post(
+        f"/api/scripts/{sid}/apply", json={"targets": ["sealed"]}
+    )
+    assert resp.status_code == 200
+    assert resp.json()["applied"] == ["sealed"]
+    assert 'user_pref("browser.cache.disk.capacity", 51200);' in (
+        d / "user.js"
+    ).read_text()

@@ -191,7 +191,9 @@ def test_real_pending_decrypt_detected(app_env):
 
     init_db()
     _site_with_profile("app1", "P1")
-    profiles_io.profile_path("P1").mkdir(parents=True)
+    d = profiles_io.profile_path("P1")
+    d.mkdir(parents=True)
+    (d / "cookies.sqlite").write_bytes(b"planos")
     profiles_io.archive_path("P1").parent.mkdir(parents=True, exist_ok=True)
     profiles_io.archive_path("P1").write_bytes(b"PWM2\x01" + b"\x00" * 48)
 
@@ -209,8 +211,8 @@ def test_real_missing_profile_detected(app_env):
     assert AnomalyType.REAL_MISSING_PROFILE.value in _types(report)
 
 
-def test_resolve_real_pending_complete_keeps_dir(app_env):
-    from pwm import profiles_io
+def test_resolve_real_pending_complete_keeps_archive(app_env):
+    from pwm import config, profiles_io
     from pwm.sync import resolve_real_pending_complete
 
     init_db()
@@ -218,6 +220,7 @@ def test_resolve_real_pending_complete_keeps_dir(app_env):
     d = profiles_io.profile_path("P1")
     d.mkdir(parents=True)
     (d / "user.js").write_text("x")
+    (d / "cookies.sqlite").write_bytes(b"plain")
     aes = profiles_io.archive_path("P1")
     aes.parent.mkdir(parents=True, exist_ok=True)
     aes.write_bytes(b"PWM2\x01" + b"\x00" * 48)
@@ -225,7 +228,10 @@ def test_resolve_real_pending_complete_keeps_dir(app_env):
     resolve_real_pending_complete("P1")
 
     assert d.exists()
-    assert not aes.exists()
+    assert aes.exists()
+    assert not (d / "cookies.sqlite").exists()
+    backups = list((config.BACKUP_DIR / "lock-conflicts").iterdir())
+    assert backups and (backups[0] / "cookies.sqlite").read_bytes() == b"plain"
 
 
 def test_resolve_real_pending_discard_keeps_archive(app_env):
@@ -236,13 +242,15 @@ def test_resolve_real_pending_discard_keeps_archive(app_env):
     _site_with_profile("app1", "P1")
     d = profiles_io.profile_path("P1")
     d.mkdir(parents=True)
+    (d / "cookies.sqlite").write_bytes(b"plain")
     aes = profiles_io.archive_path("P1")
     aes.parent.mkdir(parents=True, exist_ok=True)
     aes.write_bytes(b"PWM2\x01" + b"\x00" * 48)
 
     resolve_real_pending_discard("P1")
 
-    assert not d.exists()
+    assert d.exists()
+    assert not (d / "cookies.sqlite").exists()
     assert aes.exists()
 
 
@@ -257,6 +265,7 @@ def test_real_pending_discard_refuses_when_in_use(app_env):
     _site_with_profile("app1", "P1")
     d = profiles_io.profile_path("P1")
     d.mkdir(parents=True)
+    (d / "cookies.sqlite").write_bytes(b"plain")
     aes = profiles_io.archive_path("P1")
     aes.parent.mkdir(parents=True, exist_ok=True)
     aes.write_bytes(b"PWM2\x01" + b"\x00" * 48)
@@ -265,6 +274,7 @@ def test_real_pending_discard_refuses_when_in_use(app_env):
         resolve_real_pending_discard("P1")
 
     assert d.exists()
+    assert (d / "cookies.sqlite").exists()
     assert aes.exists()
 
 

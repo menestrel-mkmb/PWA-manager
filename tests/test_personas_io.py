@@ -58,8 +58,9 @@ def test_export_profile_states(app_env):
         conn.execute("UPDATE sites SET profile_id='p1' WHERE app_id='site-a'")
     # p1: só dir plaintext → decrypted; p2: só .aes → locked; p3: nada → missing
     make_profile(profiles_io.REAL_PROFILES_DIR, "p1")
-    config.REAL_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
-    encrypt_profile(b"segredo", KEY, config.REAL_ARCHIVE_DIR / "p2.aes")
+    p2 = profiles_io.archive_path("p2")
+    p2.parent.mkdir(parents=True, exist_ok=True)
+    encrypt_profile(b"segredo", KEY, p2)
     with get_connection() as conn:
         conn.execute(
             "INSERT INTO sites (app_id, profile_id, name, url) VALUES"
@@ -256,16 +257,18 @@ def test_link_plaintext_dir_without_key(app_env):
 
 def test_link_encrypted_with_correct_key(app_env):
     init_db()
-    config.REAL_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
-    encrypt_profile(b"perfil cifrado", KEY, config.REAL_ARCHIVE_DIR / "p2.aes")
+    p2 = profiles_io.archive_path("p2")
+    p2.parent.mkdir(parents=True, exist_ok=True)
+    encrypt_profile(b"perfil cifrado", KEY, p2)
     r = import_personas(_link_payload("p2"), key=KEY)
     assert r["linked"] == 1 and r["unlinked"] == 0
 
 
 def test_link_locked_skipped_without_or_wrong_key(app_env):
     init_db()
-    config.REAL_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
-    encrypt_profile(b"perfil cifrado", KEY, config.REAL_ARCHIVE_DIR / "p3.aes")
+    p3 = profiles_io.archive_path("p3")
+    p3.parent.mkdir(parents=True, exist_ok=True)
+    encrypt_profile(b"perfil cifrado", KEY, p3)
     # sem chave
     r = import_personas(_link_payload("p3"), key=None)
     assert r["linked"] == 0 and r["unlinked"] == 1

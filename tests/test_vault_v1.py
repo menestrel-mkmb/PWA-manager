@@ -305,7 +305,7 @@ def _make_decrypted_profile_dirs():
 
 def test_password_switch_full_flow(app_env):
     init_db()
-    from pwm.config import PROFILES_DIR, REAL_ARCHIVE_DIR
+    from pwm.config import PROFILES_DIR
 
     old_pwd, new_pwd = b"velha-mestra", b"nova-mestra"
     old_key = vault.derive_vault_key(old_pwd)
@@ -322,7 +322,7 @@ def test_password_switch_full_flow(app_env):
     assert (PROFILES_DIR / "mgr1").is_dir()
     assert (profiles_io.REAL_PROFILES_DIR / "real1").is_dir()
     assert not (PROFILES_DIR / "mgr1.aes").exists()
-    assert not (REAL_ARCHIVE_DIR / "real1.aes").exists()
+    assert not profiles_io.archive_path("real1").exists()
 
     # Sentinela = nova; antiga não confere mais
     assert vault.verify_sentinel(vault.derive_vault_key(new_pwd))
@@ -332,7 +332,7 @@ def test_password_switch_full_flow(app_env):
 def test_password_switch_resumes_decrypt_stage(app_env):
     """Crash na fase 1: partial (manager decifrado, real ainda `.aes`) + estado."""
     init_db()
-    from pwm.config import PROFILES_DIR, REAL_ARCHIVE_DIR
+    from pwm.config import PROFILES_DIR
     from pwm.crypto import encrypt_profile
 
     old_pwd = b"velha"
@@ -351,8 +351,9 @@ def test_password_switch_resumes_decrypt_stage(app_env):
     staging = app_env.parent / "staging-real1"
     staging.mkdir(parents=True, exist_ok=True)
     (staging / "user.js").write_text('user_pref("r", false);\n')
-    REAL_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
-    encrypt_profile(pack_profile(staging), old_key, REAL_ARCHIVE_DIR / "real1.aes")
+    aes = profiles_io.archive_path("real1")
+    aes.parent.mkdir(parents=True, exist_ok=True)
+    encrypt_profile(pack_profile(staging), old_key, aes)
     vault.record_vault_state("password_switch", stage="decrypt")
 
     result = vault.run_password_switch(old_key, vault.derive_vault_key(new_pwd))
@@ -363,7 +364,7 @@ def test_password_switch_resumes_decrypt_stage(app_env):
     # Estado final da troca (ciclo v2): a fase 1 foi retomada e concluída
     # (real1 decifrado); nada é RE-cifrado — perfis seguem desbloqueados.
     assert (profiles_io.REAL_PROFILES_DIR / "real1").is_dir()
-    assert not (REAL_ARCHIVE_DIR / "real1.aes").exists()
+    assert not profiles_io.archive_path("real1").exists()
     assert (PROFILES_DIR / "mgr1").is_dir()
     assert not (PROFILES_DIR / "mgr1.aes").exists()
 
@@ -372,7 +373,7 @@ def test_password_switch_resume_post_reconfirm_uses_new_sentinel(app_env):
     """Crash pós-reconfirm: sentinela NOVA confere; a retomada completa
     (rekey idempotente) e NADA é re-cifrado — perfis seguem desbloqueados."""
     init_db()
-    from pwm.config import PROFILES_DIR, REAL_ARCHIVE_DIR
+    from pwm.config import PROFILES_DIR
 
     new_key = vault.derive_vault_key(b"nova")
     _vault_and_sentinel(new_key)  # crash após reconfirm
@@ -384,7 +385,7 @@ def test_password_switch_resume_post_reconfirm_uses_new_sentinel(app_env):
     assert (PROFILES_DIR / "mgr1").is_dir()
     assert (profiles_io.REAL_PROFILES_DIR / "real1").is_dir()
     assert not (PROFILES_DIR / "mgr1.aes").exists()
-    assert not (REAL_ARCHIVE_DIR / "real1.aes").exists()
+    assert not profiles_io.archive_path("real1").exists()
 
 
 def test_password_switch_reconfirm_requires_zero_archives(app_env):
@@ -514,7 +515,7 @@ async def test_setup_inspect_returns_bundle_params(client, api_env, tmp_path):
 
 async def test_setup_restore_backup_probes_and_restores(client, api_env, tmp_path):
     """Happy path: prova todos os `.aes` com a chave derivada do salt do bundle."""
-    from pwm.config import PROFILES_DIR, REAL_ARCHIVE_DIR
+    from pwm.config import PROFILES_DIR
 
     await _login(client)
     init_db()
@@ -525,8 +526,9 @@ async def test_setup_restore_backup_probes_and_restores(client, api_env, tmp_pat
     (profiles_dir / "p1").mkdir(parents=True, exist_ok=True)
     from pwm.crypto import encrypt_profile
     encrypt_profile(b"payload-1", key, profiles_dir / "p1.aes")
-    REAL_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
-    encrypt_profile(b"payload-2", key, REAL_ARCHIVE_DIR / "r1.aes")
+    r1 = profiles_io.archive_path("r1")
+    r1.parent.mkdir(parents=True, exist_ok=True)
+    encrypt_profile(b"payload-2", key, r1)
 
     bundle = vault.export_bundle(tmp_path / "b.tar.gz")
 
@@ -534,7 +536,7 @@ async def test_setup_restore_backup_probes_and_restores(client, api_env, tmp_pat
     import shutil
 
     shutil.rmtree(profiles_dir)
-    shutil.rmtree(REAL_ARCHIVE_DIR)
+    shutil.rmtree(profiles_io.archive_path("r1").parent)
     vault.invalidate_sentinel()
 
     resp = await client.post(
@@ -544,7 +546,7 @@ async def test_setup_restore_backup_probes_and_restores(client, api_env, tmp_pat
     )
     assert resp.status_code == 204, resp.text
     assert (PROFILES_DIR / "p1.aes").exists()
-    assert (REAL_ARCHIVE_DIR / "r1.aes").exists()
+    assert profiles_io.archive_path("r1").exists()
     assert vault.sentinel_exists() is False, "sentinela invalida pós-import"
     state = (await client.get("/api/setup/state")).json()
     assert state["archives"] == {"manager": 1, "real": 1}

@@ -86,11 +86,11 @@ def retire_persona_artifacts(persona_id: str) -> list[Path]:
 
 
 def _profile_state(profile_id: str) -> str:
-    """Estado do profile real no FS (dir+`.aes` coexistindo = decrypted)."""
-    if profiles_io.profile_path(profile_id).is_dir():
-        return "decrypted"
+    """Estado do profile real no FS (pacote selado ⇒ locked)."""
     if profiles_io.archive_path(profile_id).exists():
         return "locked"
+    if profiles_io.profile_path(profile_id).is_dir():
+        return "decrypted"
     return "missing"
 
 
@@ -256,11 +256,11 @@ def _validate_profile_entry(entry: Any, index: int) -> dict:
 def _link_profile(app_id: str, profile_id: str, key: bytes | None) -> bool:
     """Tenta religar `app_id` ao profile real existente; True se religado."""
     has_dir = profiles_io.profile_path(profile_id).is_dir()
-    has_aes = profiles_io.archive_path(profile_id).exists()
-    if not has_dir and not has_aes:
+    has_archive = profiles_io.archive_path(profile_id).exists()
+    if not has_dir and not has_archive:
         log.info("Link skipped (no local data): %s -> %s", app_id, profile_id)
         return False
-    if has_aes and not has_dir:
+    if has_archive:
         if key is None:
             log.warning(
                 "Link skipped (no session key): %s -> %s", app_id, profile_id

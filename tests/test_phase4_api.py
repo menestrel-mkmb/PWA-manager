@@ -221,7 +221,7 @@ async def test_resolve_real_pending_decrypt_complete(client, api_env):
     assert resp.status_code == 200, resp.text
     assert resp.json()["status"] == "completed"
     assert d.exists()
-    assert not aes.exists()
+    assert aes.exists()
 
 
 async def test_resolve_404_when_entity_missing(client, api_env):
@@ -426,7 +426,8 @@ async def test_apply_sse_streams_progress_and_complete(client, api_env):
     assert "event: progress" in resp.text
     assert "event: complete" in resp.text
     assert profiles_io.archive_path("P1").exists()
-    assert not d.exists()
+    d.is_dir()
+    assert not (d / "cookies.sqlite").exists()
 
 
 async def test_status_reports_reconcile_pending(client, api_env):

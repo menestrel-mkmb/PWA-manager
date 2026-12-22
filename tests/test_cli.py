@@ -150,9 +150,9 @@ def test_lock_cli_encrypts_profiles(app_env):
     result = runner.invoke(app, ["lock"], input="pw123\n")
 
     assert result.exit_code == 0, result.output
-    assert (app_env / "real-profiles" / "p1.aes").exists()
-    assert (app_env / "real-profiles" / "p2.aes").exists()
-    assert not profiles_io.profile_path("p1").exists()
+    assert profiles_io.archive_path("p1").exists()
+    assert profiles_io.archive_path("p2").exists()
+    assert profiles_io.profile_path("p1").is_dir()
     assert "criptografados" in result.output
 
 

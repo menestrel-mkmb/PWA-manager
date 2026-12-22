@@ -986,11 +986,11 @@ def guard_profile(profile_id: str, *, require_closed: bool = True) -> Path:
     aceita PWA aberto (`require_closed=False`).
     """
     d = profiles_io.profile_path(profile_id)
+    if profiles_io.archive_path(profile_id).exists():
+        raise AddonError(
+            code="addons.profile.encrypted", params={"profile": profile_id}
+        )
     if not d.is_dir():
-        if profiles_io.archive_path(profile_id).exists():
-            raise AddonError(
-                code="addons.profile.encrypted", params={"profile": profile_id}
-            )
         raise AddonError(
             code="addons.profile.missing", params={"profile": profile_id}
         )

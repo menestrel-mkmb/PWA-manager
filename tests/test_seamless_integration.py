@@ -375,7 +375,7 @@ async def test_delete_temp_persona_leaves_no_recovery_anomaly(
     report = apply_state(vault_key=base64.b64decode(KEY_B64))
     assert "P-novo" in report.locked
     assert profiles_io.archive_path("P-novo").exists()
-    assert not real_profile.exists()
+    assert real_profile.is_dir()
 
     manifest = (await client.get("/api/recovery/manifest")).json()
     assert manifest["requires_auth"] is False

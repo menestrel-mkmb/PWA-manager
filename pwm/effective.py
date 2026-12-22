@@ -191,7 +191,6 @@ def has_encrypted_active_profiles() -> bool:
     state = compute_effective_state()
     return any(
         profiles_io.archive_path(p).exists()
-        and not profiles_io.profile_path(p).is_dir()
         for p in state.active_profiles
     )
 
@@ -287,7 +286,7 @@ def plan_actions(state: EffectiveState) -> ActionPlan:
 
     for pid in sorted(state.inactive_profiles):
         d = profiles_io.profile_path(pid)
-        if d.is_dir():
+        if d.is_dir() and not profiles_io.is_sealed(pid):
             plan.encrypt_profiles.append(pid)
 
     for pid in sorted(state.active_profiles):
@@ -566,7 +565,14 @@ def apply_state(
                         res = unlock_profile(pid, vault_key)
                         if res.status == "unlocked":
                             report.unlocked.append(pid)
-                        _remove_pending(pid)
+                            _remove_pending(pid)
+                        elif res.status in ("pending", "conflict"):
+                            _add_pending(
+                                "profile", pid, None, res.reason, extra=meta
+                            )
+                            report.pending.append(
+                                {"id": pid, "reason": res.reason, **meta}
+                            )
                     except Exception as e:  # noqa: BLE001
                         report.failed.append(
                             {"id": pid, "label": meta["label"], "error": str(e)}
@@ -849,12 +855,14 @@ def effective_view() -> dict:
 
     profile_state: dict[str, str] = {}
     for pid in sorted({p for p in state.site_profiles.values() if p}):
-        has_dir = profiles_io.profile_path(pid).is_dir()
-        has_aes = profiles_io.archive_path(pid).exists()
+        d = profiles_io.profile_path(pid)
+        has_dir = d.is_dir()
+        has_archive = profiles_io.archive_path(pid).exists()
+        has_plain = has_dir and profiles_io.has_sensitive_data(d)
         profile_state[pid] = (
-            "both" if has_dir and has_aes
+            "both" if has_archive and has_plain
+            else "encrypted" if has_archive
             else "decrypted" if has_dir
-            else "encrypted" if has_aes
             else "missing"
         )
 

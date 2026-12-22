@@ -242,10 +242,10 @@ async def test_full_flow_login_unlock_lock_wipes_and_revokes(client, api_env):
     # 6. Cookie invalidado no stream + acesso negado
     assert (await client.get("/api/personas")).status_code == 401
 
-    # 7. Artefatos do core: .aes dos profiles reais + menu oculto
-    assert (api_env / "real-profiles" / "pa.aes").exists()
-    assert (api_env / "real-profiles" / "pb.aes").exists()
-    assert not profiles_io.profile_path("pa").exists()
+    # 7. Artefatos do core: pacotes selados dos profiles reais + menu oculto
+    assert profiles_io.archive_path("pa").exists()
+    assert profiles_io.archive_path("pb").exists()
+    assert profiles_io.profile_path("pa").is_dir()
     assert (APPS_DIR / "FFPWA-pa.deskcrypt").exists()
     assert not (APPS_DIR / "FFPWA-pa.desktop").exists()
 
@@ -372,7 +372,7 @@ async def test_unlock_wrong_key_sentinel_pins_db_401(client):
 async def test_unlock_wrong_key_with_archives_401_kept(client):
     """Chave divergente com `.aes` existentes: 401 (sem regressão — plano
     v1 §4.3: existe algo a proteger, sentinela não é órfã)."""
-    from pwm.config import REAL_ARCHIVE_DIR
+    from pwm import profiles_io
     from pwm.crypto import encrypt_profile
     from pwm.vault import sentinel_exists
 
@@ -383,8 +383,9 @@ async def test_unlock_wrong_key_with_archives_401_kept(client):
     assert r.status_code == 204
 
     # `.aes` cifrado com password = chave de 32 B (mesma mecânica do sentinel)
-    REAL_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
-    encrypt_profile(b"payload", base64.b64decode(KEY_B64), REAL_ARCHIVE_DIR / "x.aes")
+    p = profiles_io.archive_path("x")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    encrypt_profile(b"payload", base64.b64decode(KEY_B64), p)
 
     wrong = base64.b64encode(b"\x02" * 32).decode()
     await _login(client)
@@ -433,11 +434,12 @@ async def test_one_password_flow_login_derives_unlocks(client, api_env):
 
 
 def _write_archive(key: bytes, payload: bytes = b"perfil ja cifrado") -> None:
-    from pwm import config
+    from pwm import profiles_io
     from pwm.crypto import encrypt_profile
 
-    config.REAL_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
-    encrypt_profile(payload, key, config.REAL_ARCHIVE_DIR / "P1.aes")
+    p = profiles_io.archive_path("P1")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    encrypt_profile(payload, key, p)
 
 
 async def test_confirmed_unlock_rejected_when_key_opens_no_archive(client):

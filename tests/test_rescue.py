@@ -85,13 +85,14 @@ def test_rescue_real_profile_after_format(app_env, tmp_path):
     d.mkdir(parents=True)
     (d / "user.js").write_text('pref("empresa", true);\n')
     (d / "binary.bin").write_bytes(b"\x89PNG\x00\x00data")
+    (d / "cookies.sqlite").write_bytes(b"cookies-data")
 
     master = b"minha-master-password"
     key = vault.derive_vault_key(master)
     lock_profile("REAL1", key)
 
     assert profiles_io.archive_path("REAL1").exists()  # data/real-profiles/
-    assert not d.exists()
+    assert d.is_dir() and not (d / "cookies.sqlite").exists()
 
     bundle = vault.export_bundle(tmp_path / "rescue.tar.gz")
 
@@ -108,3 +109,4 @@ def test_rescue_real_profile_after_format(app_env, tmp_path):
 
     assert (d / "user.js").read_text() == 'pref("empresa", true);\n'
     assert (d / "binary.bin").read_bytes() == b"\x89PNG\x00\x00data"
+    assert (d / "cookies.sqlite").read_bytes() == b"cookies-data"
