@@ -753,5 +753,14 @@
   "profiles.toast.reinstalled": "PWA '{name}' reinstalado no perfil original.",
   "profiles.toast.reinstallFailed": "Falha ao reinstalar PWA: {error}",
   "profiles.defaultBadge": "Default",
-  "profiles.sharedBadge": "Compartilhado ({count})"
+  "profiles.sharedBadge": "Compartilhado ({count})",
+  "config.data": "Importar/Exportar",
+  "data.title": "Importar/Exportar",
+  "data.personasHelp": "Backup portátil: exporte personas (com ou sem vínculos de perfil) ou importe um arquivo JSON (merge por id).",
+  "data.scriptsHelp": "Exporte a lista de scripts em JSON ou importe um arquivo (merge por id; nada é aplicado aos sites agora).",
+  "data.personasExportOnly": "Exportar somente personas",
+  "data.personasExportFull": "Exportar completo (com perfis)",
+  "data.personasImport": "Importar personas",
+  "data.scriptsExport": "Exportar scripts",
+  "data.scriptsImport": "Importar scripts"
 }

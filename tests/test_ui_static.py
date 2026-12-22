@@ -471,8 +471,10 @@ def test_scripts_view_orients_unavailable_targets() -> None:
 
 
 def test_scripts_v11_cards_and_portability_ui() -> None:
-    """v1.1: grade de cards -> detalhe, export/import JSON, sem diálogos nativos."""
+    """v1.1: grade de cards -> detalhe; export/import JSON em Configuração →
+    Importar/Exportar; sem diálogos nativos."""
     view = SCRIPTS_VIEW.read_text(encoding="utf-8")
+    config = CONFIG_DATA.read_text(encoding="utf-8")
     store = DASHBOARD_STORE.read_text(encoding="utf-8")
     html = (UI / "index.html").read_text(encoding="utf-8")
 
@@ -482,15 +484,26 @@ def test_scripts_v11_cards_and_portability_ui() -> None:
     assert 't("common.back")' in view, "volta do detalhe ausente"
     assert "closeScriptDetail" in view and "function closeScriptDetail" in store
 
-    # export/import JSON (E4/E5)
-    assert 't("scripts.export")' in view and 't("scripts.import")' in view
-    assert 'type="file"' in view, "input de arquivo do import ausente"
+    # export/import JSON (E4/E5) vivem em Configuração → Importar/Exportar
+    assert 't("data.scriptsExport")' in config and 't("data.scriptsImport")' in config
+    assert "store.exportScripts()" in config
+    assert "pickScripts" in config and "onScriptsFile" in config
+    assert 'type="file"' in config, "input de arquivo do import ausente"
+    assert 't("scripts.invalidJson")' in config
+    assert 't("scripts.invalidExport")' in config
+    assert 't("scripts.importConfirm"' in config
+    assert "store.importScripts(" in config
     for fn in ("function exportScripts", "function importScripts"):
         assert fn in store, f"{fn} ausente na store"
     assert 'Api.get("/scripts/export")' in store
     assert 'Api.post("/scripts/import"' in store
     # E5: a UI nunca envia replace (destrutivo só via CLI)
     assert "replace: false" in store
+    # controles de backup saíram do catálogo de Scripts
+    for gone in ('t("scripts.export")', 't("scripts.import")',
+                 't("scripts.importJson")', 'type="file"',
+                 "store.exportScripts", "store.importScripts"):
+        assert gone not in view, f"controle de backup ainda em ScriptsView: {gone}"
 
     # modal próprio e sem diálogo nativo preservados
     assert "pwm-modal" in view
@@ -869,6 +882,7 @@ def test_remove_policy_button_and_action() -> None:
 CATALOG_VIEW = UI / "components" / "CatalogView.js"
 ENTITY_SIDEBAR = UI / "components" / "EntitySidebar.js"
 PERSONAS_VIEW = UI / "components" / "PersonasView.js"
+CONFIG_DATA = UI / "components" / "ConfigDataView.js"
 APP_CHECKLIST = UI / "components" / "AppChecklist.js"
 DIALOG_STORE_SRC = UI / "stores" / "dialog.js"
 
@@ -922,17 +936,16 @@ def test_personas_catalog_view() -> None:
     assert "personaPage === 'catalogo'" in dash, "rota do catálogo ausente"
     assert "./components/PersonasView.js" in html, "PersonasView fora do index.html"
 
-    # chrome: CatalogView com toggles (D3), Novo (D4) e backup (D4
-    # superseded por docs/plans/personas-backup.md — export/import reais)
+    # chrome: CatalogView com Novo (D4); backup vive em Configuração → Importar/Exportar
     assert "<CatalogView" in src, "não usa o catálogo genérico"
     assert "LockOnLogoutToggle" not in src, "toggle cifra ao sair ainda no catálogo"
     assert "InstallModeToggle" not in src, "toggle de instalação ainda no catálogo"
-    assert "personas.unassigned" in src, "rótulo 'Sem persona' ausente"
-    assert "Novo" in src, "botão Novo ausente"
-    assert "Exportar" in src and "Importar" in src, (
-        "ações de backup portátil ausentes (personas-backup.md)"
-    )
+    assert 't("personas.unassigned")' in src, "rótulo 'Sem persona (All)' ausente"
+    assert 't("personas.new")' in src, "botão Novo ausente"
     assert "dialog.prompt(" in src, "criação de persona não passa pelo prompt"
+    for gone in ("store.exportPersonas", "store.importPersonas",
+                 'type="file"', "personas.export"):
+        assert gone not in src, f"backup ainda no catálogo de personas: {gone}"
 
     # zona dinâmica: All destacado + personas A→z com checkbox (D1)
     assert ".persona-card" in html, "CSS do card de persona ausente"
@@ -963,10 +976,11 @@ def test_derived_all_persona_label_visible() -> None:
 
 
 def test_personas_backup_actions() -> None:
-    """Backup portátil de personas (docs/plans/personas-backup.md): store
-    exportPersonas/importPersonas + catálogo com dropdown Vue puro (o
-    bootstrap.bundle JS não está carregado — só CSS) e file input escondido."""
+    """Backup portátil de personas (docs/plans/personas-backup.md) vive em
+    Configuração → Importar/Exportar: store exportPersonas/importPersonas +
+    file input escondido."""
     src = PERSONAS_VIEW.read_text(encoding="utf-8")
+    config = CONFIG_DATA.read_text(encoding="utf-8")
     dash = DASHBOARD_STORE.read_text(encoding="utf-8")
 
     # store: export baixa o envelope; import faz merge e recarrega
@@ -977,15 +991,23 @@ def test_personas_backup_actions() -> None:
     assert "exportPersonas, importPersonas," in dash, "funções não expostas no store"
     assert "_downloadJson" in dash, "helper de download ausente"
 
-    # view: dropdown custom (sem data-bs-toggle: bootstrap JS não carrega)
-    assert "data-bs-toggle" not in src, "dropdown depende do bootstrap JS ausente"
-    assert "showExportMenu" in src, "estado do dropdown ausente"
-    assert 'exportPersonas(false)' in src, "opção Somente personas ausente"
-    assert 'exportPersonas(true)' in src, "opção Completo (com perfis) ausente"
-    assert 'type="file"' in src, "file input escondido de import ausente"
-    assert "onImportFile" in src, "handler de leitura do arquivo ausente"
-    assert "pickImportFile" in src, "gatilho do file input ausente"
-    assert "store.exportPersonas(" in src and "store.importPersonas(" in src
+    # Configuração → Importar/Exportar: duas opções de export + import por arquivo
+    assert 't("data.personasExportOnly")' in config
+    assert 't("data.personasExportFull")' in config
+    assert 't("data.personasImport")' in config
+    assert "store.exportPersonas(false)" in config, "opção Somente personas ausente"
+    assert "store.exportPersonas(true)" in config, "opção Completo (com perfis) ausente"
+    assert config.count('type="file"') == 2, "file inputs de import ausentes"
+    assert "onPersonasFile" in config, "handler de leitura do arquivo ausente"
+    assert "pickPersonas" in config, "gatilho do file input ausente"
+    assert 't("personas.importInvalid"' in config
+    assert 't("personas.importDialogTitle")' in config
+    assert "store.importPersonas(" in config
+    assert not NATIVE_DIALOG.search(config), "diálogo nativo em ConfigDataView.js"
+
+    # catálogo de personas mantém só o Novo
+    assert "store.exportPersonas" not in src and "store.importPersonas" not in src
+    assert 'type="file"' not in src
 
 
 def test_persona_sidebar_lost_crud_actions() -> None:
@@ -1056,10 +1078,10 @@ def test_scripts_and_addons_share_catalog_view() -> None:
     assert "sortedAddons" in addons, "add-ons fora de ordem A→z"
     assert "const sortedScripts = computed(" in store
     assert "const sortedAddons = computed(" in store
-    # ações continuam no header (slot actions) — D5
+    # ação Novo continua no header (slot actions); backup migrou para Configuração
     assert 'name="actions"' in CATALOG_VIEW.read_text(encoding="utf-8")
-    for key in ("scripts.export", "scripts.import", "scripts.new"):
-        assert key in scripts, f"ação '{key}' sumiu do catálogo de scripts"
+    assert 't("scripts.new")' in scripts
+    assert 't("scripts.export")' not in scripts and 't("scripts.import")' not in scripts
 
 
 def test_persona_toggles_toolbar_only_in_edit_mode() -> None:
@@ -1757,18 +1779,15 @@ def test_compact_container_sync_breakpoint_and_defensive_css() -> None:
 
 def test_catalog_export_import_icons_convention() -> None:
     """Convenção do owner: Exportar = bi-upload; Importar = bi-download."""
-    personas = PERSONAS_VIEW.read_text(encoding="utf-8")
-    scripts = SCRIPTS_VIEW.read_text(encoding="utf-8")
+    config = CONFIG_DATA.read_text(encoding="utf-8")
 
-    assert '<i class="bi bi-upload me-1"></i>{{ t("personas.export") }}' in personas
-    assert 'bi-upload me-1"></i>{{ t("personas.exportOnly") }}' in personas
-    assert 'bi-upload me-1"></i>{{ t("personas.exportFull") }}' in personas
-    assert 'bi-download me-1"></i>{{ t("personas.import") }}' in personas
-    assert personas.count("bi-download") == 1
-
-    assert 'bi-upload me-1"></i>{{ t("scripts.export") }}' in scripts
-    assert 'bi-download me-1"></i>{{ t("scripts.import") }}' in scripts
-    assert 'bi-download me-1"></i>{{ t("scripts.importJson") }}' in scripts
+    assert '<i class="bi bi-upload me-1"></i>{{ t("data.personasExportOnly") }}' in config
+    assert '<i class="bi bi-upload me-1"></i>{{ t("data.personasExportFull") }}' in config
+    assert '<i class="bi bi-download me-1"></i>{{ t("data.personasImport") }}' in config
+    assert '<i class="bi bi-upload me-1"></i>{{ t("data.scriptsExport") }}' in config
+    assert '<i class="bi bi-download me-1"></i>{{ t("data.scriptsImport") }}' in config
+    assert config.count("bi-upload") == 3
+    assert config.count("bi-download") == 2
 
 
 def test_edit_and_rename_icons_convention() -> None:
@@ -2043,24 +2062,32 @@ CONFIG_PROFILES = UI / "components" / "ConfigProfilesView.js"
 
 
 def test_config_section_sidebar_and_pages() -> None:
-    """Configuração substitui Segurança: Geral, Perfis e Trocar senhas."""
+    """Configuração substitui Segurança: Geral, Perfis, Importar/Exportar e Trocar senhas."""
     dash = DASHBOARD_JS.read_text(encoding="utf-8")
     sidebar = CONFIG_SIDEBAR.read_text(encoding="utf-8")
     store = DASHBOARD_STORE.read_text(encoding="utf-8")
 
     assert "<EntitySidebar>" in sidebar
-    for key in ("config.general", "config.profiles", "config.passwords"):
+    for key in ("config.general", "config.profiles", "config.data", "config.passwords"):
         assert key in sidebar, f"entrada ausente na sidebar de Configuração: {key}"
     for fn in ("selectConfigPage('geral')", "selectConfigPage('perfis')",
-               "selectConfigPage('senhas')"):
+               "selectConfigPage('dados')", "selectConfigPage('senhas')"):
         assert fn in sidebar
     assert 'const configPage = ref("geral")' in store
     assert "function selectConfigPage(page)" in store
     assert "<ConfigSidebar" in dash
     assert "store.mainTab === 'config' && store.configPage === 'geral'" in dash
     assert "store.mainTab === 'config' && store.configPage === 'perfis'" in dash
+    assert "store.mainTab === 'config' && store.configPage === 'dados'" in dash
     assert "store.mainTab === 'config' && store.configPage === 'senhas'" in dash
+    assert "<ConfigDataView" in dash
     assert 'aria-label="t(\'nav.config\')"' in dash
+
+    # 4 abas compactas: rolagem horizontal sem esmagar o layout em 320–700px
+    html = (UI / "index.html").read_text(encoding="utf-8")
+    assert ".persona-subnav { background: var(--bg); max-width: 100%; overflow-x: auto;" in html
+    assert "width: max-content; max-width: none;" in html
+    assert ".persona-subnav .pwm-segmented button { flex-shrink: 0; }" in html
 
 
 def test_config_general_view_explains_silent_mode_and_lists_policies() -> None:
@@ -2125,13 +2152,19 @@ def test_config_section_sidebar_and_views_wired() -> None:
     assert "store.mainTab === 'config' && store.configPage === 'perfis'" in dash
     assert "store.mainTab === 'config' && store.configPage === 'senhas'" in dash
     assert "store.selectConfigPage('senhas')" in dash
-    for comp in ("ConfigSidebar", "ConfigGeneralView", "ConfigProfilesView"):
+    data = CONFIG_DATA.read_text(encoding="utf-8")
+    for comp in ("ConfigSidebar", "ConfigGeneralView", "ConfigProfilesView",
+                 "ConfigDataView"):
         assert f"./components/{comp}.js" in html
+    assert "<ConfigDataView" in dash
+    assert "store.mainTab === 'config' && store.configPage === 'dados'" in dash
+    assert "store.exportPersonas(" in data and "store.importPersonas(" in data
+    assert "store.exportScripts()" in data and "store.importScripts(" in data
 
     assert "<EntitySidebar>" in side
-    for entry in ("'geral'", "'perfis'", "'senhas'"):
+    for entry in ("'geral'", "'perfis'", "'dados'", "'senhas'"):
         assert f"store.selectConfigPage({entry})" in side
-    for key in ("config.general", "config.profiles", "config.passwords"):
+    for key in ("config.general", "config.profiles", "config.data", "config.passwords"):
         assert key in side
 
     # Geral: cifra ao sair + modo de add-ons + explicação longa + policies

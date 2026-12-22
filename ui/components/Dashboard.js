@@ -13,6 +13,7 @@ import SecureLockBtn from "./SecureLockBtn.js";
 import ConfigSidebar from "./ConfigSidebar.js";
 import ConfigGeneralView from "./ConfigGeneralView.js";
 import ConfigProfilesView from "./ConfigProfilesView.js";
+import ConfigDataView from "./ConfigDataView.js";
 import PendingPanel from "./PendingPanel.js";
 import ResultanteView from "./ResultanteView.js";
 import PersonasView from "./PersonasView.js";
@@ -28,7 +29,7 @@ export default {
     components: {
         PersonaSidebar, ScriptsSidebar, AddonsSidebar, AppChecklist, ActionLog,
         SecureLockBtn, ConfigSidebar, ConfigGeneralView, ConfigProfilesView,
-        PendingPanel, ResultanteView, PersonasView, ScriptsView, AddonsView,
+        ConfigDataView, PendingPanel, ResultanteView, PersonasView, ScriptsView, AddonsView,
         Toaster, ChangePasswordWizard, LocaleSwitch, AppActions,
     },
     setup() {
@@ -399,6 +400,12 @@ export default {
                     <i class="bi bi-person-badge"></i>{{ t("config.profiles") }}
                   </button>
                   <button type="button"
+                          :class="{ active: store.configPage === 'dados' }"
+                          :aria-pressed="store.configPage === 'dados' ? 'true' : 'false'"
+                          @click="store.selectConfigPage('dados')">
+                    <i class="bi bi-box-seam"></i>{{ t("config.data") }}
+                  </button>
+                  <button type="button"
                           :class="{ active: store.configPage === 'senhas' }"
                           :aria-pressed="store.configPage === 'senhas' ? 'true' : 'false'"
                           @click="store.selectConfigPage('senhas')">
@@ -421,6 +428,8 @@ export default {
                   v-else-if="store.mainTab === 'config' && store.configPage === 'geral'" />
                 <ConfigProfilesView
                   v-else-if="store.mainTab === 'config' && store.configPage === 'perfis'" />
+                <ConfigDataView
+                  v-else-if="store.mainTab === 'config' && store.configPage === 'dados'" />
                 <ChangePasswordWizard
                   v-else-if="store.mainTab === 'config' && store.configPage === 'senhas'" />
               </div>

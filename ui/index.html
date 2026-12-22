@@ -415,7 +415,7 @@
         }
 
         /* Subnavegação inline de Personas (compacto) */
-        .persona-subnav { background: var(--bg); }
+        .persona-subnav { background: var(--bg); max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
         .pwm-segmented {
             display: inline-flex; align-items: center; gap: 3px;
             padding: 3px;
@@ -438,6 +438,11 @@
             background: var(--bg); color: var(--accent);
             box-shadow: inset 0 0 0 1px var(--accent-deep);
         }
+        .persona-subnav .pwm-segmented {
+            flex-wrap: nowrap; white-space: nowrap;
+            width: max-content; max-width: none;
+        }
+        .persona-subnav .pwm-segmented button { flex-shrink: 0; }
 
         /* Bottom sheet de Ações (compacto) */
         .actions-sheet-backdrop {
@@ -851,6 +856,7 @@
     <script type="module" src="./components/ConfigSidebar.js"></script>
     <script type="module" src="./components/ConfigGeneralView.js"></script>
     <script type="module" src="./components/ConfigProfilesView.js"></script>
+    <script type="module" src="./components/ConfigDataView.js"></script>
     <script type="module" src="./components/AppChecklist.js"></script>
     <script type="module" src="./components/ActionLog.js"></script>
     <script type="module" src="./components/SecureLockBtn.js"></script>

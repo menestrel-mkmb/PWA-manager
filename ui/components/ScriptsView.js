@@ -41,7 +41,6 @@ export default {
         const dialog = useDialogStore();
         const selected = ref([]);
         const modal = ref(null); // {mode, id?, title, description, rows}
-        const importInput = ref(null);
         const viewportHeight = ref(0);
 
         const current = computed(
@@ -215,39 +214,6 @@ export default {
             if (done) selected.value = [];
         }
 
-        // ---------------------------------------------------------- export/import
-
-        function pickImport() {
-            importInput.value?.click();
-        }
-
-        function onImportFile(ev) {
-            const file = ev.target.files && ev.target.files[0];
-            ev.target.value = ""; // permite reimportar o mesmo arquivo
-            if (!file) return;
-            const reader = new FileReader();
-            reader.onload = async () => {
-                let data;
-                try {
-                    data = JSON.parse(String(reader.result));
-                } catch {
-                    await dialog.alert(t("scripts.invalidJson"));
-                    return;
-                }
-                if (!data || !Array.isArray(data.scripts)) {
-                    await dialog.alert(t("scripts.invalidExport"));
-                    return;
-                }
-                const ok = await dialog.confirm(
-                    t("scripts.importConfirm", { count: data.scripts.length }),
-                );
-                if (!ok) return;
-                await store.importScripts(data);
-            };
-            reader.onerror = () => dialog.alert(t("scripts.readFailed"));
-            reader.readAsText(file);
-        }
-
         // ------------------------------------------------------------------ lote
 
         function targets() {
@@ -318,24 +284,19 @@ export default {
         });
 
         return {
-            store, selected, modal, importInput, viewportHeight,
+            store, selected, modal, viewportHeight,
             current, items, template,
             selectable, allSelected, inUseItems, conflictSelected, running,
             select, closeDetail,
             badgeFor, labelFor, templateLabel, templateBadge,
             openCreate, openEdit, addRow, removeRow, setBool,
-            save, removeScript, pickImport, onImportFile,
+            save, removeScript,
             applyToSelected, removeFromSelected,
             applyToTemplate, removeFromTemplate, t,
         };
     },
     template: `
       <div class="d-flex flex-column h-100">
-        <!-- input fora dos v-if: vazio e grid disparam o mesmo import -->
-        <input ref="importInput" type="file"
-               accept=".json,application/json" class="d-none"
-               @change="onImportFile" />
-
         <!-- ================================ Catálogo (normalize-ui, D5) -->
         <template v-if="!current">
           <CatalogView :title="t('scripts.catalogTitle')" icon="bi-code-square"
@@ -344,14 +305,6 @@ export default {
                        empty-icon="bi-code-square"
                        :empty-text="t('scripts.empty')">
             <template #actions>
-              <button class="btn btn-sm btn-outline-success"
-                      :disabled="running" @click="store.exportScripts()">
-                <i class="bi bi-upload me-1"></i>{{ t("scripts.export") }}
-              </button>
-              <button class="btn btn-sm btn-outline-primary"
-                      :disabled="running" @click="pickImport">
-                <i class="bi bi-download me-1"></i>{{ t("scripts.import") }}
-              </button>
               <button class="btn btn-sm btn-primary"
                       :disabled="running" @click="openCreate">
                 <i class="bi bi-plus-lg me-1"></i>{{ t("scripts.new") }}
@@ -361,9 +314,6 @@ export default {
             <template #empty>
               <button class="btn btn-sm btn-primary" @click="openCreate">
                 <i class="bi bi-plus-lg me-1"></i>{{ t("scripts.createFirst") }}
-              </button>
-              <button class="btn btn-sm btn-outline-primary" @click="pickImport">
-                <i class="bi bi-download me-1"></i>{{ t("scripts.importJson") }}
               </button>
             </template>
 

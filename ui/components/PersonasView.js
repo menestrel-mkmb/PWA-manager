@@ -1,11 +1,9 @@
 // Catálogo de personas (docs/plans/normalize-ui.md, D3/D4/D9): página inicial
 // da seção — botão Novo no header, separador, e a zona dinâmica (visão "sem
-// persona" derivada + personas A→z, cada uma com checkbox de ativar/desativar
-// — D1). Clique no card entra na página interna da persona. Ações de backup
-// (docs/plans/personas-backup.md):
-// dropdown "Exportar" (Vue puro — o bootstrap.bundle JS não está carregado,
-// só o CSS) + "Importar" com file input escondido.
-import { computed, onMounted, onUnmounted, ref } from "vue";
+// derivada "Sem persona (All)" + personas A→z, cada uma com checkbox de ativar/desativar
+// — D1). Clique no card entra na página interna da persona. Importar/exportar
+// vivem em Configuração → Importar/Exportar.
+import { computed } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
 import { useDialogStore } from "../stores/dialog.js";
 import { t } from "../lib/i18n.js";
@@ -41,49 +39,7 @@ export default {
             return (p.site_ids || []).length;
         }
 
-        // --- backup portátil ------------------------------------------------
-        const showExportMenu = ref(false);
-        const fileInput = ref(null);
-
-        function toggleExportMenu() {
-            showExportMenu.value = !showExportMenu.value;
-        }
-        function closeExportMenu() {
-            showExportMenu.value = false;
-        }
-        function exportPersonas(includeProfiles) {
-            closeExportMenu();
-            store.exportPersonas(includeProfiles);
-        }
-        function pickImportFile() {
-            closeExportMenu();
-            fileInput.value?.click();
-        }
-        async function onImportFile(e) {
-            const input = e.target;
-            const file = input.files?.[0];
-            if (!file) return;
-            try {
-                const payload = JSON.parse(await file.text());
-                await store.importPersonas(payload);
-            } catch (err) {
-                await dialog.alert(
-                    t("personas.importInvalid", { error: err.message }),
-                    { title: t("personas.importDialogTitle") },
-                );
-            } finally {
-                input.value = "";
-            }
-        }
-
-        onMounted(() => document.addEventListener("click", closeExportMenu));
-        onUnmounted(() => document.removeEventListener("click", closeExportMenu));
-
-        return {
-            store, all, items, create, open, siteCount,
-            showExportMenu, fileInput,
-            toggleExportMenu, exportPersonas, pickImportFile, onImportFile, t,
-        };
+        return { store, all, items, create, open, siteCount, t };
     },
     template: `
       <CatalogView :title="t('personas.catalogTitle')" icon="bi-people-fill"
@@ -95,31 +51,6 @@ export default {
           <button class="btn btn-sm btn-primary" @click="create">
             <i class="bi bi-plus-lg me-1"></i>{{ t("personas.new") }}
           </button>
-          <div class="dropdown" @click.stop>
-            <button class="btn btn-sm btn-outline-secondary dropdown-toggle"
-                    :class="{ show: showExportMenu }"
-                    type="button" @click="toggleExportMenu">
-              <i class="bi bi-upload me-1"></i>{{ t("personas.export") }}
-            </button>
-            <div class="dropdown-menu dropdown-menu-end"
-                 :class="{ show: showExportMenu }">
-              <button class="dropdown-item" type="button"
-                      @click="exportPersonas(false)">
-                <i class="bi bi-upload me-1"></i>{{ t("personas.exportOnly") }}
-              </button>
-              <button class="dropdown-item" type="button"
-                      @click="exportPersonas(true)">
-                <i class="bi bi-upload me-1"></i>{{ t("personas.exportFull") }}
-              </button>
-            </div>
-          </div>
-          <button class="btn btn-sm btn-outline-secondary" type="button"
-                  :title="t('personas.importTitle')"
-                  @click="pickImportFile">
-            <i class="bi bi-download me-1"></i>{{ t("personas.import") }}
-          </button>
-          <input ref="fileInput" type="file" accept="application/json,.json"
-                 style="display: none" @change="onImportFile" />
         </template>
 
         <template #empty>

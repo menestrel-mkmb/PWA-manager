@@ -1,4 +1,4 @@
-// Sidebar da seção Configuração: Geral · Perfis · Trocar senhas.
+// Sidebar da seção Configuração: Geral · Perfis · Importar/Exportar · Trocar senhas.
 import { useDashboardStore } from "../stores/dashboard.js";
 import { t } from "../lib/i18n.js";
 import EntitySidebar from "./EntitySidebar.js";
@@ -31,6 +31,12 @@ export default {
                @click="store.selectConfigPage('perfis')">
             <i class="bi bi-person-badge"></i>
             <span class="persona-name">{{ t("config.profiles") }}</span>
+          </div>
+          <div class="persona-item"
+               :class="{ active: store.configPage === 'dados' }"
+               @click="store.selectConfigPage('dados')">
+            <i class="bi bi-box-seam"></i>
+            <span class="persona-name">{{ t("config.data") }}</span>
           </div>
           <div class="persona-item"
                :class="{ active: store.configPage === 'senhas' }"
