@@ -102,7 +102,6 @@ Duas famílias de identificador compartilham `data/profiles/`: `managed_persona_
 | `last_apply` | Relatório convergido `{ts, ok, locked, unlocked, hidden, shown, pending, failed, rounds}` | `converge_state`/`apply_state` |
 | `apply_gen` | Contador durável de mutação; incrementado somente em `set_reconcile_pending(True)` e POST `/sites/sync` | `effective.py` |
 | `pending_lock` | Pendências de lock/unlock (enriquecidas com `label`/`apps`/`in_use`) | `effective.get_pending`/`_add_pending` |
-| `session_status` | `{locked, encrypted_count, failed_count, skipped_count}` do último `secure_lock`/`lock_all` | `session.secure_lock` |
 | `lock_on_logout` | `{enabled: bool}` DEFAULT True | POST `/settings/lock-on-logout` |
 | `vault` | **Namespace reservado** da Fase v1 (R5 do mestre): `{mode, stage, started_at}` — `password_switch` (fases da troca de senha), `db_migration` (Fase 2 do mestre) e adições do v2; limpo quando a fase termina. **Consumo só via `vault.record_vault_state`/`clear_vault_state`** (helper único) | `vault.record_vault_state`/`clear_vault_state` |
 

@@ -514,5 +514,6 @@
   "vault.unlinked_sites_changed": "A lista de sites sem persona mudou.",
   "vault.unlinked_sites_changed.hint": "Revise e confirme novamente.",
   "vault.unlinked_sites_required": "Há sites sem persona vinculada que não entram no backup.",
-  "vault.unlinked_sites_required.hint": "Vincule-os ou marque 'Continuar sem vincular'."
+  "vault.unlinked_sites_required.hint": "Vincule-os ou marque 'Continuar sem vincular'.",
+  "addons.backup.path_escape": "Caminho do manifesto de backup escapa do diretório do perfil."
 }

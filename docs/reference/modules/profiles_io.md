@@ -27,11 +27,6 @@
 - **@contract** inputs: —; outputs: conjunto de paths resolvidos detectados pelo scan de `/proc` (`--profile <dir>`, formato `--profile <dir>` ou `--profile=<dir>`); errors: —; sideEffects: —.
 - **@constraints** cache interno com TTL de 2 segundos (`_SCANNER_TTL`); argumentos lidos de `cmdline` com separador `\x00`; paths inexistentes são descartados; falha de leitura de `/proc` devolve conjunto vazio.
 
-### `clear_scanner_cache() -> None`
-
-- **@purpose** zerar o cache do scan de `/proc`.
-- **@contract** inputs: —; outputs: —; errors: —; sideEffects: reinicia o timestamp e o conjunto em cache; uso: testes e leitura imediata pós-mutação de processos.
-
 ### `is_profile_in_use(profile_id: str, use_lsof: bool = False) -> bool`
 
 - **@purpose** detectar se o profile real está aberto pelo Firefox.

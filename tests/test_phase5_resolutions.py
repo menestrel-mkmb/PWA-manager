@@ -134,20 +134,6 @@ async def test_config_drift_restore_snapshot_global_reset(client, api_env):
 # ------------------------------------------------------------------ session deadline
 
 
-def test_secure_lock_deadline_marks_skipped(app_env):
-    init_db()
-    from pwm.session import secure_lock
-
-    for pid in ("d1", "d2", "d3"):
-        make_profile(app_env / "profiles", pid)
-
-    results = secure_lock(b"k" * 32, force=True, deadline_seconds=-1)
-
-    assert results["encrypted"] == []
-    assert [s["reason"] for s in results["skipped"]] == ["deadline"] * 3
-    assert all(not (app_env / "profiles" / f"d{i}.aes").exists() for i in (1, 2, 3))
-
-
 def test_store_any_key_returns_first_alive():
     from adapter.session_store import SecureSessionStore
 

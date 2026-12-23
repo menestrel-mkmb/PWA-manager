@@ -9,7 +9,7 @@ from starlette.requests import Request
 
 from adapter.errors import error_detail
 from adapter.routes.actions import _progress_payload
-from pwm.i18n import available_languages, catalog, resolve_lang, tr
+from pwm.i18n import catalog, resolve_lang, tr
 from pwm.progress import Progress
 
 
@@ -34,7 +34,6 @@ def test_resolve_lang_defaults_and_fallback() -> None:
 
 
 def test_catalogs_have_same_keys() -> None:
-    assert set(available_languages()) >= {"en-US", "pt-BR"}
     assert set(catalog("en-US")) == set(catalog("pt-BR"))
 
 

@@ -66,10 +66,26 @@ def get_settings() -> Settings:
 
 
 def _persist_admin_hash(hashed: str) -> None:
-    """Escrita única do ADMIN_PASSWORD_HASH (0600) + cache-clear."""
+    """Escreve ADMIN_PASSWORD_HASH preservando as demais linhas do .env."""
+    lines: list[str] = []
+    if ENV_FILE.exists():
+        try:
+            lines = [
+                line
+                for line in ENV_FILE.read_text(encoding="utf-8").splitlines()
+                if not line.startswith("ADMIN_PASSWORD_HASH=")
+            ]
+        except OSError:
+            lines = []
+    lines.append(f"ADMIN_PASSWORD_HASH={hashed}")
     ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
-    ENV_FILE.write_text(f"ADMIN_PASSWORD_HASH={hashed}\n")
-    os.chmod(ENV_FILE, 0o600)
+    tmp = ENV_FILE.with_name(ENV_FILE.name + ".tmp")
+    try:
+        tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(ENV_FILE)
+    finally:
+        tmp.unlink(missing_ok=True)
     # load_dotenv já exportou o hash antigo para o processo: sem atualizar o
     # ambiente, Settings (que lê env antes do .env) devolveria o hash velho
     # até o restart.
@@ -106,22 +122,7 @@ def restore_admin_hash(hashed: str) -> None:
     """
     if not hashed or not hashed.startswith(("$2a$", "$2b$", "$2y$")):
         raise ValueError("Invalid admin hash in env.bak.")
-    lines: list[str] = []
-    if ENV_FILE.exists():
-        try:
-            lines = [
-                line
-                for line in ENV_FILE.read_text(encoding="utf-8").splitlines()
-                if not line.startswith("ADMIN_PASSWORD_HASH=")
-            ]
-        except OSError:
-            lines = []
-    lines.append(f"ADMIN_PASSWORD_HASH={hashed}")
-    ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
-    ENV_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    os.chmod(ENV_FILE, 0o600)
-    os.environ["ADMIN_PASSWORD_HASH"] = hashed
-    get_settings.cache_clear()
+    _persist_admin_hash(hashed)
 
 
 def ensure_directories():

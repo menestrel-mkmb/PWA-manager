@@ -209,3 +209,19 @@ def test_find_conflicts_missing_file(tmp_path):
     from pwm.userjs import find_conflicts
 
     assert find_conflicts(tmp_path / "nope" / "user.js") == []
+
+
+def test_set_prefs_string_with_unbalanced_parenthesis(user_js):
+    """Achado 5: parêntese dentro de string JS não é erro de sintaxe."""
+    assert set_prefs(user_js, {"qa.paren": "open ( paren"}) is True
+    assert parse_prefs(user_js)["qa.paren"] == "open ( paren"
+
+
+def test_remove_prefs_ignores_parenthesis_inside_string(user_js):
+    """Achado 5: remover pref não pode falhar por ')' em outra string."""
+    user_js.write_text(
+        'user_pref("keep", "x)");\nuser_pref("a", 1);\n'
+    )
+    assert remove_prefs(user_js, {"a"}) is True
+    assert "a" not in parse_prefs(user_js)
+    assert parse_prefs(user_js)["keep"] == "x)"

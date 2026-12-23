@@ -1994,3 +1994,16 @@ def test_no_hardcoded_ui_text() -> None:
             if re.search(r"[A-Za-zÀ-ÿ]{3,}", text):
                 offenders.append(f"{path.name}: {text!r}")
     assert not offenders, "mensagem sem tradução na store:\n" + "\n".join(offenders)
+
+
+def test_delete_persona_runs_apply() -> None:
+    """Achado 4: deletar persona no UI precisa disparar o apply como o toggle."""
+    dashboard = (
+        Path(__file__).resolve().parents[1] / "ui" / "stores" / "dashboard.js"
+    ).read_text(encoding="utf-8")
+    start = dashboard.index("async function deletePersona")
+    end = dashboard.index("function enterEditMode", start)
+    snippet = dashboard[start:end]
+    assert "runApply" in snippet, (
+        "audit #4: deletePersona does not call runApply after deleting"
+    )

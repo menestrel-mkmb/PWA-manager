@@ -4,6 +4,8 @@ docs/uxui-enhance-loading-state.md §2.2 — snapshot único (sites + pendência
 de cripto + resumo + último relatório) para conferência rápida sem rodar
 apply nem varrer o filesystem na UI.
 """
+import asyncio
+
 from fastapi import APIRouter, Depends
 
 from adapter.dependencies import get_aes_key
@@ -16,4 +18,4 @@ router = APIRouter(prefix="/api/effective", tags=["effective"])
 async def get_effective_state(_: bytes = Depends(get_aes_key)):
     """Sites ativos/inativos, pendências de criptografia/descriptografia e
     resumo (sites vs profiles únicos vs estado no disco)."""
-    return effective_view()
+    return await asyncio.to_thread(effective_view)

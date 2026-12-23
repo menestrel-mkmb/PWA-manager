@@ -417,6 +417,35 @@ async def sync_sites(
     return result
 
 
+def _status_snapshot(accept_language: str | None) -> dict:
+    """Coleta o estado (DB/FS síncronos — roda fora do event loop)."""
+    from pwm.effective import (
+        apply_progress,
+        get_pending,
+        last_apply,
+        reconcile_pending,
+    )
+    from pwm.firefoxpwa import cli_path
+
+    apply = apply_progress()
+    if apply and apply.get("message_key"):
+        apply = {
+            **apply,
+            "message": localize(
+                Progress(apply["message_key"], apply.get("params") or {}),
+                resolve_lang(accept_language),
+            ),
+        }
+
+    return {
+        "reconcile_pending": reconcile_pending(),
+        "pending": len(get_pending()),
+        "firefoxpwa_ok": cli_path() is not None,
+        "apply": apply,
+        "last_apply": last_apply(),
+    }
+
+
 @router.get("/status")
 async def get_status(
     request: Request, _: bytes = Depends(get_aes_key)
@@ -428,29 +457,6 @@ async def get_status(
     `apply`/`last_apply` (docs/uxui-enhance-loading-state.md §2.1) permitem
     reacender o indicador de progresso após F5/restart e mostrar falhas.
     """
-    from pwm.effective import (
-        apply_progress,
-        get_pending,
-        last_apply,
-        reconcile_pending,
+    return await asyncio.to_thread(
+        _status_snapshot, request.headers.get("accept-language")
     )
-    from pwm.firefoxpwa import cli_path
-
-    apply = apply_progress()
-    if apply and apply.get("message_key"):
-        lang = resolve_lang(request.headers.get("accept-language"))
-        apply = {
-            **apply,
-            "message": localize(
-                Progress(apply["message_key"], apply.get("params") or {}),
-                lang,
-            ),
-        }
-
-    return {
-        "reconcile_pending": reconcile_pending(),
-        "pending": len(get_pending()),
-        "firefoxpwa_ok": cli_path() is not None,
-        "apply": apply,
-        "last_apply": last_apply(),
-    }

@@ -1,16 +1,20 @@
 import json
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from pwm import config
 from pwm.config import DB_PATH, LIVE_CONFIG_PATH, PROFILES_DIR
 from pwm.db import get_connection
 from pwm.logging_config import get_logger
 
-# Constante de módulo: permite redirecionar o destino do manifesto em testes
-MANIFEST_PATH = Path("/tmp/pwm-recovery-manifest.json")
-
 log = get_logger("recovery")
+
+
+def manifest_path() -> Path:
+    """Manifesto fica no DATA_DIR (0600), nunca em /tmp compartilhado."""
+    return config.DATA_DIR / "recovery-manifest.json"
 
 
 def run_full_scan(strict: bool = False) -> dict:
@@ -186,8 +190,16 @@ def run_full_scan(strict: bool = False) -> dict:
     )
     manifest["requires_auth"] = bool(has_critical) or manifest["fs_mode"]
 
-    # Salva manifesto temporário para adapter/UI
-    MANIFEST_PATH.write_text(json.dumps(manifest, indent=2))
+    # Salva manifesto no DATA_DIR (atômico + 0600)
+    wanted = manifest_path()
+    wanted.parent.mkdir(parents=True, exist_ok=True)
+    tmp = wanted.with_name(wanted.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(wanted)
+    finally:
+        tmp.unlink(missing_ok=True)
 
     # strict só com VEREDICTO real: db_ok=None (FS-mode/locked) não aborta
     if strict and manifest["integrity"]["db_ok"] is False:

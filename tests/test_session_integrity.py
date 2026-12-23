@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from db_helpers import add_persona, add_site, assign, init_db
+from session_helpers import tar_manifest
 
 from pwm import profiles_io, session
 from pwm.config import get_settings
@@ -296,7 +297,7 @@ def test_concurrent_apply_state_keeps_archive_complete(app_env, fast_kdf, monkey
     aes = profiles_io.archive_path("P1")
     assert aes.exists()
     # o archive tem que bater com o manifesto original do profile
-    assert session._tar_manifest(decrypt_profile(aes, key)) == before
+    assert tar_manifest(decrypt_profile(aes, key)) == before
 
     assert unlock_profile("P1", key).status == "unlocked"
     d = profiles_io.profile_path("P1")

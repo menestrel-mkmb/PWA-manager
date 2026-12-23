@@ -42,12 +42,6 @@
 - **@sideEffects** Opera sob `profile_ops()`; cria diretório temporário (`.restore-<id>`) e TAR de plaintext temporário (`.unpack-<id>.tar`), ambos removidos em falha/always no finally; o `.aes` de origem é somente leitura — nunca é apagado aqui.
 - **@constraints** O diretório final só é promovido (rename atômico) se a conferência contra o manifesto do blob passar.
 
-### `restore_profiles(profile_ids: Iterable[str], vault_key: bytes) -> dict`
-
-- **@purpose** Restaura vários perfis do namespace do manager.
-- **@contract** inputs: lista de ids, chave; outputs: `{"restored": list[str], "failed": list[dict]}` — em `failed`, `{"id": ..., "error": ...}`; errors: nenhum tipado — qualquer exceção por perfil é capturada no relatório (uma falha não aborta os demais).
-- **@constraints** Ids que não pertencem ao namespace `data/profiles/` resultam em entrada em `failed`.
-
 ### `restore_one(profile_id: str, vault_key: bytes) -> str`
 
 - **@purpose** Restaura um perfil escolhendo a origem: namespace real do firefoxpwa se houver `.aes` nele, senão cópia do manager.
@@ -100,17 +94,8 @@
 - **@sideEffects** Roda sob `profile_ops()`; exige pasta de perfis reais gravável; cria/remove `.restore-<id>` e `.unpack-<id>.tar`; remove o `.aes` de origem apenas após sucesso na conferência.
 - **@constraints** A extração incompleta nunca custa a única cópia do `.aes`.
 
-### `secure_lock(master_password: bytes, progress_cb: ProgressCallback | None = None, force: bool = False, deadline_seconds: float | None = None) -> dict`
-
-- **@purpose** Criptografa todos os perfis descriptografados do namespace do manager e limpa o estado de sessão (status registrado em `runtime_state.session_status`).
-- **@contract** inputs: chave da sessão (não é logada nem impressa), callback de progresso, `force`, limite global de wall-clock; outputs: `dict` com `{"encrypted": list[str], "failed": list[dict], "skipped": list[dict]}` — em `failed`, `{"id", "error"}`; em `skipped`, `{"id", "reason"}` com motivo da pula (`"Perfil em uso (lock presente)"`, `"deadline"`); errors: nenhum tipado no batch — exceção por perfil vira entrada em `failed`.
-- **@sideEffects** Roda sob `profile_ops()`; cria/remove `.pack-<id>.tar`; para cada perfil operado chama `clean_cache` antes do `rmtree` do dir de plaintext; registra `session_status` em `runtime_state` com `{locked, encrypted_count, failed_count, skipped_count}`.
-- **@constraints** A guarda de chave (`assert_key_matches_archives`) roda antes se houver perfis a cifrar — falha: nada é cifrado e o resultado `failed=[{"id": "vault_key", "error": ...}]` volta ao chamador. Sem `force`, um perfil com marcador de lock do Firefox presente (`LOCK_MARKERS`) é pulado (reason `"Perfil em uso (lock presente)"`); `deadline_seconds` é limite global de wall-clock: perfis não iniciados viram skipped com reason `"deadline"`. `locked=True` em `session_status` somente quando nada falhou e nada ficou skipped.
-
-## Detalhes de formato
-
 ### Pack/unpack
 
 - **@constraints** Formato de troca é TAR (`tarfile.PAX_FORMAT`), determinístico pela ordem de empacotamento (arquivos ordenados lexicamente) e excluindo diretórios de cache regeneráveis (`CACHE_DIRS`: `cache2`, `startupCache`, `shader-cache`).
-- Dois caminhos: one-shot em RAM (`_pack_profile`/`_unpack_profile` `bytes`, para payloads pequenos e testes) e streaming em disco (`_pack_profile_to`/`_unpack_profile_from`, pico de RAM ≈ 1 MB, usado em produção).
+- Streaming em disco (`_pack_profile_to`/`_unpack_profile_from`, pico de RAM ≈ 1 MB).
 - Blobs no formato `path\x00content` (sem delimitador de fim de conteúdo) não são reconstruíveis com segurança — o unpack levanta `ValueError` explicitamente para eles em vez de corromper silenciosamente; o formato de produção é TAR.

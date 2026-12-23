@@ -1,4 +1,6 @@
 """Listagem de sites por contexto (persona)."""
+import asyncio
+
 from fastapi import APIRouter, Depends
 
 from adapter.dependencies import get_aes_key
@@ -7,18 +9,7 @@ from pwm.db import get_connection
 router = APIRouter(prefix="/api/sites", tags=["sites"])
 
 
-@router.get("")
-async def list_sites(
-    persona_id: str | None = None,
-    _: bytes = Depends(get_aes_key),
-):
-    """Lista sites. Sem JOIN com persona_sites para evitar duplicatas.
-
-    Fase 12: `persona_count`/`persona_names` são as personas REAIS — o balde
-    automático `all` não conta. `unassigned` marca o site que ainda não está
-    em nenhuma persona (só no balde `all`, ou nem isso): é ele que a UI mostra
-    como "sem persona".
-    """
+def _list_sites(persona_id: str | None) -> list[dict]:
     query = """
         SELECT s.app_id, s.name, s.url, s.icon_url, s.source, s.profile_id,
                (SELECT COUNT(*) FROM persona_sites ps
@@ -59,3 +50,18 @@ async def list_sites(
             r["unassigned"] = not r["persona_names"]
 
     return result
+
+
+@router.get("")
+async def list_sites(
+    persona_id: str | None = None,
+    _: bytes = Depends(get_aes_key),
+):
+    """Lista sites. Sem JOIN com persona_sites para evitar duplicatas.
+
+    Fase 12: `persona_count`/`persona_names` são as personas REAIS — o balde
+    automático `all` não conta. `unassigned` marca o site que ainda não está
+    em nenhuma persona (só no balde `all`, ou nem isso): é ele que a UI mostra
+    como "sem persona".
+    """
+    return await asyncio.to_thread(_list_sites, persona_id)

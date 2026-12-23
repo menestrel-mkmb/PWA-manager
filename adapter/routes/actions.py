@@ -274,27 +274,62 @@ async def secure_lock_sse(
                 )
             )
 
+        def run_lock() -> None:
+            """Lock + pós-lock no executor: a limpeza roda mesmo se o SSE cair."""
+            result = {
+                "encrypted": [],
+                "failed": [],
+                "skipped": [],
+                "disabled": True,
+            }
+            failed = False
+            try:
+                if encrypt_on_logout:
+                    from pwm.effective import lock_all
+
+                    result = lock_all(aes_key, progress_cb=sync_progress)
+            except Exception:
+                log.exception("secure lock failed")
+                failed = True
+
+            if failed:
+                message = tr("actions.lock_failed", lang)
+                queue.put_nowait((
+                    "error",
+                    {
+                        "code": "actions.lock_failed",
+                        "message": message,
+                        "error": message,
+                    },
+                ))
+            else:
+                queue.put_nowait(("complete", result))
+
+            # v3/D5: selo dos metadados — incondicional (política separada da
+            # de perfis), com a chave ainda em RAM; conflito D4 recusa e
+            # segue honesto, nunca trava o logout.
+            if not failed:
+                try:
+                    from pwm import meta
+
+                    meta.seal_all(aes_key)
+                except Exception:
+                    log.exception("metadata seal on lock failed")
+
+            # Wipe imediato + db_key fora da RAM: em finally para sobreviver a
+            # desconexão do cliente SSE.
+            try:
+                store.wipe(session_id)
+                from adapter.warmup import post_lock_cleanup
+
+                post_lock_cleanup()
+            except Exception:
+                log.exception("post-lock cleanup failed")
+            queue.put_nowait(("wiped", {}))
+
         # CPU-bound: executor para não bloquear o event loop.
-        # Fase 7/F3: lock global cobre os profiles REAIS + oculta o menu.
         loop = asyncio.get_running_loop()
-        if encrypt_on_logout:
-            from pwm.effective import lock_all
-
-            task: asyncio.Future = loop.run_in_executor(
-                None,
-                lambda: lock_all(aes_key, progress_cb=sync_progress),
-            )
-        else:
-
-            async def _logout_only() -> dict:
-                return {
-                    "encrypted": [],
-                    "failed": [],
-                    "skipped": [],
-                    "disabled": True,
-                }
-
-            task = asyncio.ensure_future(_logout_only())
+        task = loop.run_in_executor(None, run_lock)
 
         # Stream até task concluir, drenando eventos pendentes (sem perder nada)
         while True:
@@ -302,7 +337,7 @@ async def secure_lock_sse(
                 event_type, data = await asyncio.wait_for(queue.get(), timeout=0.5)
                 yield f"event: {event_type}\ndata: {json.dumps(data)}\n\n"
             except TimeoutError:
-                if task.done():
+                if task.done() and queue.empty():
                     break
                 yield ": heartbeat\n\n"  # mantém conexão viva atrás de proxies
 
@@ -310,39 +345,6 @@ async def secure_lock_sse(
         while not queue.empty():
             event_type, data = queue.get_nowait()
             yield f"event: {event_type}\ndata: {json.dumps(data)}\n\n"
-
-        try:
-            result = task.result()
-        except Exception:  # noqa: BLE001 — falha vira evento, não conexão morta
-            message = tr("actions.lock_failed", lang)
-            error_payload = {
-                "code": "actions.lock_failed",
-                "message": message,
-                "error": message,
-            }
-            yield f"event: error\ndata: {json.dumps(error_payload)}\n\n"
-            store.wipe(session_id)
-            return
-
-        yield f"event: complete\ndata: {json.dumps(result)}\n\n"
-
-        # v3/D5: selo dos metadados — incondicional (política separada da de
-        # perfis), com a chave ainda em RAM; conflito D4 recusa e segue
-        # honesto, nunca trava o logout.
-        try:
-            from pwm import meta
-
-            meta.seal_all(aes_key)
-        except Exception:
-            log.exception("metadata seal on lock failed")
-
-        # Wipe imediato após conclusão + invalidação do cookie de sessão
-        store.wipe(session_id)
-        # F2.2: db_key também sai da RAM (arquivo fica seguro em repouso)
-        from adapter.warmup import post_lock_cleanup
-
-        post_lock_cleanup()
-        yield "event: wiped\ndata: {}\n\n"
 
     return StreamingResponse(
         event_generator(),

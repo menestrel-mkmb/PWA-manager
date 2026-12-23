@@ -346,13 +346,13 @@ def test_password_switch_resumes_decrypt_stage(app_env):
     (mgr / "user.js").write_text('user_pref("k", true);\n')
 
     # `.aes` real válido: TAR PAX do conteúdo do perfil (formato da Fase 6)
-    from pwm.session import _pack_profile
+    from session_helpers import pack_profile
 
     staging = app_env.parent / "staging-real1"
     staging.mkdir(parents=True, exist_ok=True)
     (staging / "user.js").write_text('user_pref("r", false);\n')
     REAL_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
-    encrypt_profile(_pack_profile(staging), old_key, REAL_ARCHIVE_DIR / "real1.aes")
+    encrypt_profile(pack_profile(staging), old_key, REAL_ARCHIVE_DIR / "real1.aes")
     vault.record_vault_state("password_switch", stage="decrypt")
 
     result = vault.run_password_switch(old_key, vault.derive_vault_key(new_pwd))

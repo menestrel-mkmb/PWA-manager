@@ -94,10 +94,6 @@ def running_profile_dirs() -> frozenset[Path]:
     return _scan_cache["dirs"]
 
 
-def clear_scanner_cache() -> None:
-    """Zera o cache para testes/hermenêutica."""
-    _scan_cache["ts"] = 0.0
-    _scan_cache["dirs"] = frozenset()
 
 
 def _lock_is_free(path: Path) -> bool:

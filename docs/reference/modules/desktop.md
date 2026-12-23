@@ -30,12 +30,6 @@ Variantes: `KDE` (`"kde"`), `GNOME` (`"gnome"`), `CINNAMON` (`"cinnamon"`), `UNK
 - **@purpose** localizar o launcher atual de um site.
 - **@contract** inputs: app_id; outputs: primeiro caminho existente entre `FFPWA-<id>.desktop`, `FFPWA-<id>.deskcrypt`, `<id>.desktop`, `<id>.deskcrypt` sob `APPS_DIR`; `None` quando nenhum existe; errors: —; sideEffects: —.
 
-### `desktop_path(app_id: str, hidden: bool) -> Path`
-
-- **@purpose** compor o caminho canônico desejado do launcher.
-- **@contract** inputs: app_id, estado de visibilidade; outputs: `APPS_DIR / "FFPWA-<id>.desktop"` ou `APPS_DIR / "FFPWA-<id>.deskcrypt"`; errors: —; sideEffects: —.
-- **@constraints** sempre com prefixo `FFPWA-` (não reflete nomes com fallback `DEs customizados` que `find_desktop` aceita).
-
 ### `toggle_visibility(app_id: str, hide: bool) -> Path`
 
 - **@purpose** alternar o launcher entre `.desktop` e `.deskcrypt` e registrar o estado no DB.

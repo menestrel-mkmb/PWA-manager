@@ -2,18 +2,18 @@
 
 - **@purpose** Executar o scan pós-boot do manager: verificar integridade do DB e do config vivo e reconciliar o filesystem de profiles com o DB, produzindo um manifesto de anomalias.
 
-## Constantes
+## Funções auxiliares
 
-| Nome | Significado |
-|---|---|
-| `MANIFEST_PATH` | destino do manifesto temporário consumido pelo adapter/UI; constante de módulo para redirecionamento em testes; default `/tmp/pwm-recovery-manifest.json` |
+### `manifest_path() -> Path`
+
+- **@purpose** destino do manifesto gravado por `run_full_scan`, sob `DATA_DIR` (`recovery-manifest.json`, modo 0600, escrita atômica).
 
 ## Funções
 
 ### `run_full_scan(strict: bool = False) -> dict`
 
 - **@purpose** executar o scan completo pós-boot e emitir o manifesto de anomalias.
-- **@contract** inputs: flag de rigor; outputs: manifesto `{"timestamp", "requires_auth": bool, "anomalies": {...}, "integrity": {"db_ok": bool | None, "config_ok": bool | None}}`; errors: `SystemExit(1)` quando `strict=True` e a integridade do DB falha (DB ausente, vazio, ilegível ou `quick_check` != `ok`); sideEffects: grava o manifesto em `MANIFEST_PATH`; `log.error` em falha de integridade; `log.warning` por anomalia detectada (labels humanos não vão ao log — v3 D6; ids/reasons).
+- **@contract** inputs: flag de rigor; outputs: manifesto `{"timestamp", "requires_auth": bool, "anomalies": {...}, "integrity": {"db_ok": bool | None, "config_ok": bool | None}}`; errors: `SystemExit(1)` quando `strict=True` e a integridade do DB falha (DB ausente, vazio, ilegível ou `quick_check` != `ok`); sideEffects: grava o manifesto em `manifest_path()`; `log.error` em falha de integridade; `log.warning` por anomalia detectada (labels humanos não vão ao log — v3 D6; ids/reasons).
 - **@constraints**
   - chaves de `anomalies`: `unmanaged_decrypted`, `orphan_archives`, `missing_profiles`, `external_installs`, `pending_decrypt`, `config_drift`, `real_pending_decrypt`, `real_missing_profiles`;
   - `orphan_archives` = `.aes` sem diretório correspondente e fora do DB; `unmanaged_decrypted` = diretório sem `.aes` e fora do DB (ambos no namespace gerenciado `PROFILES_DIR`, cujos ids são persona ids via `managed_persona_ids`); `missing_profiles` = registrados no DB sem `.aes` nem diretório; `pending_decrypt` = `.aes` + diretório simultâneos (ciclo interrompido);

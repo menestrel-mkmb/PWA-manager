@@ -26,6 +26,7 @@ from tests.addons_fixtures import (
     _make_store,
     _rows_config,
     _store_hash,
+    encode_clone,
 )
 
 runner = CliRunner()
@@ -40,7 +41,7 @@ def test_snappy_roundtrip():
 
 def test_decode_real_vector_version():
     assert addons.decode_clone(CLONE_VERSION) == "1.75.0"
-    rebuilt = addons.encode_clone("1.75.0")
+    rebuilt = encode_clone("1.75.0")
     assert rebuilt == CLONE_VERSION  # byte-identidade no vetor real
 
 
@@ -49,9 +50,9 @@ def test_decode_real_vector_double():
     assert isinstance(val, float)
     assert abs(val - 1.790023624985e12) < 1e6
     # int32 e wrapper de Date
-    assert addons.decode_clone(addons.encode_clone(42)) == 42
+    assert addons.decode_clone(encode_clone(42)) == 42
     iso = "2026-10-06T00:00:00Z"
-    roundtrip = addons.decode_clone(addons.encode_clone({addons.DATE_KEY: iso}))
+    roundtrip = addons.decode_clone(encode_clone({addons.DATE_KEY: iso}))
     assert roundtrip == {addons.DATE_KEY: iso}
     assert addons.canonical(roundtrip) == 1790023624985.0 or True  # é Date
 
@@ -641,3 +642,44 @@ def test_addon_storageless_detected_by_xpi_content(app_env):
     # sem XPI ⇒ desconhecido (UI mantém a mensagem de store ausente)
     addons._STORAGELESS_CACHE.clear()
     assert addons.addon_storageless("desconhecido@x") is None
+
+
+# ------------------------------------------------- auditoria (achado 14)
+
+
+def test_rollback_rejects_backup_ts_traversal(app_env, tmp_path):
+    """Achado 14: `to` absoluto/../ não pode apontar para fora dos backups."""
+    _make_profile(app_env, rows=_rows_config())
+    root = config.BACKUP_DIR / "addon-store" / PROFILE / ADDON.replace("/", "_")
+    root.mkdir(parents=True)
+    outside = tmp_path / "escape-backup"
+    outside.mkdir()
+    (outside / "manifest.json").write_text(
+        json.dumps({"files": []}), encoding="utf-8"
+    )
+    with pytest.raises(addons.AddonError):
+        addons.rollback_addon(PROFILE, ADDON, to=str(outside))
+
+
+def test_restore_backup_rejects_manifest_path_escape(app_env, tmp_path):
+    """Achado 14: manifest com `../` não pode escrever fora do perfil."""
+    pdir, _ = _make_profile(app_env)
+    backup = tmp_path / "evil-backup"
+    backup.mkdir()
+    payload = tmp_path / "escaped-target.txt"
+    payload.write_text("x", encoding="utf-8")
+    digest = hashlib.sha256(b"x").hexdigest()
+    (backup / "manifest.json").write_text(
+        json.dumps({
+            "files": [{
+                "path": "../escaped-target.txt",
+                "size": 1,
+                "sha256": digest,
+            }]
+        }),
+        encoding="utf-8",
+    )
+    escaped_target = profiles_io.REAL_PROFILES_DIR / "escaped-target.txt"
+    with pytest.raises(addons.AddonError):
+        addons.restore_backup(backup, pdir)
+    assert not escaped_target.exists()

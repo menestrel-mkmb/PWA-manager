@@ -330,13 +330,17 @@ export const useDashboardStore = defineStore("dashboard", () => {
         );
         if (!ok) return;
         try {
-            await Api.post(`/personas/${id}/delete`);
+            const resp = await Api.post(`/personas/${id}/delete`);
             personas.value = personas.value.filter(x => x.id !== id);
             if (activePersonaId.value === id) activePersonaId.value = personas.value[0]?.id || null;
             if (editingPersonaId.value === id) exitEditMode();
             // normalize-ui: exclusão parte da página interna ⇒ volta ao catálogo
             personaPage.value = "catalogo";
             addLog(t("personas.log.deleted", { name: p.name }));
+            if (resp.reconcile_pending) reconcilePending.value = true;
+            await runApply({
+                title: t("personas.log.applyTitle", { name: p.name }),
+            });
         } catch (e) {
             addLog(t("personas.log.deleteFailed", { error: e.message }), false);
         }
