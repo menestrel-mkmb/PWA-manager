@@ -1,4 +1,4 @@
-# PWA Manager
+# <img src="ui/assets/mark.svg" width="32" height="32" alt="Logo do PWA Manager"> PWA Manager
 
 > Leia este documento em inglês: [README.md](README.md)
 
@@ -97,9 +97,9 @@ As imagens abaixo foram geradas com os dados fictícios do sandbox `demo/` (sem 
 
 ![Detalhe do Add-on uBlock Origin](docs/screenshots/09-addon-detail-en-us.png)
 
-### Segurança
+### Configuração
 
-![Aba Segurança e troca de senha](docs/screenshots/10-security-en-us.png)
+![Página Geral da Configuração](docs/screenshots/10-settings-en-us.png)
 
 ### Tema claro — dashboard (pt-BR)
 
