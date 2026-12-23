@@ -17,7 +17,7 @@ O PWA Manager não é um navegador nem um instalador de PWAs: ele mantém um ban
 ### Personas
 
 - Agrupamento nomeado de PWAs que podem ser ativados ou desativados como conjunto.
-- Catálogo com cards (incluindo a persona especial `All` para sites não atribuídos), página interna da Persona, edição de sites e CRUD.
+- Catálogo com cards para duas visões derivadas — `Todos/All` (todos os sites detectados) e `Sem persona` (pendentes/não atribuídos) — além das Personas reais, página interna da Persona, edição de sites e CRUD.
 - Backup portátil: exportar/importar somente Personas ou o **Completo** (com vínculos site → Profile e estado `decrypted`/`locked`/`missing`).
 - Controles globais no catálogo: **Cifra ao sair** (`lock_on_logout`) e modo **Normal** / **Instalação**.
 - Exportação/importação pela UI (merge por id) e pela CLI (`--replace` exclusivo do CLI).
@@ -174,7 +174,7 @@ A UI é same-origin; abra `http://127.0.0.1:8770`. O `scripts/dev.sh` usa por pa
 # abra http://127.0.0.1:8766 — senha: pwa-demo-2026
 ```
 
-O demo recria `.demo/` do zero a cada execução (7 Personas, a visão derivada “Sem persona (All)”, 29 sites, 29 Profiles fictícios, 2 Scripts e o Add-on fake `uBlock Origin`), com um stub de `firefoxpwa` no `PATH`. Ele não lê nem grava dados reais e aborta se a porta `8766` estiver ocupada. O padrão são dados em inglês; `--lang=pt-BR` seleciona dados em português.
+O demo recria `.demo/` do zero a cada execução (7 Personas, as visões derivadas `Todos/All` e `Sem persona`, 29 sites, 29 Profiles fictícios, 2 Scripts e o Add-on fake `uBlock Origin`), com um stub de `firefoxpwa` no `PATH`. Ele não lê nem grava dados reais e aborta se a porta `8766` estiver ocupada. O padrão são dados em inglês; `--lang=pt-BR` seleciona dados em português.
 
 ---
 

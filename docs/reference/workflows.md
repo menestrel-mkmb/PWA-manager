@@ -77,7 +77,7 @@ Modelo: DB `scripts.prefs` ↔ arquivos reais `user.js` (o disco é a verdade po
 
 ## Personas (backup portátil)
 
-Modelo: envelope `pwm-personas` v1 (docs/plans/personas-backup.md) — manifesto de CRUD de personas + sites, com religação opcional site→perfil. Sites sem persona não entram no backup; a visão derivada `all` não é persona nem linha do DB e não há mais flag `all_enabled`.
+Modelo: envelope `pwm-personas` v1 (docs/plans/personas-backup.md) — manifesto de CRUD de personas + sites, com religação opcional site→perfil. Sites sem persona não entram no backup; as visões derivadas `all` (todos os sites detectados) e `unassigned` (sem persona) não são personas nem linhas do DB e não há mais flag `all_enabled`.
 
 - export: UI (Configuração → Importar/Exportar, botões "Somente personas"/"Completo (com perfis)") → `GET /personas/export` (Somente personas) ou `?profiles=true` (Completo, com vínculos e estado `decrypted`/`locked`/`missing` computado no FS); CLI: `pwm persona export [dest] [--with-profiles]` (`-` = stdout). Download `pwm-personas[-completo]-<aaaammdd>.json`.
 - import: UI (Configuração → Importar/Exportar, botão "Importar personas" + file input escondido; JSON malformado → `dialog.alert`) → `POST /personas/import` sempre merge por id (`replace` é exclusivo do CLI); CLI: `pwm persona import <src> [--replace]`. Dois passos: validação completa antes de qualquer escrita (entrada inválida = zero efeito); `PersonaError` → 400 (API) / exit 1 (CLI).
@@ -109,7 +109,7 @@ POST /addons/install {mode} → por alvo (fila guiada na UI)
 
 ## Runtime: perfis, extração e eventos
 
-- **Sincronização automática**: `runtime_sync.sync_runtime_sites()` reconcilia `config.json` ↔ tabela `sites`; `all`/`temp-new` não existem mais como personas — sites sem persona são derivados e sempre ativos; remoções externas viram eventos recentes (máx. 30) com `dismiss` (não apaga perfil nem `.lock.aes`) e `reinstall` (mesmo perfil, restaura vínculos de persona via `firefoxpwa site install`).
+- **Sincronização automática**: `runtime_sync.sync_runtime_sites()` reconcilia `config.json` ↔ tabela `sites`; `all`/`unassigned`/`temp-new` não existem como personas persistentes — `all` e `unassigned` são visões derivadas e sites sem persona são sempre ativos; remoções externas viram eventos recentes (máx. 30) com `dismiss` (não apaga perfil nem `.lock.aes`) e `reinstall` (mesmo perfil, restaura vínculos de persona via `firefoxpwa site install`).
 - **Perfis do runtime**: `GET /api/runtime/profiles` lê o `config.json` (contagens, `shared`, `is_default`). `POST /api/runtime/profiles/{app_id}/extract` cria um perfil vazio via `firefoxpwa profile create` e move o mesmo `app_id` no `config.json` + `sites.profile_id`, sob `profile_ops` (backup em `backups/runtime-profiles/` + `config.json.pwm.bak`, restauração em falha; recusa perfil em uso e perfil já dedicado). Nenhum dado é copiado.
 - **UI**: seção Configuração (`Geral` · `Perfis` · `Importar/Exportar` · `Trocar senhas`) substitui Segurança; `Geral` concentra cifra ao sair e modo de instalação de add-ons (Diálogo/Silencioso com consentimento e lista de policies); `Perfis` lista perfis, extrai com aviso de perfil compartilhado e mostra o histórico do runtime; `Importar/Exportar` reúne backups portáteis de personas e scripts (export JSON + import com merge); `Trocar senhas` mantém wizard e log.
 

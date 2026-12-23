@@ -13,13 +13,13 @@ Conexão (`pwm/db.py`): `sqlite3.Row`/`cipher3.Row` (Row do próprio driver), au
 #### `personas`
 | Coluna | Tipo | Restrições |
 |---|---|---|
-| `id` | TEXT | PRIMARY KEY; `uuid4().hex[:8]` (nunca `all`/`temp-new`) |
+| `id` | TEXT | PRIMARY KEY; `uuid4().hex[:8]` (nunca `all`/`temp-new`/`unassigned`) |
 | `name` | TEXT | NOT NULL |
 | `enabled` | BOOLEAN | DEFAULT 0 |
 | `sort_order` | INTEGER | DEFAULT 0 |
 | `created_at` / `updated_at` | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP |
 
-Não existem linhas sintéticas: a migração v4 remove `all`/`temp-new` e seus vínculos; o código ignora esses ids legados (`NOT IN ('all', 'temp-new')`). A visão "Sem persona" (`all`) é derivada pela API a partir de `sites` sem vínculo real — nunca é gravada no DB.
+Não existem linhas sintéticas: a migração v4 remove `all`/`temp-new` e seus vínculos; o código ignora esses ids legados e o reservado `unassigned` (`NOT IN ('all', 'temp-new', 'unassigned')`). A API deriva duas visões sem linha no DB: `all` (todos os sites detectados) e `unassigned` (sites sem vínculo real) — nunca são gravadas no DB.
 
 #### `sites`
 | Coluna | Tipo | Restrições |

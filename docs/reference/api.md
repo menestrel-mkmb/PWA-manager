@@ -108,21 +108,21 @@ Wizard de troca de senha — mestra e administrador (ciclo v3, plano
 
 | Rota | Req | Res | Erros |
 |---|---|---|---|
-| `GET ""` | — | `[PersonaOut {id, name, enabled, sort_order, site_ids}]` — personas reais do DB + objeto virtual `{id: "all", name: "All", enabled: true, sort_order: 0, site_ids: [não atribuídos]}` sem linha no DB | — |
+| `GET ""` | — | `[PersonaOut {id, name, enabled, sort_order, site_ids}]` — personas reais do DB + duas visões derivadas sem linha no DB: `{id: "all", name: "All", enabled: true, sort_order: 0, site_ids: [todos os sites detectados]}` e `{id: "unassigned", name: "No Persona", enabled: true, sort_order: 1, site_ids: [sites sem persona real]}` | — |
 | `POST ""` | `{name}` | PersonaOut (id `uuid4().hex[:8]`) | 400 nome vazio |
-| `POST /{id}/rename` | `{name}` | `{status, id, name}` | 400 se `id` for `all`/`temp-new` (vista derivada legada); 404 |
-| `POST /{id}/delete` | — | `{status: "deleted", id}` | 400 se `all`/`temp-new`; 404; cascatada de `persona_sites` |
-| `POST /{id}/sites` | `{site_ids[]}` | `{status: "saved", id, count, reconcile_pending: true}` | 400 se `all`/`temp-new`; 404 |
-| `POST /{id}/toggle` | — | `{status: "toggled", id, reconcile_pending}` | 400 se `all`/`temp-new` (vista derivada sempre ativa); 404 |
+| `POST /{id}/rename` | `{name}` | `{status, id, name}` | 400 se `id` for `all`/`unassigned`/`temp-new` (visão derivada/legado); 404 |
+| `POST /{id}/delete` | — | `{status: "deleted", id}` | 400 se `all`/`unassigned`/`temp-new`; 404; cascatada de `persona_sites` |
+| `POST /{id}/sites` | `{site_ids[]}` | `{status: "saved", id, count, reconcile_pending: true}` | 400 se `all`/`unassigned`/`temp-new`; 404 |
+| `POST /{id}/toggle` | — | `{status: "toggled", id, reconcile_pending}` | 400 se `all`/`unassigned`/`temp-new` (visão derivada sempre ativa); 404 |
 | `POST /enable-all` | — | `{status: "enabled_all", enabled, reconcile_pending}` — ativa personas reais desabilitadas (`enabled` = alteradas, 0 = idempotente) + `publish_config` + reconcile (botão "Descriptografar tudo" em Configuração → Trocar senhas; a aplicação via SSE `/actions/apply` segue sendo da UI) | — |
-| `GET /export?profiles=` | — | envelope `pwm-personas` v1 + `Content-Disposition: attachment; filename="pwm-personas.json"`; `profiles=true` acrescenta vínculos site→perfil com estado computado no FS (`decrypted`/`locked`/`missing`); exclui `all`/`temp-new` e sites sem persona | — |
-| `POST /import` | `{personas[], sites[], profiles?[], replace=false}` | `{status: "imported", created, updated, removed, sites_created, sites_updated, linked, unlinked, reconcile_pending}` (merge por id; `replace` é CLI-only e ignora linhas sintéticas legadas; `all_enabled` é ignorado) | 400 `PersonaError` (formato/versão desconhecidos, `Entrada #N`, id sintético `all`/`temp-new`, id duplicado) |
+| `GET /export?profiles=` | — | envelope `pwm-personas` v1 + `Content-Disposition: attachment; filename="pwm-personas.json"`; `profiles=true` acrescenta vínculos site→perfil com estado computado no FS (`decrypted`/`locked`/`missing`); exclui `all`/`unassigned`/`temp-new` (views/legado) e sites sem persona | — |
+| `POST /import` | `{personas[], sites[], profiles?[], replace=false}` | `{status: "imported", created, updated, removed, sites_created, sites_updated, linked, unlinked, reconcile_pending}` (merge por id; `replace` é CLI-only e ignora linhas sintéticas legadas; `all_enabled` é ignorado) | 400 `PersonaError` (formato/versão desconhecidos, `Entrada #N`, id sintético/reservado `all`/`temp-new`/`unassigned`, id duplicado) |
 
 ## Sites / Effective
 
 | Rota | Req | Res |
 |---|---|---|
-| `GET /api/sites?persona_id=` | — | `[{app_id, name, url, icon_url, source, profile_id, persona_count, persona_names, unassigned}]` (contagem exclui `all`/`temp-new`; ORDER BY name NOCASE) |
+| `GET /api/sites?persona_id=` | — | `[{app_id, name, url, icon_url, source, profile_id, persona_count, persona_names, unassigned}]` (contagem exclui `all`/`unassigned`/`temp-new`; ORDER BY name NOCASE) |
 | `GET /api/sites/events` | `get_aes_key` | `{items: [{id, kind: "added"\|"removed", ts, app_id, name, url, icon_url, profile_id, persona_ids, resolved?, reinstalled_app_id?}]}` — histórico recente (máx. 30) do runtime sync, mais novo primeiro |
 | `POST /api/sites/events/{event_id}/dismiss` | — | remove só o evento; perfil e `.lock.aes` ficam intactos; 404 `sites.event_not_found` |
 | `POST /api/sites/events/{event_id}/reinstall` | — | executa `firefoxpwa site install` no mesmo perfil, restaura vínculos de persona e sincroniza; 404 evento ausente; 400 `sites.reinstall_failed` em falha |

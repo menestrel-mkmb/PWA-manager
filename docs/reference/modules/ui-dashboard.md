@@ -61,6 +61,9 @@ Store Pinia (setup style) do dashboard: personas, sites, modos, atividade (apply
 ### `sortedPersonas`
 - **@contract** Cópia de `personas` ordenada por `name` com `localeCompare`.
 
+### `realPersonas` / `allPersona` / `unassignedPersona`
+- **@contract** `realPersonas` = `sortedPersonas` sem as visões derivadas `all`/`unassigned`; `allPersona`/`unassignedPersona` = objeto virtual correspondente (ou `null`). `isVirtualPersona(id)` é o guard compartilhado para ações CRUD e contagens de personas.
+
 ### `activePersona`
 - **@contract** `personas.find(p => p.id === activePersonaId)` \| `undefined`.
 
@@ -170,10 +173,10 @@ Store Pinia (setup style) do dashboard: personas, sites, modos, atividade (apply
 - **@contract** Retorno imediato se `name` sem conteúdo após `trim()`. `POST /personas` (nome trimado); em sucesso: push da resposta em `personas`, `activePersonaId = newP.id`, **`personaPage = "lista"`** (criar no catálogo navega para a página interna — `normalize-ui.md`), log de criação; em falha: log.
 
 ### `renamePersona(id, newName)`
-- **@contract** Guarda de `name` vazio e de `id === 'all'` (log embutido). `POST /personas/{id}/rename`; atualiza `p.name` no estado local + log de renomeado; senão log de falha.
+- **@contract** Guarda de `name` vazio e de `isVirtualPersona(id)` (`all`/`unassigned`, log embutido). `POST /personas/{id}/rename`; atualiza `p.name` no estado local + log de renomeado; senão log de falha.
 
 ### `deletePersona(id)`
-- **@contract** Confirmação via `useDialogStore().confirm(... {danger:true, label:"Excluir"})`; sem confirmação, retorno. `id === 'all'` → log e retorno. `POST /personas/{id}/delete`; remonta `personas` sem a persona; `activePersonaId` rebaixado se apontava para ela; `exitEditMode()` se estava em edição; **`personaPage = "catalogo"`** (exclusão parte da página interna ⇒ volta ao catálogo); log de exclusão.
+- **@contract** Confirmação via `useDialogStore().confirm(... {danger:true, label:"Excluir"})`; sem confirmação, retorno. `isVirtualPersona(id)` (`all`/`unassigned`) → log e retorno. `POST /personas/{id}/delete`; remonta `personas` sem a persona; `activePersonaId` rebaixado se apontava para ela; `exitEditMode()` se estava em edição; **`personaPage = "catalogo"`** (exclusão parte da página interna ⇒ volta ao catálogo); log de exclusão.
 
 ### `exportPersonas(includeProfiles)`
 - **@purpose** Backup portátil de personas (docs/plans/personas-backup.md): baixa o envelope JSON da API.
@@ -195,7 +198,7 @@ Store Pinia (setup style) do dashboard: personas, sites, modos, atividade (apply
 ## Actions — Modo de edição
 
 ### `enterEditMode(personaId)`
-- **@contract** Bloqueado para a visão derivada `all` (log embutido) e para persona inexistente. Defino `currentMode = "edit"`, `editingPersonaId`, `activePersonaId`, `mainTab = "personas"`, `personaPage = "lista"`; log "Editando persona '...'...".
+- **@contract** Bloqueado para as visões derivadas `all`/`unassigned` (`isVirtualPersona`, log embutido) e para persona inexistente. Defino `currentMode = "edit"`, `editingPersonaId`, `activePersonaId`, `mainTab = "personas"`, `personaPage = "lista"`; log "Editando persona '...'...".
 
 ### `exitEditMode()`
 - **@contract** `currentMode = "runtime"`, `editingPersonaId = null`, log "Modo de edição encerrado."; `await load()`.
