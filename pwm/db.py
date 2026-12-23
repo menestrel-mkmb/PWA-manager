@@ -179,7 +179,7 @@ CREATE TABLE IF NOT EXISTS desktop_files (
 );
 """
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 # Migrações ordenadas: cada entrada eleva o schema à versão do seu índice (1-based).
 # Evolução futura: adicionar novas entradas ao final; nunca editar as já aplicadas.
 MIGRATIONS: list[str] = [
@@ -235,6 +235,26 @@ WHERE id = 'seed-cache-50mb'
     """
 DELETE FROM persona_sites WHERE persona_id IN ('all', 'temp-new');
 DELETE FROM personas WHERE id IN ('all', 'temp-new');
+""",
+    # v5 — índice das Cópias de Quarentena (docs/plans/recovery-screen-enhance.md).
+    """
+CREATE TABLE IF NOT EXISTS quarantine_index (
+    id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    anomaly_type TEXT NOT NULL,
+    action TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    entity_name TEXT DEFAULT '',
+    rel_path TEXT NOT NULL,
+    key_rel_path TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    capsule_sha256 TEXT NOT NULL,
+    acknowledged_at TEXT,
+    restored_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_quarantine_group
+    ON quarantine_index (anomaly_type, entity_id, created_at);
 """,
 ]
 
