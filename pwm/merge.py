@@ -17,7 +17,7 @@ def generate_config() -> dict[str, Any]:
     Retorna dict com chaves ordenadas alfabeticamente em TODOS os níveis.
     Somente leitura: nunca escreve em disco (escrita é do caller).
     """
-    where_filter = "WHERE enabled = 1 AND id NOT IN ('all', 'temp-new')"
+    where_filter = "WHERE enabled = 1 AND id NOT IN ('all', 'temp-new', 'unassigned')"
 
     with get_connection() as conn:
         personas = conn.execute(f"""

@@ -924,9 +924,9 @@ def test_entity_sidebar_shared_by_all_sidebars() -> None:
 
 
 def test_personas_catalog_view() -> None:
-    """D3/D4/D9: página de catálogo de personas com toggles no header,
-    botão Novo (dialog.prompt), balde All destacado e cards com checkbox de
-    ativar/desativar (D1) — clique entra na página interna."""
+    """D3/D4/D9: página de catálogo com Novo (dialog.prompt), duas visões
+    derivadas e cards reais A→z com checkbox (D1) — clique abre a página
+    interna."""
     src = PERSONAS_VIEW.read_text(encoding="utf-8")
     dash = DASHBOARD_JS.read_text(encoding="utf-8")
     html = (UI / "index.html").read_text(encoding="utf-8")
@@ -940,39 +940,55 @@ def test_personas_catalog_view() -> None:
     assert "<CatalogView" in src, "não usa o catálogo genérico"
     assert "LockOnLogoutToggle" not in src, "toggle cifra ao sair ainda no catálogo"
     assert "InstallModeToggle" not in src, "toggle de instalação ainda no catálogo"
-    assert 't("personas.unassigned")' in src, "rótulo 'Sem persona (All)' ausente"
+    assert 't("personas.all")' in src, "rótulo Todos/All ausente"
+    assert 't("personas.unassigned")' in src, "rótulo Sem persona ausente"
     assert 't("personas.new")' in src, "botão Novo ausente"
     assert "dialog.prompt(" in src, "criação de persona não passa pelo prompt"
     for gone in ("store.exportPersonas", "store.importPersonas",
                  'type="file"', "personas.export"):
         assert gone not in src, f"backup ainda no catálogo de personas: {gone}"
 
-    # zona dinâmica: All destacado + personas A→z com checkbox (D1)
+    # zona dinâmica: 2 visões derivadas + personas reais A→z (D1)
     assert ".persona-card" in html, "CSS do card de persona ausente"
-    assert "sortedPersonas" in src, "lista fora de ordem A→z"
-    assert 'p.id !== "all"' in src, "balde All não destacado do CRUD"
+    assert "realPersonas" in src, "lista de personas fora de ordem A→z"
+    assert "allPersona" in src and "unassignedPersona" in src
     assert "togglePersona" in src, "checkbox de ativar/desativar no card ausente"
     assert "store.selectPersona(" in src, "clique não entra na página interna"
     assert not NATIVE_DIALOG.search(src), "diálogo nativo em PersonasView.js"
 
 
-def test_derived_all_persona_label_visible() -> None:
-    """Visão derivada 'all' (sem linha no DB) aparece rotulada no catálogo e
-    na sidebar, com descrição explícita do papel dinâmico."""
+def test_dynamic_persona_views_labeled_and_visible() -> None:
+    """All/Todos (todos os sites) e Sem persona (pendentes) são visões
+    derivadas distintas, sem linha no DB, no catálogo e na sidebar."""
     catalog = PERSONAS_VIEW.read_text(encoding="utf-8")
     sidebar = (UI / "components" / "PersonaSidebar.js").read_text(encoding="utf-8")
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
     for src in (catalog, sidebar):
-        assert 't("personas.unassigned")' in src, "visão All sem rótulo"
-        assert 'p.id === "all"' in src, "visão derivada all fora do seletor"
-    assert 'v-if="all"' in catalog, "card da visão all não renderizado"
+        assert 't("personas.all")' in src, "visão Todos/All sem rótulo"
+        assert 't("personas.unassigned")' in src, "visão Sem persona sem rótulo"
+        assert "allPersona" in src and "unassignedPersona" in src, (
+            "visões derivadas fora do seletor"
+        )
+        assert "realPersonas" in src, "lista de personas reais misturada às visões"
+    assert 'v-if="all"' in catalog, "card Todos/All não renderizado"
+    assert 'v-if="unassigned"' in catalog, "card Sem persona não renderizado"
+    assert "bi-collection" in catalog and "bi-person-dash" in catalog
+    assert "bi-collection" in sidebar and "bi-person-dash" in sidebar
+    for marker in ('p.id === "all"', 'p.id === "unassigned"'):
+        assert marker in store, f"visão derivada ausente na store: {marker}"
+
     pt = _locale("pt-br.json")
     en = _locale("en-us.json")
-    assert pt["personas.unassigned"] == "Sem persona (All)"
-    assert en["personas.unassigned"] == "No persona (All)"
-    assert pt["personas.allTitle"] == "PWAs sem persona (All)"
-    assert en["personas.allTitle"] == "PWAs without a persona (All)"
-    assert "All" in pt["personas.allDescription"]
-    assert "All" in en["personas.allDescription"]
+    assert pt["personas.all"] == "Todos"
+    assert en["personas.all"] == "All"
+    assert pt["personas.unassigned"] == "Sem persona"
+    assert en["personas.unassigned"] == "No persona"
+    assert pt["personas.allTitle"] == "Todos os sites (All)"
+    assert en["personas.allTitle"] == "All sites (All)"
+    assert "todos" in pt["personas.allDescription"].lower()
+    assert "all" in en["personas.allDescription"].lower()
+    assert "sem persona" in pt["personas.unassignedDescription"].lower()
+    assert "without" in en["personas.unassignedDescription"].lower()
 
 
 def test_personas_backup_actions() -> None:
@@ -1011,8 +1027,8 @@ def test_personas_backup_actions() -> None:
 
 
 def test_persona_sidebar_lost_crud_actions() -> None:
-    """D6: sidebar só com Catálogo · Estado atual · All → separador →
-    personas (checkbox de toggle). CRUD migrou para a página interna."""
+    """D6: sidebar só com Catálogo · Estado atual · Todos/All · Sem persona →
+    separador → personas reais (checkbox de toggle). CRUD na página interna."""
     src = (UI / "components" / "PersonaSidebar.js").read_text(encoding="utf-8")
 
     for entry in ("selectPersonaCatalog", "selectEstadoAtual"):
@@ -1020,6 +1036,8 @@ def test_persona_sidebar_lost_crud_actions() -> None:
     assert "Catálogo" in src and "Estado atual" in src
     assert "selectPersona(" in src, "clique na persona abre a página interna"
     assert "togglePersona" in src, "checkbox de ativar/desativar removida (D1)"
+    assert "realPersonas" in src, "personas reais misturadas às visões derivadas"
+    assert 't("personas.all")' in src and 't("personas.unassigned")' in src
     # ações removidas (D6/D7): ficam na página interna
     assert "Nova persona" not in src, "input de criação ainda na sidebar"
     assert "startRename" not in src, "rename inline ainda na sidebar"
@@ -1033,8 +1051,11 @@ def test_persona_detail_page_actions() -> None:
     src = APP_CHECKLIST.read_text(encoding="utf-8")
     store = _dashboard_store_src()
 
-    # D7: ações no header da página
+    # D7: ações no header da página (ocultas nas visões derivadas)
     assert "togglePersona" in src, "switch ativar/desativar ausente"
+    assert "isVirtualPersona" in src and "isVirtual" in src
+    assert 't("personas.all")' in src and 't("personas.unassigned")' in src
+    assert "!isVirtual" in src, "ações de edição ainda aparecem nas visões derivadas"
     assert "renameCurrent" in src, "ação renomear ausente"
     assert "dialog.prompt(" in src, "renomear não passa pelo prompt"
     assert "enterEditMode" in src, "ação editar ausente"

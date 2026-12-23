@@ -4,8 +4,8 @@ Envelope `pwm-personas` v1: manifesto de CRUD (personas + sites) com
 vínculo opcional site→perfil para restore "recuperável". O namespace de
 perfis tratado aqui é o REAL do firefoxpwa (`sites.profile_id` →
 `data/real-profiles/<pid>.aes` + `~/.local/share/firefoxpwa/profiles/<pid>/`);
-o balde sintético `all` e os sites órfãos (só em `all`) ficam de fora —
-eles são domínio de sync/vault, não de backup de persona.
+as visões derivadas `all`/`unassigned` (sem linha no DB) e os sites órfãos
+ficam de fora — são domínio de sync/vault, não de backup de persona.
 
 O import religa um site a um perfil existente apenas quando o dado local
 está comprovado: dir plaintext → link direto; `.aes` → `decrypt_check`
@@ -30,6 +30,9 @@ log = get_logger("personas")
 
 EXPORT_FORMAT = "pwm-personas"
 EXPORT_VERSION = 1
+# Ids reservados: `all`/`temp-new` são legados sintéticos do DB; `unassigned`
+# é a segunda visão derivada da UI (sites sem persona real). Nunca persistem.
+RESERVED_PERSONA_IDS = ("all", "temp-new", "unassigned")
 
 
 class PersonaError(PwmError, ValueError):
@@ -105,7 +108,7 @@ def export_personas(*, include_profiles: bool = False) -> dict:
     with get_connection() as conn:
         rows = conn.execute(
             "SELECT id, name, enabled, sort_order FROM personas"
-            " WHERE id NOT IN ('all', 'temp-new') ORDER BY sort_order, name"
+            " WHERE id NOT IN ('all', 'temp-new', 'unassigned') ORDER BY sort_order, name"
         ).fetchall()
 
         personas: list[dict] = []
@@ -196,7 +199,7 @@ def _validate_persona_entry(entry: Any, index: int) -> dict:
             code="personas.persona.id_text", params={"index": index}
         )
     pid = (pid or "").strip()
-    if pid in ("all", "temp-new"):
+    if pid in RESERVED_PERSONA_IDS:
         raise PersonaError(
             code="personas.persona.synthetic_all", params={"index": index}
         )

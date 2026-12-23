@@ -1,7 +1,7 @@
 """Testes de integração: fluxo auth completo, SSE lock e key wiping."""
 import base64
 
-from db_helpers import init_db, make_profile
+from db_helpers import add_persona, add_site, assign, init_db, make_profile
 from httpx import ASGITransport, AsyncClient
 
 from adapter.dependencies import get_session_store
@@ -150,14 +150,60 @@ async def test_personas_after_unlock_200_empty(client):
     resp = await client.get("/api/personas")
 
     assert resp.status_code == 200
-    # Sem personas reais: só a visão derivada "sem persona" (sem linha no DB).
-    assert resp.json() == [{
-        "id": "all",
-        "name": "All",
-        "enabled": True,
-        "sort_order": 0,
-        "site_ids": [],
-    }]
+    # Sem personas reais: só as duas visões derivadas (sem linha no DB).
+    assert resp.json() == [
+        {
+            "id": "all",
+            "name": "All",
+            "enabled": True,
+            "sort_order": 0,
+            "site_ids": [],
+        },
+        {
+            "id": "unassigned",
+            "name": "No Persona",
+            "enabled": True,
+            "sort_order": 1,
+            "site_ids": [],
+        },
+    ]
+
+
+async def test_personas_derived_all_and_unassigned_views(client):
+    """`all` traz TODOS os sites detectados; `unassigned` traz só os
+    pendentes/sem persona real."""
+    init_db()
+    add_persona("trab", "Trabalho", enabled=True, sort=1)
+    add_site("site-a", "A")
+    add_site("site-b", "B")
+    assign("trab", "site-a")
+    await _login(client)
+    await client.post("/api/auth/unlock", json={"aes_key_b64": KEY_B64})
+
+    resp = await client.get("/api/personas")
+
+    assert resp.status_code == 200
+    by_id = {p["id"]: p for p in resp.json()}
+    assert set(by_id) == {"trab", "all", "unassigned"}
+    assert by_id["trab"]["site_ids"] == ["site-a"]
+    assert by_id["all"]["site_ids"] == ["site-a", "site-b"]
+    assert by_id["unassigned"]["site_ids"] == ["site-b"]
+
+
+async def test_derived_persona_views_are_read_only(client):
+    init_db()
+    await _login(client)
+    await client.post("/api/auth/unlock", json={"aes_key_b64": KEY_B64})
+
+    for pid in ("all", "unassigned"):
+        for path, body in (
+            (f"/api/personas/{pid}/rename", {"name": "X"}),
+            (f"/api/personas/{pid}/delete", None),
+            (f"/api/personas/{pid}/sites", {"site_ids": []}),
+            (f"/api/personas/{pid}/toggle", None),
+        ):
+            resp = await client.post(path, json=body)
+            assert resp.status_code == 400, f"{path}: {resp.status_code}"
 
 
 # ------------------------------------------------------------------ CORS

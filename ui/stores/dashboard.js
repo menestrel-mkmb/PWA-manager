@@ -5,6 +5,13 @@ import { Api, onLog } from "../lib/api.js";
 import { t } from "../lib/i18n.js";
 import { useDialogStore } from "./dialog.js";
 
+// Visões derivadas (não são personas reais): `all` = todos os sites
+// detectados; `unassigned` = sites pendentes/sem persona (sempre ativos).
+export const VIRTUAL_PERSONA_IDS = Object.freeze(["all", "unassigned"]);
+export function isVirtualPersona(id) {
+    return VIRTUAL_PERSONA_IDS.includes(id);
+}
+
 export const useDashboardStore = defineStore("dashboard", () => {
     const personas = ref([]);
     const sites = ref([]);
@@ -119,6 +126,15 @@ export const useDashboardStore = defineStore("dashboard", () => {
     // Computed
     const sortedPersonas = computed(() =>
         [...personas.value].sort((a, b) => a.name.localeCompare(b.name))
+    );
+    const realPersonas = computed(() =>
+        sortedPersonas.value.filter(p => !isVirtualPersona(p.id))
+    );
+    const allPersona = computed(() =>
+        personas.value.find(p => p.id === "all") || null
+    );
+    const unassignedPersona = computed(() =>
+        personas.value.find(p => p.id === "unassigned") || null
     );
 
     const activePersona = computed(() =>
@@ -270,7 +286,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
             addLog(t("personas.log.editModeExit"));
             return;
         }
-        if (personaId === "all") return; // visão "sem persona" é sempre ativa
+        if (isVirtualPersona(personaId)) return; // visão derivada sempre ativa
         const p = personas.value.find(x => x.id === personaId);
         if (!p) return;
         const prev = p.enabled;
@@ -303,7 +319,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
 
     async function renamePersona(id, newName) {
         if (!newName?.trim()) return;
-        if (id === 'all') { addLog(t("personas.log.allRename")); return; }
+        if (isVirtualPersona(id)) { addLog(t("personas.log.allRename")); return; }
         try {
             await Api.post(`/personas/${id}/rename`, { name: newName.trim() });
             const p = personas.value.find(x => x.id === id);
@@ -319,7 +335,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
     async function deletePersona(id) {
         const p = personas.value.find(x => x.id === id);
         if (!p) return;
-        if (id === 'all') { addLog(t("personas.log.allDelete")); return; }
+        if (isVirtualPersona(id)) { addLog(t("personas.log.allDelete")); return; }
         const ok = await useDialogStore().confirm(
             t("personas.confirmDelete", { name: p.name }),
             { danger: true, label: t("personas.deleteLabel") },
@@ -345,7 +361,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
     function enterEditMode(personaId) {
         const p = personas.value.find(x => x.id === personaId);
         if (!p) return;
-        if (personaId === 'all') { addLog(t("personas.log.allEdit")); return; }
+        if (isVirtualPersona(personaId)) { addLog(t("personas.log.allEdit")); return; }
         currentMode.value = "edit";
         editingPersonaId.value = personaId;
         activePersonaId.value = personaId;
@@ -1452,7 +1468,8 @@ export const useDashboardStore = defineStore("dashboard", () => {
         configPage, runtimeProfiles, syncEvents, runtimeProfilesLoading,
         currentMode, editingPersonaId,
         activity, toasts, reconcilePending, firefoxpwaOk,
-        sortedPersonas, activePersona, editingPersona, sitesForActivePersona,
+        sortedPersonas, realPersonas, allPersona, unassignedPersona,
+        activePersona, editingPersona, sitesForActivePersona,
         scripts, sortedScripts, selectedScriptId, scriptStatus, scriptRun,
         addonsList, sortedAddons, addonCapture, selectedAddonId,
         addonInstallMode, silentConsent, addonManagedPolicies,

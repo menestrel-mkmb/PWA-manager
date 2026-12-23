@@ -14,7 +14,7 @@ def _list_sites(persona_id: str | None) -> list[dict]:
     query = """
         SELECT s.app_id, s.name, s.url, s.icon_url, s.source, s.profile_id,
                (SELECT COUNT(*) FROM persona_sites ps
-                 WHERE ps.app_id = s.app_id AND ps.persona_id NOT IN ('all', 'temp-new')
+                 WHERE ps.app_id = s.app_id AND ps.persona_id NOT IN ('all', 'temp-new', 'unassigned')
                 ) AS persona_count
         FROM sites s
     """
@@ -40,7 +40,7 @@ def _list_sites(persona_id: str | None) -> list[dict]:
                 SELECT ps.app_id, p.name
                 FROM persona_sites ps
                 JOIN personas p ON p.id = ps.persona_id
-                WHERE ps.app_id IN ({placeholders}) AND p.id NOT IN ('all', 'temp-new')
+                WHERE ps.app_id IN ({placeholders}) AND p.id NOT IN ('all', 'temp-new', 'unassigned')
                 ORDER BY p.name
             """, site_ids).fetchall()
             for nr in name_rows:
@@ -60,10 +60,10 @@ async def list_sites(
 ):
     """Lista sites. Sem JOIN com persona_sites para evitar duplicatas.
 
-    Fase 12: `persona_count`/`persona_names` são as personas REAIS — o balde
-    automático `all` não conta. `unassigned` marca o site que ainda não está
-    em nenhuma persona (só no balde `all`, ou nem isso): é ele que a UI mostra
-    como "sem persona".
+    Fase 12: `persona_count`/`persona_names` são as personas REAIS — as
+    visões derivadas `all`/`unassigned` não contam. `unassigned` marca o site
+    que ainda não está em nenhuma persona: é ele que a UI mostra como "sem
+    persona".
     """
     return await asyncio.to_thread(_list_sites, persona_id)
 

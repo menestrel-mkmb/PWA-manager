@@ -308,7 +308,7 @@ def reinstall_event(event_id: str) -> dict:
         raise RuntimeError(sync["error"])
     persona_ids = [
         p for p in event.get("persona_ids", [])
-        if p not in ("all", "temp-new")
+        if p not in ("all", "temp-new", "unassigned")
     ]
     restored: list[str] = []
     if persona_ids:

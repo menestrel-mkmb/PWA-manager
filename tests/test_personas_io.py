@@ -144,6 +144,8 @@ def test_import_rejects_all_persona_and_duplicates(app_env):
     base = {"format": EXPORT_FORMAT, "version": EXPORT_VERSION, "sites": []}
     with pytest.raises(PersonaError, match="synthetic"):
         import_personas({**base, "personas": [{"id": "all", "name": "X"}]})
+    with pytest.raises(PersonaError, match="synthetic"):
+        import_personas({**base, "personas": [{"id": "unassigned", "name": "X"}]})
     with pytest.raises(PersonaError, match="Duplicate ID"):
         import_personas({**base, "personas": [
             {"id": "x", "name": "Um"}, {"id": "x", "name": "Dois"}]})

@@ -325,7 +325,7 @@ def main() -> None:
     print(f"  demo:      {demo_root}")
     print(f"  senha:     {PASSWORD}")
     print(f"  idioma:    {lang}")
-    print(f"  personas:  {EXPECTED_PERSONAS} (visão Sem persona é derivada)")
+    print(f"  personas:  {EXPECTED_PERSONAS} (visões Todos e Sem persona são derivadas)")
     print(f"  sites:     {EXPECTED_SITES}")
     print(f"  perfis:    {EXPECTED_PROFILES}")
     print(f"  add-on:    {ADDON_NAME}")

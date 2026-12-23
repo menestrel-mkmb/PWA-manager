@@ -226,13 +226,13 @@ def compute_effective_state() -> EffectiveState:
                 SELECT 1 FROM persona_sites ps
                 JOIN personas p ON p.id = ps.persona_id
                 WHERE ps.app_id = s.app_id
-                  AND p.id NOT IN ('all', 'temp-new')
+                  AND p.id NOT IN ('all', 'temp-new', 'unassigned')
             )
             UNION
             SELECT DISTINCT ps.app_id
             FROM persona_sites ps
             JOIN personas p ON p.id = ps.persona_id
-            WHERE p.enabled = 1 AND p.id NOT IN ('all', 'temp-new')
+            WHERE p.enabled = 1 AND p.id NOT IN ('all', 'temp-new', 'unassigned')
         """).fetchall()
         active_sites = {r["app_id"] for r in rows} & all_sites
 
@@ -854,7 +854,7 @@ def effective_view() -> dict:
         for r in conn.execute(
             "SELECT ps.app_id, p.name FROM persona_sites ps"
             " JOIN personas p ON p.id = ps.persona_id"
-            " WHERE p.id != 'all'"
+            " WHERE p.id NOT IN ('all', 'temp-new', 'unassigned')"
         ).fetchall():
             personas_map.setdefault(r["app_id"], []).append(r["name"])
 

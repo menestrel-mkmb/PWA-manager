@@ -545,11 +545,11 @@ def _snapshot_from_conn(conn: Any) -> dict:
     """Snapshot canônico numa única conexão (v4).
 
     Inclui personas reais, sites vinculados, vínculo de profiles e scripts.
-    Exclui `all`/`temp-new` e sites sem persona (warning separado).
+    Exclui `all`/`temp-new`/`unassigned` e sites sem persona (warning separado).
     """
     persona_rows = conn.execute(
         "SELECT id, name, enabled, sort_order FROM personas"
-        " WHERE id NOT IN ('all', 'temp-new') ORDER BY sort_order, name"
+        " WHERE id NOT IN ('all', 'temp-new', 'unassigned') ORDER BY sort_order, name"
     ).fetchall()
 
     personas: list[dict] = []
@@ -653,7 +653,7 @@ def unlinked_sites(*, conn: Any | None = None) -> list[dict]:
             "SELECT s.app_id, s.name, s.url FROM sites s"
             " WHERE NOT EXISTS ("
             "   SELECT 1 FROM persona_sites ps"
-            "   WHERE ps.app_id = s.app_id AND ps.persona_id != 'all'"
+            "   WHERE ps.app_id = s.app_id AND ps.persona_id NOT IN ('all', 'temp-new', 'unassigned')"
             " ) ORDER BY s.name COLLATE NOCASE, s.app_id"
         ).fetchall()
         return [

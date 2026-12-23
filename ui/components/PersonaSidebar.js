@@ -1,7 +1,7 @@
 // Sidebar de personas normalizada (docs/plans/normalize-ui.md, D6): entradas
-// fixas Catálogo · Estado atual · Sem persona → separador → personas A→z com
-// checkbox de ativar/desativar (D1). O CRUD (novo/renomear/editar/excluir)
-// vive no catálogo e na página interna da persona.
+// fixas Catálogo · Estado atual · Todos (All) · Sem persona → separador →
+// personas reais A→z com checkbox de ativar/desativar (D1). O CRUD
+// (novo/renomear/editar/excluir) vive no catálogo e na página interna.
 import { computed } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
 import { t } from "../lib/i18n.js";
@@ -19,14 +19,11 @@ export default {
             return s ? s.pending_encrypt + s.pending_decrypt : 0;
         });
 
-        const all = computed(
-            () => store.personas.find(p => p.id === "all") || null
-        );
-        const items = computed(
-            () => store.sortedPersonas.filter(p => p.id !== "all")
-        );
+        const all = computed(() => store.allPersona);
+        const unassigned = computed(() => store.unassignedPersona);
+        const items = computed(() => store.realPersonas);
 
-        return { store, pendingCount, all, items, t };
+        return { store, pendingCount, all, unassigned, items, t };
     },
     template: `
       <EntitySidebar>
@@ -34,7 +31,7 @@ export default {
           <h6 class="text-uppercase text-secondary mb-0"
               style="font-size:0.75rem; letter-spacing:0.05em;">
             <i class="bi bi-people-fill me-1"></i> {{ t("nav.personas") }}
-            ({{ store.personas.length }})
+            ({{ items.length }})
           </h6>
         </template>
 
@@ -61,9 +58,17 @@ export default {
           <div v-if="all" class="persona-item"
                :class="{ active: store.personaPage === 'lista' && store.activePersonaId === all.id }"
                @click="store.selectPersona(all.id)">
-            <i class="bi bi-infinity"></i>
-            <span class="persona-name">{{ t("personas.unassigned") }}</span>
+            <i class="bi bi-collection"></i>
+            <span class="persona-name">{{ t("personas.all") }}</span>
             <span class="badge bg-secondary">{{ (all.site_ids || []).length }}</span>
+          </div>
+
+          <div v-if="unassigned" class="persona-item"
+               :class="{ active: store.personaPage === 'lista' && store.activePersonaId === unassigned.id }"
+               @click="store.selectPersona(unassigned.id)">
+            <i class="bi bi-person-dash"></i>
+            <span class="persona-name">{{ t("personas.unassigned") }}</span>
+            <span class="badge bg-secondary">{{ (unassigned.site_ids || []).length }}</span>
           </div>
         </template>
 

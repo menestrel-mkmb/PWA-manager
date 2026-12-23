@@ -1,8 +1,8 @@
 // Catálogo de personas (docs/plans/normalize-ui.md, D3/D4/D9): página inicial
-// da seção — botão Novo no header, separador, e a zona dinâmica (visão "sem
-// derivada "Sem persona (All)" + personas A→z, cada uma com checkbox de ativar/desativar
-// — D1). Clique no card entra na página interna da persona. Importar/exportar
-// vivem em Configuração → Importar/Exportar.
+// da seção — botão Novo no header, separador, e a zona dinâmica (visões
+// derivadas Todos (All) e Sem persona + personas reais A→z, cada uma com
+// checkbox de ativar/desativar — D1). Clique no card entra na página interna
+// da persona/visão. Importar/exportar vivem em Configuração → Importar/Exportar.
 import { computed } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
 import { useDialogStore } from "../stores/dialog.js";
@@ -16,12 +16,9 @@ export default {
         const store = useDashboardStore();
         const dialog = useDialogStore();
 
-        const all = computed(
-            () => store.personas.find(p => p.id === "all") || null
-        );
-        const items = computed(
-            () => store.sortedPersonas.filter(p => p.id !== "all")
-        );
+        const all = computed(() => store.allPersona);
+        const unassigned = computed(() => store.unassignedPersona);
+        const items = computed(() => store.realPersonas);
 
         async function create() {
             const name = await dialog.prompt(t("personas.createPrompt"), {
@@ -39,12 +36,12 @@ export default {
             return (p.site_ids || []).length;
         }
 
-        return { store, all, items, create, open, siteCount, t };
+        return { store, all, unassigned, items, create, open, siteCount, t };
     },
     template: `
       <CatalogView :title="t('personas.catalogTitle')" icon="bi-people-fill"
-                   :count="store.personas.length"
-                   :empty="!store.personas.length"
+                   :count="items.length"
+                   :empty="!items.length && !store.sites.length"
                    empty-icon="bi-people"
                    :empty-text="t('personas.empty')">
         <template #actions>
@@ -60,14 +57,14 @@ export default {
         </template>
 
         <div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3 persona-grid">
-          <!-- Visão derivada "sem persona": fixa, sem ações destrutivas -->
+          <!-- Visão derivada "Todos/All": todos os sites detectados -->
           <div class="col" v-if="all">
             <div class="card persona-card h-100 border-secondary"
-                 :title="t('personas.unassigned')" @click="open(all.id)">
+                 :title="t('personas.all')" @click="open(all.id)">
               <div class="card-body">
                 <div class="d-flex justify-content-between align-items-start gap-2">
                   <h6 class="card-title mb-1 text-truncate">
-                    <i class="bi bi-infinity me-1"></i>{{ t("personas.unassigned") }}
+                    <i class="bi bi-collection me-1"></i>{{ t("personas.all") }}
                   </h6>
                   <div class="d-flex align-items-center gap-2 flex-shrink-0">
                     <span class="badge bg-secondary">{{ siteCount(all) }}</span>
@@ -75,6 +72,26 @@ export default {
                 </div>
                 <p class="card-text small text-secondary mb-0">
                   {{ t("personas.allDescription") }}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Visão derivada "Sem persona": sites pendentes/sem vínculo real -->
+          <div class="col" v-if="unassigned">
+            <div class="card persona-card h-100 border-secondary"
+                 :title="t('personas.unassigned')" @click="open(unassigned.id)">
+              <div class="card-body">
+                <div class="d-flex justify-content-between align-items-start gap-2">
+                  <h6 class="card-title mb-1 text-truncate">
+                    <i class="bi bi-person-dash me-1"></i>{{ t("personas.unassigned") }}
+                  </h6>
+                  <div class="d-flex align-items-center gap-2 flex-shrink-0">
+                    <span class="badge bg-secondary">{{ siteCount(unassigned) }}</span>
+                  </div>
+                </div>
+                <p class="card-text small text-secondary mb-0">
+                  {{ t("personas.unassignedDescription") }}
                 </p>
               </div>
             </div>
