@@ -21,7 +21,7 @@ export default {
         return { store, onChange, t };
     },
     template: `
-      <div class="form-check form-switch text-white mb-0"
+      <div class="form-check form-switch mb-0"
            :title="t('lockOnLogout.title')">
         <input class="form-check-input" type="checkbox" role="switch"
                :checked="store.lockOnLogout"

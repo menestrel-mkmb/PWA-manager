@@ -95,9 +95,9 @@ def test_export_keys_and_skipped(app_env):
     assert entry["state"] == "exported (partial)"
 
 
-def test_export_fails_on_outside_subset(app_env):
+def test_export_skips_outside_subset_instead_of_failing(app_env):
     pdir, _ = _make_profile(app_env)
-    # chave com UNDEFINED: export failed listando a chave
+    # chave com UNDEFINED: export continua e lista a chave em skipped
     store = (
         pdir
         / "storage"
@@ -121,11 +121,118 @@ def test_export_fails_on_outside_subset(app_env):
     )
     con.commit()
     con.close()
-    with pytest.raises(addons.AddonError, match="/badKey"):
-        addons.export_addon(ADDON)
+    envelope = addons.export_addon(ADDON)
+    assert {"key": "/badKey", "reason": "unsupported-clone"} in envelope["skipped"]
+    assert "/badKey" not in envelope["keys"]
     entry = addons.get_state(PROFILE, ADDON)
-    assert entry["state"] == "failed"
-    assert "/badKey" in entry["reason"]
+    assert entry["state"] == "exported (partial)"
+
+
+def test_export_skips_undecodable_cache_keys(app_env):
+    pdir, _ = _make_profile(app_env, rows=_rows_config())
+    store = (
+        pdir
+        / "storage"
+        / "default"
+        / f"moz-extension+++{UUID}^userContextId=4294967295"
+        / "idb"
+        / DB_NAME
+    )
+    con = sqlite3.connect(store)
+    con.execute(
+        "INSERT INTO object_data VALUES (1, ?, NULL, NULL, ?)",
+        (
+            addons.obfuscate("/cache/broken"),
+            sqlite3.Binary(addons.snappy_compress(b"nao-e-clone")),
+        ),
+    )
+    con.commit()
+    con.close()
+    envelope = addons.export_addon(ADDON)
+    assert {"key": "/cache/broken", "reason": "cache-blob"} in envelope["skipped"]
+    assert envelope["keys"]["/version"] == "1.75.0"
+
+
+def test_export_and_import_sync_storage_area(app_env):
+    from tests.addons_fixtures import _make_sync_db
+
+    pdir, _ = _make_profile(app_env, rows=_rows_config())
+    _make_sync_db(
+        pdir,
+        ADDON,
+        {"theme": "dark", "presets": [{"id": 1, "enabled": True}], "version": 3},
+    )
+    envelope = addons.export_addon(ADDON)
+    assert envelope["version"] == addons.FORMAT_VERSION == 2
+    assert envelope["keys"]["/version"] == "1.75.0"
+    assert envelope["sync_keys"] == {
+        "theme": "dark",
+        "presets": [{"id": 1, "enabled": True}],
+        "version": 3,
+    }
+
+    target_id = "01TARGETPROFILE0000000000000000"
+    target = profiles_io.profile_path(target_id)
+    target.mkdir(parents=True)
+    (target / "prefs.js").write_text(
+        f'user_pref("extensions.webextensions.uuids",'
+        f' "{{\\"{ADDON}\\\":\\\"{UUID}\\\"}}");\n'
+    )
+    _make_store(target, ADDON, UUID, [])
+    entry = addons.import_addon(envelope, target_id)
+    assert entry["state"] == "verified"
+    assert entry["written"] == 7  # 4 local + 3 sync
+    assert entry["kept"] == 0
+    sync_path = target / "storage-sync-v2.sqlite"
+    con = sqlite3.connect(f"file:{sync_path}?mode=ro", uri=True)
+    row = con.execute(
+        "SELECT data, sync_change_counter FROM storage_sync_data WHERE ext_id=?",
+        (ADDON,),
+    ).fetchone()
+    con.close()
+    assert json.loads(row[0]) == envelope["sync_keys"]
+    assert row[1] == 1
+
+    # rollback restaura o alvo ao estado sem o DB de sync
+    addons.rollback_addon(target_id, ADDON)
+    assert not sync_path.exists()
+
+
+def test_import_sync_merges_and_is_idempotent(app_env):
+    from tests.addons_fixtures import _make_sync_db
+
+    pdir, _ = _make_profile(app_env, rows=_rows_config())
+    _make_sync_db(pdir, ADDON, {"theme": "dark"})
+    envelope = addons.export_addon(ADDON)
+
+    target_id = "01TARGETPROFILE0000000000000000"
+    target = profiles_io.profile_path(target_id)
+    target.mkdir(parents=True)
+    (target / "prefs.js").write_text(
+        f'user_pref("extensions.webextensions.uuids",'
+        f' "{{\\"{ADDON}\\\":\\\"{UUID}\\\"}}");\n'
+    )
+    _make_store(target, ADDON, UUID, [])
+    _make_sync_db(target, ADDON, {"other": 1, "theme": "light"}, counter=4)
+
+    addons.import_addon(envelope, target_id)
+    con = sqlite3.connect(f"file:{target / 'storage-sync-v2.sqlite'}?mode=ro", uri=True)
+    data, counter = con.execute(
+        "SELECT data, sync_change_counter FROM storage_sync_data WHERE ext_id=?",
+        (ADDON,),
+    ).fetchone()
+    con.close()
+    assert json.loads(data) == {"other": 1, "theme": "dark"}
+    assert counter == 5
+    again = addons.import_addon(envelope, target_id)
+    assert again["state"] == "verified"
+    con = sqlite3.connect(f"file:{target / 'storage-sync-v2.sqlite'}?mode=ro", uri=True)
+    counter2 = con.execute(
+        "SELECT sync_change_counter FROM storage_sync_data WHERE ext_id=?",
+        (ADDON,),
+    ).fetchone()[0]
+    con.close()
+    assert counter2 == 5  # idempotente: não bumpa contador
 
 
 def test_export_profile_in_use(app_env):
@@ -683,3 +790,17 @@ def test_restore_backup_rejects_manifest_path_escape(app_env, tmp_path):
     with pytest.raises(addons.AddonError):
         addons.restore_backup(backup, pdir)
     assert not escaped_target.exists()
+
+
+def test_addon_guard_rejects_sealed_partial_profile(app_env):
+    """Perfil com pacote `.lock.aes` está selado mesmo com diretório presente."""
+    _make_profile(app_env, rows=_rows_config())
+    pdir = profiles_io.profile_path(PROFILE)
+    aes = profiles_io.archive_path(PROFILE)
+    aes.parent.mkdir(parents=True, exist_ok=True)
+    aes.write_bytes(b"fake")
+    with pytest.raises(addons.AddonError, match="encrypted"):
+        addons.export_addon(ADDON)
+    with pytest.raises(addons.AddonError, match="encrypted"):
+        addons.guard_profile(PROFILE, require_closed=False)
+    assert pdir.is_dir()

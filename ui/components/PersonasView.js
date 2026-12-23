@@ -1,31 +1,24 @@
 // Catálogo de personas (docs/plans/normalize-ui.md, D3/D4/D9): página inicial
-// da seção — toggles "Cifra ao sair" e "Instalação/Normal" + botão Novo no
-// header, separador, e a zona dinâmica (balde All destacado + personas A→z,
-// cada uma com checkbox de ativar/desativar — D1). Clique no card entra na
-// página interna da persona. Ações de backup (docs/plans/personas-backup.md):
-// dropdown "Exportar" (Vue puro — o bootstrap.bundle JS não está carregado,
-// só o CSS) + "Importar" com file input escondido.
-import { computed, onMounted, onUnmounted, ref } from "vue";
+// da seção — botão Novo no header, separador, e a zona dinâmica (visões
+// derivadas Todos (All) e Sem persona + personas reais A→z, cada uma com
+// checkbox de ativar/desativar — D1). Clique no card entra na página interna
+// da persona/visão. Importar/exportar vivem em Configuração → Importar/Exportar.
+import { computed } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
 import { useDialogStore } from "../stores/dialog.js";
 import { t } from "../lib/i18n.js";
 import CatalogView from "./CatalogView.js";
-import InstallModeToggle from "./InstallModeToggle.js";
-import LockOnLogoutToggle from "./LockOnLogoutToggle.js";
 
 export default {
     name: "PersonasView",
-    components: { CatalogView, InstallModeToggle, LockOnLogoutToggle },
+    components: { CatalogView },
     setup() {
         const store = useDashboardStore();
         const dialog = useDialogStore();
 
-        const all = computed(
-            () => store.personas.find(p => p.id === "all") || null
-        );
-        const items = computed(
-            () => store.sortedPersonas.filter(p => p.id !== "all")
-        );
+        const all = computed(() => store.allPersona);
+        const unassigned = computed(() => store.unassignedPersona);
+        const items = computed(() => store.realPersonas);
 
         async function create() {
             const name = await dialog.prompt(t("personas.createPrompt"), {
@@ -43,90 +36,18 @@ export default {
             return (p.site_ids || []).length;
         }
 
-        // --- backup portátil ------------------------------------------------
-        const showExportMenu = ref(false);
-        const fileInput = ref(null);
-
-        function toggleExportMenu() {
-            showExportMenu.value = !showExportMenu.value;
-        }
-        function closeExportMenu() {
-            showExportMenu.value = false;
-        }
-        function exportPersonas(includeProfiles) {
-            closeExportMenu();
-            store.exportPersonas(includeProfiles);
-        }
-        function pickImportFile() {
-            closeExportMenu();
-            fileInput.value?.click();
-        }
-        async function onImportFile(e) {
-            const input = e.target;
-            const file = input.files?.[0];
-            if (!file) return;
-            try {
-                const payload = JSON.parse(await file.text());
-                await store.importPersonas(payload);
-            } catch (err) {
-                await dialog.alert(
-                    t("personas.importInvalid", { error: err.message }),
-                    { title: t("personas.importDialogTitle") },
-                );
-            } finally {
-                input.value = "";
-            }
-        }
-
-        onMounted(() => document.addEventListener("click", closeExportMenu));
-        onUnmounted(() => document.removeEventListener("click", closeExportMenu));
-
-        return {
-            store, all, items, create, open, siteCount,
-            showExportMenu, fileInput,
-            toggleExportMenu, exportPersonas, pickImportFile, onImportFile, t,
-        };
+        return { store, all, unassigned, items, create, open, siteCount, t };
     },
     template: `
       <CatalogView :title="t('personas.catalogTitle')" icon="bi-people-fill"
-                   :count="store.personas.length"
-                   :empty="!store.personas.length"
+                   :count="items.length"
+                   :empty="!items.length && !store.sites.length"
                    empty-icon="bi-people"
                    :empty-text="t('personas.empty')">
-        <template #tools>
-          <LockOnLogoutToggle />
-          <InstallModeToggle />
-        </template>
-
         <template #actions>
           <button class="btn btn-sm btn-primary" @click="create">
             <i class="bi bi-plus-lg me-1"></i>{{ t("personas.new") }}
           </button>
-          <div class="dropdown" @click.stop>
-            <button class="btn btn-sm btn-outline-secondary dropdown-toggle"
-                    :class="{ show: showExportMenu }"
-                    type="button" @click="toggleExportMenu">
-              <i class="bi bi-upload me-1"></i>{{ t("personas.export") }}
-            </button>
-            <div class="dropdown-menu dropdown-menu-end"
-                 :class="{ show: showExportMenu }">
-              <button class="dropdown-item" type="button"
-                      @click="exportPersonas(false)">
-                <i class="bi bi-upload me-1"></i>{{ t("personas.exportOnly") }}
-              </button>
-              <button class="dropdown-item" type="button"
-                      @click="exportPersonas(true)">
-                <i class="bi bi-upload me-1"></i>{{ t("personas.exportFull") }}
-              </button>
-            </div>
-          </div>
-          <button class="btn btn-sm btn-outline-secondary" type="button"
-                  :title="t('personas.importTitle')"
-                  @click="pickImportFile">
-            <i class="bi bi-download me-1"></i>{{ t("personas.import") }}
-          </button>
-          <input ref="fileInput" type="file" accept="application/json,.json"
-                 style="display: none" @change="onImportFile" />
         </template>
 
         <template #empty>
@@ -136,28 +57,41 @@ export default {
         </template>
 
         <div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3 persona-grid">
-          <!-- Balde All: fixo/destacado, sem ações destrutivas -->
+          <!-- Visão derivada "Todos/All": todos os sites detectados -->
           <div class="col" v-if="all">
             <div class="card persona-card h-100 border-secondary"
-                 :title="all.name" @click="open(all.id)">
+                 :title="t('personas.all')" @click="open(all.id)">
               <div class="card-body">
                 <div class="d-flex justify-content-between align-items-start gap-2">
                   <h6 class="card-title mb-1 text-truncate">
-                    <i class="bi bi-infinity me-1"></i>{{ all.name }}
+                    <i class="bi bi-collection me-1"></i>{{ t("personas.all") }}
                   </h6>
                   <div class="d-flex align-items-center gap-2 flex-shrink-0">
                     <span class="badge bg-secondary">{{ siteCount(all) }}</span>
-                    <label class="card-check-hit" :title="t('personas.allTitle')"
-                           @click.stop>
-                      <input class="form-check-input" type="checkbox"
-                             :checked="all.enabled"
-                             :aria-label="t('personas.allTitle')"
-                             @click.stop @change="store.togglePersona(all.id)" />
-                    </label>
                   </div>
                 </div>
                 <p class="card-text small text-secondary mb-0">
                   {{ t("personas.allDescription") }}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Visão derivada "Sem persona": sites pendentes/sem vínculo real -->
+          <div class="col" v-if="unassigned">
+            <div class="card persona-card h-100 border-secondary"
+                 :title="t('personas.unassigned')" @click="open(unassigned.id)">
+              <div class="card-body">
+                <div class="d-flex justify-content-between align-items-start gap-2">
+                  <h6 class="card-title mb-1 text-truncate">
+                    <i class="bi bi-person-dash me-1"></i>{{ t("personas.unassigned") }}
+                  </h6>
+                  <div class="d-flex align-items-center gap-2 flex-shrink-0">
+                    <span class="badge bg-secondary">{{ siteCount(unassigned) }}</span>
+                  </div>
+                </div>
+                <p class="card-text small text-secondary mb-0">
+                  {{ t("personas.unassignedDescription") }}
                 </p>
               </div>
             </div>

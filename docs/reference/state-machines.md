@@ -18,7 +18,7 @@ login ──(auto-unlock, confirmed=false)──┬─→ (sentinel ok)  finishU
 unlock ──(confirmed=true; ou replace_sentinel em 409 replacable)── finishUnlock ─→ recovery | dashboard
 recovery ──(finalize; requires_auth=false)── dashboard
 dashboard ──(Encerrar sessão)── locking ──(wiped + 1,5 s)── login
-dashboard ──(aba Segurança: troca de senha SSE)── reauth_required ─→ login
+dashboard ──(Configuração → Trocar senhas: troca de senha SSE)── reauth_required ─→ login
 dashboard | recovery ──(timer da sessão, volta à aba ou 401/403)── expired ──(OK)── login
 expired: Dashboard DESMONTADO + `useDashboardStore().reset()` — nada no DOM
 locking: Dashboard permanece montado (navegação pelo SecureLockBtn); expiração é ignorada
@@ -102,7 +102,6 @@ Consumido identicamente por `POST /api/recovery/resolve` e `pwm resolve`.
 | `missing_profile` | `forget` / `relink` / `restore_archive` | remove persona+junções / aponta para dir existente / restaura `backups/*.aes` |
 | `config_drift` | `regenerate` / `restore_snapshot` | `publish_config` / copia snapshots sobre config viva (global: `entity_id="__global_reset__"`) |
 | `pending_decrypt` | `complete` / `discard` | re-cifra sobre `.aes` (`archive_profile`) / `rmtree` dir mantendo `.aes` |
-| `stale_site` | `forget` | remove de `persona_sites` e `sites` |
 | `desktop_visibility_drift` | `reapply` | reaplica estado de `desktop_files` |
 | `real_pending_decrypt` | `complete` / `discard` | mantém dir, remove `.aes` / `PermissionError` se em uso |
 | `real_missing_profile` | `forget` | remove sites/perfis refs + `publish_config` |
@@ -144,11 +143,11 @@ estado em escopo de módulo — sobrevive a modal/abas
 
 ## Modo e navegação (UI — `ui/stores/dashboard.js`)
 
-- `currentMode: runtime | edit | install` — `enterEditMode` → edit; `exitEditMode`/`savePersonaSites` → runtime; `setInstallMode` → install/runtime. `load()` não sobrescreve `edit`.
-- `mainTab: personas | scripts | addons`; `personaPage: catalogo | estado | lista` (default `catalogo`, home da seção Personas). Seleções (`selectedScriptId`, `addonCapture`) sobrevivem à troca de abas.
+- `currentMode: runtime | edit` — `enterEditMode` → edit; `exitEditMode`/`savePersonaSites` → runtime. `load()` não sobrescreve `edit`. Não existe mais `installMode`.
+- `mainTab: personas | scripts | addons | config` (Configuração com `configPage: geral | perfis | dados | senhas`); `personaPage: catalogo | estado | lista` (default `catalogo`, home da seção Personas). Seleções (`selectedScriptId`, `addonCapture`) sobrevivem à troca de abas.
 - `activity: {running, phase, current, total, message}` com fases `apply | lock | scripts | addons | externo`; reentrada bloqueada por `activity.running` em todas as ações mutadoras da UI.
 - Aplicação externa: `load()` detecta `apply.running` → fase `externo` + polling GET `/status` a cada 2,5 s até `running=false`.
-- Install-mode do add-on (regenerativo no login): `silent` sem consentimento em disco → degrada para `dialog` e registra.
+- Modo/consentimento de add-on vem do backend (`runtime_state.addon_install`): `silent` sem consentimento registrado degrada para `dialog` na leitura (`GET /settings/addon-install`); a UI relê antes de decidir.
 
 ## Instalação de add-on (UI — polling)
 

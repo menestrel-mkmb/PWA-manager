@@ -11,7 +11,6 @@ Store Pinia (setup style) do dashboard: personas, sites, modos, atividade (apply
 | `personas` | `Ref<array>` | `[]` | Lista da `GET /personas`. |
 | `sites` | `Ref<array>` | `[]` | Lista da `GET /sites`. |
 | `activePersonaId` | `Ref<string\|null>` | `null` | Persona ativa; rebaixada ao primeiro id válido em `load()` se deixar de existir. |
-| `installMode` | `Ref<boolean>` | `false` | Espelho de `GET/POST /settings/install-mode`. |
 | `lockOnLogout` | `Ref<boolean>` | `true` | Cifrar perfis ao encerrar sessão. |
 | `loaded` | `Ref<boolean>` | `false` | `true` após o primeiro `load()` bem-sucedido. |
 | `error` | `Ref<string>` | `""` | Erro do `load()`; o valor nunca é renderizado — a falha vai ao `log` em vermelho. |
@@ -32,9 +31,10 @@ Store Pinia (setup style) do dashboard: personas, sites, modos, atividade (apply
 
 | Ref | Tipo | Valor inicial | Contrato |
 |---|---|---|---|
-| `currentMode` | `Ref<string>` | `"runtime"` | `"runtime" \| "edit" \| "install"`. |
+| `currentMode` | `Ref<string>` | `"runtime"` | `"runtime" \| "edit"`. |
 | `editingPersonaId` | `Ref<string\|null>` | `null` | Persona em edição (modo `edit`). |
-| `mainTab` | `Ref<string>` | `"personas"` | Seção ativa do menu lateral. |
+| `mainTab` | `Ref<string>` | `"personas"` | Seção ativa do menu lateral: personas, scripts, addons ou config (Configuração). |
+| `configPage` | `Ref<string>` | `"geral"` | Página em Configuração: `"geral"` \| `"perfis"` \| `"dados"` \| `"senhas"`. |
 | `personaPage` | `Ref<string>` | `"catalogo"` | Página dentro da seção Personas: `"catalogo"` \| `"estado"` \| `"lista"` (default = catálogo — `normalize-ui.md` D9). |
 
 ### Aba Scripts
@@ -53,13 +53,16 @@ Store Pinia (setup style) do dashboard: personas, sites, modos, atividade (apply
 | `addonsList` | `Ref<array>` | `[]` | `r.items` da `GET /addons` — `[{addon_id, addon_name, profiles:[...]}]`. |
 | `addonCapture` | `Ref<object\|null>` | `null` | Último envelope capturado. |
 | `selectedAddonId` | `Ref<string\|null>` | `null` | Seleção (espelho de `selectedScriptId`); trocar zera `addonCapture`. |
-| `addonInstallMode` | `Ref<string>` | `localStorage "pwm.addons.installMode"` ou `"dialog"` | Modo de instalação; persiste em localStorage. |
-| `silentConsent` | `Ref<boolean>` | `localStorage "pwm.addons.silentConsent" === "1"` | Consentimento da instalação silenciosa. |
+| `addonInstallMode` | `Ref<string>` | `"dialog"` | Modo de instalação; espelha `GET/POST /settings/addon-install` (backend). |
+| `silentConsent` | `Ref<boolean>` | `false` | Consentimento da instalação silenciosa; backend `runtime_state.addon_install`. |
 
 ## Computed
 
 ### `sortedPersonas`
 - **@contract** Cópia de `personas` ordenada por `name` com `localeCompare`.
+
+### `realPersonas` / `allPersona` / `unassignedPersona`
+- **@contract** `realPersonas` = `sortedPersonas` sem as visões derivadas `all`/`unassigned`; `allPersona`/`unassignedPersona` = objeto virtual correspondente (ou `null`). `isVirtualPersona(id)` é o guard compartilhado para ações CRUD e contagens de personas.
 
 ### `activePersona`
 - **@contract** `personas.find(p => p.id === activePersonaId)` \| `undefined`.
@@ -81,8 +84,8 @@ Store Pinia (setup style) do dashboard: personas, sites, modos, atividade (apply
 ### `load()`
 - **@purpose** Recarrega todo o estado do dashboard em paralelo.
 - **@contract**
-  - **requisições** `Promise.all` de: `GET /personas`, `GET /sites`, `GET /settings/install-mode`, `GET /settings/lock-on-logout` (`catch → {enabled:true}`), `GET /actions/pending` (`catch → {items:[]}`), `GET /status` (`catch → {reconcile_pending:false, firefoxpwa_ok:true}`).
-  - **sideEffects** Regeneração pós-limpeza de dados locais: chama `syncAddonInstallMode()` primeiro; corrige o modo para Diálogo (com log de falha) se "Silenciosa" sem consentimento. Ajusta refs conforme respostas; `currentMode` segue `installMode` apenas quando `editingPersonaId` é `null` (toggle durante edição não derruba o modo edit). Se `st.apply.running` e não há apply local → `startExternalPolling(st.apply)`; se não há apply e `activity.phase === "externo"` → `stopExternalPolling()`. Define `activePersonaId` se inválido; `loaded = true`; `addLog("Dados carregados com sucesso.")`.
+  - **requisições** `Promise.all` de: `GET /personas`, `GET /sites`, `GET /settings/lock-on-logout` (`catch → {enabled:true}`), `GET /actions/pending` (`catch → {items:[]}`), `GET /status` (`catch → {reconcile_pending:false, firefoxpwa_ok:true}`), `GET /settings/addon-install` (`catch → null`).
+  - **sideEffects** Aplica `GET /settings/addon-install` (modo/consentimento/policies) quando disponível (backend é a fonte da verdade; `silent` sem consentimento já vem como `dialog`). Ajusta refs conforme respostas; `currentMode` é apenas `runtime | edit` (não há mais modo instalação). Se `st.apply.running` e não há apply local → `startExternalPolling(st.apply)`; se não há apply e `activity.phase === "externo"` → `stopExternalPolling()`. Define `activePersonaId` se inválido; `loaded = true`; `addLog("Dados carregados com sucesso.")`.
   - **errors** Em qualquer falha: `error = e.message` e `addLog("Falha ao carregar dados: ...", false)`.
 
 ### `loadResultante()`
@@ -142,7 +145,7 @@ Store Pinia (setup style) do dashboard: personas, sites, modos, atividade (apply
 
 ### `clearLog()`
 - **@purpose** Limpa o log de atividade da UI.
-- **@contract** `log.value = []`; não faz requisição nem altera o log do backend; exportado no retorno da store e usado pelo botão `Limpar` do painel da aba Segurança.
+- **@contract** `log.value = []`; não faz requisição nem altera o log do backend; exportado no retorno da store e usado pelo botão `Limpar` do painel de Configuração → Trocar senhas.
 
 ### `setActivity(patch)`
 - **@contract** Mescla `patch` em `activity` (spread sem mutação de keys, versão íntegra substitui a anterior).
@@ -170,10 +173,10 @@ Store Pinia (setup style) do dashboard: personas, sites, modos, atividade (apply
 - **@contract** Retorno imediato se `name` sem conteúdo após `trim()`. `POST /personas` (nome trimado); em sucesso: push da resposta em `personas`, `activePersonaId = newP.id`, **`personaPage = "lista"`** (criar no catálogo navega para a página interna — `normalize-ui.md`), log de criação; em falha: log.
 
 ### `renamePersona(id, newName)`
-- **@contract** Guarda de `name` vazio e de `id === 'all'` (log embutido). `POST /personas/{id}/rename`; atualiza `p.name` no estado local + log de renomeado; senão log de falha.
+- **@contract** Guarda de `name` vazio e de `isVirtualPersona(id)` (`all`/`unassigned`, log embutido). `POST /personas/{id}/rename`; atualiza `p.name` no estado local + log de renomeado; senão log de falha.
 
 ### `deletePersona(id)`
-- **@contract** Confirmação via `useDialogStore().confirm(... {danger:true, label:"Excluir"})`; sem confirmação, retorno. `id === 'all'` → log e retorno. `POST /personas/{id}/delete`; remonta `personas` sem a persona; `activePersonaId` rebaixado se apontava para ela; `exitEditMode()` se estava em edição; **`personaPage = "catalogo"`** (exclusão parte da página interna ⇒ volta ao catálogo); log de exclusão.
+- **@contract** Confirmação via `useDialogStore().confirm(... {danger:true, label:"Excluir"})`; sem confirmação, retorno. `isVirtualPersona(id)` (`all`/`unassigned`) → log e retorno. `POST /personas/{id}/delete`; remonta `personas` sem a persona; `activePersonaId` rebaixado se apontava para ela; `exitEditMode()` se estava em edição; **`personaPage = "catalogo"`** (exclusão parte da página interna ⇒ volta ao catálogo); log de exclusão.
 
 ### `exportPersonas(includeProfiles)`
 - **@purpose** Backup portátil de personas (docs/plans/personas-backup.md): baixa o envelope JSON da API.
@@ -195,7 +198,7 @@ Store Pinia (setup style) do dashboard: personas, sites, modos, atividade (apply
 ## Actions — Modo de edição
 
 ### `enterEditMode(personaId)`
-- **@contract** Bloqueado para `all` (log embutido) e para persona inexistente. Defino `currentMode = "edit"`, `editingPersonaId`, `activePersonaId`, `mainTab = "personas"`, `personaPage = "lista"`; log "Editando persona '...'...".
+- **@contract** Bloqueado para as visões derivadas `all`/`unassigned` (`isVirtualPersona`, log embutido) e para persona inexistente. Defino `currentMode = "edit"`, `editingPersonaId`, `activePersonaId`, `mainTab = "personas"`, `personaPage = "lista"`; log "Editando persona '...'...".
 
 ### `exitEditMode()`
 - **@contract** `currentMode = "runtime"`, `editingPersonaId = null`, log "Modo de edição encerrado."; `await load()`.
@@ -204,15 +207,6 @@ Store Pinia (setup style) do dashboard: personas, sites, modos, atividade (apply
 - **@contract** `POST /personas/{id}/sites` (`{site_ids}`); atualiza `p.site_ids` local; `reconcilePending = true` quando a resposta traz `reconcile_pending`; log de contagem; `exitEditMode()` em sequência; `runApply({title: "Aplicando sites de '<nome>'..."})`.
 
 ## Actions — Configurações
-
-### `setInstallMode(enabled)`
-- **@purpose** Liga/desliga o modo instalação.
-- **@contract** Guarda anti-reentrada (`if (activity.running) return`); `POST /settings/install-mode`; ajusta `installMode` e `currentMode` pela resposta; logs de estado; `runApply` com título de descriptografar/criptografar. `finally`: `load()`. Falha → log + toast `danger`.
-- **@example**
-  ```js
-  const store = useDashboardStore();
-  await store.setInstallMode(true);
-  ```
 
 ### `setLockOnLogout(enabled)`
 - **@contract** `POST /settings/lock-on-logout`; `lockOnLogout = resp.enabled`; log conforme o valor. Não utiliza guarda de atividade nem toasts.
@@ -258,18 +252,18 @@ Store Pinia (setup style) do dashboard: personas, sites, modos, atividade (apply
 ## Actions — Add-ons
 
 ### `syncAddonInstallMode()`
-- **@purpose** Rela as chaves localStorage (ciclo regenerativo pós-limpeza de dados locais).
+- **@purpose** Relê `GET /settings/addon-install` antes das decisões (fonte da verdade no backend).
 - **@contract**
-  - **inputs** nenhum (lê `pwm.addons.installMode` e `pwm.addons.silentConsent`).
+  - **inputs** nenhum (lê `GET /settings/addon-install`).
   - **outputs** `{mode, consent, corrected}`.
-  - **sideEffects** Divergência "silent" sem consentimento rebaixa para `"dialog"` e persiste o saneamento em `localStorage`; sincroniza as refs `addonInstallMode` e `silentConsent`.
-  - **observação** Invariante: instalação silenciosa exige consentimento em disco.
+  - **sideEffects** Divergência "silent" sem consentimento vinda do backend já chega como `"dialog"`; sincroniza as refs `addonInstallMode`, `silentConsent` e `addonManagedPolicies`.
+  - **observação** Invariante: instalação silenciosa exige consentimento registrado no backend.
 
 ### `setAddonInstallMode(mode)`
-- **@contract** `addonInstallMode = mode` e grava localStorage.
+- **@contract** `POST /settings/addon-install {mode}`; atualiza as refs a partir da resposta.
 
 ### `setSilentConsent(ok)`
-- **@contract** `silentConsent = ok`; só persiste `"1"` quando `ok` é `true` (sem gravação para `false`).
+- **@contract** `POST /settings/addon-install {consent: !!ok}`; atualiza as refs a partir da resposta.
 
 ### `loadAddons()`
 - **@contract** `GET /addons` → `addonsList = r.items || []`; se `selectedAddonId` deixar de existir: `selectedAddonId = null`. Falha → log.

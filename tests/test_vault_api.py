@@ -128,9 +128,11 @@ async def test_remediation_sealed_site_blocks_restore(client, vault_env, api_env
     B disabled até todos os sites estarem limpos (sequência A → B)."""
     add_site("site-a")
     await _auth(client, vault_env)
-    real_dir = api_env / "real-profiles"
-    real_dir.mkdir(exist_ok=True)
-    (real_dir / "profile-site-a.aes").write_bytes(b"fake")
+    from pwm import profiles_io
+
+    aes = profiles_io.archive_path("profile-site-a")
+    aes.parent.mkdir(parents=True, exist_ok=True)
+    aes.write_bytes(b"fake")
 
     rem = (await client.get("/api/vault/password-switch/status")).json()[
         "remediation"

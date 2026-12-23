@@ -17,7 +17,6 @@ class AnomalyType(str, Enum):
     EXTERNAL_INSTALL = "external_install"
     CONFIG_DRIFT = "config_drift"
     PENDING_DECRYPT = "pending_decrypt"  # dir + .aes coexistindo (ciclo interrompido)
-    STALE_SITE = "stale_site"  # site no DB mas não no config.json do firefoxpwa
     DESKTOP_VISIBILITY_DRIFT = "desktop_visibility_drift"  # .desktop recriado
     REAL_PENDING_DECRYPT = "real_pending_decrypt"  # profile real: dir + .aes
     REAL_MISSING_PROFILE = "real_missing_profile"  # profile real ausente
@@ -62,9 +61,6 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
             "SELECT app_id, name, url FROM sites"
         ).fetchall()
     db_sites = {r["app_id"] for r in site_rows}
-    site_info = {
-        r["app_id"]: {"name": r["name"], "url": r["url"]} for r in site_rows
-    }
 
     # 2. Scan filesystem (fora de qualquer conexão)
     if PROFILES_DIR.exists():
@@ -73,9 +69,14 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
             f.name for f in PROFILES_DIR.iterdir()
             if f.is_dir() and not f.name.startswith('.')
         }
+        fs_decrypted_nonempty = {
+            name for name in fs_decrypted
+            if any((PROFILES_DIR / name).iterdir())
+        }
     else:
         fs_archives = set()
         fs_decrypted = set()
+        fs_decrypted_nonempty = set()
 
     # 3. Detecta anomalias FS
     both = fs_archives & fs_decrypted  # dir + .aes juntos: ciclo interrompido
@@ -86,7 +87,7 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
             {"path": str(PROFILES_DIR / f"{archive}.aes")},
         )
 
-    for decrypted in fs_decrypted - db_profiles - both:
+    for decrypted in fs_decrypted_nonempty - db_profiles - both:
         report.add_anomaly(
             AnomalyType.UNMANAGED_DECRYPTED, decrypted,
             {"path": str(PROFILES_DIR / decrypted)},
@@ -111,34 +112,6 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
         )
 
     _ = db_sites  # external_installs: detecção completa na Fase 3 (adapter)
-
-    # 3b. Detecta sites stale (no DB mas não no config.json do firefoxpwa)
-    from pwm import catalog
-    from pwm.firefoxpwa import find_config_path, read_sites
-
-    fw_config_path = find_config_path()
-    if fw_config_path:
-        try:
-            fw_site_ids = set(read_sites(fw_config_path).keys())
-            # Sites suspensos pelo catalog lock saíram de propósito: não
-            # são stale (Fase 9). Só é stale o que sumiu externamente.
-            suspended = catalog.suspended_sites()
-            candidates = db_sites - fw_site_ids - suspended
-            # F12-D5: o que ainda tem launcher não desapareceu — o
-            # apply_catalog reconstrói a entrada (F12-D4b) e o site segue
-            # vivo. Stale é só o que não tem mais rastro nenhum.
-            stale = candidates - catalog.restorable_sites(candidates)
-            for site_id in sorted(stale):
-                info = site_info.get(site_id)
-                report.add_anomaly(
-                    AnomalyType.STALE_SITE, site_id,
-                    {
-                        "name": info["name"] if info else site_id,
-                        "url": info["url"] if info else None,
-                    },
-                )
-        except (json.JSONDecodeError, OSError):
-            pass  # config.json ilegível: não detecta stale
 
     # 4. Valida config vivo contra DB
     if live_cfg.exists():
@@ -185,23 +158,24 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
             },
         )
 
-    # 6. Store real do firefoxpwa: dir + .aes coexistem ou profile sumiu
+    # 6. Store real do firefoxpwa: conflito (selado + planos) ou profile sumiu
     from pwm import profiles_io
     from pwm.db import managed_profile_ids
 
     for pid in sorted(managed_profile_ids()):
-        has_dir = profiles_io.profile_path(pid).is_dir()
-        has_aes = profiles_io.archive_path(pid).exists()
-        if has_dir and has_aes:
+        d = profiles_io.profile_path(pid)
+        has_dir = d.is_dir()
+        has_archive = profiles_io.archive_path(pid).exists()
+        has_plain = has_dir and profiles_io.has_sensitive_data(d)
+        if has_archive and has_plain:
             report.add_anomaly(
                 AnomalyType.REAL_PENDING_DECRYPT, pid,
-                {"dir": str(profiles_io.profile_path(pid)),
-                 "archive": str(profiles_io.archive_path(pid))},
+                {"dir": str(d), "archive": str(profiles_io.archive_path(pid))},
             )
-        elif not has_dir and not has_aes:
+        elif not has_dir and not has_archive:
             report.add_anomaly(
                 AnomalyType.REAL_MISSING_PROFILE, pid,
-                {"hint": "real profile missing: restore from a bundle (.aes)"},
+                {"hint": "real profile missing: restore from a bundle (.lock.aes)"},
             )
 
     return report
@@ -336,46 +310,18 @@ def resolve_pending_discard(profile_id: str) -> Path:
     return PROFILES_DIR / f"{profile_id}.aes"
 
 
-def resolve_stale_forget(site_id: str) -> None:
-    """Remove site stale do DB (removido do firefoxpwa externamente)."""
-    with get_connection() as conn:
-        conn.execute("DELETE FROM persona_sites WHERE app_id = ?", (site_id,))
-        cur = conn.execute("DELETE FROM sites WHERE app_id = ?", (site_id,))
-        if cur.rowcount == 0:
-            raise FileNotFoundError(f"Site {site_id} not found in the DB")
-
-
 def resolve_real_pending_complete(profile_id: str) -> Path:
-    """Conclui um ciclo interrompido: mantém o dir e remove o `.aes`."""
-    from pwm import profiles_io
+    """Conflito selado × dados planos: mantém o pacote e guarda o plano em backup."""
+    from pwm.session import quarantine_plain_sensitive
 
-    aes = profiles_io.archive_path(profile_id)
-    if not aes.exists():
-        raise FileNotFoundError(f"File {aes} not found")
-    aes.unlink()
-    return profiles_io.profile_path(profile_id)
+    return quarantine_plain_sensitive(profile_id)
 
 
 def resolve_real_pending_discard(profile_id: str) -> Path:
-    """Descarta o dir parcial e mantém o `.aes` (fonte confiável).
+    """Descarta os dados sensíveis planos (vão para backup), mantém o pacote."""
+    from pwm.session import quarantine_plain_sensitive
 
-    Fase 9 (F9-D4): recusa se o profile estiver em uso — nunca faz rmtree de
-    um diretório que o Firefox está usando.
-    """
-    from pwm import external, profiles_io
-
-    external.assert_writable(profiles_io.REAL_PROFILES_DIR)  # ES-3
-    d = profiles_io.profile_path(profile_id)
-    if not d.is_dir():
-        raise FileNotFoundError(f"Directory {d} not found")
-    if profiles_io.is_profile_in_use(profile_id):
-        raise PermissionError(
-            f"Profile {profile_id} in use: close the app before discarding"
-        )
-    import shutil as _shutil
-
-    _shutil.rmtree(d)
-    return profiles_io.archive_path(profile_id)
+    return quarantine_plain_sensitive(profile_id)
 
 
 def resolve_real_missing_forget(profile_id: str) -> int:

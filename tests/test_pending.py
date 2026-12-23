@@ -25,6 +25,7 @@ def _setup(app_env, pid="P1", enabled=False, app_id="app.one"):
     d = profiles_io.profile_path(pid)
     d.mkdir(parents=True)
     (d / "user.js").write_text('pref("x", 1);\n')
+    (d / "cookies.sqlite").write_bytes(b"cookie-data")
     return d
 
 
@@ -36,7 +37,8 @@ def test_apply_state_locks_inactive_profile(app_env):
 
     assert "P1" in report.locked
     assert profiles_io.archive_path("P1").exists()
-    assert not profiles_io.profile_path("P1").exists()
+    d = profiles_io.profile_path("P1")
+    assert d.is_dir() and not (d / "cookies.sqlite").exists()
     assert get_pending() == []
 
 
@@ -46,7 +48,7 @@ def test_apply_state_unlocks_reactivated_profile(app_env):
     # Simula profile previamente criptografado
     from pwm.session import lock_profile
     lock_profile("P1", key, force=True)
-    assert not d.exists()
+    assert d.is_dir() and not (d / "cookies.sqlite").exists()
 
     report = apply_state(vault_key=key)
 
@@ -152,7 +154,7 @@ def test_force_locks_even_in_use(app_env):
         report = apply_state(vault_key=key, force=True)
 
     assert "P1" in report.locked
-    assert not d.exists()
+    assert d.is_dir() and not (d / "cookies.sqlite").exists()
     assert get_pending() == []
 
 
@@ -165,18 +167,6 @@ def test_clear_pending(app_env):
     clear_pending()
 
     assert get_pending() == []
-
-
-def test_install_mode_does_not_lock(app_env):
-    _setup(app_env, enabled=False)
-    from pwm.db import set_runtime_state
-    set_runtime_state("install_mode", {"enabled": True})
-    try:
-        report = apply_state(vault_key=derive_vault_key(b"pw"))
-        assert report.locked == []
-        assert profiles_io.profile_path("P1").is_dir()
-    finally:
-        set_runtime_state("install_mode", {"enabled": False})
 
 
 # ------------------------------------------------------------------ Fase 7: lock_all
@@ -194,7 +184,8 @@ def test_lock_all_encrypts_real_profiles_and_hides_menu(app_env):
 
     assert "P1" in results["encrypted"]
     assert profiles_io.archive_path("P1").exists()
-    assert not profiles_io.profile_path("P1").exists()
+    d = profiles_io.profile_path("P1")
+    assert d.is_dir() and not (d / "cookies.sqlite").exists()
     assert (APPS_DIR / "FFPWA-01ABC.deskcrypt").exists()
     assert not (APPS_DIR / "FFPWA-01ABC.desktop").exists()
 
@@ -257,7 +248,7 @@ def test_lock_all_force_locks_in_use(app_env):
         results = lock_all(derive_vault_key(b"pw"), force=True)
 
     assert "P1" in results["encrypted"]
-    assert not d.exists()
+    assert d.is_dir() and not (d / "cookies.sqlite").exists()
 
 
 # ------------------------------------------------------------------ Fase 9: F1
@@ -311,6 +302,7 @@ async def test_close_endpoint_terminates_and_retries(client, api_env, monkeypatc
     d = profiles_io.profile_path("P1")
     d.mkdir(parents=True)
     (d / "user.js").write_text('pref("x", 1);\n')
+    (d / "cookies.sqlite").write_bytes(b"cookie-data")
 
     key = b"\x02" * 32
     with InUse(d):
@@ -338,7 +330,7 @@ async def test_close_endpoint_terminates_and_retries(client, api_env, monkeypatc
     assert resp.status_code == 200, resp.text
     assert called == {"pid": "P1", "force": False}
     assert "P1" in body["locked"]
-    assert not d.exists()
+    assert d.is_dir() and not (d / "cookies.sqlite").exists()
 
 
 # ------------------------------------------------------------------ Fase 10
@@ -367,7 +359,7 @@ def test_lock_refuses_to_overwrite_existing_archive(app_env):
                for p in report.pending)
 
 
-def test_lock_force_overwrites_existing_archive(app_env):
+def test_lock_force_does_not_overwrite_existing_archive(app_env):
     from pwm.crypto import encrypt_profile
 
     d = _setup(app_env, enabled=False)
@@ -379,9 +371,11 @@ def test_lock_force_overwrites_existing_archive(app_env):
 
     report = apply_state(vault_key=key, force=True)
 
-    assert "P1" in report.locked
-    assert aes.read_bytes() != original
-    assert not d.exists()
+    assert report.locked == []
+    assert aes.read_bytes() == original
+    assert any(p["id"] == "P1" and p["reason"] == "archive_exists"
+               for p in report.pending)
+    assert (d / "cookies.sqlite").exists()
 
 
 def test_get_pending_drops_active_profiles(app_env):

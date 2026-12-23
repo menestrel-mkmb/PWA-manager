@@ -1,9 +1,8 @@
 // Aba "Resultante": conferência de estado (sites ativos + chips de resumo)
 // e pendências de cripto/descriptografia com ações (docs/uxui-enhance-
-// loading-state.md §3.2). Sub-aba "Estado atual" fica oculta no modo
-// instalação (decisão 1) e o conteúdo se atualiza sozinho porque a store
+// loading-state.md §3.2). O conteúdo se atualiza sozinho porque a store
 // recarrega /effective/state a cada progresso/complete do apply.
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useDashboardStore } from "../stores/dashboard.js";
 import { t } from "../lib/i18n.js";
 import PendingActions from "./PendingActions.js";
@@ -65,13 +64,7 @@ export default {
 
         onMounted(async () => {
             await store.loadResultante();
-            // Decisão 1: no modo instalação "Estado atual" não existe;
-            // com pendências o foco é o que falta fechar.
-            if (store.installMode || pendingCount.value) sub.value = "pendentes";
-        });
-
-        watch(() => store.installMode, on => {
-            if (on) sub.value = "pendentes";
+            if (pendingCount.value) sub.value = "pendentes";
         });
 
         return {
@@ -84,7 +77,7 @@ export default {
         <!-- Sub-abas -->
         <div class="px-3 pt-2 border-bottom flex-shrink-0">
           <ul class="nav nav-pills mb-2 gap-1">
-            <li class="nav-item" v-if="!store.installMode">
+            <li class="nav-item">
               <button class="nav-link py-1 px-2"
                       :class="{ active: sub === 'estado' }"
                       @click="sub = 'estado'">{{ t("resultante.currentState") }}</button>
@@ -100,8 +93,8 @@ export default {
         </div>
 
         <div class="flex-grow-1 overflow-auto p-3" style="min-height:0;">
-          <!-- Estado atual (oculto em modo instalação — decisão 1) -->
-          <template v-if="sub === 'estado' && !store.installMode && v">
+          <!-- Estado atual -->
+          <template v-if="sub === 'estado' && v">
             <div class="d-flex flex-wrap gap-2 mb-3">
               <span v-for="c in chips" :key="c.label" :class="['badge', c.cls]">
                 {{ c.n ?? 0 }} {{ c.label }}

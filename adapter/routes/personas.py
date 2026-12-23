@@ -13,9 +13,11 @@ from pwm.merge import publish_config
 from pwm.personas import (
     EXPORT_FORMAT,
     EXPORT_VERSION,
+    RESERVED_PERSONA_IDS,
     PersonaError,
     export_personas,
     import_personas,
+    retire_persona_artifacts,
 )
 
 router = APIRouter(prefix="/api/personas", tags=["personas"])
@@ -73,17 +75,51 @@ def _get_site_ids(conn, persona_id: str) -> list[str]:
 def _list_personas() -> list[dict]:
     with get_connection() as conn:
         rows = conn.execute(
-            "SELECT id, name, enabled, sort_order FROM personas ORDER BY sort_order, name"
+            "SELECT id, name, enabled, sort_order FROM personas"
+            " WHERE id NOT IN ('all', 'temp-new', 'unassigned')"
+            " ORDER BY sort_order, name"
         ).fetchall()
-        all_site_ids = [r["app_id"] for r in conn.execute("SELECT app_id FROM sites").fetchall()]
+        all_sites = [
+            r["app_id"]
+            for r in conn.execute(
+                "SELECT app_id FROM sites"
+                " ORDER BY name COLLATE NOCASE, app_id"
+            ).fetchall()
+        ]
+        unassigned = [
+            r["app_id"]
+            for r in conn.execute("""
+                SELECT s.app_id FROM sites s
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM persona_sites ps
+                    JOIN personas p ON p.id = ps.persona_id
+                    WHERE ps.app_id = s.app_id
+                      AND p.id NOT IN ('all', 'temp-new', 'unassigned')
+                )
+                ORDER BY s.name COLLATE NOCASE, s.app_id
+            """).fetchall()
+        ]
         result = []
         for r in rows:
             d = dict(r)
-            if d["id"] == "all":
-                d["site_ids"] = all_site_ids
-            else:
-                d["site_ids"] = _get_site_ids(conn, d["id"])
+            d["site_ids"] = _get_site_ids(conn, d["id"])
             result.append(d)
+    # Duas visões derivadas (não são linhas no DB; sempre ativas):
+    # `all` = todos os sites detectados; `unassigned` = sites sem persona real.
+    result.append({
+        "id": "all",
+        "name": "All",
+        "enabled": True,
+        "sort_order": 0,
+        "site_ids": all_sites,
+    })
+    result.append({
+        "id": "unassigned",
+        "name": "No Persona",
+        "enabled": True,
+        "sort_order": 1,
+        "site_ids": unassigned,
+    })
     return result
 
 
@@ -167,7 +203,7 @@ async def create_persona(body: CreatePersonaIn, _: bytes = Depends(get_aes_key))
 @router.post("/{persona_id}/rename")
 async def rename_persona(persona_id: str, body: RenamePersonaIn, _: bytes = Depends(get_aes_key)):
     """Renomeia uma persona."""
-    if persona_id == "all":
+    if persona_id in RESERVED_PERSONA_IDS:
         raise ApiError(400, "personas.all_rename")
     name = body.name.strip()
     if not name:
@@ -187,14 +223,18 @@ async def rename_persona(persona_id: str, body: RenamePersonaIn, _: bytes = Depe
 @router.post("/{persona_id}/delete")
 async def delete_persona(persona_id: str, _: bytes = Depends(get_aes_key)):
     """Exclui uma persona e suas associações."""
-    if persona_id == "all":
+    if persona_id in RESERVED_PERSONA_IDS:
         raise ApiError(400, "personas.all_delete")
     with get_connection() as conn:
-        cur = conn.execute("DELETE FROM personas WHERE id = ?", (persona_id,))
-        if cur.rowcount == 0:
-            raise ApiError(
-                404, "personas.not_found", params={"id": persona_id}
-            )
+        exists = conn.execute(
+            "SELECT 1 FROM personas WHERE id = ?", (persona_id,)
+        ).fetchone()
+    if not exists:
+        raise ApiError(404, "personas.not_found", params={"id": persona_id})
+    # Antes do DB: falha ao arquivar/mover não apaga a persona pela metade.
+    retire_persona_artifacts(persona_id)
+    with get_connection() as conn:
+        conn.execute("DELETE FROM personas WHERE id = ?", (persona_id,))
         # Sem isto sobram persona_sites órfãs: a tag de contagem passaria a
         # contar uma persona que já não existe (names vindo de JOIN = vazio).
         conn.execute("DELETE FROM persona_sites WHERE persona_id = ?", (persona_id,))
@@ -206,7 +246,7 @@ async def delete_persona(persona_id: str, _: bytes = Depends(get_aes_key)):
 @router.post("/{persona_id}/sites")
 async def set_persona_sites(persona_id: str, body: SetSitesIn, aes_key: bytes = Depends(get_aes_key)):
     """Substitui os sites atribuídos a uma persona."""
-    if persona_id == "all":
+    if persona_id in RESERVED_PERSONA_IDS:
         raise ApiError(400, "personas.all_sites_managed")
     with get_connection() as conn:
         exists = conn.execute(
@@ -230,6 +270,8 @@ async def set_persona_sites(persona_id: str, body: SetSitesIn, aes_key: bytes = 
 @router.post("/{persona_id}/toggle")
 async def toggle_persona(persona_id: str, aes_key: bytes = Depends(get_aes_key)):
     """Toggle enabled/disabled. Idempotente. Re-gera config e aplica estado."""
+    if persona_id in RESERVED_PERSONA_IDS:
+        raise ApiError(400, "personas.all_not_toggleable")
     with get_connection() as conn:
         cur = conn.execute(
             "UPDATE personas SET enabled = NOT enabled,"
@@ -261,7 +303,7 @@ async def enable_all_personas(aes_key: bytes = Depends(get_aes_key)):
     with get_connection() as conn:
         cur = conn.execute(
             "UPDATE personas SET enabled = 1, updated_at = CURRENT_TIMESTAMP"
-            " WHERE enabled = 0",
+            " WHERE enabled = 0 AND id NOT IN ('all', 'temp-new', 'unassigned')",
         )
         enabled = cur.rowcount
 

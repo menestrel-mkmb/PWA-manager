@@ -17,7 +17,7 @@ PWA Manager is neither a browser nor a PWA installer: it keeps a local database 
 ### Personas
 
 - Named groups of PWAs that can be enabled or disabled as a set.
-- Catalog with cards (including the special `All` persona for unassigned sites), internal Persona page, site editing, and CRUD.
+- Catalog with cards for two derived views — `All` (every detected site) and `No persona` (pending/unassigned sites) — plus real Personas, internal Persona page, site editing, and CRUD.
 - Portable backup: export/import Personas only or the **Complete** variant (with site → Profile links and `decrypted`/`locked`/`missing` state).
 - Global catalog controls: **Encrypt on exit** (`lock_on_logout`) and **Normal** / **Installation** mode.
 - UI export/import (merge by id) and CLI export/import (`--replace` is CLI-only).
@@ -174,7 +174,7 @@ The UI is same-origin; open `http://127.0.0.1:8770`. By default, `scripts/dev.sh
 # open http://127.0.0.1:8766 — password: pwa-demo-2026
 ```
 
-The demo recreates `.demo/` from scratch on every run (7 Personas + `All`, 29 sites, 29 fictional Profiles, 2 Scripts, and the fake `uBlock Origin` Add-on), with a `firefoxpwa` stub on `PATH`. It neither reads nor writes real data and aborts if port `8766` is busy. English data is the default; `--lang=pt-BR` selects Portuguese.
+The demo recreates `.demo/` from scratch on every run (7 Personas, the derived `All` and `No persona` views, 29 sites, 29 fictional Profiles, 2 Scripts, and the fake `uBlock Origin` Add-on), with a `firefoxpwa` stub on `PATH`. It neither reads nor writes real data and aborts if port `8766` is busy. English data is the default; `--lang=pt-BR` selects Portuguese.
 
 ---
 
@@ -367,7 +367,7 @@ Ports and paths live in the unit (`Environment=`); `PWM_PORT` in `.env` breaks b
 - Errors use the envelope `{"detail": {"code", "message", "params"}}`; `message` is localized via `Accept-Language` (`pt-BR` / `en-US`).
 - SSE over `POST` using `fetch` for `POST /api/actions/apply`, `/api/actions/lock`, and `/api/vault/password-switch`, with 0.5 s heartbeats.
 - `GET /api/status` exposes `reconcile_pending`, `pending`, `firefoxpwa_ok`, progress, and last apply; external clients poll every 2.5 s.
-- The UI uses a responsive shell: desktop ≥ 1024 px with navbar, tabs, and contextual sidebar; compact < 1024 px with app bar, bottom taskbar, and **Actions** sheet. The language switcher (System, PT, or EN) appears on auth screens and in the header/sheet.
+- The UI uses a responsive shell: desktop ≥ 1024 px with navbar, tabs, and contextual sidebar; compact < 1024 px with app bar, bottom taskbar, and **Actions** sheet. The language switcher (Automatic, PT, or EN) appears on auth screens and in the header/sheet.
 - The UI is served by the `adapter` itself (same-origin), with locally vendored assets so it works offline without executing third-party code on the password screen.
 
 Full route surface, schemas, and errors in [`docs/reference/api.md`](docs/reference/api.md) and UI contracts in [`docs/reference/ui.md`](docs/reference/ui.md).

@@ -27,6 +27,8 @@ Regras: assinaturas e tipos são o contrato (o texto não os repete, explica por
 | `pwm/userjs` — parser/gravador de user.js | [userjs.md](userjs.md) |
 | `pwm/addons` — storage Gecko e instalação | [addons.md](addons.md) |
 | `pwm/sync` — anomalias e resoluções | [sync.md](sync.md) |
+| `pwm/runtime_sync` — sync automático runtime ↔ DB e eventos | [runtime_sync.md](runtime_sync.md) |
+| `pwm/runtime_profiles` — perfis do runtime e extração dedicada | [runtime_profiles.md](runtime_profiles.md) |
 | `pwm/external` — guarda dos stores do host | [external.md](external.md) |
 | `pwm/profiles` — edição de user.js | [profiles.md](profiles.md) |
 | `pwm/profiles_io` — perfis reais, in-use, kill | [profiles_io.md](profiles_io.md) |

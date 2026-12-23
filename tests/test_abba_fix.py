@@ -378,9 +378,9 @@ def test_phase_logs_of_profile_ops(app_env, caplog):
     assert has("Extracting profile stray")
     assert has("Profile restored:", "files", "s)")
     assert has("Packing profile P1:", "files", "MB")
-    assert has("Real profile encrypted: P1 (", "MB", "s)")
-    assert has("Extracting profile P1 (", "MB")
-    assert has("Real profile decrypted: P1 (", "files extracted", "s)")
+    assert has("Sensitive data sealed: P1 (", "file(s)")
+    assert has("Opening sealed package P1 (", "KB")
+    assert has("Sensitive data restored: P1 (", "file(s)")
 
 
 # ------------------------------------------------------------------ Fase 5

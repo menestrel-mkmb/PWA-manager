@@ -4,8 +4,8 @@ Envelope `pwm-personas` v1: manifesto de CRUD (personas + sites) com
 vínculo opcional site→perfil para restore "recuperável". O namespace de
 perfis tratado aqui é o REAL do firefoxpwa (`sites.profile_id` →
 `data/real-profiles/<pid>.aes` + `~/.local/share/firefoxpwa/profiles/<pid>/`);
-o balde sintético `all` e os sites órfãos (só em `all`) ficam de fora —
-eles são domínio de sync/vault, não de backup de persona.
+as visões derivadas `all`/`unassigned` (sem linha no DB) e os sites órfãos
+ficam de fora — são domínio de sync/vault, não de backup de persona.
 
 O import religa um site a um perfil existente apenas quando o dado local
 está comprovado: dir plaintext → link direto; `.aes` → `decrypt_check`
@@ -14,11 +14,13 @@ reportado, nunca sobrescrevendo vínculo local existente sem prova.
 """
 from __future__ import annotations
 
+import shutil
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
-from pwm import profiles_io
+from pwm import config, profiles_io
 from pwm.crypto import decrypt_check
 from pwm.db import get_connection
 from pwm.errors import PwmError
@@ -28,6 +30,9 @@ log = get_logger("personas")
 
 EXPORT_FORMAT = "pwm-personas"
 EXPORT_VERSION = 1
+# Ids reservados: `all`/`temp-new` são legados sintéticos do DB; `unassigned`
+# é a segunda visão derivada da UI (sites sem persona real). Nunca persistem.
+RESERVED_PERSONA_IDS = ("all", "temp-new", "unassigned")
 
 
 class PersonaError(PwmError, ValueError):
@@ -37,15 +42,58 @@ class PersonaError(PwmError, ValueError):
     default_message = "Invalid persona data."
 
 
+def retire_persona_artifacts(persona_id: str) -> list[Path]:
+    """Retira artefatos de `PROFILES_DIR` de uma persona apagada.
+
+    Diretório vazio some; diretório com dados ou `.aes` legado vai para
+    `BACKUP_DIR/deleted-personas/<id>-<ts>/` — silencioso, fora do recovery.
+    Retorna os caminhos movidos para backup.
+    """
+    profiles_dir = config.PROFILES_DIR
+    dir_path = profiles_dir / persona_id
+    aes_path = profiles_dir / f"{persona_id}.aes"
+    has_dir = dir_path.is_dir()
+    has_aes = aes_path.exists()
+
+    if has_dir and not any(dir_path.iterdir()):
+        dir_path.rmdir()
+        log.info("Empty persona profile dir removed: %s", persona_id)
+        has_dir = False
+    if not has_dir and not has_aes:
+        return []
+
+    backup_root = config.BACKUP_DIR / "deleted-personas"
+    backup_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    dest = backup_root / f"{persona_id}-{ts}"
+    n = 0
+    while dest.exists():
+        n += 1
+        dest = backup_root / f"{persona_id}-{ts}-{n}"
+    dest.mkdir(parents=True, mode=0o700)
+
+    moved: list[Path] = []
+    if has_aes:
+        target = dest / aes_path.name
+        shutil.move(str(aes_path), str(target))
+        moved.append(target)
+    if has_dir:
+        target = dest / dir_path.name
+        shutil.move(str(dir_path), str(target))
+        moved.append(target)
+    log.info("Persona profile artifacts archived: %s -> %s", persona_id, dest)
+    return moved
+
+
 # --------------------------------------------------------------- export
 
 
 def _profile_state(profile_id: str) -> str:
-    """Estado do profile real no FS (dir+`.aes` coexistindo = decrypted)."""
-    if profiles_io.profile_path(profile_id).is_dir():
-        return "decrypted"
+    """Estado do profile real no FS (pacote selado ⇒ locked)."""
     if profiles_io.archive_path(profile_id).exists():
         return "locked"
+    if profiles_io.profile_path(profile_id).is_dir():
+        return "decrypted"
     return "missing"
 
 
@@ -60,11 +108,8 @@ def export_personas(*, include_profiles: bool = False) -> dict:
     with get_connection() as conn:
         rows = conn.execute(
             "SELECT id, name, enabled, sort_order FROM personas"
-            " WHERE id != 'all' ORDER BY sort_order, name"
+            " WHERE id NOT IN ('all', 'temp-new', 'unassigned') ORDER BY sort_order, name"
         ).fetchall()
-        all_row = conn.execute(
-            "SELECT enabled FROM personas WHERE id = 'all'"
-        ).fetchone()
 
         personas: list[dict] = []
         site_ids: set[str] = set()
@@ -113,8 +158,6 @@ def export_personas(*, include_profiles: bool = False) -> dict:
         "personas": personas,
         "sites": sites,
     }
-    if all_row is not None:
-        payload["all_enabled"] = bool(all_row["enabled"])
     if include_profiles:
         payload["profiles"] = profiles
     return payload
@@ -156,7 +199,7 @@ def _validate_persona_entry(entry: Any, index: int) -> dict:
             code="personas.persona.id_text", params={"index": index}
         )
     pid = (pid or "").strip()
-    if pid == "all":
+    if pid in RESERVED_PERSONA_IDS:
         raise PersonaError(
             code="personas.persona.synthetic_all", params={"index": index}
         )
@@ -211,11 +254,11 @@ def _validate_profile_entry(entry: Any, index: int) -> dict:
 def _link_profile(app_id: str, profile_id: str, key: bytes | None) -> bool:
     """Tenta religar `app_id` ao profile real existente; True se religado."""
     has_dir = profiles_io.profile_path(profile_id).is_dir()
-    has_aes = profiles_io.archive_path(profile_id).exists()
-    if not has_dir and not has_aes:
+    has_archive = profiles_io.archive_path(profile_id).exists()
+    if not has_dir and not has_archive:
         log.info("Link skipped (no local data): %s -> %s", app_id, profile_id)
         return False
-    if has_aes and not has_dir:
+    if has_archive:
         if key is None:
             log.warning(
                 "Link skipped (no session key): %s -> %s", app_id, profile_id
@@ -245,9 +288,9 @@ def import_personas(
 
     - merge (default): personas existentes são sobrescritas pelo id, as
       demais permanecem intactas;
-    - `replace=True`: personas não listadas são removidas (o balde `all`
-      é protegido; `protected_ids` permite preservar `temp-new` no restore
-      pré-troca; sites nunca são removidos);
+    - `replace=True`: personas não listadas são removidas (linhas sintéticas
+      legadas `all`/`temp-new` são ignoradas; `protected_ids` preserva ids
+      explícitos; sites nunca são removidos);
     - id duplicado NO arquivo → `PersonaError` (export nunca gera; arquivo
       editado à mão é erro do usuário, último não deve "vencer" em
       silêncio);
@@ -386,20 +429,13 @@ def import_personas(
                     (pid, app_id),
                 )
 
-        # Passo 4: all_enabled opcional (ausente = não mexe na `all`)
-        all_enabled = payload.get("all_enabled")
-        if isinstance(all_enabled, bool):
-            conn.execute(
-                "UPDATE personas SET enabled = ?, updated_at = CURRENT_TIMESTAMP"
-                " WHERE id = 'all'",
-                (int(all_enabled),),
-            )
-
         # Passo 5: replace — remove personas não listadas (protege `all`;
         # sites nunca saem). `persona_sites` manual porque o FK cascade
         # não está ligado (mesma lição de delete_persona).
+        removed_ids: list[str] = []
         if replace:
-            keep = sorted(seen | {"all"} | set(protected_ids or ()))
+            keep = sorted(seen | set(protected_ids or ()))
+            removed_ids = sorted(existing_personas - set(keep))
             placeholders = ",".join("?" * len(keep))
             cur = conn.execute(
                 f"DELETE FROM personas WHERE id NOT IN ({placeholders})", keep
@@ -407,6 +443,12 @@ def import_personas(
             removed = cur.rowcount
             conn.execute("DELETE FROM persona_sites WHERE persona_id NOT IN"
                          " (SELECT id FROM personas)")
+
+    for pid in removed_ids:
+        try:
+            retire_persona_artifacts(pid)
+        except OSError as e:
+            log.warning("Persona artifacts not retired (%s): %s", pid, e)
 
     # Passo 6: vínculos de perfil (fora do bloco: envolve FS + decrypt_check
     # em streaming — pode demorar e nunca deve segurar a conexão).

@@ -44,7 +44,7 @@
 
 - **@purpose** identificar sites ausentes do catálogo que ainda têm launcher no sistema.
 - **@contract** inputs: iterável de app_ids candidatos; outputs: subconjunto cujo `find_desktop` (via `pwm/desktop`) retorna arquivo — sinal de que a saída foi por suspensão do manager (que preserva `.desktop`/`.deskcrypt`) e não por `firefoxpwa site uninstall`; errors: —; sideEffects: —.
-- **@constraints** esses sites NÃO são `stale_site`.
+- **@constraints** esses sites não são tratados como remoção externa.
 
 ### `rebuild_entry(app_id: str) -> tuple[dict, dict] | None`
 
@@ -87,7 +87,7 @@ if par:
 
 - **@purpose** identificar app_ids removidos do catálogo pela suspensão do manager.
 - **@contract** inputs: —; outputs: diferença `sites(backup) - sites(catálogo atual)`; conjunto vazio sem backup; errors: —; sideEffects: —.
-- **@constraints** consumido para distinguir suspensão intencional de `stale_site`.
+- **@constraints** consumido para distinguir suspensão intencional de remoção externa.
 - **@example**
 
 ```python

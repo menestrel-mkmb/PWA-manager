@@ -17,6 +17,7 @@ from adapter.routes import (
     effective,
     personas,
     recovery,
+    runtime_profiles,
     scripts,
     setup,
     sites,
@@ -112,12 +113,12 @@ def _lifespan_db_work() -> None:
     except Exception as e:  # noqa: BLE001 — nunca bloquear o boot
         print(f"⚠️  Apply marker reset failed: {e}")
 
-    # Inicia watcher se modo instalação estava ativo no último boot
+    # Watcher do config.json do runtime sempre ativo (sync contínuo)
     try:
-        from adapter.routes.system import _read_install_mode, _start_watcher
-        if _read_install_mode():
-            _start_watcher()
-            print("👁️  Site watcher started (install mode active)")
+        from adapter.routes.system import _start_watcher
+
+        _start_watcher()
+        print("👁️  Site watcher started")
     except Exception as e:  # noqa: BLE001 — watcher é otimização, nunca bloqueia boot
         print(f"⚠️  Watcher failed to start: {e}")
 
@@ -322,6 +323,7 @@ app.include_router(personas.router)
 app.include_router(actions.router)
 app.include_router(system.router)
 app.include_router(recovery.router)
+app.include_router(runtime_profiles.router)
 app.include_router(sites.router)
 app.include_router(effective.router)
 app.include_router(scripts.router)

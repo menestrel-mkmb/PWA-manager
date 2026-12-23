@@ -1,6 +1,6 @@
 # pwm/session
 
-- **@purpose** Ciclo de vida (lock/unlock/restore) dos perfis de Firefox: empacotamento TAR determinístico, verificação de integridade pack↔disco e criptografia/descriptografia dos perfis reais do firefoxpwa e das cópias do manager sob lock (`profile_ops`).
+- **@purpose** Ciclo de vida (lock/unlock/restore) dos perfis de Firefox: no profile real, selo parcial dos dados sensíveis em `.lock.aes` (o diretório permanece com prefs/histórico/caches); nas cópias gerenciadas, TAR cifrado do diretório inteiro. Empacotamento determinístico, verificação de integridade pack↔disco, journal atômico e conflitos visíveis sob `profile_ops`.
 
 ## Erros
 
@@ -50,7 +50,7 @@
 
 ### `restore_all(vault_key: bytes) -> dict`
 
-- **@purpose** Restaura TODOS os `.aes` dos dois namespaces (resgate pós-formatação): profiles reais por `unlock_profile`, cópias do manager por `restore_profile`.
+- **@purpose** Restaura TODOS os archives dos dois namespaces (resgate pós-formatação): profiles reais por `unlock_profile` (`.lock.aes`), cópias do manager por `restore_profile`.
 - **@contract** inputs: chave; outputs: `{"restored": list[str], "failed": list[dict]}` consolidado dos dois caminhos; errors: nenhum tipado — cada perfil falho entra em `failed` com `{"id", "error"}`.
 - **@constraints** Percorre primeiro o namespace real, depois o do manager; dentro de cada um, em ordem alfabética de id.
 
@@ -74,19 +74,19 @@
 
 ### `lock_profile(profile_id: str, vault_key: bytes, force: bool = False) -> ProfileActionResult`
 
-- **@purpose** Criptografa um perfil real (da pasta do firefoxpwa) e remove seu diretório plaintext.
+- **@purpose** Sela apenas os dados sensíveis de um perfil real em `<id>.lock.aes` e remove esses arquivos do diretório (que permanece com prefs, histórico e caches).
 - **@contract** inputs: id do perfil real, chave, `force` (default `False`); outputs: `ProfileActionResult` com um dos status a seguir; errors: `ProfileIntegrityError` quando o perfil muda durante o pack ou entre a criptografia e a conferência final (aí o `.aes` recém-gerado é descartado e o plaintext preservado).
 - **@constraints** Status possíveis (um por resultado, definido em `ProfileActionResult.status`):
   - `"noop"` — sem diretório do perfil: nada a cifrar.
   - `"pending"` — perfil em uso (marcador de lock do Firefox presente) e `force=False`: adiado para retry, NÃO criptografado.
-  - `"conflict"` — existe `.aes` para o profile e `force=False`: recusa para resolução explícita, nunca sobrescreve o arquivo existente; também `"conflict"` (motivo `cleanup_failed`) quando a remoção do plaintext falha por `OSError` após o `.aes` conferido.
-  - `"locked"` — perfil criptografado e plaintext removido.
+  - `"conflict"` — existe `.lock.aes` e há dados sensíveis planos (recusa sem sobrescrever nem fazer merge), ou `cleanup_failed`. O journal `.<id>.lock-journal.json` cobre crash entre selar e remover o plaintext; um lock só remove `profiles_io.sensitive_entries()`.
+  - `"locked"` — dados sensíveis selados no `.lock.aes` e removidos do diretório (o diretório do perfil permanece).
 - **@sideEffects** Roda sob `profile_ops()` (nenhuma outra operação mexe no mesmo perfil); exige que a pasta de perfis reais seja gravável (`external.assert_writable`); cria/remove `.pack-<id>.tar` temporário; remove o diretório do perfil e deixa o `.aes` com permissão restrita.
 - **@constraints** Sem `force`, toda a operação é protegida por snapshot de mtime + conferência contra o manifesto de disco (nº de entradas e bytes), e um `.aes` preexistente é bloqueado; com `force=True`, a conferência é pulada e o comportamento é explicitamente best-effort.
 
 ### `unlock_profile(profile_id: str, vault_key: bytes) -> ProfileActionResult`
 
-- **@purpose** Descriptografa um perfil real de volta ao diretório original e apaga o `.aes` somente depois que o conteúdo extraído foi conferido.
+- **@purpose** Restaura os dados sensíveis do `.lock.aes` no diretório original; se o Firefox recriou plaintext sensível enquanto selado, move o regenerado para `backups/lock-conflicts/` e registra o conflito em `runtime_state.lock_conflicts` (o pacote selado vence, sem merge). Apaga o `.lock.aes` somente após restauração conferida.
 - **@contract** inputs: id do perfil real, chave; outputs: `ProfileActionResult`:
   - `"noop"` — sem `.aes` de origem ou com o diretório de destino já existente (com `reason` apropriado).
   - `"unlocked"` — perfil restaurado e `.aes` removido.

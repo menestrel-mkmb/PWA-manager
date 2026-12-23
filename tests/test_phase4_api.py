@@ -1,4 +1,4 @@
-"""Guardas das rotas de recovery, sites, crypto-params e install-mode."""
+"""Guardas das rotas de recovery, sites e crypto-params."""
 import base64
 
 from db_helpers import add_persona, add_site, assign, init_db
@@ -21,6 +21,7 @@ async def _auth(client):
 async def test_manifest_requires_auth_flag(client, api_env):
     init_db()
     (api_env / "profiles" / "stray").mkdir()
+    (api_env / "profiles" / "stray" / "user.js").write_text("x")
     await _auth(client)
 
     resp = await client.get("/api/recovery/manifest")
@@ -220,7 +221,7 @@ async def test_resolve_real_pending_decrypt_complete(client, api_env):
     assert resp.status_code == 200, resp.text
     assert resp.json()["status"] == "completed"
     assert d.exists()
-    assert not aes.exists()
+    assert aes.exists()
 
 
 async def test_resolve_404_when_entity_missing(client, api_env):
@@ -359,23 +360,6 @@ async def test_crypto_params_iterations_match_vault(client):
     assert params["iterations"] == get_vault_iterations()
 
 
-async def test_install_mode_roundtrip_persisted(client):
-    init_db()
-    await _auth(client)
-
-    initial = (await client.get("/api/settings/install-mode")).json()
-    assert initial["enabled"] is False
-
-    r = await client.post("/api/settings/install-mode", json={"enabled": True})
-    assert r.json()["enabled"] is True
-
-    after = (await client.get("/api/settings/install-mode")).json()
-    assert after["enabled"] is True
-
-
-# ------------------------------------------------------------------ Fase 10
-
-
 async def test_sites_sync_applies_state(client, api_env):
     """F10-D3: /sites/sync importa E reconcilia (descriptografa ativo)."""
     from pwm import profiles_io
@@ -425,7 +409,8 @@ async def test_apply_sse_streams_progress_and_complete(client, api_env):
     assert "event: progress" in resp.text
     assert "event: complete" in resp.text
     assert profiles_io.archive_path("P1").exists()
-    assert not d.exists()
+    d.is_dir()
+    assert not (d / "cookies.sqlite").exists()
 
 
 async def test_status_reports_reconcile_pending(client, api_env):

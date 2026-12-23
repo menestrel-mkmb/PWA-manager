@@ -64,12 +64,11 @@ def run_full_scan(strict: bool = False) -> dict:
     # pós-`initialize` e pré-primeiro-unlock, em que o vault já existe).
     # Cobre o caminho obsoleto: cofre sem DB com sentinela presente era
     # tratado como perda de DB e segue abortando.
+    from pwm import profiles_io
     from pwm.config import REAL_ARCHIVE_DIR
 
     _aes = list(PROFILES_DIR.glob("*.aes")) if PROFILES_DIR.exists() else []
-    _aes_real = (
-        list(REAL_ARCHIVE_DIR.glob("*.aes")) if REAL_ARCHIVE_DIR.exists() else []
-    )
+    _aes_real = profiles_io.archive_paths(REAL_ARCHIVE_DIR)
     virgin = not DB_PATH.exists() and not sentinel_exists() and not _aes and not _aes_real
 
     # 1. Integridade do DB (fonte de verdade): quick_check real
@@ -152,12 +151,16 @@ def run_full_scan(strict: bool = False) -> dict:
             if f.is_dir() and not f.name.startswith('.')
         }
         both = archives & decrypted  # ciclo interrompido
+        decrypted_nonempty = {
+            name for name in decrypted
+            if any((PROFILES_DIR / name).iterdir())
+        }
 
         manifest["anomalies"]["orphan_archives"] = sorted(
             (archives - decrypted) - db_profiles
         )
         manifest["anomalies"]["unmanaged_decrypted"] = sorted(
-            (decrypted - archives) - db_profiles
+            (decrypted_nonempty - archives) - db_profiles
         )
         manifest["anomalies"]["missing_profiles"] = sorted(
             db_profiles - archives - decrypted
@@ -175,12 +178,14 @@ def run_full_scan(strict: bool = False) -> dict:
         from pwm.db import managed_profile_ids
 
         for pid in sorted(managed_profile_ids()):
-            has_dir = profiles_io.profile_path(pid).is_dir()
-            has_aes = profiles_io.archive_path(pid).exists()
-            if has_dir and has_aes:
+            d = profiles_io.profile_path(pid)
+            has_dir = d.is_dir()
+            has_archive = profiles_io.archive_path(pid).exists()
+            has_plain = has_dir and profiles_io.has_sensitive_data(d)
+            if has_archive and has_plain:
                 manifest["anomalies"]["real_pending_decrypt"].append(pid)
                 log.warning("Anomaly detected: real_pending_decrypt -> %s", pid)
-            elif not has_dir and not has_aes:
+            elif not has_dir and not has_archive:
                 manifest["anomalies"]["real_missing_profiles"].append(pid)
                 log.warning("Anomaly detected: real_missing_profile -> %s", pid)
 

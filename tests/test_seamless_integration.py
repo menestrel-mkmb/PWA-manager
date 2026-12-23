@@ -7,12 +7,10 @@ ficaram inativos, tiveram a entrada suspensa no config.json do firefoxpwa e,
 por não existirem no backup de 11/09, o sync os marcou como `stale_site`
 ("Site removido do Firefox PWA").
 
-Guardas da Fase 12:
-  F12-D1 órfãos vão para a balde `all` + republicam o config.complete.json
-  F12-D2 `all` desabilitada -> persona TEMP ativa (nunca nascer oculto/cifrado)
-  F12-D3 site cuja única persona é `all` é ativo enquanto a `all` estiver ON
-  F12-D4 suspensão sempre entra no backup; entrada ativa perdida é reconstruída
-  F12-D5 o que ainda tem launcher não é `stale_site`
+Modelo atual: "sem persona" é visão derivada sempre ativa (sem linha/`all`
+nem `temp-new` no DB). Suspensão do catálogo é reversível; remoção externa
+sai do DB com evento de histórico (reinstalável); o que ainda tem launcher
+não é removido.
 """
 import base64
 import json
@@ -122,19 +120,20 @@ def test_new_external_sites_are_integrated_not_stale(app_env, tmp_path, monkeypa
     result = _import_sites_from_config()
 
     assert result["imported"] == 2
-    assert result["assigned"] == 2
-    assert result["temp_persona"] is None
+    assert result["removed"] == 0
     with get_connection() as conn:
         rows = conn.execute(
             "SELECT persona_id FROM persona_sites WHERE app_id = ?",
             ("01M360X9J1SDDC2G9NQR02Y3MG",),
         ).fetchall()
-    assert [r["persona_id"] for r in rows] == ["all"]
+        ids = {r["id"] for r in conn.execute("SELECT id FROM personas").fetchall()}
+    assert rows == []
+    assert "all" not in ids and "temp-new" not in ids
 
-    # F12-D1: no config.complete.json (snapshot republicado na hora)
+    # snapshot das personas reais não inventa balde sintético
     complete = json.loads((app_env / "config.complete.json").read_text())
-    assert "01M360X9J1SDDC2G9NQR02Y3MG" in complete["personas"]["all"]["sites"]
-    assert "01M360X9J1SDDC2G9NQR02Y3MG" in generate_config()["personas"]["all"]["sites"]
+    assert "all" not in complete["personas"]
+    assert "all" not in generate_config()["personas"]
 
     # F12-D3: ativos (não há plano de ocultar nem de cifrar)
     state = compute_effective_state()
@@ -158,14 +157,15 @@ def test_new_external_sites_are_integrated_not_stale(app_env, tmp_path, monkeypa
 # ------------------------------------------------------------------ F12-D2
 
 
-def test_new_sites_go_to_temp_persona_when_all_disabled(app_env, tmp_path, monkeypatch):
-    """`all` desabilitada: TEMP ativa recebe os órfãos (nunca inativos)."""
+def test_unassigned_new_site_stays_active_without_temp_persona(
+    app_env, tmp_path, monkeypatch
+):
+    """Sem persona: ativo por definição; nenhuma persona sintética é criada."""
     from adapter.routes.system import _import_sites_from_config
     from pwm.effective import compute_effective_state, plan_actions
-    from pwm.sync import run_sync
 
     init_db()
-    add_persona("all", name="All", enabled=False)
+    add_persona("all", name="All", enabled=False)  # linha legada ignorada
 
     cfg_path = _fw_path(tmp_path, monkeypatch)
     _write_fw(cfg_path, {"novo": _entry("novo", "Novo", "https://novo.example")})
@@ -173,26 +173,16 @@ def test_new_sites_go_to_temp_persona_when_all_disabled(app_env, tmp_path, monke
     result = _import_sites_from_config()
 
     assert result["imported"] == 1
-    assert result["assigned"] == 1
-    assert result["temp_persona"] == "temp-new"
     with get_connection() as conn:
-        temp = conn.execute(
-            "SELECT enabled FROM personas WHERE id = 'temp-new'"
-        ).fetchone()
-        rows = conn.execute(
-            "SELECT persona_id FROM persona_sites WHERE app_id = 'novo'"
-        ).fetchall()
-    assert temp is not None and temp["enabled"] == 1
-    assert {r["persona_id"] for r in rows} == {"all", "temp-new"}
-
+        assert conn.execute(
+            "SELECT 1 FROM personas WHERE id = 'temp-new'"
+        ).fetchone() is None
+        assert conn.execute(
+            "SELECT 1 FROM persona_sites WHERE app_id = 'novo'"
+        ).fetchone() is None
     state = compute_effective_state()
     assert "novo" in state.active_sites
     assert plan_actions(state).encrypt_profiles == []
-
-    complete = json.loads((app_env / "config.complete.json").read_text())
-    assert "novo" in complete["personas"]["temp-new"]["sites"]
-
-    assert _stale(run_sync()) == []
 
 
 # ------------------------------------------------------------------ F12-D4a
@@ -287,9 +277,12 @@ def test_lost_entry_is_restored_when_launcher_remains(app_env, tmp_path, monkeyp
     assert _stale(run_sync()) == []
 
 
-def test_site_removed_from_firefoxpwa_is_stale(app_env, tmp_path, monkeypatch):
-    """Verdadeiro positivo: sumiu do catálogo e não tem launcher."""
-    from pwm.sync import run_sync
+def test_site_removed_from_runtime_is_pruned_with_event(
+    app_env, tmp_path, monkeypatch
+):
+    """Sumiu do runtime sem launcher: sai do DB e vira evento reinstalável."""
+    from adapter.routes.system import _import_sites_from_config
+    from pwm.runtime_sync import load_events
 
     init_db()
     add_site("sumiu", name="Sumiu", url="https://sumiu.example")
@@ -299,10 +292,17 @@ def test_site_removed_from_firefoxpwa_is_stale(app_env, tmp_path, monkeypatch):
         json.dumps({"sites": {}, "profiles": {}, "config": {}})
     )
 
-    stale = _stale(run_sync())
+    result = _import_sites_from_config()
 
-    assert [a["entity_id"] for a in stale] == ["sumiu"]
-    assert stale[0]["details"]["name"] == "Sumiu"
+    assert result["removed"] == 1
+    with get_connection() as conn:
+        assert conn.execute(
+            "SELECT 1 FROM sites WHERE app_id = 'sumiu'"
+        ).fetchone() is None
+    event = next(e for e in load_events() if e["app_id"] == "sumiu")
+    assert event["kind"] == "removed"
+    assert event["name"] == "Sumiu"
+    assert event["url"] == "https://sumiu.example"
 
 
 # ------------------------------------------------------------------ API
@@ -334,3 +334,41 @@ async def test_api_sites_flags_site_without_persona(client):
     assert by_id["com-persona"]["unassigned"] is False
     assert by_id["com-persona"]["persona_count"] == 1
     assert by_id["com-persona"]["persona_names"] == ["Pessoal"]
+
+
+# ------------------------------------------------------------------ F12-D2 delete
+
+
+async def test_delete_persona_unassigns_site_keeps_active_no_recovery(
+    client, api_env, tmp_path, monkeypatch
+):
+    """Excluir persona não deixa anomalia; site vira "sem persona" ativo."""
+    from test_phase4_api import _auth
+
+    from adapter.routes.system import _import_sites_from_config
+    from pwm import profiles_io
+    from pwm.effective import set_reconcile_pending
+
+    init_db()
+    add_persona("qa", name="QA", enabled=True)
+    add_site("novo", name="Novo", url="https://novo.example")
+    assign("qa", "novo")
+    cfg_path = _fw_path(tmp_path, monkeypatch)
+    _write_fw(cfg_path, {"novo": _entry("novo", "Novo", "https://novo.example")})
+    _import_sites_from_config()
+    real_profile = profiles_io.profile_path("P-novo")
+    real_profile.mkdir(parents=True)
+    (real_profile / "cookies.sqlite").write_bytes(b"cookies")
+
+    await _auth(client)
+    set_reconcile_pending(False)
+    resp = await client.post("/api/personas/qa/delete")
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["reconcile_pending"] is True
+    with get_connection() as conn:
+        assert conn.execute(
+            "SELECT 1 FROM persona_sites WHERE persona_id = 'qa'"
+        ).fetchone() is None
+    manifest = (await client.get("/api/recovery/manifest")).json()
+    assert manifest["requires_auth"] is False

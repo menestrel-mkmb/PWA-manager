@@ -45,9 +45,13 @@ from pwm.oplock import profile_ops
 log = get_logger("addons")
 
 FORMAT = "pwm-addon-storage"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
+LEGACY_FORMAT_VERSIONS = (1,)
 STORE_NAME = "storage-local-data"
+SYNC_DB_NAME = "storage-sync-v2.sqlite"
 CACHE_REASON = "cache-blob"
+CLONE_UNSUPPORTED_REASON = "unsupported-clone"
+SYNC_UNREADABLE_REASON = "sync-unreadable"
 # A2: cache é tudo sob /cache/ e /filters/ (inline ou blob externo) — o addon
 # rebaixa/recompila esses dados, então não vai para o envelope.
 CACHE_PREFIXES = ("/cache/", "/filters/")
@@ -477,15 +481,16 @@ def _open_ro(db_path: Path) -> sqlite3.Connection:
 
 
 _EXTERNAL = object()
+_UNREADABLE = object()
 
 
 def read_records(db_path: Path, store_id: int) -> Iterator[tuple[str, Any, str | None]]:
     """Lê e decodifica os registros do store (read-only).
 
-    `key` já deobfuscada; `data` decodificado do subconjunto (A4); valor
-    `_EXTERNAL` para registros com blob externo (`data` INTEGER ou
-    `file_ids` não vazio — cache do addon, A2). Chave com clone ilegível
-    ⇒ `AddonError` com a chave no motivo (A4: export failed listando).
+    `key` já deobfuscada; `data` decodificado do subconjunto (A4);
+    `_EXTERNAL` para blob externo (`data` INTEGER/`file_ids` — cache, A2) e
+    para prefixos de cache (sem tentar decodificar); `_UNREADABLE` para
+    clone fora do subconjunto, que o export registra em `skipped`.
     """
     con = _open_ro(db_path)
     try:
@@ -498,16 +503,150 @@ def read_records(db_path: Path, store_id: int) -> Iterator[tuple[str, Any, str |
         con.close()
     for key_bytes, data, file_ids in rows:
         key = deobfuscate(key_bytes)
-        if isinstance(data, int) or (file_ids is not None and file_ids != ""):
+        if key.startswith(CACHE_PREFIXES) or isinstance(data, int) or (
+            file_ids is not None and file_ids != ""
+        ):
             yield key, _EXTERNAL, file_ids
             continue
         try:
             val = decode_clone(snappy_decompress(data))
-        except _SCError as e:
-            raise AddonError(
-                code="addons.store.clone_unreadable", params={"key": key}
-            ) from e
+        except _SCError:
+            yield key, _UNREADABLE, file_ids
+            continue
         yield key, val, file_ids
+
+
+# ----------------------------------------------------- storage.sync (v2)
+# Firefox persiste `browser.storage.sync` em `<profile>/storage-sync-v2.sqlite`
+# (tabela storage_sync_data: ext_id -> data JSON). Dark Reader guarda a config
+# principal lá; storage.local só tem chaves locais. O envelope v2 carrega as
+# duas áreas (`keys` = local, `sync_keys` = sync).
+
+_SYNC_SCHEMA = """
+CREATE TABLE IF NOT EXISTS storage_sync_data (
+    ext_id TEXT NOT NULL PRIMARY KEY,
+    data TEXT,
+    sync_change_counter INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS storage_sync_mirror (
+    guid TEXT NOT NULL PRIMARY KEY,
+    ext_id TEXT UNIQUE,
+    data TEXT,
+    CHECK((ext_id IS NULL AND data IS NULL) OR (ext_id IS NOT NULL AND data IS NOT NULL))
+);
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value NOT NULL
+) WITHOUT ROWID;
+"""
+
+
+def _sync_db_path(profile_dir: Path) -> Path:
+    return profile_dir / SYNC_DB_NAME
+
+
+def _json_key(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _load_sync_data(profile_dir: Path, addon_id: str) -> dict:
+    """Lê o objeto storage.sync do addon; {} se ausente (nunca cria o DB)."""
+    path = _sync_db_path(profile_dir)
+    if not path.is_file():
+        return {}
+    try:
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            has = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table'"
+                " AND name='storage_sync_data'"
+            ).fetchone()
+            if not has:
+                return {}
+            row = con.execute(
+                "SELECT data FROM storage_sync_data WHERE ext_id = ?",
+                (addon_id,),
+            ).fetchone()
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        raise AddonError(code="addons.store.sync_unreadable") from e
+    if not row or row[0] is None:
+        return {}
+    try:
+        data = json.loads(row[0])
+    except (TypeError, ValueError) as e:
+        raise AddonError(code="addons.store.sync_unreadable") from e
+    if not isinstance(data, dict):
+        raise AddonError(code="addons.store.sync_unreadable")
+    return data
+
+
+def _ensure_sync_schema(con: sqlite3.Connection) -> None:
+    con.executescript(_SYNC_SCHEMA)
+
+
+def _write_sync_keys(
+    profile_dir: Path, addon_id: str, wanted: dict[str, Any]
+) -> dict[str, int]:
+    """Upsert das chaves de storage.sync (merge no objeto existente)."""
+    if not wanted:
+        return {"written": 0, "kept": 0}
+    path = _sync_db_path(profile_dir)
+    con = sqlite3.connect(path)
+    try:
+        _ensure_sync_schema(con)
+        row = con.execute(
+            "SELECT data, sync_change_counter FROM storage_sync_data"
+            " WHERE ext_id = ?",
+            (addon_id,),
+        ).fetchone()
+        existing: dict[str, Any] = {}
+        if row and row[0] is not None:
+            try:
+                loaded = json.loads(row[0])
+            except (TypeError, ValueError) as e:
+                raise AddonError(code="addons.store.sync_unreadable") from e
+            if not isinstance(loaded, dict):
+                raise AddonError(code="addons.store.sync_unreadable")
+            existing = loaded
+        written = kept = 0
+        merged = dict(existing)
+        for key, value in wanted.items():
+            if key in existing and _json_key(existing[key]) == _json_key(value):
+                kept += 1
+                continue
+            merged[key] = value
+            written += 1
+        if written:
+            counter = int(row[1]) + 1 if row and row[1] is not None else 1
+            con.execute(
+                "INSERT INTO storage_sync_data (ext_id, data, sync_change_counter)"
+                " VALUES (?, ?, ?)"
+                " ON CONFLICT(ext_id) DO UPDATE SET"
+                " data = excluded.data, sync_change_counter = excluded.sync_change_counter",
+                (addon_id, json.dumps(merged, ensure_ascii=False), counter),
+            )
+            con.commit()
+        return {"written": written, "kept": kept}
+    finally:
+        con.close()
+
+
+def _verify_sync_keys(
+    profile_dir: Path, addon_id: str, wanted: dict[str, Any]
+) -> list[str]:
+    if not wanted:
+        return []
+    try:
+        current = _load_sync_data(profile_dir, addon_id)
+    except AddonError:
+        return [f"sync:{key}" for key in wanted]
+    return [
+        f"sync:{key}"
+        for key, value in wanted.items()
+        if key not in current or _json_key(current[key]) != _json_key(value)
+    ]
 
 
 # ------------------------------------------------------------ backup raw (A1)
@@ -575,8 +714,10 @@ def backup_store(
     profile_dir: Path,
     dirs: list[Path],
     envelope: dict,
+    extra_files: list[Path] | None = None,
 ) -> Path:
-    """Cópia byte a byte dos diretórios do store (A1) + manifest.json.
+    """Cópia byte a byte dos diretórios do store (A1) + arquivos extras
+    (ex.: storage-sync-v2.sqlite) + manifest.json.
 
     Retorna o diretório do backup (`.../<ts>/`); o manifest amarra
     backup ↔ import pelo hash canônico do envelope.
@@ -591,15 +732,20 @@ def backup_store(
         base = _backup_base(profile_id, addon_id, f"{ts}-{n}")
     base.mkdir(parents=True, mode=0o700)
     files_meta: list[dict] = []
+    roots = [str(d.relative_to(profile_dir)) for d in dirs]
     for d in dirs:
         # árvore do backup = caminhos relativos ao perfil (igual ao manifest)
         dest_root = base / d.relative_to(profile_dir)
         dest_root.mkdir(parents=True)
         for src in sorted(d.rglob("*")):
+            if src.is_symlink():
+                continue
             rel = src.relative_to(d)
             dst = dest_root / rel
             if src.is_dir():
                 dst.mkdir(parents=True, exist_ok=True)
+                continue
+            if not src.is_file():
                 continue
             shutil.copy2(src, dst)
             files_meta.append(
@@ -609,6 +755,26 @@ def backup_store(
                     "sha256": _sha256(dst),
                 }
             )
+    seen = {meta["path"] for meta in files_meta}
+    absent: list[str] = []
+    for extra in extra_files or ():
+        extra_rel = str(extra.relative_to(profile_dir))
+        if extra_rel in seen or extra_rel in absent:
+            continue
+        if not extra.is_file():
+            absent.append(extra_rel)
+            continue
+        dst = base / extra_rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(extra, dst)
+        files_meta.append(
+            {
+                "path": extra_rel,
+                "size": dst.stat().st_size,
+                "sha256": _sha256(dst),
+            }
+        )
+        seen.add(rel)
     manifest = {
         "profile": profile_id,
         "addon": addon_id,
@@ -616,6 +782,8 @@ def backup_store(
         "firefox_version": _firefox_version(profile_dir),
         "envelope_sha256": _envelope_hash(envelope),
         "files": files_meta,
+        "roots": roots,
+        "absent": absent,
     }
     (base / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
@@ -664,19 +832,41 @@ def restore_backup(
                     params={"path": rel},
                 )
     kept = {meta["path"] for meta in files}
-    roots: set[Path] = set()
     for meta in files:
         p = _safe(backup_dir, meta["path"])
         dst = _safe(profile_dir, meta["path"])
         dst.parent.mkdir(parents=True, exist_ok=True)
-        roots.add(dst.parent)
         if dst.is_file():
             dst.unlink()
         shutil.copy2(p, dst)
+    # Remove arquivos que o backup não conhece apenas dentro das árvores
+    # copiadas (dirs do store). Manifestos antigos não têm `roots`: usa o
+    # diretório pai de cada arquivo, nunca a raiz do perfil.
+    if "roots" in manifest:
+        roots = [_safe(profile_dir, r) for r in manifest.get("roots", []) if r]
+    else:
+        roots = sorted({_safe(profile_dir, str(Path(m["path"]).parent))
+                        for m in files if m.get("path")})
     for root in roots:
+        if root == profile_dir or not root.is_dir():
+            continue
         for f in sorted(root.rglob("*")):
             if f.is_file() and str(f.relative_to(profile_dir)) not in kept:
                 f.unlink()
+    # Arquivos que não existiam antes do backup e foram criados pela operação
+    for rel in manifest.get("absent", []):
+        if not isinstance(rel, str) or rel in kept:
+            continue
+        _safe(profile_dir, rel).unlink(missing_ok=True)
+    # Sidecars SQLite de arquivos restaurados (ex.: storage-sync-v2.sqlite)
+    for meta in files:
+        rel = meta.get("path", "")
+        if not str(rel).endswith(".sqlite"):
+            continue
+        for suffix in ("-wal", "-shm"):
+            side = f"{rel}{suffix}"
+            if side not in kept and side not in manifest.get("absent", []):
+                _safe(profile_dir, side).unlink(missing_ok=True)
     log.info("backup restored: %s (%d file(s))", backup_dir, len(files))
     return len(files)
 
@@ -788,17 +978,23 @@ def _profiles_with_addon(addon_id: str) -> list[str]:
     ]
 
 
-def guard_profile(profile_id: str) -> Path:
+def guard_profile(profile_id: str, *, require_closed: bool = True) -> Path:
+    """Perfil disponível para operação de add-on.
+
+    Escrita direta no perfil (captura/injeção/rollback/seed) exige o PWA
+    fechado; instalação por diálogo ou policy é feita pelo próprio Firefox e
+    aceita PWA aberto (`require_closed=False`).
+    """
     d = profiles_io.profile_path(profile_id)
+    if profiles_io.archive_path(profile_id).exists():
+        raise AddonError(
+            code="addons.profile.encrypted", params={"profile": profile_id}
+        )
     if not d.is_dir():
-        if profiles_io.archive_path(profile_id).exists():
-            raise AddonError(
-                code="addons.profile.encrypted", params={"profile": profile_id}
-            )
         raise AddonError(
             code="addons.profile.missing", params={"profile": profile_id}
         )
-    if profiles_io.is_profile_in_use(profile_id):
+    if require_closed and profiles_io.is_profile_in_use(profile_id):
         raise AddonError(
             code="addons.profile.in_use", params={"profile": profile_id}
         )
@@ -830,13 +1026,21 @@ def export_addon(addon_id: str, profile_id: str | None = None) -> dict:
     skipped: list[dict] = []
     try:
         for key, val, _file_ids in read_records(db_path, store_id):
-            if val is _EXTERNAL or key.startswith(CACHE_PREFIXES):
+            if val is _EXTERNAL:
                 skipped.append({"key": key, "reason": CACHE_REASON})
+                continue
+            if val is _UNREADABLE:
+                skipped.append({"key": key, "reason": CLONE_UNSUPPORTED_REASON})
                 continue
             keys[key] = val
     except AddonError as e:
         record_state(profile_id, addon_id, "failed", reason=str(e))
         raise
+    try:
+        sync_keys = _load_sync_data(profile_dir, addon_id)
+    except AddonError:
+        sync_keys = {}
+        skipped.append({"key": "storage.sync", "reason": SYNC_UNREADABLE_REASON})
     envelope = {
         "format": FORMAT,
         "version": FORMAT_VERSION,
@@ -845,6 +1049,7 @@ def export_addon(addon_id: str, profile_id: str | None = None) -> dict:
         "source_profile": profile_id,
         "captured_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "keys": keys,
+        "sync_keys": sync_keys,
         "skipped": skipped,
     }
     persisted = persist_envelope(envelope)
@@ -855,10 +1060,11 @@ def export_addon(addon_id: str, profile_id: str | None = None) -> dict:
         envelope_path=str(persisted),
     )
     log.info(
-        "export addon %s from %s: %d key(s), %d from cache",
+        "export addon %s from %s: %d local key(s), %d sync key(s), %d skipped",
         addon_id,
         profile_id,
         len(keys),
+        len(sync_keys),
         len(skipped),
     )
     return envelope
@@ -905,16 +1111,22 @@ def _validate_envelope(payload: Any) -> dict:
             code="addons.envelope.format_unknown",
             params={"format": payload.get("format")},
         )
-    if payload.get("version") != FORMAT_VERSION:
+    version = payload.get("version")
+    if version != FORMAT_VERSION and version not in LEGACY_FORMAT_VERSIONS:
         raise AddonError(
             code="addons.envelope.version_unsupported",
-            params={"version": payload.get("version")},
+            params={"version": version},
         )
     if not isinstance(payload.get("addon_id"), str) or not payload["addon_id"]:
         raise AddonError(code="addons.envelope.addon_id_missing")
     if not isinstance(payload.get("keys"), dict):
         raise AddonError(code="addons.envelope.keys_missing")
-    return payload
+    sync_keys = payload.get("sync_keys", {})
+    if not isinstance(sync_keys, dict):
+        raise AddonError(code="addons.envelope.sync_keys_invalid")
+    env = dict(payload)
+    env["sync_keys"] = sync_keys
+    return env
 
 
 def _write_keys(
@@ -997,10 +1209,8 @@ def import_addon(
     env = _validate_envelope(envelope)
     addon_id = env["addon_id"]
     profile_dir = guard_profile(profile_id)
-    db_path, store_id = resolve_store(profile_dir, addon_id)
-    uuid = _uuid_for_addon(profile_dir, addon_id) or ""
-    dirs = _storage_dirs(profile_dir, uuid)
     wanted = dict(env["keys"])
+    sync_wanted = dict(env["sync_keys"])
     # valida TODAS as chaves antes de qualquer backup/escrita (A4)
     for key, value in wanted.items():
         try:
@@ -1009,29 +1219,84 @@ def import_addon(
             raise AddonError(
                 code="addons.envelope.value_invalid", params={"key": key}
             ) from e
+    for key, value in sync_wanted.items():
+        if not isinstance(key, str) or not key:
+            raise AddonError(
+                code="addons.envelope.value_invalid",
+                params={"key": f"sync:{key}"},
+            )
+        try:
+            _json_key(value)
+        except (TypeError, ValueError) as e:
+            raise AddonError(
+                code="addons.envelope.value_invalid",
+                params={"key": f"sync:{key}"},
+            ) from e
+
+    uuid = _uuid_for_addon(profile_dir, addon_id) or ""
+    dirs = _storage_dirs(profile_dir, uuid)
+    db_path = store_id = None
+    if wanted:
+        db_path, store_id = resolve_store(profile_dir, addon_id)
+    sync_path = _sync_db_path(profile_dir)
+    sync_existed = sync_path.exists()
+    extra_files = []
+    if sync_wanted:
+        extra_files = [
+            sync_path,
+            sync_path.with_name(sync_path.name + "-wal"),
+            sync_path.with_name(sync_path.name + "-shm"),
+        ]
+
+    def _cleanup_created_sync() -> None:
+        if sync_wanted and not sync_existed:
+            for p in (
+                sync_path,
+                sync_path.with_name(sync_path.name + "-wal"),
+                sync_path.with_name(sync_path.name + "-shm"),
+            ):
+                p.unlink(missing_ok=True)
 
     with profile_ops():
         external.assert_writable(profiles_io.REAL_PROFILES_DIR)
-        backup_dir = backup_store(profile_id, addon_id, profile_dir, dirs, env)
+        backup_dir = backup_store(
+            profile_id, addon_id, profile_dir, dirs, env, extra_files=extra_files
+        )
+        counts = {"written": 0, "kept": 0}
         try:
-            con = sqlite3.connect(db_path)
-            # noop p/ trigger da Gecko (`update_refcount` é função registrada
-            # em runtime pela Gecko, não existe no sqlite puro); `_write_keys`
-            # grava file_ids=NULL (triggers não disparam) — mas uma chave
-            # legada com file_ids derrubaria o import sem isso.
-            con.create_function("update_refcount", 2, lambda *_a: None)
-            try:
-                with con:
-                    counts = _write_keys(con, store_id, wanted)
-            finally:
-                con.close()
-            bad = _verify_keys(db_path, store_id, wanted)
-        except (sqlite3.Error, OSError) as e:
+            if wanted:
+                assert db_path is not None and store_id is not None
+                con = sqlite3.connect(db_path)
+                # noop p/ trigger da Gecko (`update_refcount` é função registrada
+                # em runtime pela Gecko, não existe no sqlite puro); `_write_keys`
+                # grava file_ids=NULL (triggers não disparam) — mas uma chave
+                # legada com file_ids derrubaria o import sem isso.
+                con.create_function("update_refcount", 2, lambda *_a: None)
+                try:
+                    with con:
+                        local_counts = _write_keys(con, store_id, wanted)
+                finally:
+                    con.close()
+                counts["written"] += local_counts["written"]
+                counts["kept"] += local_counts["kept"]
+            if sync_wanted:
+                sync_counts = _write_sync_keys(profile_dir, addon_id, sync_wanted)
+                counts["written"] += sync_counts["written"]
+                counts["kept"] += sync_counts["kept"]
+            bad: list[str] = []
+            if wanted:
+                assert db_path is not None and store_id is not None
+                bad += _verify_keys(db_path, store_id, wanted)
+            bad += _verify_sync_keys(profile_dir, addon_id, sync_wanted)
+        except (sqlite3.Error, OSError, AddonError, ValueError) as e:
+            restore_backup(backup_dir, profile_dir)
+            _cleanup_created_sync()
             err = AddonError(f"Store write failed: {e}")
             err.backup_ts = backup_dir.name  # p/ UI oferecer rollback (F… stage 0)
             raise err from e
         if bad:
             restore_backup(backup_dir, profile_dir)
+            _cleanup_created_sync()
             reason = "key verification failed: " + ", ".join(bad)
             record_state(
                 profile_id,
@@ -1111,8 +1376,11 @@ def verify_addon(
     )
     env = _load_envelope_file(path, addon_id)
     profile_dir = guard_profile(profile_id)
-    db_path, store_id = resolve_store(profile_dir, addon_id)
-    bad = _verify_keys(db_path, store_id, env["keys"])
+    bad: list[str] = []
+    if env["keys"]:
+        db_path, store_id = resolve_store(profile_dir, addon_id)
+        bad += _verify_keys(db_path, store_id, env["keys"])
+    bad += _verify_sync_keys(profile_dir, addon_id, env["sync_keys"])
     if bad:
         reason = "divergent keys: " + ", ".join(bad)
         record_state(
@@ -1127,7 +1395,10 @@ def verify_addon(
             params={"addon": addon_id, "keys": ", ".join(bad)},
         )
     record_state(profile_id, addon_id, "verified", envelope_path=path)
-    return {"state": "verified", "keys": len(env["keys"])}
+    return {
+        "state": "verified",
+        "keys": len(env["keys"]) + len(env["sync_keys"]),
+    }
 
 
 def rollback_addon(
@@ -1570,7 +1841,8 @@ def launch_dialog_install(profile_id: str, addon_id: str) -> dict:
     """Modo padrão (D14): copia o XPI para o cache e lança o PWA na URL do
     XPI ⇒ o Gecko mostra o diálogo "Adicionar X?" e a instalação é REAL
     (extensions.json + prefs + store criados pelo próprio Firefox)."""
-    profile_dir = guard_profile(profile_id)
+    # O Gecko é quem instala; o PWA pode estar aberto (abre janela/diálogo).
+    profile_dir = guard_profile(profile_id, require_closed=False)
     if _uuid_for_addon(profile_dir, addon_id):
         raise AddonError(
             code="addons.install.already_installed",
@@ -1635,7 +1907,9 @@ def install_silent(addon_id: str, targets: list[str]) -> dict:
     )
     known = sec["targets"]
     for pid in targets:
-        profile_dir = guard_profile(pid)
+        # Policy é global e o Gecko aplica na próxima abertura: não exige
+        # PWA fechado (nem toca no perfil).
+        profile_dir = guard_profile(pid, require_closed=False)
         external.assert_writable(profiles_io.REAL_PROFILES_DIR)
         if _uuid_for_addon(profile_dir, addon_id):
             continue  # já instalado — nada a registrar
@@ -2008,6 +2282,51 @@ def uninstall_seed(profile_id: str, addon_id: str) -> dict:
         "profile_id": profile_id,
         "state": (prev or {}).get("state", "never"),
     }
+
+
+# ------------------------------------------ settings: modo de instalação (D14)
+ADDON_INSTALL_KEY = "addon_install"
+
+
+def addon_install_settings() -> dict:
+    """Modo de instalação global + consentimento (runtime_state).
+
+    Invariante: `silent` exige `consent=true`; estado divergente degrada
+    para `dialog` na leitura.
+    """
+    from pwm.db import get_runtime_state
+
+    state = get_runtime_state(ADDON_INSTALL_KEY) or {}
+    mode = state.get("mode", "dialog")
+    if mode not in ("dialog", "silent"):
+        mode = "dialog"
+    consent = bool(state.get("consent", False))
+    if mode == "silent" and not consent:
+        mode = "dialog"
+    return {"mode": mode, "consent": consent}
+
+
+def set_addon_install_settings(
+    *, mode: str | None = None, consent: bool | None = None
+) -> dict:
+    """Atualiza modo e/ou consentimento; nunca aceita silent sem consent."""
+    from pwm.db import set_runtime_state
+
+    cur = addon_install_settings()
+    new_consent = cur["consent"] if consent is None else bool(consent)
+    new_mode = cur["mode"] if mode is None else mode
+    if new_mode not in ("dialog", "silent"):
+        raise AddonError(
+            code="addons.install.mode_unknown", params={"mode": new_mode}
+        )
+    if consent is False and mode is None:
+        new_mode = "dialog"
+    if new_mode == "silent" and not new_consent:
+        raise AddonError(code="addons.install.consent_required")
+    set_runtime_state(
+        ADDON_INSTALL_KEY, {"mode": new_mode, "consent": new_consent}
+    )
+    return addon_install_settings()
 
 
 # ------------------------------------------------------------------ overview (D-3)

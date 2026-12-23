@@ -226,24 +226,16 @@ def test_unlock_view_focuses_input_on_mount() -> None:
 RESULTANTE_VIEW = UI / "components" / "ResultanteView.js"
 PENDING_ACTIONS = UI / "components" / "PendingActions.js"
 PENDING_PANEL = UI / "components" / "PendingPanel.js"
-INSTALL_TOGGLE = UI / "components" / "InstallModeToggle.js"
 
 
-def test_install_mode_toggle_disabled_spinner_no_alert() -> None:
-    """Sem apply inline, o toggle trava durante a aplicação e avisa por toast.
-
-    Guard de modo edição foi retirado (docs/refactor-async-life-cycles.md, §2.2);
-    o guarda restante é reentrância/OOM (docs/fix-oom-crypt.md).
-    """
-    src = INSTALL_TOGGLE.read_text(encoding="utf-8")
-
-    assert ":disabled=\"store.activity.running\"" in src
-    assert "currentMode === 'edit'" not in src, "guard de edição de volta no toggle"
-    assert "spinner-border" in src, "spinner durante activity ausente"
-    assert "alert(" not in src, "alert() nativo ainda presente"
-    assert "store.pushToast" in src, "toast de erro ausente"
-    # guarda de reentrada do apply continua (reconciliação é barata)
-    assert "activity.value.running" in DASHBOARD_STORE.read_text(encoding="utf-8")
+def test_install_mode_toggle_removed() -> None:
+    """O modo instalação explícito saiu: sincronização é automática."""
+    assert not (UI / "components" / "InstallModeToggle.js").exists()
+    dash = DASHBOARD_JS.read_text(encoding="utf-8")
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+    assert "InstallModeToggle" not in dash
+    assert '"/settings/install-mode"' not in store
+    assert "function setInstallMode" not in store
 
 
 def test_persona_edit_released_and_install_edit_guard_removed() -> None:
@@ -259,16 +251,15 @@ def test_persona_edit_released_and_install_edit_guard_removed() -> None:
     assert "editingId !== p.id && !p.enabled" not in sidebar
 
 
-def test_resultante_view_sections_and_install_mode_hidden() -> None:
-    """Sub-abas e labels da conferência (decisão 1: oculta em instalação)."""
+def test_resultante_view_sections_without_install_mode() -> None:
+    """Sub-abas e labels da conferência (sem modo instalação)."""
     src = RESULTANTE_VIEW.read_text(encoding="utf-8")
 
     assert 't("resultante.currentState")' in src
     assert 't("resultante.pendingEncrypt"' in src
     assert 't("resultante.pendingDecrypt"' in src
-    assert "v-if=\"!store.installMode\"" in src, (
-        "sub-aba 'Estado atual' não some no modo instalação"
-    )
+    assert "store.installMode" not in src, "resquício de modo instalação"
+    assert "v-if=\"sub === 'estado' && v\"" in src
     assert 't("resultante.nonePending")' in src
     assert 't("resultante.noPersona")' in src, "badge de órfão ausente"
 
@@ -329,7 +320,6 @@ def test_store_polls_status_and_loads_effective_state() -> None:
     # POST rápido + runApply com título customizado (toggle/persona/sites)
     assert "function runApply(opts = {})" in store
     assert "await runApply({" in store
-    assert "dashboard.install.applyEnabled" in store
     # marcador lido no load()
     assert "st.apply" in store
 
@@ -481,8 +471,10 @@ def test_scripts_view_orients_unavailable_targets() -> None:
 
 
 def test_scripts_v11_cards_and_portability_ui() -> None:
-    """v1.1: grade de cards -> detalhe, export/import JSON, sem diálogos nativos."""
+    """v1.1: grade de cards -> detalhe; export/import JSON em Configuração →
+    Importar/Exportar; sem diálogos nativos."""
     view = SCRIPTS_VIEW.read_text(encoding="utf-8")
+    config = CONFIG_DATA.read_text(encoding="utf-8")
     store = DASHBOARD_STORE.read_text(encoding="utf-8")
     html = (UI / "index.html").read_text(encoding="utf-8")
 
@@ -492,15 +484,26 @@ def test_scripts_v11_cards_and_portability_ui() -> None:
     assert 't("common.back")' in view, "volta do detalhe ausente"
     assert "closeScriptDetail" in view and "function closeScriptDetail" in store
 
-    # export/import JSON (E4/E5)
-    assert 't("scripts.export")' in view and 't("scripts.import")' in view
-    assert 'type="file"' in view, "input de arquivo do import ausente"
+    # export/import JSON (E4/E5) vivem em Configuração → Importar/Exportar
+    assert 't("data.scriptsExport")' in config and 't("data.scriptsImport")' in config
+    assert "store.exportScripts()" in config
+    assert "pickScripts" in config and "onScriptsFile" in config
+    assert 'type="file"' in config, "input de arquivo do import ausente"
+    assert 't("scripts.invalidJson")' in config
+    assert 't("scripts.invalidExport")' in config
+    assert 't("scripts.importConfirm"' in config
+    assert "store.importScripts(" in config
     for fn in ("function exportScripts", "function importScripts"):
         assert fn in store, f"{fn} ausente na store"
     assert 'Api.get("/scripts/export")' in store
     assert 'Api.post("/scripts/import"' in store
     # E5: a UI nunca envia replace (destrutivo só via CLI)
     assert "replace: false" in store
+    # controles de backup saíram do catálogo de Scripts
+    for gone in ('t("scripts.export")', 't("scripts.import")',
+                 't("scripts.importJson")', 'type="file"',
+                 "store.exportScripts", "store.importScripts"):
+        assert gone not in view, f"controle de backup ainda em ScriptsView: {gone}"
 
     # modal próprio e sem diálogo nativo preservados
     assert "pwm-modal" in view
@@ -598,9 +601,8 @@ def test_addons_view_wired_to_store() -> None:
     assert 'Api.post("/addons/install-status"' not in store
     assert '_postTolerant("/addons/install-status"' in store
     assert '_postTolerant("/addons/install-cancel"' in store
-    assert (
-        'localStorage.getItem("pwm.addons.installMode")' in store
-    )  # Q4: modo/consent persistem em localStorage
+    assert 'Api.get("/settings/addon-install")' in store
+    assert 'Api.post("/settings/addon-install"' in store
     assert 'mode: "dialog"' in store and 'mode: "silent"' in store
     assert 't("addons.installSelected"' in view
     assert 't("addons.dialog.registerPolicy")' in view
@@ -729,18 +731,17 @@ def test_smart_sidebar_switches_by_section() -> None:
 
 
 def test_persona_toggles_move_to_section_toolbar() -> None:
-    """D4: Normal/Instalação e cifra ao sair saem do header global e viram
-    toolbar da seção Personas (visível em todas as páginas de Personas)."""
+    """Cifra ao sair e modo de instalação vivem em Configuração → Geral."""
     src = DASHBOARD_JS.read_text(encoding="utf-8")
+    general = (UI / "components" / "ConfigGeneralView.js").read_text(encoding="utf-8")
+    personas = PERSONAS_VIEW.read_text(encoding="utf-8")
 
-    header = src.split("</nav>")[0]
-    assert "<InstallModeToggle />" not in header, "toggle ainda no header"
-    assert "<LockOnLogoutToggle />" not in header, "toggle ainda no header"
-    assert "<InstallModeToggle />" in src, "toggle fora da toolbar"
-    assert "<LockOnLogoutToggle />" in src, "toggle fora da toolbar"
-    # toolbar visível também em modo edição (docs/refactor-async-life-cycles.md, §2.2)
-    assert "store.mainTab === 'personas' && store.currentMode !== 'edit'" \
-        not in src, "toolbar escondida durante a edição de persona"
+    assert "InstallModeToggle" not in src, "toggle de instalação ainda presente"
+    assert "LockOnLogoutToggle" not in src, "toggle de cifra ainda no Dashboard"
+    assert "LockOnLogoutToggle" not in personas, "toggle de cifra ainda em Personas"
+    assert "<LockOnLogoutToggle />" in general, "toggle de cifra fora de Geral"
+    assert "function toggleMode(" in general, "seletor de modo fora de Geral"
+    assert "toggleMode" not in _addons_view_src(), "seletor de modo ainda em Add-ons"
 
 
 # ------------------- layout: <details> do grupo 2 (Incidente §0, bug de
@@ -792,66 +793,55 @@ def _addons_view_src() -> str:
     return (UI / "components" / "AddonsView.js").read_text(encoding="utf-8")
 
 
-def test_addon_install_mode_sync_invariant() -> None:
-    """syncAddonInstallMode: disco é a fonte da verdade + invariante
-    'silenciosa exige consentimento' ⇒ rebaixa para diálogo."""
+def test_addon_install_mode_backend_source_of_truth() -> None:
+    """Modo/consentimento vivem no backend (runtime_state), não em localStorage."""
     src = _dashboard_store_src()
     assert "function syncAddonInstallMode(" in src, "helper ausente"
-    # invariante regenerativo (modo silencioso sem consentimento → diálogo)
-    assert 'mode === "silent" && !consent ? "dialog"' in src, (
-        "invariante do invariante ausente"
-    )
-    # persiste a correção (idempotente) e devolve corrected p/ log no login
-    assert "localStorage.setItem(\"pwm.addons.installMode\", saneado)" in src
-    assert "corrected: saneado !== mode" in src
-    # exportado p/ a view decidir com dado fresco
+    assert "async function syncAddonInstallMode" in src
+    assert 'Api.get("/settings/addon-install")' in src
+    assert 'Api.post("/settings/addon-install"' in src
+    assert "localStorage" not in src.split("addonInstallMode = ref", 1)[1][:1200]
     assert "syncAddonInstallMode," in src, "helper não exportado da store"
 
 
 def test_addon_mode_synced_at_login_and_before_decisions() -> None:
-    """load() (toda entrada pós-login/unlock/expiração) + toggleMode e
-    consentSilent sincronizam ANTES de decidir — nunca só a memória."""
+    """load() busca o modo do backend; toggle/consent releem antes de decidir."""
     store = _dashboard_store_src()
-    load_body = store.split("async function load()", 1)[1][:900]
-    assert "syncAddonInstallMode()" in load_body, "load() não ressincroniza"
-    assert load_body.index("syncAddonInstallMode()") < load_body.index(
-        "Promise.all"
-    ), "sync precisa rodar antes do fetch (mesmo se a rede falhar)"
+    load_body = store.split("async function load()", 1)[1][:1200]
+    assert 'Api.get("/settings/addon-install")' in load_body
 
-    view = _addons_view_src()
+    view = (UI / "components" / "ConfigGeneralView.js").read_text(encoding="utf-8")
     consent_body = view.split("async function consentSilent()", 1)[1].split(
-        "function toggleMode(", 1
+        "async function toggleMode(", 1
     )[0]
-    assert "store.syncAddonInstallMode()" in consent_body, (
-        "consentSilent decide com estado em memória"
-    )
-    assert consent_body.index("store.syncAddonInstallMode()") < consent_body.index(
+    assert "await store.syncAddonInstallMode()" in consent_body
+    assert consent_body.index("await store.syncAddonInstallMode()") < consent_body.index(
         "if (store.silentConsent)"
-    ), "sync tem que vir antes do guard do modal"
-
-    toggle_body = view.split("function toggleMode(", 1)[1].split(
-        "function syncRows(", 1
-    )[0]
-    assert "store.syncAddonInstallMode()" in toggle_body, (
-        "toggleMode não ressincroniza"
     )
-    assert toggle_body.index("store.syncAddonInstallMode()") < toggle_body.index(
+
+    toggle_body = view.split("async function toggleMode(", 1)[1].split(
+        "onMounted(", 1
+    )[0]
+    assert "await store.syncAddonInstallMode()" in toggle_body
+    assert toggle_body.index("await store.syncAddonInstallMode()") < toggle_body.index(
         "if (mode === store.addonInstallMode)"
-    ), "sync tem que vir antes do early-return (clique vira no-op sem modal)"
+    )
+    # o detalhe de add-ons também relê o estado antes do consentimento
+    addons = _addons_view_src()
+    assert "await store.syncAddonInstallMode()" in addons
 
 
 def test_silent_mode_only_set_after_consent_path() -> None:
-    """'Silenciosa' só é ativado dentro do .then do consentSilent — não
-    existe caminho que ative o modo sem passar pelo aviso/consentimento."""
+    """'Silenciosa' só é ativado depois de consentSilent — nunca sem aviso."""
     hits = []
     for path in UI.rglob("*.js"):
         src = path.read_text(encoding="utf-8")
         if 'setAddonInstallMode("silent")' in src:
             hits.append(path.name)
-    assert hits == ["AddonsView.js"], f"caminhos suspeitos: {hits}"
-    src = _addons_view_src()
-    assert "consentSilent().then(" in src
-    assert src.index("consentSilent().then(") < src.index(
+    assert hits == ["ConfigGeneralView.js"], f"caminhos suspeitos: {hits}"
+    src = (UI / "components" / "ConfigGeneralView.js").read_text(encoding="utf-8")
+    assert "if (await consentSilent())" in src
+    assert src.index("if (await consentSilent())") < src.index(
         'setAddonInstallMode("silent")'
     )
 
@@ -892,6 +882,7 @@ def test_remove_policy_button_and_action() -> None:
 CATALOG_VIEW = UI / "components" / "CatalogView.js"
 ENTITY_SIDEBAR = UI / "components" / "EntitySidebar.js"
 PERSONAS_VIEW = UI / "components" / "PersonasView.js"
+CONFIG_DATA = UI / "components" / "ConfigDataView.js"
 APP_CHECKLIST = UI / "components" / "AppChecklist.js"
 DIALOG_STORE_SRC = UI / "stores" / "dialog.js"
 
@@ -933,9 +924,9 @@ def test_entity_sidebar_shared_by_all_sidebars() -> None:
 
 
 def test_personas_catalog_view() -> None:
-    """D3/D4/D9: página de catálogo de personas com toggles no header,
-    botão Novo (dialog.prompt), balde All destacado e cards com checkbox de
-    ativar/desativar (D1) — clique entra na página interna."""
+    """D3/D4/D9: página de catálogo com Novo (dialog.prompt), duas visões
+    derivadas e cards reais A→z com checkbox (D1) — clique abre a página
+    interna."""
     src = PERSONAS_VIEW.read_text(encoding="utf-8")
     dash = DASHBOARD_JS.read_text(encoding="utf-8")
     html = (UI / "index.html").read_text(encoding="utf-8")
@@ -945,31 +936,67 @@ def test_personas_catalog_view() -> None:
     assert "personaPage === 'catalogo'" in dash, "rota do catálogo ausente"
     assert "./components/PersonasView.js" in html, "PersonasView fora do index.html"
 
-    # chrome: CatalogView com toggles (D3), Novo (D4) e backup (D4
-    # superseded por docs/plans/personas-backup.md — export/import reais)
+    # chrome: CatalogView com Novo (D4); backup vive em Configuração → Importar/Exportar
     assert "<CatalogView" in src, "não usa o catálogo genérico"
-    assert "<LockOnLogoutToggle />" in src, "toggle cifra ao sair fora do catálogo"
-    assert "<InstallModeToggle />" in src, "toggle Normal/Instalação fora do catálogo"
-    assert "Novo" in src, "botão Novo ausente"
-    assert "Exportar" in src and "Importar" in src, (
-        "ações de backup portátil ausentes (personas-backup.md)"
-    )
+    assert "LockOnLogoutToggle" not in src, "toggle cifra ao sair ainda no catálogo"
+    assert "InstallModeToggle" not in src, "toggle de instalação ainda no catálogo"
+    assert 't("personas.all")' in src, "rótulo Todos/All ausente"
+    assert 't("personas.unassigned")' in src, "rótulo Sem persona ausente"
+    assert 't("personas.new")' in src, "botão Novo ausente"
     assert "dialog.prompt(" in src, "criação de persona não passa pelo prompt"
+    for gone in ("store.exportPersonas", "store.importPersonas",
+                 'type="file"', "personas.export"):
+        assert gone not in src, f"backup ainda no catálogo de personas: {gone}"
 
-    # zona dinâmica: All destacado + personas A→z com checkbox (D1)
+    # zona dinâmica: 2 visões derivadas + personas reais A→z (D1)
     assert ".persona-card" in html, "CSS do card de persona ausente"
-    assert "sortedPersonas" in src, "lista fora de ordem A→z"
-    assert 'p.id !== "all"' in src, "balde All não destacado do CRUD"
+    assert "realPersonas" in src, "lista de personas fora de ordem A→z"
+    assert "allPersona" in src and "unassignedPersona" in src
     assert "togglePersona" in src, "checkbox de ativar/desativar no card ausente"
     assert "store.selectPersona(" in src, "clique não entra na página interna"
     assert not NATIVE_DIALOG.search(src), "diálogo nativo em PersonasView.js"
 
 
+def test_dynamic_persona_views_labeled_and_visible() -> None:
+    """All/Todos (todos os sites) e Sem persona (pendentes) são visões
+    derivadas distintas, sem linha no DB, no catálogo e na sidebar."""
+    catalog = PERSONAS_VIEW.read_text(encoding="utf-8")
+    sidebar = (UI / "components" / "PersonaSidebar.js").read_text(encoding="utf-8")
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+    for src in (catalog, sidebar):
+        assert 't("personas.all")' in src, "visão Todos/All sem rótulo"
+        assert 't("personas.unassigned")' in src, "visão Sem persona sem rótulo"
+        assert "allPersona" in src and "unassignedPersona" in src, (
+            "visões derivadas fora do seletor"
+        )
+        assert "realPersonas" in src, "lista de personas reais misturada às visões"
+    assert 'v-if="all"' in catalog, "card Todos/All não renderizado"
+    assert 'v-if="unassigned"' in catalog, "card Sem persona não renderizado"
+    assert "bi-collection" in catalog and "bi-person-dash" in catalog
+    assert "bi-collection" in sidebar and "bi-person-dash" in sidebar
+    for marker in ('p.id === "all"', 'p.id === "unassigned"'):
+        assert marker in store, f"visão derivada ausente na store: {marker}"
+
+    pt = _locale("pt-br.json")
+    en = _locale("en-us.json")
+    assert pt["personas.all"] == "Todos"
+    assert en["personas.all"] == "All"
+    assert pt["personas.unassigned"] == "Sem persona"
+    assert en["personas.unassigned"] == "No persona"
+    assert pt["personas.allTitle"] == "Todos os sites (All)"
+    assert en["personas.allTitle"] == "All sites (All)"
+    assert "todos" in pt["personas.allDescription"].lower()
+    assert "all" in en["personas.allDescription"].lower()
+    assert "sem persona" in pt["personas.unassignedDescription"].lower()
+    assert "without" in en["personas.unassignedDescription"].lower()
+
+
 def test_personas_backup_actions() -> None:
-    """Backup portátil de personas (docs/plans/personas-backup.md): store
-    exportPersonas/importPersonas + catálogo com dropdown Vue puro (o
-    bootstrap.bundle JS não está carregado — só CSS) e file input escondido."""
+    """Backup portátil de personas (docs/plans/personas-backup.md) vive em
+    Configuração → Importar/Exportar: store exportPersonas/importPersonas +
+    file input escondido."""
     src = PERSONAS_VIEW.read_text(encoding="utf-8")
+    config = CONFIG_DATA.read_text(encoding="utf-8")
     dash = DASHBOARD_STORE.read_text(encoding="utf-8")
 
     # store: export baixa o envelope; import faz merge e recarrega
@@ -980,20 +1007,28 @@ def test_personas_backup_actions() -> None:
     assert "exportPersonas, importPersonas," in dash, "funções não expostas no store"
     assert "_downloadJson" in dash, "helper de download ausente"
 
-    # view: dropdown custom (sem data-bs-toggle: bootstrap JS não carrega)
-    assert "data-bs-toggle" not in src, "dropdown depende do bootstrap JS ausente"
-    assert "showExportMenu" in src, "estado do dropdown ausente"
-    assert 'exportPersonas(false)' in src, "opção Somente personas ausente"
-    assert 'exportPersonas(true)' in src, "opção Completo (com perfis) ausente"
-    assert 'type="file"' in src, "file input escondido de import ausente"
-    assert "onImportFile" in src, "handler de leitura do arquivo ausente"
-    assert "pickImportFile" in src, "gatilho do file input ausente"
-    assert "store.exportPersonas(" in src and "store.importPersonas(" in src
+    # Configuração → Importar/Exportar: duas opções de export + import por arquivo
+    assert 't("data.personasExportOnly")' in config
+    assert 't("data.personasExportFull")' in config
+    assert 't("data.personasImport")' in config
+    assert "store.exportPersonas(false)" in config, "opção Somente personas ausente"
+    assert "store.exportPersonas(true)" in config, "opção Completo (com perfis) ausente"
+    assert config.count('type="file"') == 2, "file inputs de import ausentes"
+    assert "onPersonasFile" in config, "handler de leitura do arquivo ausente"
+    assert "pickPersonas" in config, "gatilho do file input ausente"
+    assert 't("personas.importInvalid"' in config
+    assert 't("personas.importDialogTitle")' in config
+    assert "store.importPersonas(" in config
+    assert not NATIVE_DIALOG.search(config), "diálogo nativo em ConfigDataView.js"
+
+    # catálogo de personas mantém só o Novo
+    assert "store.exportPersonas" not in src and "store.importPersonas" not in src
+    assert 'type="file"' not in src
 
 
 def test_persona_sidebar_lost_crud_actions() -> None:
-    """D6: sidebar só com Catálogo · Estado atual · All → separador →
-    personas (checkbox de toggle). CRUD migrou para a página interna."""
+    """D6: sidebar só com Catálogo · Estado atual · Todos/All · Sem persona →
+    separador → personas reais (checkbox de toggle). CRUD na página interna."""
     src = (UI / "components" / "PersonaSidebar.js").read_text(encoding="utf-8")
 
     for entry in ("selectPersonaCatalog", "selectEstadoAtual"):
@@ -1001,6 +1036,8 @@ def test_persona_sidebar_lost_crud_actions() -> None:
     assert "Catálogo" in src and "Estado atual" in src
     assert "selectPersona(" in src, "clique na persona abre a página interna"
     assert "togglePersona" in src, "checkbox de ativar/desativar removida (D1)"
+    assert "realPersonas" in src, "personas reais misturadas às visões derivadas"
+    assert 't("personas.all")' in src and 't("personas.unassigned")' in src
     # ações removidas (D6/D7): ficam na página interna
     assert "Nova persona" not in src, "input de criação ainda na sidebar"
     assert "startRename" not in src, "rename inline ainda na sidebar"
@@ -1014,8 +1051,11 @@ def test_persona_detail_page_actions() -> None:
     src = APP_CHECKLIST.read_text(encoding="utf-8")
     store = _dashboard_store_src()
 
-    # D7: ações no header da página
+    # D7: ações no header da página (ocultas nas visões derivadas)
     assert "togglePersona" in src, "switch ativar/desativar ausente"
+    assert "isVirtualPersona" in src and "isVirtual" in src
+    assert 't("personas.all")' in src and 't("personas.unassigned")' in src
+    assert "!isVirtual" in src, "ações de edição ainda aparecem nas visões derivadas"
     assert "renameCurrent" in src, "ação renomear ausente"
     assert "dialog.prompt(" in src, "renomear não passa pelo prompt"
     assert "enterEditMode" in src, "ação editar ausente"
@@ -1059,22 +1099,19 @@ def test_scripts_and_addons_share_catalog_view() -> None:
     assert "sortedAddons" in addons, "add-ons fora de ordem A→z"
     assert "const sortedScripts = computed(" in store
     assert "const sortedAddons = computed(" in store
-    # ações continuam no header (slot actions) — D5
+    # ação Novo continua no header (slot actions); backup migrou para Configuração
     assert 'name="actions"' in CATALOG_VIEW.read_text(encoding="utf-8")
-    for key in ("scripts.export", "scripts.import", "scripts.new"):
-        assert key in scripts, f"ação '{key}' sumiu do catálogo de scripts"
+    assert 't("scripts.new")' in scripts
+    assert 't("scripts.export")' not in scripts and 't("scripts.import")' not in scripts
 
 
 def test_persona_toggles_toolbar_only_in_edit_mode() -> None:
-    """D3: as toggles vivem no catálogo de personas; a toolbar do Dashboard
-    só existe como exceção em modo edição (a única página da seção)."""
+    """Não há mais toolbar global de toggles no Dashboard (foram para Geral)."""
     src = DASHBOARD_JS.read_text(encoding="utf-8")
 
-    toolbar = src.split("InstallModeToggle />")[0].rsplit("<div", 1)[-1]
-    assert "store.currentMode === 'edit'" in toolbar, (
-        "toolbar sem o v-if de modo edição"
-    )
-    assert "store.mainTab === 'personas'" in toolbar
+    assert "LockOnLogoutToggle" not in src
+    assert "InstallModeToggle" not in src
+    assert "store.currentMode === 'edit'" in src
 
 
 # ----------------------------- web-first-run: onboarding + segurança UI ----
@@ -1127,15 +1164,19 @@ def test_setup_view_contract() -> None:
 
 
 def test_security_tab_hosts_password_switch_wizard() -> None:
-    """D-4/D-8: aba Segurança no Dashboard monta o wizard que fala com
+    """D-4/D-8: Configuração → Trocar senhas monta o wizard que fala com
     /vault/password-switch (SSE) e deriva a chave nova no browser.
     Saga (change-master-password-cycle): backup forçado + verificação
     antes do POST, com backup_id obrigatório no corpo."""
     dash = DASHBOARD_JS.read_text(encoding="utf-8")
     wizard = (UI / "components" / "ChangePasswordWizard.js").read_text(encoding="utf-8")
+    sidebar = (UI / "components" / "ConfigSidebar.js").read_text(encoding="utf-8")
 
     assert "ChangePasswordWizard" in dash, "wizard fora do Dashboard"
-    assert "'seguranca'" in dash, "aba Segurança ausente"
+    assert "store.configPage === 'senhas'" in dash, "Trocar senhas ausente"
+    assert "selectTab('config')" in dash, "aba Configuração ausente"
+    assert "config.general" in sidebar and "config.profiles" in sidebar
+    assert "config.passwords" in sidebar
     assert "/vault/password-switch" in wizard, "rota SSE ausente"
     assert "/vault/password-switch/backup" in wizard, "saga step 1 ausente"
     assert "/vault/password-switch/verify-backup" in wizard, "saga step 2 ausente"
@@ -1509,17 +1550,19 @@ def test_responsive_shell_two_modes_and_actions_sheet() -> None:
     assert '<AppActions variant="header" />' in dash
     assert '<AppActions v-if="isCompact && actionsOpen" variant="sheet"' in dash
     assert "compact-appbar" in dash and "compact-nav" in dash
-    assert "selectTab('personas')" in dash and "selectTab('seguranca')" in dash
+    assert "selectTab('personas')" in dash and "selectTab('config')" in dash
     assert "aria-current" in dash
     assert "aria-controls=\"pwm-actions-sheet\"" in dash
     assert ":aria-expanded=\"actionsOpen" in dash
     assert "store.selectPersonaCatalog()" in dash and "store.selectEstadoAtual()" in dash
-    assert "!store.installMode" in dash
+    assert "store.installMode" not in dash
     assert "selectPersonaCatalog" in persona_side and "selectEstadoAtual" in persona_side
-    assert 'v-if="!isCompact && store.mainTab !== \'seguranca\'"' in dash
-    # a sidebar desktop continua montando os 3 wrappers
+    assert 'v-if="!isCompact"' in dash
+    assert "selectConfigPage('senhas')" in dash
+    # a sidebar desktop continua montando os wrappers por seção
     for comp in ("PersonaSidebar", "ScriptsSidebar", "AddonsSidebar"):
         assert f"<{comp} v-" in dash
+    assert "<ConfigSidebar" in dash
 
     # ações globais no componente compartilhado
     for key in ("syncSites", "LocaleSwitch", "SecureLockBtn", "dashboard.cancelEdit"):
@@ -1579,11 +1622,12 @@ def test_detail_context_compact_appbar_and_script_hierarchy() -> None:
     assert "detail-header-title" not in addons
     assert '<i class="bi bi-puzzle me-1"></i>' not in addons
 
-    # Addons: modo global no catálogo (#tools), não no detalhe; ações no
-    # overflow compacto via detailContext
-    assert '<template #tools>' in addons
-    assert addons.index('<template #tools>') < addons.index('toggleMode(\'dialog\')')
-    assert addons.count('@click="toggleMode(') == 2
+    # Addons: seletor global saiu do catálogo (vive em Configuração → Geral);
+    # ações no overflow compacto via detailContext
+    assert '<template #tools>' not in addons
+    assert 'toggleMode' not in addons
+    general = (UI / "components" / "ConfigGeneralView.js").read_text(encoding="utf-8")
+    assert general.count('@click="toggleMode(') == 2
     assert "store.downloadAddonEnvelope(configSource.value)" in addons
     assert "configSource.value)" in addons
     assert "pickImport" in addons
@@ -1693,7 +1737,8 @@ def test_log_lives_in_security_tab_only() -> None:
     assert '<div class="log-panel">' not in dash
     assert ".log-panel" not in html and "log-panel " not in dash
     assert "--log-h" not in html
-    assert 'v-if="store.mainTab === \'seguranca\'" class="security-log-panel"' in dash
+    assert "store.mainTab === 'config' && store.configPage === 'senhas'" in dash
+    assert 'class="security-log-panel"' in dash
     assert '<ActionLog embedded />' in dash
     assert "logOpen = ref(false)" in dash
     assert 'aria-controls="security-log-body"' in dash
@@ -1755,18 +1800,15 @@ def test_compact_container_sync_breakpoint_and_defensive_css() -> None:
 
 def test_catalog_export_import_icons_convention() -> None:
     """Convenção do owner: Exportar = bi-upload; Importar = bi-download."""
-    personas = PERSONAS_VIEW.read_text(encoding="utf-8")
-    scripts = SCRIPTS_VIEW.read_text(encoding="utf-8")
+    config = CONFIG_DATA.read_text(encoding="utf-8")
 
-    assert '<i class="bi bi-upload me-1"></i>{{ t("personas.export") }}' in personas
-    assert 'bi-upload me-1"></i>{{ t("personas.exportOnly") }}' in personas
-    assert 'bi-upload me-1"></i>{{ t("personas.exportFull") }}' in personas
-    assert 'bi-download me-1"></i>{{ t("personas.import") }}' in personas
-    assert personas.count("bi-download") == 1
-
-    assert 'bi-upload me-1"></i>{{ t("scripts.export") }}' in scripts
-    assert 'bi-download me-1"></i>{{ t("scripts.import") }}' in scripts
-    assert 'bi-download me-1"></i>{{ t("scripts.importJson") }}' in scripts
+    assert '<i class="bi bi-upload me-1"></i>{{ t("data.personasExportOnly") }}' in config
+    assert '<i class="bi bi-upload me-1"></i>{{ t("data.personasExportFull") }}' in config
+    assert '<i class="bi bi-download me-1"></i>{{ t("data.personasImport") }}' in config
+    assert '<i class="bi bi-upload me-1"></i>{{ t("data.scriptsExport") }}' in config
+    assert '<i class="bi bi-download me-1"></i>{{ t("data.scriptsImport") }}' in config
+    assert config.count("bi-upload") == 3
+    assert config.count("bi-download") == 2
 
 
 def test_edit_and_rename_icons_convention() -> None:
@@ -1929,13 +1971,17 @@ def test_locale_switch_mounted() -> None:
     actions = (UI / "components" / "AppActions.js").read_text(encoding="utf-8")
     assert "LocaleSwitch" in app and "<LocaleSwitch />" in app
     assert "AppActions" in dash and "<AppActions" in dash
-    assert "LocaleSwitch" in actions and "<LocaleSwitch />" in actions
+    assert "LocaleSwitch" in actions
     assert "./components/LocaleSwitch.js" in html
     assert app.index("<LocaleSwitch />") < app.index("<ThemeSwitch />")
     header = actions.split("v-else", 1)[0]
     sheet = actions.split("v-else", 1)[1]
+    assert "<LocaleSwitch />" in header
+    assert '<LocaleSwitch variant="row" />' in sheet
     assert header.index("<LocaleSwitch />") < header.index("<ThemeSwitch />")
-    assert sheet.index("<LocaleSwitch />") < sheet.index("<ThemeSwitch variant=\"row\" />")
+    assert sheet.index('<LocaleSwitch variant="row" />') < sheet.index(
+        '<ThemeSwitch variant="row" />'
+    )
     assert "./components/AppActions.js" in html
     assert "aria-pressed" in switch and "<svg" in switch
     assert "setLocale('system')" in switch
@@ -1943,8 +1989,10 @@ def test_locale_switch_mounted() -> None:
     assert "localePreference" in switch and "bi-globe" in switch
     assert "locale.system" in switch
     assert 'class="locale-switch"' in switch and "btn-group" not in switch
-    assert _locale("pt-br.json")["locale.system"] == "Sistema"
-    assert _locale("en-us.json")["locale.system"] == "System"
+    assert "variant === 'row'" in switch and 'class="locale-label"' in switch
+    assert ".locale-label" in html
+    assert _locale("pt-br.json")["locale.system"] == "Automático"
+    assert _locale("en-us.json")["locale.system"] == "Automatic"
 
 
 def test_theme_and_locale_selectors_use_rounded_toggle() -> None:
@@ -2007,3 +2055,228 @@ def test_delete_persona_runs_apply() -> None:
     assert "runApply" in snippet, (
         "audit #4: deletePersona does not call runApply after deleting"
     )
+
+
+def test_addons_config_panel_is_read_only_local_and_sync() -> None:
+    """Painel de config explicita storage.local e storage.sync, chave→valor
+    (pre/JSON), ignoradas e origem — sem edição inline."""
+    view = ADDONS_VIEW.read_text(encoding="utf-8")
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+    pt = _locale("pt-br.json")
+    en = _locale("en-us.json")
+
+    for key in (
+        "addons.configContents",
+        "addons.areaLocal",
+        "addons.areaSync",
+        "addons.configEmptyArea",
+        "addons.configSkipped",
+    ):
+        assert key in view, f"painel sem chave i18n: {key}"
+        assert key in pt and key in en
+    assert 'configAreas' in view and 'configSkipped' in view
+    assert '<details v-if="configSource" class="addon-config-panel' in view
+    assert 'entry.pretty' in view and '<pre' in view
+    assert "sync_keys" in view and "sync_keys" in store
+    assert "contenteditable" not in view and "<textarea" not in view.split("addon-config-panel")[1]
+
+
+# ------------------------- Configuração: Geral · Perfis · Trocar senhas ----
+
+CONFIG_SIDEBAR = UI / "components" / "ConfigSidebar.js"
+CONFIG_GENERAL = UI / "components" / "ConfigGeneralView.js"
+CONFIG_PROFILES = UI / "components" / "ConfigProfilesView.js"
+
+
+def test_config_section_sidebar_and_pages() -> None:
+    """Configuração substitui Segurança: Geral, Perfis, Importar/Exportar e Trocar senhas."""
+    dash = DASHBOARD_JS.read_text(encoding="utf-8")
+    sidebar = CONFIG_SIDEBAR.read_text(encoding="utf-8")
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+
+    assert "<EntitySidebar>" in sidebar
+    for key in ("config.general", "config.profiles", "config.data", "config.passwords"):
+        assert key in sidebar, f"entrada ausente na sidebar de Configuração: {key}"
+    for fn in ("selectConfigPage('geral')", "selectConfigPage('perfis')",
+               "selectConfigPage('dados')", "selectConfigPage('senhas')"):
+        assert fn in sidebar
+    assert 'const configPage = ref("geral")' in store
+    assert "function selectConfigPage(page)" in store
+    assert "<ConfigSidebar" in dash
+    assert "store.mainTab === 'config' && store.configPage === 'geral'" in dash
+    assert "store.mainTab === 'config' && store.configPage === 'perfis'" in dash
+    assert "store.mainTab === 'config' && store.configPage === 'dados'" in dash
+    assert "store.mainTab === 'config' && store.configPage === 'senhas'" in dash
+    assert "<ConfigDataView" in dash
+    assert 'aria-label="t(\'nav.config\')"' in dash
+
+    # 4 abas compactas: rolagem horizontal sem esmagar o layout em 320–700px
+    html = (UI / "index.html").read_text(encoding="utf-8")
+    assert ".persona-subnav { background: var(--bg); max-width: 100%; overflow-x: auto;" in html
+    assert "width: max-content; max-width: none;" in html
+    assert ".persona-subnav .pwm-segmented button { flex-shrink: 0; }" in html
+
+
+def test_config_general_view_explains_silent_mode_and_lists_policies() -> None:
+    general = CONFIG_GENERAL.read_text(encoding="utf-8")
+    pt = _locale("pt-br.json")
+
+    assert "<LockOnLogoutToggle />" in general
+    assert "toggleMode('dialog')" in general and "toggleMode('silent')" in general
+    assert "addons.silentWarning" in general, "explicação longa do silencioso ausente"
+    assert len(pt["addons.silentWarning"]) > 200
+    assert "store.addonManagedPolicies" in general
+    assert "addons.consent.understand" in general
+    assert "setSilentConsent(true)" in general
+    assert not NATIVE_DIALOG.search(general)
+
+
+def test_config_profiles_view_lists_extracts_and_history() -> None:
+    profiles = CONFIG_PROFILES.read_text(encoding="utf-8")
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+
+    assert "store.loadRuntimeProfiles()" in profiles
+    assert "extractRuntimeProfile(" in store and "extractSite(" in profiles
+    assert "dismissSyncEvent(" in store and "dismissEvent(" in profiles
+    assert "reinstallSyncEvent(" in store and "reinstallEvent(" in profiles
+    assert "profiles.defaultBadge" in profiles
+    assert "profiles.sharedBadge" in profiles, "aviso/badge de perfil compartilhado ausente"
+    assert "profiles.historyTitle" in profiles
+    assert "dialog.prompt(" in profiles and "dialog.confirm(" in profiles
+    assert not NATIVE_DIALOG.search(profiles)
+
+    assert "Api.get(\"/runtime/profiles\")" in store
+    assert "Api.get(\"/sites/events\")" in store
+    assert "/runtime/profiles/${encodeURIComponent(appId)}/extract" in store
+    assert "/sites/events/${encodeURIComponent(eventId)}/dismiss" in store
+    assert "/sites/events/${encodeURIComponent(eventId)}/reinstall" in store
+
+
+def test_addon_install_allowed_while_pwa_open_ui() -> None:
+    """Diálogo/policy aceitam PWA aberto; escrita direta continua exigindo fechado."""
+    addons = _addons_view_src()
+    assert ':disabled="running || p.archived"\n                          @click="installDialogRow(p)"' in addons
+    assert ':disabled="running || p.in_use || p.archived || !p.has_store"' in addons
+    assert 'toggleMode' not in addons
+
+
+# ------------------- Configuração: Geral · Perfis · Trocar senhas ----------
+
+
+def test_config_section_sidebar_and_views_wired() -> None:
+    dash = DASHBOARD_JS.read_text(encoding="utf-8")
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+    side = (UI / "components" / "ConfigSidebar.js").read_text(encoding="utf-8")
+    general = (UI / "components" / "ConfigGeneralView.js").read_text(encoding="utf-8")
+    profiles = (UI / "components" / "ConfigProfilesView.js").read_text(encoding="utf-8")
+
+    assert "selectTab('config')" in dash
+    assert "store.mainTab === 'seguranca'" not in dash
+    assert "<ConfigSidebar" in dash and "<ConfigGeneralView" in dash
+    assert "<ConfigProfilesView" in dash
+    assert "store.mainTab === 'config' && store.configPage === 'geral'" in dash
+    assert "store.mainTab === 'config' && store.configPage === 'perfis'" in dash
+    assert "store.mainTab === 'config' && store.configPage === 'senhas'" in dash
+    assert "store.selectConfigPage('senhas')" in dash
+    data = CONFIG_DATA.read_text(encoding="utf-8")
+    for comp in ("ConfigSidebar", "ConfigGeneralView", "ConfigProfilesView",
+                 "ConfigDataView"):
+        assert f"./components/{comp}.js" in html
+    assert "<ConfigDataView" in dash
+    assert "store.mainTab === 'config' && store.configPage === 'dados'" in dash
+    assert "store.exportPersonas(" in data and "store.importPersonas(" in data
+    assert "store.exportScripts()" in data and "store.importScripts(" in data
+
+    assert "<EntitySidebar>" in side
+    for entry in ("'geral'", "'perfis'", "'dados'", "'senhas'"):
+        assert f"store.selectConfigPage({entry})" in side
+    for key in ("config.general", "config.profiles", "config.data", "config.passwords"):
+        assert key in side
+
+    # Geral: cifra ao sair + modo de add-ons + explicação longa + policies
+    assert "<LockOnLogoutToggle />" in general
+    assert "addons.silentWarning" in general
+    assert "addons.mode.dialogTitle" in general and "addons.mode.silentTitle" in general
+    assert "store.addonManagedPolicies" in general
+    assert "consentSilent" in general and 'setAddonInstallMode("silent")' in general
+
+    # Perfis: listagem, extração (sem cópia; aviso de compartilhado) e histórico
+    assert "loadRuntimeProfiles" in profiles and "loadRuntimeProfiles" in store
+    assert "extractRuntimeProfile" in profiles
+    assert "dismissSyncEvent" in profiles and "reinstallSyncEvent" in profiles
+    assert "profiles.confirmShared" in profiles
+    assert "profiles.defaultBadge" in profiles and "profiles.sharedBadge" in profiles
+    assert "dialog.prompt(" in profiles and "dialog.confirm(" in profiles
+    assert not NATIVE_DIALOG.search(profiles)
+
+    # Store fala com os endpoints novos
+    for call in ('"/runtime/profiles"', '"/sites/events"', "/extract", "/dismiss", "/reinstall"):
+        assert call in store, f"store sem chamada {call}"
+
+
+def test_compact_nav_and_subnav_icons_follow_active_state() -> None:
+    """Taskbar e subabas: ícone outline por padrão, sólido só na aba ativa."""
+    dash = DASHBOARD_JS.read_text(encoding="utf-8")
+    persona_side = (UI / "components" / "PersonaSidebar.js").read_text(encoding="utf-8")
+    config_side = (UI / "components" / "ConfigSidebar.js").read_text(encoding="utf-8")
+    css = (UI / "vendor" / "bootstrap-icons" / "bootstrap-icons.min.css").read_text(
+        encoding="utf-8"
+    )
+
+    # taskbar compacta: 4 seções com par outline → sólido
+    for fill, outline in (
+        ("bi-people-fill", "bi-people"),
+        ("bi-terminal-fill", "bi-terminal"),
+        ("bi-puzzle-fill", "bi-puzzle"),
+        ("bi-gear-fill", "bi-gear"),
+    ):
+        assert f"'{fill}' : '{outline}'" in dash, f"ícone da taskbar sem par: {fill}"
+
+    # subabas inline de Personas e Configuração
+    for fill, outline in (
+        ("bi-grid-fill", "bi-grid"),
+        ("bi-clipboard-data-fill", "bi-clipboard-data"),
+        ("bi-person-badge-fill", "bi-person-badge"),
+        ("bi-box-seam-fill", "bi-box-seam"),
+        ("bi-key-fill", "bi-key"),
+    ):
+        assert f"'{fill}' : '{outline}'" in dash, f"ícone de subaba sem par: {fill}"
+
+    # sidebars desktop usam o mesmo estado ativo
+    for src, pairs in (
+        (persona_side, (("bi-grid-fill", "bi-grid"),
+                        ("bi-clipboard-data-fill", "bi-clipboard-data"))),
+        (config_side, (("bi-gear-fill", "bi-gear"),
+                       ("bi-person-badge-fill", "bi-person-badge"),
+                       ("bi-box-seam-fill", "bi-box-seam"),
+                       ("bi-key-fill", "bi-key"))),
+    ):
+        for fill, outline in pairs:
+            assert f"'{fill}' : '{outline}'" in src, f"sidebar sem par de ícones: {fill}"
+    assert "bi-speedometer2" not in dash and "bi-speedometer2" not in persona_side
+    assert "bi-sliders" not in dash and "bi-sliders" not in config_side
+
+    # classes existem no CSS vendorizado (nenhum ícone vazio)
+    available = set(re.findall(r'\.bi-([a-z0-9-]+)::before', css))
+    for name in (
+        "people", "people-fill", "terminal", "terminal-fill",
+        "puzzle", "puzzle-fill", "gear", "gear-fill",
+        "grid", "grid-fill", "clipboard-data", "clipboard-data-fill",
+        "person-badge", "person-badge-fill", "box-seam", "box-seam-fill",
+        "key", "key-fill",
+    ):
+        assert name in available, f"ícone ausente no CSS vendorizado: bi-{name}"
+
+
+
+def test_addon_install_actions_allow_open_pwa_but_direct_writes_require_closed() -> None:
+    view = _addons_view_src()
+
+    dialog_btn = view.split('@click="installDialogRow(p)"')[0][-300:]
+    silent_btn = view.split('@click="installSilentRow(p)"')[0][-300:]
+    assert "p.in_use" not in dialog_btn
+    assert "p.in_use" not in silent_btn
+    for handler in ("captureRow(p)", "injectRow(p)"):
+        block = view.split(f'@click="{handler}"')[0][-300:]
+        assert "p.in_use" in block, f"escrita direta {handler} deve exigir PWA fechado"

@@ -1,20 +1,24 @@
-// Seletor de idioma: Sistema (navegador), PT e EN no mesmo toggle do tema.
+// Seletor de idioma: Automático (navegador), PT e EN no mesmo toggle do tema.
 import { localePreference, setLocale, t } from "../lib/i18n.js";
 
 export default {
     name: "LocaleSwitch",
+    props: {
+        variant: { type: String, default: "compact" }, // compact | row
+    },
     setup() {
         return { localePreference, setLocale, t };
     },
     template: `
-      <div class="locale-switch" role="group"
-           :aria-label="t('locale.label')">
+      <div class="locale-switch" :class="'locale-switch--' + variant"
+           role="group" :aria-label="t('locale.label')">
         <button type="button" class="locale-btn"
                 :class="{ 'locale-btn--active': localePreference === 'system' }"
                 :aria-pressed="localePreference === 'system' ? 'true' : 'false'"
                 :title="t('locale.system')" :aria-label="t('locale.system')"
                 @click="setLocale('system')">
           <i class="bi bi-globe" aria-hidden="true"></i>
+          <span v-if="variant === 'row'" class="locale-label">{{ t("locale.system") }}</span>
         </button>
         <button type="button" class="locale-btn"
                 :class="{ 'locale-btn--active': localePreference === 'pt-BR' }"

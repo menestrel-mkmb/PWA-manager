@@ -93,13 +93,13 @@ def test_export_includes_real_profiles(app_env, tmp_path):
     vault.get_vault_salt()  # vault nasce ANTES dos `.aes` (guard v1 D2)
     real = app_env / "real-profiles"
     real.mkdir(parents=True, exist_ok=True)
-    (real / "REAL1.aes").write_bytes(b"PWM2\x01" + b"\x00" * 48)
+    (real / "REAL1.lock.aes").write_bytes(b"PWM2\x01" + b"\x00" * 48)
 
     bundle = vault.export_bundle(tmp_path / "rescue.tar.gz")
 
     dest = tmp_path / "restored"
     vault.import_bundle(bundle, dest_dir=dest)
-    assert (dest / "real-profiles" / "REAL1.aes").exists()
+    assert (dest / "real-profiles" / "REAL1.lock.aes").exists()
 
 
 def test_import_rejects_path_traversal(app_env, tmp_path):
@@ -167,12 +167,16 @@ def test_import_bundle_invalidates_sentinel(app_env, tmp_path):
 
 
 def _write_aes(name: str, key: bytes, payload: bytes, *, real: bool = True) -> Path:
-    from pwm import config
+    from pwm import config, profiles_io
     from pwm.crypto import encrypt_profile
 
-    directory = config.REAL_ARCHIVE_DIR if real else config.PROFILES_DIR
-    directory.mkdir(parents=True, exist_ok=True)
-    dest = directory / f"{name}.aes"
+    if real:
+        dest = profiles_io.archive_path(name)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        directory = config.PROFILES_DIR
+        directory.mkdir(parents=True, exist_ok=True)
+        dest = directory / f"{name}.aes"
     encrypt_profile(payload, key, dest)
     return dest
 

@@ -4,7 +4,7 @@ Documento canônico da arquitetura implementada. Planos históricos localizam-se
 
 ## Visão geral
 
-PWA-manager é um gerenciador de PWAs do Firefox (`firefoxpwa`) com criptografia de perfis de navegador, dividido em três camadas desacopladas:
+PWA-manager é um gerenciador de PWAs do Firefox (`firefoxpwa`) com selo parcial dos dados sensíveis dos perfis de navegador, dividido em três camadas desacopladas:
 
 ```
 ┌────────────────────────────────────────────────┐
@@ -27,7 +27,9 @@ PWA-manager é um gerenciador de PWAs do Firefox (`firefoxpwa`) com criptografia
 - **`adapter/`** — tradução HTTP: rotas, sessão, SSE. Sem lógica de domínio própria (apenas despacho, mapeamento de erros e ciclo de vida do processo).
 - **`ui/`** — consome exclusivamente `adapter/`. Nunca acessa disco ou executa comandos.
 
-## Modelo de dados: DB é verdade, filesystem é estado derivado
+## Modelo de dados: DB é verdade para personas/links; runtime para PWAs/perfis
+
+O DB é a verdade para personas, vínculos e reconciliação; o `config.json` do firefoxpwa é a verdade para PWAs instalados e seus perfis reais (o runtime sync importa adições e registra remoções externas em `runtime_state.runtime_sync_events`). O restante do filesystem é estado derivado.
 
 | Armazenamento | Papel | Conteúdo |
 |---|---|---|
@@ -36,11 +38,14 @@ PWA-manager é um gerenciador de PWAs do Firefox (`firefoxpwa`) com criptografia
 | `data/config.last_valid.json` | Backup do último snapshot válido — **selado em repouso** (v3) | Usada por `pwm db rebuild-from-snapshot` |
 | `~/.config/pwa-manager/config.json` | Estado vivo do firefoxpwa — **selado em repouso** (v3) | Escrita de `merge.publish_config()`; leitura do watcher (3 s) |
 | `data/profiles/<persona_id>.aes` | Payload cifrado (cópia do gerenciador) | **Payloads de perfis nunca estão no DB ou snapshots** — somente em `.aes` |
-| `~/.local/share/firefoxpwa/profiles/<ulid>/` | Perfil real do firefoxpwa | `user.js`, `prefs.js`, IndexedDB de extensões; arquivado como `.aes`.unlock `.aes` |
+| `data/real-profiles/<ulid>.lock.aes` | Pacote selado (lock parcial) dos dados sensíveis do perfil real | cookies, logins, armazenamento web e estado de extensões saem do diretório |
+| `~/.local/share/firefoxpwa/profiles/<ulid>/` | Diretório do perfil real | permanece no disco com `user.js`, `prefs.js`, histórico, caches e IndexedDB de extensões; só o conjunto sensível é selado/restaurado |
 | `data/vault.json` | Parâmetros de derivação | apenas salt + iterações; senha mestre nunca em disco |
 | `data/key-sentinel.aes` | Cifra de teste da chave | `AES-GCM(pwm-sentinel-v1, chave do cofre)` |
 
 **Selo dos metadados (v3)**: os artefatos privativos do manager fora do DB (envelopes, diários, snapshots, config vivo, backups de add-on) são selados PWM2 sob `meta_key = HKDF(vault_key, "pwm-meta")` no ciclo lock/shutdown (incondicional) e deselados no unlock; o filesystem é o estado (`.aes` = selado). Inventário e contratos: [modules/meta.md](modules/meta.md).
+
+**Lock parcial dos perfis**: `lock_profile` sela somente o conjunto sensível em `data/real-profiles/<ulid>.lock.aes` (TAR cifrado PWM2) e remove esses arquivos do diretório; o perfil continua no disco com prefs, histórico e caches. Um journal `. <ulid>.lock-journal.json` cobre interrupção entre empacotar e remover o plaintext; no unlock, plaintext regenerado pelo Firefox é movido para `backups/lock-conflicts/` antes de restaurar o pacote (o pacote vence, sem merge silencioso). Não há compatibilidade com o `.aes` antigo de perfil inteiro.
 
 Reconciliação: mutações alteram o DB e marcam `reconcile_pending`; `converge_state()` planeja o diff desejado↔real e aplica até estado estacionário. Detalhes em [state-machines.md](state-machines.md#máquina-de-convergência).
 
@@ -50,6 +55,7 @@ Reconciliação: mutações alteram o DB e marcam `reconcile_pending`; `converge
 2. **Uso de perfil detectado em execução** — `profiles_io.is_profile_in_use()`: varredura de `/proc/*/cmdline` por `--profile <dir>` (cache TTL 2 s) → teste `flock` em `.parentlock` → `lsof +D` opcional. Perfis em uso recebem status `pending`, não bloqueio.
 3. **Guarda de escrita em stores externos do host** — `external.assert_writable(path)`: em instância sandbox (`PWM_EXTERNAL_HOME` declarado), toda escrita fora de `DATA_DIR`/home declarada levanta `HostStoreBlockedError`. Escapes: autorização pelo caminho, jamais pelo env fino.
 4. **Segurança de conteúdo**: ver [workflows.md](workflows.md#autenticação-e-desbloqueio) e [runtime.md](runtime.md).
+5. **Selo parcial do perfil real**: `lock_profile` sela apenas `profiles_io.sensitive_entries` em `.lock.aes` com TAR + PWM2 e journal atômico; o diretório permanece e nunca é apagado. `unlock_profile` restaura o pacote e move qualquer plaintext recriado pelo Firefox para `backups/lock-conflicts/` (o pacote selado vence; conflito fica registrado em `runtime_state.lock_conflicts`). Scripts (`user.js`) continuam aplicáveis a perfis selados.
 
 ## Pilha de segurança
 
@@ -86,9 +92,10 @@ Referência completa: [runtime.md](runtime.md).
 
 - **Ordenação determinística**: todas as listagens voltam ordenadas por nome em `casefold` (personas, sites, scripts, add-ons, pendências).
 - **Atomicidade de escrita** (`chmod 0600` nos artefatos sensíveis): `.aes.tmp → replace`, `catalog.json.pwm.tmp → replace`, `vault.json`, backups com `0600`.
-- **Idempotência**: `initialize_db` e migrações rodam em qualquer boot; `_import_sites_from_config` e `_sync_live_config` são idempotentes; `set_prefs`/`remove_prefs` retornam `False` em no-op.
+- **Idempotência**: `initialize_db` e migrações rodam em qualquer boot; `runtime_sync.sync_runtime_sites` e `_sync_live_config` são idempotentes; `set_prefs`/`remove_prefs` retornam `False` em no-op.
+- **Runtime profiles**: a página Perfis lê `config.json` (contagem/badges shared/Default) e extrai um PWA para um perfil novo vazio via `firefoxpwa profile create` sob `profile_ops`, movendo o mesmo `app_id` sem copiar dados; backup em `backups/runtime-profiles/`.
 - **Um aplicador por processo**: `--workers 1` é obrigatório (sessão e progresso de apply vivem em RAM/DB local).
-- **Workspace de referência de perfis**: `managed_profile_ids()` (ULIDs reais em `sites.profile_id`) para perfis reais, `managed_persona_ids()` para a cópia do gerenciador em `data/profiles/`.
+- **Workspace de referência de perfis**: `managed_profile_ids()` (ULIDs reais em `sites.profile_id`) para perfis reais, `managed_persona_ids()` para a cópia do gerenciador em `data/profiles/`. Perfis do runtime sem PWA no DB aparecem em `runtime_profiles.list_profiles()` por leitura direta do `config.json`; extração nunca copia dados e atualiza `sites.profile_id` sob `profile_ops`.
 
 ## Referências cruzadas
 

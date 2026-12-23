@@ -26,7 +26,7 @@ Diretório canônico da documentação técnica. Os planos de implementação pe
 | Grupo | Arquivos |
 |---|---|
 | Motor de convergência/segurança | `effective.md`, `session.md`, `crypto.md`, `vault.md`, `db.md`, `meta.md` |
-| Funções de domínio | `scripts.md`, `userjs.md`, `addons.md`, `sync.md` |
+| Funções de domínio | `scripts.md`, `userjs.md`, `addons.md`, `sync.md`, `runtime_sync.md`, `runtime_profiles.md` |
 | Arquivos/system files | `external.md`, `profiles.md`, `profiles_io.md`, `catalog.md`, `desktop.md`, `merge.md`, `policy.md`, `firefoxpwa.md`, `recovery.md` |
 | Infraestrutura | `config.md`, `oplock.md`, `logging_config.md`, `security.md` |
 | Adapter HTTP | `adapter.md` (lifespan, dependências, sessão) |

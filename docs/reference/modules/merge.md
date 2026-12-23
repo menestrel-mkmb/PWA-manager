@@ -2,12 +2,6 @@
 
 - **@purpose** Gerar a configuração completa de personas/sites a partir do DB e publicá-la no snapshot de rescue e no config vivo consumido pelo sync.
 
-## Constantes
-
-| Nome | Significado |
-|---|---|
-| `INSTALL_MODE_KEY` | chave em `runtime_state` (`pwm/db`) que ativa o modo instalação: `"install_mode"` |
-
 ## Funções
 
 ### `generate_config() -> dict[str, Any]`
@@ -15,7 +9,8 @@
 - **@purpose** derivar o dict de config completo do DB.
 - **@contract** inputs: —; outputs: dict `{"personas": {id: {"name", "sites": {app_id: {"name", "url", "icon"}}}}, "sites": {}}` com chaves ordenadas alfabeticamente em todos os níveis; errors: —; sideEffects: — (somente leitura; a escrita é do caller).
 - **@constraints**
-  - com o modo instalação ativo (`runtime_state[INSTALL_MODE_KEY].enabled`), TODAS as personas entram no resultado, ignorando o flag `enabled` do DB;
+  - somente personas reais habilitadas (`enabled = 1 AND id NOT IN ('all', 'temp-new')`) entram no resultado;
+  - sites sem persona não são incluídos no snapshot (são visão derivada "sem persona" da API/UI, sempre ativos);
   - dedup determinístico de site: duplicado fica na persona de menor `sort_order` (empate por `name`);
   - sem personas → `{"personas": {}, "sites": {}}`;
   - ordenação recursiva garantida por `json.dumps(sort_keys=True)` + reparse — diffs manuais sempre possíveis.

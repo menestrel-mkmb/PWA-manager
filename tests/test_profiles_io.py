@@ -104,7 +104,7 @@ def test_clear_scanner_cache_rescans(app_env, monkeypatch):
 
 def test_archive_and_profile_paths(app_env):
     assert profiles_io.profile_path("P1").name == "P1"
-    assert profiles_io.archive_path("P1").name == "P1.aes"
+    assert profiles_io.archive_path("P1").name == "P1.lock.aes"
 
 
 # ------------------------------------------------------------------ Fase 9: F4

@@ -451,3 +451,25 @@ def test_dialog_refusal_detected(app_env, monkeypatch):
     st = addons.install_status(ADDON_ID)
     assert OTHER not in st["pending"]["dialog"]
     assert addons.get_state(OTHER, ADDON_ID)["state"] == "cancelled"
+
+
+def test_install_modes_allowed_while_profile_in_use(app_env, monkeypatch):
+    """Instalar pelo Gecko (diálogo/policy) não exige PWA fechado."""
+    _make_profile_dir(OTHER, with_xpi=True)
+    _write_policies({"policies": {}})
+    monkeypatch.setattr(profiles_io, "is_profile_in_use", lambda *a, **k: True)
+    monkeypatch.setattr(addons, "_launch_site", lambda sid, url: "launch")
+    monkeypatch.setattr(
+        addons,
+        "_site_of_profile",
+        lambda pid: ("01SITE", {"config": {"start_url": "https://x/"}}),
+    )
+
+    out = addons.launch_dialog_install(OTHER, ADDON_ID)
+    assert out["profile_id"] == OTHER and out["via"] == "launch"
+    policy_state = addons.install_silent(ADDON_ID, [OTHER])
+    assert policy_state["policy"] == "added"
+    assert OTHER in policy_state["targets"]
+    # escrita direta no perfil continua exigindo fechado
+    with pytest.raises(addons.AddonError, match="is in use"):
+        addons.guard_profile(OTHER)

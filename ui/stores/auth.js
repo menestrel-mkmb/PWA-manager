@@ -115,9 +115,11 @@ export const useAuthStore = defineStore("auth", () => {
         } else {
             state.value = "dashboard";
             // v4: o modal de renovação pediu re-login; o usuário volta para
-            // a aba Segurança e recomeça a troca com um backup fresco.
+            // Configuração → Trocar senhas e recomeça com um backup fresco.
             if (returnToSecurity.value) {
-                useDashboardStore().mainTab = "seguranca";
+                const dash = useDashboardStore();
+                dash.mainTab = "config";
+                dash.selectConfigPage("senhas");
                 returnToSecurity.value = false;
             }
         }

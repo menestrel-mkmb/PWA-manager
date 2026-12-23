@@ -225,3 +225,47 @@ def test_remove_prefs_ignores_parenthesis_inside_string(user_js):
     assert remove_prefs(user_js, {"a"}) is True
     assert "a" not in parse_prefs(user_js)
     assert parse_prefs(user_js)["keep"] == "x)"
+
+
+def test_set_prefs_escapes_key_with_quotes_and_remove(user_js):
+    key = 'pref"quoted\\key'
+    assert set_prefs(user_js, {key: "value"}) is True
+    assert parse_prefs(user_js)[key] == "value"
+    assert status_prefs(user_js, {key: "value"}) == STATUS_APPLIED
+    assert remove_prefs(user_js, {key}) is True
+    assert key not in parse_prefs(user_js)
+
+
+def test_set_prefs_backup_collision_in_same_second(app_env, tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    from pwm import profiles
+
+    fixed = datetime(2026, 10, 8, 12, 0, 0, tzinfo=UTC)
+
+    class FakeDT(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed
+
+    monkeypatch.setattr(profiles, "datetime", FakeDT)
+    p = tmp_path / "profile" / "user.js"
+    p.parent.mkdir()
+    p.write_text('user_pref("a", 1);\n')
+    assert set_prefs(p, {"a": 2}) is True
+    assert set_prefs(p, {"a": 3}) is True
+    backups = sorted(p.parent.glob(".backups/user.js.*"))
+    assert [b.name for b in backups] == [
+        "user.js.20261008_120000",
+        "user.js.20261008_120000-1",
+    ]
+
+
+def test_edit_tolerates_parentheses_in_js_comments(user_js):
+    user_js.write_text(
+        '// comentario (aberto\n'
+        'user_pref("a", 1);\n'
+        '/* fechado ) */\n'
+    )
+    assert set_prefs(user_js, {"b": 2}) is True
+    assert parse_prefs(user_js) == {"a": 1, "b": 2}

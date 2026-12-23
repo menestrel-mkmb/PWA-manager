@@ -1,25 +1,25 @@
 # Modelo de dados
 
-Contratos de persistência. Fontes: `pwm/db.py`, `pwm/config.py`, `pwm/external.py`, `pwm/vault.py`, `pwm/addons.py`.
+Contratos de persistência. Fontes: `pwm/db.py`, `pwm/config.py`, `pwm/external.py`, `pwm/vault.py`, `pwm/addons.py`, `pwm/runtime_sync.py`, `pwm/runtime_profiles.py`.
 
 ## Banco SQLite — `data/persona_manager.db`
 
 **Driver (Fase 2/v2)**: DB em repouso é **SQLCipher** (`sqlcipher3-wheels`); `db_key = HKDF(vault_key, info="pwm-db")` vive só na RAM (unlock/lock). Header do arquivo nunca é `SQLite format 3\x00`. Base plaintext é a superfície de TRANSIÇÃO (pré-F2.1): abre sem chave; migração idempotente corre no primeiro unlock (`db.migrate_db_to_cipher`, `vault.mode = "db_migration"` — receita `sqlcipher_export`; `user_version` reposto manualmente).
 
-Conexão (`pwm/db.py`): `sqlite3.Row`/`cipher3.Row` (Row do próprio driver), autocommit (`isolation_level=None`), `PRAGMA journal_mode=WAL`, `PRAGMA foreign_keys=ON`, `PRAGMA busy_timeout=5000`. `SCHEMA_VERSION = 2`; migrações idempotentes aplicadas por `initialize_db()` (cipher sem chave → `DatabaseLockedError` → FS-mode adiada ao unlock). Arquivo ausente COM chave na RAM nasce CIPHER direto (init novo).
+Conexão (`pwm/db.py`): `sqlite3.Row`/`cipher3.Row` (Row do próprio driver), autocommit (`isolation_level=None`), `PRAGMA journal_mode=WAL`, `PRAGMA foreign_keys=ON`, `PRAGMA busy_timeout=5000`. `SCHEMA_VERSION = 4`; migrações idempotentes aplicadas por `initialize_db()` (cipher sem chave → `DatabaseLockedError` → FS-mode adiada ao unlock). Arquivo ausente COM chave na RAM nasce CIPHER direto (init novo).
 
 ### v1 — `SCHEMA_SQL`
 
 #### `personas`
 | Coluna | Tipo | Restrições |
 |---|---|---|
-| `id` | TEXT | PRIMARY KEY; `uuid4().hex[:8]` ou `all` |
+| `id` | TEXT | PRIMARY KEY; `uuid4().hex[:8]` (nunca `all`/`temp-new`/`unassigned`) |
 | `name` | TEXT | NOT NULL |
-| `enabled` | BOOLEAN | DEFAULT 0; `all` nasce com 1 |
+| `enabled` | BOOLEAN | DEFAULT 0 |
 | `sort_order` | INTEGER | DEFAULT 0 |
 | `created_at` / `updated_at` | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP |
 
-Linhas especiais criadas apenas por `_import_sites_from_config` (`adapter/routes/system.py`): **`all`** (balde de não-atribuídos; recebe todo site quando habilitada) e **`temp-new`** (criada se existem órfãos e `all` está desabilitada).
+Não existem linhas sintéticas: a migração v4 remove `all`/`temp-new` e seus vínculos; o código ignora esses ids legados e o reservado `unassigned` (`NOT IN ('all', 'temp-new', 'unassigned')`). A API deriva duas visões sem linha no DB: `all` (todos os sites detectados) e `unassigned` (sites sem vínculo real) — nunca são gravadas no DB.
 
 #### `sites`
 | Coluna | Tipo | Restrições |
@@ -33,7 +33,7 @@ Linhas especiais criadas apenas por `_import_sites_from_config` (`adapter/routes
 | `last_seen` | TIMESTAMP | NULL |
 | `created_at` | TIMESTAMP | DEFAULT CURRENT_TIMESTAMP |
 
-Escritores: `_import_sites_from_config` (UPSERT, `source='imported'`), `rebuild_db_from_snapshot` (`source='imported'`); remoção por `resolve_stale_forget` e `resolve_real_missing_forget`.
+Escritores: `runtime_sync.sync_runtime_sites` (UPSERT de novos/alterados, `source='imported'`; remoção externa apaga `sites`/`persona_sites`/`desktop_files` e registra evento), `rebuild_db_from_snapshot` (`source='imported'`), `resolve_real_missing_forget`; `sites.profile_id` também é atualizado pela extração de perfil dedicado (`runtime_profiles.extract_site_profile`).
 
 #### `persona_sites` (n:n)
 | Coluna | Referência |
@@ -61,7 +61,11 @@ Escritores: `_import_sites_from_config` (UPSERT, `source='imported'`), `rebuild_
 
 Upsert idempotente em `toggle_visibility`; lido por `detect_visibility_drift`/`reapply_visibility`.
 
-### v2 — migração
+### v2–v4 — migrações
+
+- **v2**: tabela `scripts` (seeds `seed-permissoes`, `seed-cache-50mb`).
+- **v3**: traduz títulos/descrições dos seeds para en-US.
+- **v4**: remove `persona_sites` e `personas` de ids sintéticos `all`/`temp-new` (a visão "sem persona" passa a ser derivada e os sites sem persona ficam sempre ativos).
 
 #### `scripts`
 | Coluna | Tipo | Restrições |
@@ -96,7 +100,9 @@ Duas famílias de identificador compartilham `data/profiles/`: `managed_persona_
 |---|---|---|
 | `jwt_secret` | Segredo HS256 (base64 de 32 B aleatórios) | `security.get_jwt_secret()` |
 | `crypto_salt` | Legada — migrada para `vault.json` por `_migrate_from_db()` | `vault.py` |
-| `install_mode` | `{enabled: bool}` / estado ativo | `effective.set_install_mode` (via POST `/settings/install-mode`) |
+| `addon_install` | `{mode: "dialog"\|"silent", consent: bool}` — modo global de instalação de add-ons; `silent` exige `consent=true` | `addons.set_addon_install_settings` (via POST `/settings/addon-install`) |
+| `runtime_sync_events` | `{items: [...]}` — histórico recente (máx. 30) de adições/remoções detectadas no runtime, com `resolved` para reinstalados | `runtime_sync.save_events` |
+| `lock_conflicts` | `{items: [...]}` — últimos conflitos de desbloqueio (plaintext regenerado movido para `backups/lock-conflicts/`) | `session._record_lock_conflict` |
 | `reconcile_pending` | Flag de reconciliação pendente | `effective.set_reconcile_pending` |
 | `apply_progress` | Marcador de progresso `{running, current, total, message}` | `_start_apply_marker`/`_tick`/`_finish` |
 | `last_apply` | Relatório convergido `{ts, ok, locked, unlocked, hidden, shown, pending, failed, rounds}` | `converge_state`/`apply_state` |
@@ -114,9 +120,11 @@ Raiz `DATA_DIR` (`PWM_DATA_DIR`, default `<repo>/data` ou `~/.local/share/pwa-ma
 | `persona_manager.db` | Banco (ver acima) | `db.py` |
 | `vault.json` | salt + iterações do cofre (chmod 600) | `vault.py` |
 | `key-sentinel.aes` | Sentinela (`pwm-sentinel-v1`) | `vault.py` |
-| `profiles/*.aes` + `profiles/<id>/` | Arquivos cifrados e diretórios decifrados | `session.py` |
-| `real-profiles/*.aes` | Arquivos cifrados de perfis reais (`REAL_ARCHIVE_DIR`) | `session.py` |
-| `backups/` | `persona_manager.<ts>.db` (cipher F2.3), `backups/*.aes` (orphan archive), `addon-store/<pid>/<aid>/<ts>/` + selo `<ts>.tar.aes` (v3 D11) | `db.py`, `sync.py`, `addons.py`, `meta.py` |
+| `profiles/*.aes` + `profiles/<id>/` | Cópias gerenciadas: arquivo cifrado ↔ diretório decifrado | `session.py` |
+| `real-profiles/<id>.lock.aes` | Pacote selado só dos dados sensíveis do perfil real (`REAL_ARCHIVE_DIR`); o diretório do perfil permanece com prefs/histórico/caches | `session.py`, `profiles_io.py` |
+| `backups/lock-conflicts/<id>/` | Plaintext sensível regenerado durante o selo, movido em conflito de desbloqueio | `session.py` |
+| `backups/runtime-profiles/` | Snapshots do `config.json` do runtime antes de extrair um PWA para perfil dedicado | `runtime_profiles.py` |
+| `backups/` | `persona_manager.<ts>.db` (cipher F2.3), `backups/*.aes` (orphan archive), `addon-store/<pid>/<aid>/<ts>/` + selo `<ts>.tar.aes` (v3 D11), `lock-conflicts/<id>/<ts>/` (plaintext recriado durante unlock), `runtime-profiles/<app_id>-<ts>.json` (snapshot de extrações) | `db.py`, `sync.py`, `addons.py`, `meta.py`, `session.py`, `runtime_profiles.py` |
 | `config.complete.json` / `config.last_valid.json` | Snapshot derivado / último válido — **selados PWM2 no lock** (v3: `pwm/meta.py`) | `merge.py` |
 | `scripts.json` | `scripts.json` dentro do bundle de resgate (export) | `vault.export_bundle` |
 | `addon-envelopes/<addon-id>.json` | Envelope de config persistido — **selado no lock** (v3) | `addons.persist_envelope` |
@@ -133,7 +141,7 @@ Fora de `DATA_DIR` (stores host, protegidos por `external.assert_writable`):
 
 | Caminho (default) | Papel |
 |---|---|
-| `~/.local/share/firefoxpwa/` | config do runtime, `profiles/<ulid>/`, `template/*.template`, `runtime/distribution/policies.json` |
+| `~/.local/share/firefoxpwa/` | `config.json` (catálogo `profiles`/`sites`; fonte da verdade dos PWAs instalados e dos perfis do runtime), `profiles/<ulid>/`, `template/*.template`, `runtime/distribution/policies.json` |
 | `~/.local/share/applications/FFPWA-*.desktop` | Launchers (→`.deskcrypt` quando oculto, chmod 0600) |
 | `~/.config/pwa-manager/config.json` | Config viva (`LIVE_CONFIG_PATH`) |
 | `~/.var/app/org.mozilla.firefox/...` | Fallback Flatpak, apenas com raiz default |
@@ -141,7 +149,8 @@ Fora de `DATA_DIR` (stores host, protegidos por `external.assert_writable`):
 ## Identidades e navegação de arquivos
 
 - `.aes` — arquivo cifrado PWM2 (header 33 B: `PWM2|v|salt|nonce`; tamanho do `.aes` = clear + 49 B).
+- `.lock.aes` — pacote TAR cifrado PWM2 apenas com os dados sensíveis do profile real (lock parcial); o diretório do profile nunca é removido.
 - `FFPWA-<app_id>.desktop` — launcher gerado pelo firefoxpwa; `.deskcrypt` = oculto.
 - `storage/default/moz-extension+++<UUID>/idb/*.sqlite` — store IndexedDB de add-on; sufixo `^userContextId=4294967295`, `user_version=416`.
-- `data/addon-envelopes/` — envelope `pwm-addon-storage` v1.
+- `data/addon-envelopes/` — envelope `pwm-addon-storage` v2 (`keys` = `storage.local`, `sync_keys` = `storage.sync`, `skipped`); v1 continua aceito.
 - `data/backups/addon-store/...` — árvore bruta por perfil + `manifest.json` com sha256.

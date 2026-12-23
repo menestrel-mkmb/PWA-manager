@@ -1,7 +1,7 @@
 """Testes de integração: fluxo auth completo, SSE lock e key wiping."""
 import base64
 
-from db_helpers import init_db, make_profile
+from db_helpers import add_persona, add_site, assign, init_db, make_profile
 from httpx import ASGITransport, AsyncClient
 
 from adapter.dependencies import get_session_store
@@ -150,7 +150,60 @@ async def test_personas_after_unlock_200_empty(client):
     resp = await client.get("/api/personas")
 
     assert resp.status_code == 200
-    assert resp.json() == []
+    # Sem personas reais: só as duas visões derivadas (sem linha no DB).
+    assert resp.json() == [
+        {
+            "id": "all",
+            "name": "All",
+            "enabled": True,
+            "sort_order": 0,
+            "site_ids": [],
+        },
+        {
+            "id": "unassigned",
+            "name": "No Persona",
+            "enabled": True,
+            "sort_order": 1,
+            "site_ids": [],
+        },
+    ]
+
+
+async def test_personas_derived_all_and_unassigned_views(client):
+    """`all` traz TODOS os sites detectados; `unassigned` traz só os
+    pendentes/sem persona real."""
+    init_db()
+    add_persona("trab", "Trabalho", enabled=True, sort=1)
+    add_site("site-a", "A")
+    add_site("site-b", "B")
+    assign("trab", "site-a")
+    await _login(client)
+    await client.post("/api/auth/unlock", json={"aes_key_b64": KEY_B64})
+
+    resp = await client.get("/api/personas")
+
+    assert resp.status_code == 200
+    by_id = {p["id"]: p for p in resp.json()}
+    assert set(by_id) == {"trab", "all", "unassigned"}
+    assert by_id["trab"]["site_ids"] == ["site-a"]
+    assert by_id["all"]["site_ids"] == ["site-a", "site-b"]
+    assert by_id["unassigned"]["site_ids"] == ["site-b"]
+
+
+async def test_derived_persona_views_are_read_only(client):
+    init_db()
+    await _login(client)
+    await client.post("/api/auth/unlock", json={"aes_key_b64": KEY_B64})
+
+    for pid in ("all", "unassigned"):
+        for path, body in (
+            (f"/api/personas/{pid}/rename", {"name": "X"}),
+            (f"/api/personas/{pid}/delete", None),
+            (f"/api/personas/{pid}/sites", {"site_ids": []}),
+            (f"/api/personas/{pid}/toggle", None),
+        ):
+            resp = await client.post(path, json=body)
+            assert resp.status_code == 400, f"{path}: {resp.status_code}"
 
 
 # ------------------------------------------------------------------ CORS
@@ -242,10 +295,10 @@ async def test_full_flow_login_unlock_lock_wipes_and_revokes(client, api_env):
     # 6. Cookie invalidado no stream + acesso negado
     assert (await client.get("/api/personas")).status_code == 401
 
-    # 7. Artefatos do core: .aes dos profiles reais + menu oculto
-    assert (api_env / "real-profiles" / "pa.aes").exists()
-    assert (api_env / "real-profiles" / "pb.aes").exists()
-    assert not profiles_io.profile_path("pa").exists()
+    # 7. Artefatos do core: pacotes selados dos profiles reais + menu oculto
+    assert profiles_io.archive_path("pa").exists()
+    assert profiles_io.archive_path("pb").exists()
+    assert profiles_io.profile_path("pa").is_dir()
     assert (APPS_DIR / "FFPWA-pa.deskcrypt").exists()
     assert not (APPS_DIR / "FFPWA-pa.desktop").exists()
 
@@ -372,7 +425,7 @@ async def test_unlock_wrong_key_sentinel_pins_db_401(client):
 async def test_unlock_wrong_key_with_archives_401_kept(client):
     """Chave divergente com `.aes` existentes: 401 (sem regressão — plano
     v1 §4.3: existe algo a proteger, sentinela não é órfã)."""
-    from pwm.config import REAL_ARCHIVE_DIR
+    from pwm import profiles_io
     from pwm.crypto import encrypt_profile
     from pwm.vault import sentinel_exists
 
@@ -383,8 +436,9 @@ async def test_unlock_wrong_key_with_archives_401_kept(client):
     assert r.status_code == 204
 
     # `.aes` cifrado com password = chave de 32 B (mesma mecânica do sentinel)
-    REAL_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
-    encrypt_profile(b"payload", base64.b64decode(KEY_B64), REAL_ARCHIVE_DIR / "x.aes")
+    p = profiles_io.archive_path("x")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    encrypt_profile(b"payload", base64.b64decode(KEY_B64), p)
 
     wrong = base64.b64encode(b"\x02" * 32).decode()
     await _login(client)
@@ -433,11 +487,12 @@ async def test_one_password_flow_login_derives_unlocks(client, api_env):
 
 
 def _write_archive(key: bytes, payload: bytes = b"perfil ja cifrado") -> None:
-    from pwm import config
+    from pwm import profiles_io
     from pwm.crypto import encrypt_profile
 
-    config.REAL_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
-    encrypt_profile(payload, key, config.REAL_ARCHIVE_DIR / "P1.aes")
+    p = profiles_io.archive_path("P1")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    encrypt_profile(payload, key, p)
 
 
 async def test_confirmed_unlock_rejected_when_key_opens_no_archive(client):

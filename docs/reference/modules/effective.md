@@ -1,12 +1,12 @@
 # pwm/effective
 
-- **@purpose** Estado efetivo do sistema — calcula quais sites/profiles devem estar ativos (OU sobre personas habilitadas; `all` entra como balde de não-atribuídos), planeja e aplica a reconciliação (criptografia de profiles + visibilidade `.desktop`), gerencia pendências de apps em uso e o progresso durável do apply.
+- **@purpose** Estado efetivo do sistema — calcula quais sites/profiles devem estar ativos (site sem persona é sempre ativo; com vínculo, ativo se qualquer persona habilitada o contém), planeja e aplica a reconciliação (selo parcial/restauração de profiles + visibilidade `.desktop`), gerencia pendências de apps em uso e o progresso durável do apply.
 
 ## Constantes exportadas
 
-### `INSTALL_MODE_KEY` / `RECONCILE_KEY` / `APPLY_PROGRESS_KEY` / `LAST_APPLY_KEY` / `APPLY_GEN_KEY` / `PENDING_KEY`
+### `RECONCILE_KEY` / `APPLY_PROGRESS_KEY` / `LAST_APPLY_KEY` / `APPLY_GEN_KEY` / `PENDING_KEY`
 
-- **@purpose** Chaves fixas usadas em `runtime_state` (via `pwm.db`) para: modo instalação, bandeira de reconciliação, marcador de progresso do apply, relatório do último apply, geração monotônica de mutações e lista de pendências em uso.
+- **@purpose** Chaves fixas usadas em `runtime_state` (via `pwm.db`) para: bandeira de reconciliação, marcador de progresso do apply, relatório do último apply, geração monotônica de mutações e lista de pendências em uso.
 - **@contract** outputs: `str` — identificadores estáveis de runtime_state.
 
 ## Estado e instruções do plano
@@ -14,7 +14,7 @@
 ### `class EffectiveState` (frozen dataclass)
 
 - **@purpose** Snapshot imutável do estado efetivo calculado: quais sites/profiles devem estar ativos/inativos + maps de apoio.
-- **@contract** outputs: campos seriados `active_sites`, `inactive_sites`, `active_profiles`, `inactive_profiles` (todos `frozenset[str]`), `install_mode` (`bool`), `site_profiles` (`dict[str, str]`: app_id → profile_id, `""` quando site sem profile), `site_names` (`dict[str, str]`: app_id → nome amigável).
+- **@contract** outputs: campos seriados `active_sites`, `inactive_sites`, `active_profiles`, `inactive_profiles` (todos `frozenset[str]`), `site_profiles` (`dict[str, str]`: app_id → profile_id, `""` quando site sem profile), `site_names` (`dict[str, str]`: app_id → nome amigável).
 - **@constraints** Fixo após computação (`frozen`); `site_profiles`/`site_names` usam default `dict()` vazio, cobertos pelo factory `compute_effective_state`.
 
 ### `class ActionPlan` (dataclass)
@@ -28,11 +28,6 @@
 - **@contract** outputs: listas de ids `locked`, `unlocked`, `hidden`, `shown` (`list[str]`), listas de dicts `pending`/`failed` (`{"id": ..., "reason"/"error": ..., [label/apps]}`), `rounds` (`int`, default 1 — nº de rodadas executadas por `converge_state`).
 
 ## Leitura e sinalização de estado
-
-### `install_mode_active() -> bool`
-
-- **@purpose** Indica se o modo instalação está habilitado (chave `install_mode` com `enabled=true`).
-- **@contract** outputs: `bool` — `False` quando a chave não existe ou não está marcada.
 
 ### `apply_generation() -> int`
 
@@ -51,7 +46,7 @@
 - **@purpose** Marca a bandeira de reconciliação pendente (`reconcile_pending` em runtime_state) e, quando `pending=True`, também bumpa a geração de mutações.
 - **@contract** inputs: estado da bandeira; outputs: `None`; errors: os de `set_runtime_state`.
 - **@sideEffects** Escritas em runtime_state; quando `pending=True`, bump de geração.
-- **@constraints** É o ponto único de bump de geração: todo endpoint de mutação (toggle, salvar sites, install-mode, boot) passa por aqui; limpar a bandeira (`pending=False`) NÃO bumpa.
+- **@constraints** É o ponto único de bump de geração: todo endpoint de mutação (toggle, salvar sites, boot) passa por aqui; limpar a bandeira (`pending=False`) NÃO bumpa.
 
 ### `reconcile_pending() -> bool`
 
@@ -82,9 +77,9 @@
 
 ### `compute_effective_state() -> EffectiveState`
 
-- **@purpose** Calcula o estado efetivo: sites ativos pela união de personas habilitadas (excluindo `all` do OU ativo, mas atuando como balde para sites cuja ÚNICA persona é `all` enquanto `all` estiver habilitada) e profiles derivados dos sites.
+- **@purpose** Calcula o estado efetivo: sites sem vínculo real com persona são ativos; com vínculo, ativo se a união das personas habilitadas (ignorando ids sintéticos legados `all`/`temp-new`) o contém; profiles derivados dos sites.
 - **@contract** inputs: nada — lê o DB interno (`sites`, `persona_sites`, `personas`); outputs: `EffectiveState` preenchido; errors: erros de DB propagam.
-- **@constraints** Em install mode (`install_mode=True`), TODOS os sites do catálogo são ativos e, consequentemente, todos os seus profiles. Fora do modo instalação: um site está ativo se QUALQUER persona habilitada (≠ `all`) o contém; um site cuja ÚNICA persona é `all` permanece ativo enquanto a persona `all` estiver habilitada — é o destino dos sites instalados fora do manager. `active_profiles` cobre profiles de sites ativos; `inactive_profiles` são os exclusivos de sites inativos (nunca um profile que também atende um site ativo).
+- **@constraints** Um site sem nenhum vínculo real (`persona_sites` com persona real inexistente) é sempre ativo; com vínculo, ativo se qualquer persona habilitada o contém. `active_profiles` cobre profiles de sites ativos; `inactive_profiles` são os exclusivos de sites inativos (nunca um profile que também atende um site ativo).
 
 ### `plan_actions(state: EffectiveState) -> ActionPlan`
 
@@ -141,8 +136,8 @@
 ### `effective_view() -> dict`
 
 - **@purpose** Snapshot consolidado para a aba Resultante: lista de sites com inferência de personas, pendências de cripto/descripto com nomes humanos e resumo numérico.
-- **@contract** outputs: `dict` com `{"install_mode": bool, "sites": list[dict], "pending_encrypt": list[dict], "pending_decrypt": list[dict], "summary": dict, "last_apply": dict | None}`.
-- **@contract sites[i]** cada item tem `{"app_id", "name", "url", "profile_id", "profile_state", "active", "personas": list[str], "orphan": bool}` — `profile_state` é um dos `"decrypted" | "encrypted" | "both" | "missing"` conforme o filesystem; `orphan=True` quando o site tem apenas a persona `all` (badge "sem persona"); lista ordenada por `name` (casefold).
+- **@contract** outputs: `dict` com `{"sites": list[dict], "pending_encrypt": list[dict], "pending_decrypt": list[dict], "summary": dict, "last_apply": dict | None}`.
+- **@contract sites[i]** cada item tem `{"app_id", "name", "url", "profile_id", "profile_state", "active", "personas": list[str], "orphan": bool}` — `profile_state` é um dos `"decrypted" | "encrypted" | "both" | "missing"` conforme o filesystem; `orphan=True` quando o site não tem vínculo com persona real (badge "sem persona"); lista ordenada por `name` (casefold).
 - **@contract pending_encrypt[i]** `{"profile_id", "label", "apps", "in_use": bool, "reason"}` — `in_use` marca perfil aberto que aceita "Tentar novamente"/"Fechar"/"Forçar fechar"; `reason` herda da pendência registrada quando existir.
 - **@contract pending_decrypt[i]** `{"profile_id", "label", "apps"}` — metadados do perfil, sem `in_use`/`reason` (descripto nunca é bloqueada por uso).
 - **@contract summary** `{"sites_total", "active", "inactive", "profiles_unicos", "decrypted", "encrypted", "both", "missing", "pending_encrypt", "pending_decrypt", "conflicts", "failed_last"}` — `conflicts` conta pendências de criptografia com `in_use=True`; `failed_last` é o nº de falhas de `last_apply`.

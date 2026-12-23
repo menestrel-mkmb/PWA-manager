@@ -1,8 +1,10 @@
+import json
 import shutil
 import tarfile
 import time
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from pwm import vault
@@ -292,9 +294,9 @@ def restore_all(vault_key: bytes, *, ops_timeout: float | None = None) -> dict:
 
     results: dict[str, list] = {"restored": [], "failed": []}
 
-    real_ids: list[str] = []
-    if config.REAL_ARCHIVE_DIR.exists():
-        real_ids = sorted(p.stem for p in config.REAL_ARCHIVE_DIR.glob("*.aes"))
+    from pwm import profiles_io
+
+    real_ids: list[str] = profiles_io.archive_ids(config.REAL_ARCHIVE_DIR)
     for pid in real_ids:
         try:
             unlock_profile(pid, vault_key, ops_timeout=ops_timeout)
@@ -413,6 +415,147 @@ def get_session_salt() -> bytes:
 # ------------------------------------------------------------------
 
 
+def _sensitive_snapshot(profile_dir: Path) -> tuple[tuple[int, int], int]:
+    """`((nº arquivos/symlinks, bytes), carimbo mtime)` dos dados sensíveis."""
+    from pwm import profiles_io
+
+    count = 0
+    size = 0
+    stamp = 0
+    for f in profiles_io.sensitive_file_paths(profile_dir):
+        if not (f.is_file() or f.is_symlink()):
+            continue
+        st = f.lstat()
+        count += 1
+        stamp = (stamp + st.st_mtime_ns) % (1 << 63)
+        if not f.is_symlink():
+            size += st.st_size
+    return (count, size), stamp
+
+
+def _pack_sensitive_to(profile_dir: Path, dest_tar: Path) -> None:
+    from pwm import profiles_io
+
+    with tarfile.open(dest_tar, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        for f in profiles_io.sensitive_file_paths(profile_dir):
+            if f.is_file() or f.is_symlink():
+                tar.add(f, arcname=str(f.relative_to(profile_dir)), recursive=False)
+
+
+def _journal_path(profile_id: str) -> Path:
+    from pwm import profiles_io
+
+    return profiles_io.archive_path(profile_id).with_name(
+        f".{profile_id}.lock-journal.json"
+    )
+
+
+def _write_journal(profile_id: str) -> None:
+    path = _journal_path(profile_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({"phase": "deleting", "profile": profile_id}))
+    tmp.replace(path)
+
+
+def _clear_journal(profile_id: str) -> None:
+    _journal_path(profile_id).unlink(missing_ok=True)
+
+
+def _recover_lock_journal(profile_id: str) -> None:
+    """Conclui lock interrompido após o pacote já verificado existir."""
+    from pwm import profiles_io
+
+    journal = _journal_path(profile_id)
+    if not journal.exists():
+        return
+    archive = profiles_io.archive_path(profile_id)
+    if archive.exists():
+        profile_dir = profiles_io.profile_path(profile_id)
+        if profile_dir.is_dir():
+            profiles_io.remove_sensitive_data(profile_dir)
+        log.warning("Lock journal recovered for %s (cleanup completed)", profile_id)
+    journal.unlink(missing_ok=True)
+
+
+def _conflict_backup_dir(profile_id: str) -> Path:
+    from pwm import config
+
+    root = config.BACKUP_DIR / "lock-conflicts"
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    dest = root / f"{profile_id}-{ts}"
+    n = 0
+    while dest.exists():
+        n += 1
+        dest = root / f"{profile_id}-{ts}-{n}"
+    dest.mkdir(parents=True, mode=0o700)
+    return dest
+
+
+def _backup_sensitive_entries(profile_dir: Path, profile_id: str) -> tuple[Path, list[str]]:
+    from pwm import profiles_io
+
+    entries = profiles_io.sensitive_entries(profile_dir)
+    backup = _conflict_backup_dir(profile_id)
+    moved: list[str] = []
+    for entry in entries:
+        rel = entry.relative_to(profile_dir)
+        dst = backup / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(entry), str(dst))
+        moved.append(str(rel))
+    return backup, moved
+
+
+def _record_lock_conflict(
+    profile_id: str, backup: Path, moved: list[str], restored_files: int
+) -> None:
+    """Registra conflito (runtime_state) para aviso visível — nunca silencioso."""
+    info = {
+        "profile_id": profile_id,
+        "backup": str(backup),
+        "moved": moved,
+        "moved_files": len(moved),
+        "restored_files": restored_files,
+        "ts": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+    log.warning(
+        "Lock conflict for %s: %d plaintext entr(y/ies) moved to %s; "
+        "sealed package restored (%d file(s))",
+        profile_id, len(moved), backup, restored_files,
+    )
+    try:
+        from pwm.db import get_runtime_state, set_runtime_state
+
+        state = get_runtime_state("lock_conflicts") or {}
+        items = list(state.get("items", []))
+        items.append(info)
+        set_runtime_state("lock_conflicts", {"items": items[-20:]})
+    except Exception as e:  # noqa: BLE001 — aviso é best-effort
+        log.warning("Could not persist lock conflict record: %s", e)
+
+
+def quarantine_plain_sensitive(profile_id: str) -> Path:
+    """Move dados sensíveis planos para backup (pacote selado permanece)."""
+    from pwm import external, profiles_io
+
+    external.assert_writable(profiles_io.REAL_PROFILES_DIR)
+    with profile_ops():
+        if profiles_io.is_profile_in_use(profile_id):
+            raise PermissionError(
+                f"Profile {profile_id} in use: close the app before resolving"
+            )
+        src = profiles_io.profile_path(profile_id)
+        if src.is_dir() and profiles_io.has_sensitive_data(src):
+            backup, moved = _backup_sensitive_entries(src, profile_id)
+            _record_lock_conflict(profile_id, backup, moved, restored_files=0)
+        archive = profiles_io.archive_path(profile_id)
+        if not archive.exists():
+            raise FileNotFoundError(f"File {archive} not found")
+        return archive
+
+
 def lock_profile(
     profile_id: str,
     vault_key: bytes,
@@ -420,26 +563,19 @@ def lock_profile(
     *,
     ops_timeout: float | None = None,
 ) -> ProfileActionResult:
-    """Criptografa o profile real e remove o diretório.
+    """Sela apenas os dados sensíveis do profile real (lock parcial).
 
-    Se o profile estiver em uso e `force=False`, NÃO criptografa: retorna
-    status `pending` para entrar na lista de retry (decisão D4).
-
-    Fase 10 (F10-D1): se já existir `.aes` (dir + `.aes` = `real_pending_decrypt`),
-    NÃO sobrescreve — retorna `conflict` para resolução explícita. Sem isso, uma
-    pasta-fantasma do fallback podia apagar o archive real (perda de dados).
-
-    Fase 11 (F11-D1/D2): toda a operação roda sob `profile_ops()` (nada mais
-    mexe no mesmo profile) e o plaintext só é apagado DEPOIS de o `.aes` ter
-    sido escrito e conferido contra o manifesto do disco. `force=True` pula a
-    conferência (profile vivo muda durante o pack) e é explicitamente best-effort.
-
-    `ops_timeout`: watchdog das rotas interativas (Fase 3 do plano fix-abba).
+    O diretório do profile permanece (prefs/user.js/histórico/caches); só
+    cookies/logins/armazenamento web/extensões saem para o pacote
+    `.lock.aes`. Se já existe pacote e há dados sensíveis planos ⇒ conflict
+    (nunca sobrescreve nem faz merge). Journal cobre crash entre verificar o
+    pacote e apagar os originais.
     """
     from pwm import external, profiles_io
 
     external.assert_writable(profiles_io.REAL_PROFILES_DIR)  # ES-3
     with profile_ops(timeout=ops_timeout):
+        _recover_lock_journal(profile_id)
         src = profiles_io.profile_path(profile_id)
         if not src.is_dir():
             return ProfileActionResult("noop", profile_id, "no directory")
@@ -448,51 +584,52 @@ def lock_profile(
             log.warning("Lock deferred (in use): %s", profile_id)
             return ProfileActionResult("pending", profile_id, "in_use")
 
-        aes_path = profiles_io.archive_path(profile_id)
-        if aes_path.exists() and not force:
-            log.warning("Lock refused (archive exists): %s", profile_id)
-            return ProfileActionResult("conflict", profile_id, "archive_exists")
+        archive = profiles_io.archive_path(profile_id)
+        if archive.exists():
+            if profiles_io.has_sensitive_data(src):
+                log.warning("Lock refused (sealed package + plaintext): %s", profile_id)
+                return ProfileActionResult("conflict", profile_id, "archive_exists")
+            return ProfileActionResult("noop", profile_id, "already sealed")
 
-        aes_path.parent.mkdir(parents=True, exist_ok=True)
-        tar_tmp = aes_path.parent / f".pack-{profile_id}.tar"
-
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        tar_tmp = archive.parent / f".pack-{profile_id}.tar"
         started = time.monotonic()
         try:
-            before = _snapshot_dir(src)
-            before_pack = _pack_manifest(src) if not force else (0, 0)
+            before = _sensitive_snapshot(src)
             _log_pack_start("Packing", profile_id, before[0])
-            _pack_profile_to(src, tar_tmp)
-            after = _snapshot_dir(src)
-            if not force:
-                if before != after:
-                    raise ProfileIntegrityError(
-                        f"Profile {profile_id} changed during pack (in use?)"
-                    )
-                _verify_pack_file(tar_tmp, before_pack, profile_id)
-
-            encrypt_profile_from_file(tar_tmp, vault_key, aes_path)
-
-            # Última chance: se o Firefox abriu o perfil no meio da criptografia,
-            # o archive está defasado — descarta-o e preserva o plaintext.
-            if not force and _snapshot_dir(src) != before:
-                aes_path.unlink(missing_ok=True)
+            _pack_sensitive_to(src, tar_tmp)
+            after = _sensitive_snapshot(src)
+            if not force and before != after:
+                raise ProfileIntegrityError(
+                    f"Profile {profile_id} changed during pack (in use?)"
+                )
+            pack_manifest = _tar_manifest_from(tar_tmp)
+            if not force and pack_manifest != before[0]:
+                raise ProfileIntegrityError(
+                    f"Pack for {profile_id} is incomplete or inconsistent: "
+                    f"disk={before[0]} pack={pack_manifest}"
+                )
+            encrypt_profile_from_file(tar_tmp, vault_key, archive)
+            if not force and _sensitive_snapshot(src) != before:
+                archive.unlink(missing_ok=True)
                 raise ProfileIntegrityError(
                     f"Profile {profile_id} changed after encryption; archive discarded"
                 )
         finally:
             tar_tmp.unlink(missing_ok=True)
 
+        _write_journal(profile_id)
         try:
-            shutil.rmtree(src)
+            profiles_io.remove_sensitive_data(src)
         except OSError as e:
-            # Archive completo e conferido existe; sobra só a limpeza.
-            # Vira `conflict` para resolução explícita (F10-D1).
-            log.error("Failed to remove plaintext of %s: %s", profile_id, e)
+            log.error("Failed to remove sensitive plaintext of %s: %s", profile_id, e)
             return ProfileActionResult("conflict", profile_id, "cleanup_failed")
-
+        _clear_journal(profile_id)
         log.info(
-            "Real profile encrypted: %s (%.1f MB, %.1fs)",
-            profile_id, aes_path.stat().st_size / 1_000_000,
+            "Sensitive data sealed: %s (%d file(s), %.1f KB, %.1fs)",
+            profile_id,
+            before[0][0],
+            archive.stat().st_size / 1000,
             time.monotonic() - started,
         )
         return ProfileActionResult("locked", profile_id)
@@ -504,60 +641,67 @@ def unlock_profile(
     *,
     ops_timeout: float | None = None,
 ) -> ProfileActionResult:
-    """Descriptografa o profile real de volta ao diretório.
+    """Restaura os dados sensíveis do pacote `.lock.aes` no diretório.
 
-    Fase 11 (F11-D3): a extração acontece num diretório temporário e só é
-    promovida a diretório final se o conteúdo extraído bater com o manifesto do
-    blob; o `.aes` só é apagado depois disso. Extração incompleta nunca custa o
-    único archive.
-
-    `ops_timeout`: watchdog das rotas interativas (Fase 3 do plano fix-abba).
+    Se o Firefox recriou dados sensíveis enquanto o profile estava selado,
+    eles vão para `backups/lock-conflicts/` e o pacote selado vence; nunca
+    há merge/remoção silenciosa. O pacote só é apagado após restauração
+    conferida.
     """
     from pwm import external, profiles_io
 
     external.assert_writable(profiles_io.REAL_PROFILES_DIR)  # ES-3
     with profile_ops(timeout=ops_timeout):
-        aes_path = profiles_io.archive_path(profile_id)
-        if not aes_path.exists():
-            return ProfileActionResult("noop", profile_id, "no .aes file")
+        _recover_lock_journal(profile_id)
+        archive = profiles_io.archive_path(profile_id)
+        if not archive.exists():
+            return ProfileActionResult("noop", profile_id, "no .lock.aes file")
+        if profiles_io.is_profile_in_use(profile_id):
+            log.warning("Unlock deferred (in use): %s", profile_id)
+            return ProfileActionResult("pending", profile_id, "in_use")
 
         dest = profiles_io.profile_path(profile_id)
-        if dest.exists():
-            return ProfileActionResult("noop", profile_id, "destination already exists")
-
-        tmp = profiles_io.REAL_PROFILES_DIR / f".restore-{profile_id}"
-        plain_tar = profiles_io.REAL_PROFILES_DIR / f".unpack-{profile_id}.tar"
+        tmp = archive.parent / f".unlock-{profile_id}"
+        plain_tar = archive.parent / f".unlock-{profile_id}.tar"
         if tmp.exists():
             shutil.rmtree(tmp)
         started = time.monotonic()
         log.info(
-            "Extracting profile %s (%.1f MB)...",
-            profile_id, aes_path.stat().st_size / 1_000_000,
+            "Opening sealed package %s (%.1f KB)...",
+            profile_id, archive.stat().st_size / 1000,
         )
-        files = 0
         try:
-            decrypt_profile_to_file(aes_path, vault_key, plain_tar)
+            decrypt_profile_to_file(archive, vault_key, plain_tar)
             _unpack_profile_from(plain_tar, tmp)
             expected = _tar_manifest_from(plain_tar)
-            files = expected[0]
             got = _dir_manifest(tmp)
             if got != expected:
                 raise ProfileIntegrityError(
                     f"Restore for {profile_id} incomplete: archive={expected} disk={got}"
                 )
-            tmp.replace(dest)
+            restored_files = expected[0]
+            if dest.is_dir() and profiles_io.has_sensitive_data(dest):
+                backup, moved = _backup_sensitive_entries(dest, profile_id)
+                _record_lock_conflict(profile_id, backup, moved, restored_files)
+            dest.mkdir(parents=True, exist_ok=True)
+            for entry in sorted(tmp.iterdir()):
+                target = dest / entry.name
+                if target.exists():
+                    raise ProfileIntegrityError(
+                        f"Restore for {profile_id} collided with {entry.name}"
+                    )
+                shutil.move(str(entry), str(target))
         except Exception:
             if tmp.exists():
                 shutil.rmtree(tmp)
-            raise  # .aes permanece intacto: única cópia preservada
+            raise  # pacote permanece intacto: única cópia preservada
         finally:
             plain_tar.unlink(missing_ok=True)
-        aes_path.unlink()
+            if tmp.exists():
+                shutil.rmtree(tmp)
+        archive.unlink()
         log.info(
-            "Real profile decrypted: %s (%d files extracted, %.1fs)",
-            profile_id, files, time.monotonic() - started,
+            "Sensitive data restored: %s (%d file(s), %.1fs)",
+            profile_id, restored_files, time.monotonic() - started,
         )
         return ProfileActionResult("unlocked", profile_id)
-
-
-

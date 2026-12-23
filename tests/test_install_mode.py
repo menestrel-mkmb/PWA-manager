@@ -1,25 +1,14 @@
-"""Guardas da feature de instalação automática (watcher + import + install mode).
-
-Cobre três contratos introduzidos no commit do watcher:
-1. merge: com install_mode ativo, generate_config() considera TODAS as personas
-   (ignora o flag enabled do DB) para sites recém-instalados não sumirem do config.
-2. import: _import_sites_from_config() é idempotente e cria/atualiza a persona "All".
-3. watcher: _start_watcher/_stop_watcher gerenciam o ciclo de vida da task e o
-   _sync_live_config() persiste o drift config vivo.
-"""
+"""Sync automático do runtime (sem install mode) e watcher sempre ativo."""
 import asyncio
 import json
 
 from db_helpers import add_persona, add_site, assign, init_db
 
-from pwm.db import get_connection, set_runtime_state
-from pwm.merge import INSTALL_MODE_KEY, generate_config
-
-# ------------------------------------------------------------------ merge
+from pwm.db import get_connection
+from pwm.merge import generate_config
 
 
-def test_merge_excludes_disabled_by_default(app_env):
-    """Contrato Fase 2 intacto: sem install mode, persona desabilitada some."""
+def test_merge_excludes_disabled_personas(app_env):
     init_db()
     add_persona("off", "Off", enabled=False)
     add_persona("on", "On", enabled=True)
@@ -29,33 +18,11 @@ def test_merge_excludes_disabled_by_default(app_env):
     assert set(cfg["personas"]) == {"on"}
 
 
-def test_merge_includes_disabled_in_install_mode(app_env):
-    """install_mode ativo: TODAS as personas entram, sites não somem do config."""
+def test_merge_ignores_synthetic_reserved_rows(app_env):
     init_db()
-    add_persona("off", "Off", enabled=False)
     add_persona("on", "On", enabled=True)
-    add_site("s1")
-    add_site("s2")
-    assign("off", "s1")
-    assign("on", "s2")
-
-    set_runtime_state(INSTALL_MODE_KEY, {"enabled": True})
-    try:
-        cfg = generate_config()
-        assert set(cfg["personas"]) == {"off", "on"}
-        assert "s1" in cfg["personas"]["off"]["sites"]
-    finally:
-        set_runtime_state(INSTALL_MODE_KEY, {"enabled": False})
-
-
-def test_merge_returns_to_runtime_after_install_mode(app_env):
-    """Desligar o modo restaura o comportamento normal do merge."""
-    init_db()
-    add_persona("off", "Off", enabled=False)
-    add_persona("on", "On", enabled=True)
-
-    set_runtime_state(INSTALL_MODE_KEY, {"enabled": True})
-    set_runtime_state(INSTALL_MODE_KEY, {"enabled": False})
+    add_persona("all", "All", enabled=True)
+    add_persona("temp-new", "Novos sites", enabled=True)
 
     assert set(generate_config()["personas"]) == {"on"}
 
@@ -75,8 +42,9 @@ def _sample_site(name="Alpha", url="https://a.example"):
     }
 
 
-def test_import_sites_creates_all_persona_and_links(app_env, monkeypatch, tmp_path):
+def test_import_sites_unassigned_and_active(app_env, monkeypatch, tmp_path):
     from adapter.routes import system as sys_mod
+    from pwm.effective import compute_effective_state
 
     init_db()
     cfg_path = tmp_path / "firefoxpwa.json"
@@ -89,20 +57,23 @@ def test_import_sites_creates_all_persona_and_links(app_env, monkeypatch, tmp_pa
     assert result["total_in_config"] == 1
     with get_connection() as conn:
         row = conn.execute(
-            "SELECT name, url FROM sites WHERE app_id = 'site-a'"
+            "SELECT name, url, profile_id FROM sites WHERE app_id = 'site-a'"
         ).fetchone()
         assert row["name"] == "Alpha"
-        all_persona = conn.execute(
-            "SELECT id FROM personas WHERE name = 'All'"
-        ).fetchone()
-        assert all_persona is not None
+        assert row["profile_id"] == "profile-alpha"
         links = conn.execute(
-            "SELECT COUNT(*) n FROM persona_sites WHERE persona_id = 'all'"
+            "SELECT COUNT(*) n FROM persona_sites WHERE app_id = 'site-a'"
         ).fetchone()["n"]
-        assert links == 1
+        assert links == 0
+        ids = {r["id"] for r in conn.execute("SELECT id FROM personas").fetchall()}
+        assert "all" not in ids and "temp-new" not in ids
+
+    state = compute_effective_state()
+    assert "site-a" in state.active_sites
+    assert "site-a" not in state.inactive_profiles
 
 
-def test_import_sites_is_idempotent(app_env, monkeypatch, tmp_path):
+def test_import_sites_is_idempotent_and_counts_changes(app_env, monkeypatch, tmp_path):
     from adapter.routes import system as sys_mod
 
     init_db()
@@ -112,13 +83,19 @@ def test_import_sites_is_idempotent(app_env, monkeypatch, tmp_path):
 
     first = sys_mod._import_sites_from_config()
     second = sys_mod._import_sites_from_config()
+    _write_fw_config(cfg_path, {"site-a": _sample_site(name="Alpha Novo")})
+    third = sys_mod._import_sites_from_config()
 
     assert first["imported"] == 1
     assert second["imported"] == 0
-    assert second["updated"] == 1
+    assert second["updated"] == 0
+    assert third["updated"] == 1
     with get_connection() as conn:
         n = conn.execute("SELECT COUNT(*) n FROM sites").fetchone()["n"]
-    assert n == 1
+        name = conn.execute(
+            "SELECT name FROM sites WHERE app_id = 'site-a'"
+        ).fetchone()["name"]
+    assert n == 1 and name == "Alpha Novo"
 
 
 def test_import_sites_reports_missing_config(app_env, monkeypatch, tmp_path):
@@ -134,7 +111,58 @@ def test_import_sites_reports_missing_config(app_env, monkeypatch, tmp_path):
     assert "error" in result
 
 
-# ------------------------------------------------------------------ sync live config
+def test_runtime_removal_prunes_db_and_records_event(app_env, monkeypatch, tmp_path):
+    from adapter.routes import system as sys_mod
+    from pwm.runtime_sync import load_events
+
+    init_db()
+    add_site("removido", name="Removido", url="https://removido.example")
+    add_persona("p", "Pessoal")
+    assign("p", "removido")
+    cfg_path = tmp_path / "firefoxpwa.json"
+    _write_fw_config(cfg_path, {})
+    monkeypatch.setattr(sys_mod, "_find_firefoxpwa_config", lambda: cfg_path)
+
+    result = sys_mod._import_sites_from_config()
+
+    assert result["removed"] == 1
+    with get_connection() as conn:
+        assert conn.execute(
+            "SELECT 1 FROM sites WHERE app_id = 'removido'"
+        ).fetchone() is None
+        assert conn.execute(
+            "SELECT 1 FROM persona_sites WHERE app_id = 'removido'"
+        ).fetchone() is None
+    events = [e for e in load_events() if e.get("kind") == "removed"]
+    assert len(events) == 1
+    assert events[0]["app_id"] == "removido"
+    assert events[0]["persona_ids"] == ["p"]
+    assert events[0]["url"] == "https://removido.example"
+    assert events[0]["resolved"] is False
+
+
+def test_runtime_removal_keeps_site_with_launcher(app_env, monkeypatch, tmp_path):
+    """Entrada ausente do config.json mas com launcher (suspensão/recuperável)."""
+    from adapter.routes import system as sys_mod
+    from pwm.desktop import APPS_DIR
+
+    init_db()
+    add_site("preso", name="Preso")
+    (APPS_DIR / "FFPWA-preso.desktop").write_text("[Desktop Entry]\n")
+    cfg_path = tmp_path / "firefoxpwa.json"
+    _write_fw_config(cfg_path, {})
+    monkeypatch.setattr(sys_mod, "_find_firefoxpwa_config", lambda: cfg_path)
+
+    result = sys_mod._import_sites_from_config()
+
+    assert result["removed"] == 0
+    with get_connection() as conn:
+        assert conn.execute(
+            "SELECT 1 FROM sites WHERE app_id = 'preso'"
+        ).fetchone() is not None
+
+
+# ------------------------------------------------------------------ watcher
 
 
 def test_sync_live_config_fixes_drift(app_env):
@@ -163,9 +191,6 @@ def test_sync_live_config_noop_when_in_sync(app_env):
     _sync_live_config()
 
     assert live.read_bytes() == before
-
-
-# ------------------------------------------------------------------ watcher lifecycle
 
 
 async def test_watcher_start_stop_manages_task(api_env, monkeypatch):
@@ -220,7 +245,7 @@ async def test_watcher_imports_new_sites_on_change(api_env, monkeypatch, tmp_pat
     try:
         _write_fw_config(cfg_path, {"w1": _sample_site("W1", "https://w1.example")})
 
-        for _ in range(100):
+        for _ in range(150):
             await asyncio.sleep(0.02)
             with get_connection() as conn:
                 n = conn.execute("SELECT COUNT(*) n FROM sites").fetchone()["n"]

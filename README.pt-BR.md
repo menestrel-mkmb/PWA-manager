@@ -17,7 +17,7 @@ O PWA Manager não é um navegador nem um instalador de PWAs: ele mantém um ban
 ### Personas
 
 - Agrupamento nomeado de PWAs que podem ser ativados ou desativados como conjunto.
-- Catálogo com cards (incluindo a persona especial `All` para sites não atribuídos), página interna da Persona, edição de sites e CRUD.
+- Catálogo com cards para duas visões derivadas — `Todos/All` (todos os sites detectados) e `Sem persona` (pendentes/não atribuídos) — além das Personas reais, página interna da Persona, edição de sites e CRUD.
 - Backup portátil: exportar/importar somente Personas ou o **Completo** (com vínculos site → Profile e estado `decrypted`/`locked`/`missing`).
 - Controles globais no catálogo: **Cifra ao sair** (`lock_on_logout`) e modo **Normal** / **Instalação**.
 - Exportação/importação pela UI (merge por id) e pela CLI (`--replace` exclusivo do CLI).
@@ -174,7 +174,7 @@ A UI é same-origin; abra `http://127.0.0.1:8770`. O `scripts/dev.sh` usa por pa
 # abra http://127.0.0.1:8766 — senha: pwa-demo-2026
 ```
 
-O demo recria `.demo/` do zero a cada execução (7 Personas + `All`, 29 sites, 29 Profiles fictícios, 2 Scripts e o Add-on fake `uBlock Origin`), com um stub de `firefoxpwa` no `PATH`. Ele não lê nem grava dados reais e aborta se a porta `8766` estiver ocupada. O padrão são dados em inglês; `--lang=pt-BR` seleciona dados em português.
+O demo recria `.demo/` do zero a cada execução (7 Personas, as visões derivadas `Todos/All` e `Sem persona`, 29 sites, 29 Profiles fictícios, 2 Scripts e o Add-on fake `uBlock Origin`), com um stub de `firefoxpwa` no `PATH`. Ele não lê nem grava dados reais e aborta se a porta `8766` estiver ocupada. O padrão são dados em inglês; `--lang=pt-BR` seleciona dados em português.
 
 ---
 
@@ -367,7 +367,7 @@ Portas e caminhos vivem na unit (`Environment=`); `PWM_PORT` no `.env` derruba o
 - Erros seguem o envelope `{"detail": {"code", "message", "params"}}`; `message` é localizada por `Accept-Language` (`pt-BR` / `en-US`).
 - SSE por `POST` sobre `fetch` para `POST /api/actions/apply`, `/api/actions/lock` e `/api/vault/password-switch`, com heartbeats de 0,5 s.
 - `GET /api/status` expõe `reconcile_pending`, `pending`, `firefoxpwa_ok`, progresso e último apply; clientes externos fazem polling a cada 2,5 s.
-- A UI usa um shell responsivo: desktop ≥ 1024 px com navbar, abas e sidebar contextual; compacto < 1024 px com app bar, bottom taskbar e sheet **Ações**. O seletor de idioma (Sistema, PT ou EN) aparece nas telas de autenticação e no header/sheet.
+- A UI usa um shell responsivo: desktop ≥ 1024 px com navbar, abas e sidebar contextual; compacto < 1024 px com app bar, bottom taskbar e sheet **Ações**. O seletor de idioma (Automático, PT ou EN) aparece nas telas de autenticação e no header/sheet.
 - A UI é servida pelo próprio `adapter` (same-origin), com assets vendorizados localmente para funcionar sem rede e sem executar código de terceiros na tela de senha.
 
 Superfície completa de rotas, schemas e erros em [`docs/reference/api.md`](docs/reference/api.md) e contratos de UI em [`docs/reference/ui.md`](docs/reference/ui.md).

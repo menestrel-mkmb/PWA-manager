@@ -24,7 +24,6 @@ async def _auth(client):
 def _seed():
     init_db()
     add_persona("trab", "Trabalho", enabled=True, sort=1)
-    add_persona("all", "Todos os sites", enabled=True, sort=0)
     add_site("site-a", "Site A")
     assign("trab", "site-a")
 
@@ -128,13 +127,15 @@ async def test_import_default_merge_keeps_others(client):
     assert resp.json()["removed"] == 0
     with get_connection() as conn:
         ids = {x["id"] for x in conn.execute("SELECT id FROM personas").fetchall()}
-    assert ids == {"trab", "all"}
+    assert ids == {"trab"}
 
 
 async def test_import_with_profile_links_uses_session_key(client):
     init_db()
-    config.REAL_ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
-    encrypt_profile(b"cifrado", KEY, config.REAL_ARCHIVE_DIR / "p1.aes")
+    from pwm import profiles_io
+    p1 = profiles_io.archive_path("p1")
+    p1.parent.mkdir(parents=True, exist_ok=True)
+    encrypt_profile(b"cifrado", KEY, p1)
     await _auth(client)
     body = {
         "personas": [{"id": "trab", "name": "T", "site_ids": ["site-a"]}],
@@ -169,7 +170,7 @@ async def test_import_replace_via_api_removes_and_protects_all(client):
     assert resp.json()["removed"] == 1  # pessoal some
     with get_connection() as conn:
         ids = {x["id"] for x in conn.execute("SELECT id FROM personas").fetchall()}
-    assert ids == {"trab", "all"}  # balde protegido
+    assert ids == {"trab"}
 
 
 # ---------------------------------------------------- enable-all (plano §11)
@@ -239,7 +240,6 @@ async def test_create_persona_leaves_no_missing_profile_anomaly(client, api_env)
 async def test_delete_persona_marks_reconcile_pending(client, api_env):
     """Achado 4: apagar persona habilitada marca reconciliação pendente."""
     init_db()
-    add_persona("all", "Todos", enabled=False, sort=0)
     add_persona("p", "Pessoa", enabled=True, sort=1)
     add_site("site-a", "Site A")
     assign("p", "site-a")
@@ -252,3 +252,43 @@ async def test_delete_persona_marks_reconcile_pending(client, api_env):
     assert resp.status_code == 200
     assert resp.json().get("reconcile_pending") is True
     assert reconcile_pending() is True
+
+
+async def test_delete_persona_removes_empty_manager_profile_dir(client, api_env):
+    """Apagar persona remove a pasta vazia do namespace do manager."""
+    init_db()
+    await _auth(client)
+    created = await client.post("/api/personas", json={"name": "QA Delete"})
+    pid = created.json()["id"]
+    assert (config.PROFILES_DIR / pid).is_dir()
+
+    resp = await client.post(f"/api/personas/{pid}/delete")
+
+    assert resp.status_code == 200
+    assert not (config.PROFILES_DIR / pid).exists()
+    manifest = (await client.get("/api/recovery/manifest")).json()
+    assert manifest["requires_auth"] is False
+    assert not any(a["entity_id"] == pid for a in manifest["anomalies"])
+
+
+async def test_delete_persona_archives_nonempty_dir_and_aes(client, api_env):
+    """Dados legados no namespace do manager vão para backup, não recovery."""
+    init_db()
+    add_persona("p", "Legado")
+    await _auth(client)
+    pdir = config.PROFILES_DIR / "p"
+    pdir.mkdir()
+    (pdir / "user.js").write_text("x")
+    aes = config.PROFILES_DIR / "p.aes"
+    aes.write_bytes(b"legacy-aes")
+
+    resp = await client.post("/api/personas/p/delete")
+
+    assert resp.status_code == 200
+    assert not pdir.exists() and not aes.exists()
+    backups = list((config.BACKUP_DIR / "deleted-personas").iterdir())
+    assert len(backups) == 1
+    assert (backups[0] / "p" / "user.js").read_text() == "x"
+    assert (backups[0] / "p.aes").read_bytes() == b"legacy-aes"
+    manifest = (await client.get("/api/recovery/manifest")).json()
+    assert manifest["requires_auth"] is False

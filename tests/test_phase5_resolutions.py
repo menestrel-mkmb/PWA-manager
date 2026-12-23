@@ -180,8 +180,8 @@ async def test_lifespan_shutdown_applies_emergency_lock(client, api_env):
             pass
 
     assert get_session_store()._store == {}
-    assert (api_env / "real-profiles" / "shutdown-me.aes").exists()
-    assert not profiles_io.profile_path("shutdown-me").exists()
+    assert profiles_io.archive_path("shutdown-me").exists()
+    assert profiles_io.profile_path("shutdown-me").is_dir()
 
     # Sessão pós-shutdown é revogada
     resp = await client.get("/api/personas")

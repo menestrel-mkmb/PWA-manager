@@ -1,7 +1,8 @@
 // Aba Add-ons (docs/addons-ui-v2.md): detalhe do add-on em DOIS GRUPOS —
 // "Instalado" (captura por linha → injetar config) e "Não instalado"
 // (instalação D14: modo padrão = diálogo 1-a-1 no Gecko; modo silencioso =
-// policy temporária com consentimento). A linha só migra de grupo com prova
+// policy temporária com consentimento; o seletor global vive em
+// Configuração → Geral). A linha só migra de grupo com prova
 // em disco (uuid no prefs) — nunca por mutação de memória. Rollback de seed
 // legado segue (uninstall); pendentes de install têm Cancelar.
 // Estados: never | installed | awaiting | cancelled | exported | verified |
@@ -79,7 +80,7 @@ export default {
         );
         const newActionable = computed(() =>
             groupNew.value.filter(
-                p => !p.in_use && !p.archived && p.state !== "awaiting",
+                p => !p.archived && p.state !== "awaiting",
             )
         );
         const allInstalled = computed({
@@ -116,15 +117,48 @@ export default {
         // capturar/exportar/injetar — o detalhe vira só controlo de instalação
         // (pedido do usuário 2026-10-13).
         const isStorageless = computed(() => !!item.value?.storageless);
+        function _keysCount(src) {
+            if (!src) return 0;
+            return Object.keys(src.keys || {}).length
+                + Object.keys(src.sync_keys || {}).length;
+        }
+        function _formatValue(value) {
+            try {
+                return JSON.stringify(value, null, 2);
+            } catch {
+                return String(value);
+            }
+        }
+        function _areaEntries(keys) {
+            return Object.keys(keys || {}).sort().map(key => ({
+                key,
+                pretty: _formatValue(keys[key]),
+            }));
+        }
         const configSummary = computed(() =>
             configSource.value
-                ? t("addons.keysCount", {
-                    count: Object.keys(configSource.value.keys || {}).length,
-                })
+                ? t("addons.keysCount", { count: _keysCount(configSource.value) })
                 : null
         );
+        const configAreas = computed(() => {
+            const src = configSource.value;
+            if (!src) return [];
+            return [
+                {
+                    id: "local",
+                    title: t("addons.areaLocal"),
+                    entries: _areaEntries(src.keys),
+                },
+                {
+                    id: "sync",
+                    title: t("addons.areaSync"),
+                    entries: _areaEntries(src.sync_keys),
+                },
+            ];
+        });
+        const configSkipped = computed(() => configSource.value?.skipped || []);
         const configIsPartial = computed(
-            () => (configSource.value?.skipped || []).length > 0
+            () => configSkipped.value.length > 0
         );
         const sourceLabel = computed(() => {
             const src = configSource.value;
@@ -236,10 +270,9 @@ export default {
         const SILENT_WARNING = () => t("addons.silentWarning");
 
         async function consentSilent() {
-            // Fonte da verdade é o disco (limpeza de localStorage no meio da
-            // sessão não pode silenciar este modal) — se ficou silenciosa
-            // sem consentimento, o sync rebaixa e o guard abaixo falha.
-            store.syncAddonInstallMode();
+            // Estado vem do backend; relê antes de decidir para não usar
+            // memória velha entre abas/sessões.
+            await store.syncAddonInstallMode();
             if (store.silentConsent) return true;
             const ok = await dialog.confirm(SILENT_WARNING(), {
                 danger: true,
@@ -247,23 +280,13 @@ export default {
                 cancelLabel: t("addons.consent.cancel"),
             });
             if (!ok) return false;
-            store.setSilentConsent(true);
-            return true;
-        }
-
-        function toggleMode(mode) {
-            // Sincroniza ANTES do early-return: com o modo "silent" velho em
-            // memória (localStorage limpo sem reload), o clique em "Silenciosa"
-            // viraria no-op e nunca chegaria aqui (ciclo do consentimento).
-            store.syncAddonInstallMode();
-            if (mode === store.addonInstallMode) return;
-            if (mode === "dialog") {
-                store.setAddonInstallMode("dialog");
-                return;
+            try {
+                await store.setSilentConsent(true);
+            } catch (e) {
+                store.pushToast(t("addons.toast.modeFailed", { error: e.message }), "danger");
+                return false;
             }
-            consentSilent().then(ok => {
-                if (ok) store.setAddonInstallMode("silent");
-            });
+            return true;
         }
 
         function syncRows() {
@@ -451,7 +474,7 @@ export default {
                     return;
                 }
                 importedEnvelope.value = data;
-                const n = Object.keys(data.keys || {}).length;
+                const n = _keysCount(data);
                 store.addLog(t("addons.envelopeLoadedLog", {
                     keys: n,
                     skipped: (data.skipped || []).length,
@@ -495,7 +518,11 @@ export default {
         // Hover explica POR QUE a linha está acionável ou não (pedido do
         // usuário 2026-10-13); vazio = tooltip nativa desnecessária.
         function rowHint(p) {
-            if (p.in_use) return t("addons.hint.inUseRow");
+            if (p.in_use) {
+                return p.installed
+                    ? t("addons.hint.inUseRow")
+                    : t("addons.hint.inUseInstall");
+            }
             if (p.archived) return t("addons.hint.encryptedRow");
             if (!p.has_store && p.installed) {
                 return item.value?.storageless === true
@@ -552,13 +579,14 @@ export default {
             item, rows, running,
             groupInstalled, groupNew, instActionable, newActionable,
             allInstalled, allNew, selInstalled, selNew,
-            configSource, hasConfig, configSummary, configIsPartial, sourceLabel,
+            configSource, hasConfig, configSummary, configIsPartial,
+            configAreas, configSkipped, sourceLabel,
             isStorageless,
             stage0Backup, seededInSession,
             selectAddon, closeDetail, cardSummary, installedCount,
             captureRow, injectRow,
             injectSelectedInstalled,
-            toggleMode, reopenDetailStatus,
+            reopenDetailStatus,
             installDialogRow, installDialogSelected,
             installSilentRow, installSilentSelected,
             cancelRowPending,
@@ -581,29 +609,6 @@ export default {
                      :empty="!store.addonsList.length"
                      empty-icon="bi-puzzle"
                      :empty-text="t('addons.empty')">
-          <template #tools>
-            <!-- Modo global de instalação vive no catálogo, como os toggles
-                 globais de Personas (evita duplicata no detalhe). -->
-            <div class="btn-group btn-group-sm" role="group"
-                 :aria-label="t('addons.mode.aria')">
-              <button type="button"
-                      class="btn"
-                      :class="store.addonInstallMode === 'dialog'
-                          ? 'btn-success' : 'btn-outline-success'"
-                      :title="t('addons.mode.dialogTitle')"
-                      @click="toggleMode('dialog')">
-                <i class="bi bi-window-dock me-1"></i>{{ t("addons.mode.dialog") }}
-              </button>
-              <button type="button"
-                      class="btn"
-                      :class="store.addonInstallMode === 'silent'
-                          ? 'btn-warning' : 'btn-outline-warning'"
-                      :title="t('addons.mode.silentTitle')"
-                      @click="toggleMode('silent')">
-                <i class="bi bi-shield-lock me-1"></i>{{ t("addons.mode.silent") }}
-              </button>
-            </div>
-          </template>
           <div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3">
             <div class="col" v-for="a in store.sortedAddons" :key="a.addon_id">
               <button type="button"
@@ -676,6 +681,37 @@ export default {
               </span>
             </span>
           </div>
+          <details v-if="configSource" class="addon-config-panel small mb-3">
+            <summary>
+              <i class="bi bi-file-earmark-code me-1"></i>
+              {{ t("addons.configContents", {
+                  local: Object.keys(configSource.keys || {}).length,
+                  sync: Object.keys(configSource.sync_keys || {}).length,
+              }) }}
+            </summary>
+            <div v-for="area in configAreas" :key="area.id"
+                 class="addon-config-area mt-2">
+              <div class="fw-semibold small">{{ area.title }} ({{ area.entries.length }})</div>
+              <div v-if="!area.entries.length" class="text-secondary">
+                {{ t("addons.configEmptyArea") }}
+              </div>
+              <details v-for="entry in area.entries" :key="area.id + entry.key"
+                       class="addon-config-key">
+                <summary><code>{{ entry.key }}</code></summary>
+                <pre class="addon-config-value">{{ entry.pretty }}</pre>
+              </details>
+            </div>
+            <div v-if="configSkipped.length" class="mt-2">
+              <div class="fw-semibold small">
+                {{ t("addons.configSkipped", { count: configSkipped.length }) }}
+              </div>
+              <ul class="mb-0 ps-3">
+                <li v-for="sk in configSkipped" :key="sk.key + sk.reason">
+                  <code>{{ sk.key }}</code> — {{ sk.reason }}
+                </li>
+              </ul>
+            </div>
+          </details>
           <div v-if="rows.filter(p => p.in_use).length"
                class="alert alert-warning py-2 small mb-2">
             <i class="bi bi-exclamation-triangle-fill me-1"></i>
@@ -812,7 +848,7 @@ export default {
               <label class="row-check-hit" :aria-label="profileLabel(p)">
                 <input type="checkbox" :value="p.profile_id" v-model="selNew"
                        :aria-label="profileLabel(p)"
-                       :disabled="running || p.in_use || p.archived
+                       :disabled="running || p.archived
                            || p.state === 'awaiting'" />
               </label>
               <span class="app-name" :title="p.profile_id">{{ profileLabel(p) }}</span>
@@ -824,14 +860,14 @@ export default {
                 <template v-if="p.state !== 'awaiting'">
                   <button v-if="store.addonInstallMode === 'dialog'"
                           class="btn btn-sm btn-outline-primary"
-                          :disabled="running || p.in_use || p.archived"
+                          :disabled="running || p.archived"
                           @click="installDialogRow(p)">
                     <i class="bi bi-window-dock me-1"></i>
                     {{ t("addons.installOne") }}
                   </button>
                   <button v-else
                           class="btn btn-sm btn-outline-warning"
-                          :disabled="running || p.in_use || p.archived"
+                          :disabled="running || p.archived"
                           @click="installSilentRow(p)">
                     <i class="bi bi-shield-lock me-1"></i>{{ t("addons.dialog.registerPolicy") }}
                   </button>

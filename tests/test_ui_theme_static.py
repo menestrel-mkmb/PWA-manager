@@ -325,7 +325,10 @@ def test_brand_assets_favicons_and_usage() -> None:
 
     dashboard = _read(DASHBOARD)
     assert dashboard.count('src="./assets/mark.svg"') == 2, "mark no desktop + compacto"
-    assert "bi-grid-fill" not in dashboard, "ícone antigo de grid ainda na marca"
+    for marker in ('class="navbar-brand', 'class="compact-brand'):
+        brand = dashboard.split(marker, 1)[1].split("</span>", 1)[0]
+        assert 'src="./assets/mark.svg"' in brand
+        assert "bi-" not in brand, "ícone antigo de grid ainda na marca"
     assert 'style="background:#' not in dashboard, "cor inline no Dashboard"
 
     for path in (

@@ -89,10 +89,9 @@ def post_unlock_warmup(aes_key: bytes) -> None:
         log.exception("post-unlock flags (reconcile/progress) failed")
 
     try:
-        if effective.install_mode_active():
-            from adapter.routes import system as _sys
+        from adapter.routes import system as _sys
 
-            _sys._start_watcher()
+        _sys._start_watcher()
     except Exception:
         log.exception("post-unlock watcher start failed")
 

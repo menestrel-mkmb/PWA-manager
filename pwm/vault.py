@@ -289,10 +289,12 @@ def archived_profiles() -> list[Path]:
     `config.*` lido em tempo de chamada para respeitar monkeypatch/env nos
     testes (`tests/conftest.py:38-39`).
     """
+    from pwm import profiles_io
+
     paths: list[Path] = []
-    for directory in (config.REAL_ARCHIVE_DIR, config.PROFILES_DIR):
-        if directory.exists():
-            paths.extend(directory.glob("*.aes"))
+    paths.extend(profiles_io.archive_paths(config.REAL_ARCHIVE_DIR))
+    if config.PROFILES_DIR.exists():
+        paths.extend(config.PROFILES_DIR.glob("*.aes"))
     return sorted(paths, key=lambda p: p.stat().st_size)
 
 
@@ -494,11 +496,7 @@ def remediation_state() -> dict:
     from pwm import profiles_io
     from pwm.db import managed_profile_ids
 
-    sealed_real = (
-        len(list(config.REAL_ARCHIVE_DIR.glob("*.aes")))
-        if config.REAL_ARCHIVE_DIR.exists()
-        else 0
-    )
+    sealed_real = len(profiles_io.archive_paths(config.REAL_ARCHIVE_DIR))
     sealed_manager = (
         len(list(config.PROFILES_DIR.glob("*.aes")))
         if config.PROFILES_DIR.exists()
@@ -536,26 +534,23 @@ _BACKUP_REQUIRED_FILES = ("personas.json", "scripts.json")
 def _profile_state(profile_id: str) -> str:
     from pwm import profiles_io
 
-    if profiles_io.profile_path(profile_id).is_dir():
-        return "decrypted"
     if profiles_io.archive_path(profile_id).exists():
         return "locked"
+    if profiles_io.profile_path(profile_id).is_dir():
+        return "decrypted"
     return "missing"
 
 
 def _snapshot_from_conn(conn: Any) -> dict:
     """Snapshot canônico numa única conexão (v4).
 
-    Inclui personas reais, sites vinculados, vínculo de profiles, `all_enabled`
-    e scripts. Exclui `all` e sites só em `all` (warning separado).
+    Inclui personas reais, sites vinculados, vínculo de profiles e scripts.
+    Exclui `all`/`temp-new`/`unassigned` e sites sem persona (warning separado).
     """
     persona_rows = conn.execute(
         "SELECT id, name, enabled, sort_order FROM personas"
-        " WHERE id != 'all' ORDER BY sort_order, name"
+        " WHERE id NOT IN ('all', 'temp-new', 'unassigned') ORDER BY sort_order, name"
     ).fetchall()
-    all_row = conn.execute(
-        "SELECT enabled FROM personas WHERE id = 'all'"
-    ).fetchone()
 
     personas: list[dict] = []
     linked_site_ids: set[str] = set()
@@ -615,7 +610,6 @@ def _snapshot_from_conn(conn: Any) -> dict:
         "personas": personas,
         "sites": sites,
         "profiles": profiles,
-        "all_enabled": bool(all_row["enabled"]) if all_row is not None else False,
         "scripts": scripts,
     }
 
@@ -629,7 +623,6 @@ def _canonical_snapshot(snapshot: dict) -> dict:
             {"app_id": p.get("app_id"), "profile_id": p.get("profile_id")}
             for p in snapshot.get("profiles", [])
         ],
-        "all_enabled": bool(snapshot.get("all_enabled")),
         "scripts": snapshot.get("scripts", []),
     }
 
@@ -660,7 +653,7 @@ def unlinked_sites(*, conn: Any | None = None) -> list[dict]:
             "SELECT s.app_id, s.name, s.url FROM sites s"
             " WHERE NOT EXISTS ("
             "   SELECT 1 FROM persona_sites ps"
-            "   WHERE ps.app_id = s.app_id AND ps.persona_id != 'all'"
+            "   WHERE ps.app_id = s.app_id AND ps.persona_id NOT IN ('all', 'temp-new', 'unassigned')"
             " ) ORDER BY s.name COLLATE NOCASE, s.app_id"
         ).fetchall()
         return [
@@ -799,7 +792,6 @@ def backup_personas_scripts(
         "personas": snapshot["personas"],
         "sites": snapshot["sites"],
         "profiles": snapshot["profiles"],
-        "all_enabled": snapshot["all_enabled"],
     }
     scripts_payload = {
         "format": "pwm-scripts",
@@ -867,7 +859,6 @@ def _snapshot_from_backup(personas_payload: dict, scripts_payload: dict) -> dict
         "personas": personas_payload.get("personas", []),
         "sites": personas_payload.get("sites", []),
         "profiles": personas_payload.get("profiles", []),
-        "all_enabled": bool(personas_payload.get("all_enabled")),
         "scripts": scripts_payload.get("scripts", []),
     }
 
@@ -947,7 +938,6 @@ def _diff_snapshot(backup: dict, current: dict) -> dict:
         "scripts_added": [],
         "scripts_removed": [],
         "scripts_changed": [],
-        "all_enabled_changed": False,
         "profiles_changed": [],
     }
     b_personas = by_id(backup.get("personas", []), "id")
@@ -974,9 +964,6 @@ def _diff_snapshot(backup: dict, current: dict) -> dict:
         if b_scripts[sid] != c_scripts[sid]:
             diffs["scripts_changed"].append(sid)
 
-    diffs["all_enabled_changed"] = bool(backup.get("all_enabled")) != bool(
-        current.get("all_enabled")
-    )
     b_profiles = {
         (p.get("app_id"), p.get("profile_id"))
         for p in backup.get("profiles", [])
@@ -1096,7 +1083,6 @@ def restore_pre_switch_backup(
         personas_payload,
         replace=True,
         key=key,
-        protected_ids={"all", "temp-new"},
     )
     s_report = scripts_mod.import_scripts(scripts_payload, replace=True)
     admin_restored = False
@@ -1235,9 +1221,7 @@ def _switch_decrypt(old_key: bytes) -> dict:
     results: dict[str, list] = {"decrypted": [], "skipped": [], "failed": []}
     from pwm import config as _config
 
-    real_ids: list[str] = []
-    if _config.REAL_ARCHIVE_DIR.exists():
-        real_ids = sorted(p.stem for p in _config.REAL_ARCHIVE_DIR.glob("*.aes"))
+    real_ids: list[str] = profiles_io.archive_ids(_config.REAL_ARCHIVE_DIR)
     for pid in real_ids:
         try:
             res = session.unlock_profile(pid, old_key)
@@ -1313,11 +1297,13 @@ def bundle_archive_counts(
     real_archive_dir: Path | None = None,
 ) -> dict[str, int]:
     """Contagem de `.aes` dos dois namespaces (manager + perfis reais)."""
+    from pwm import profiles_io
+
     profiles = profiles_dir or config.PROFILES_DIR
     real_archives = real_archive_dir or config.REAL_ARCHIVE_DIR
     return {
         "aes_manager": len(list(profiles.glob("*.aes"))) if profiles.exists() else 0,
-        "aes_real": len(list(real_archives.glob("*.aes"))) if real_archives.exists() else 0,
+        "aes_real": len(profiles_io.archive_paths(real_archives)),
     }
 
 

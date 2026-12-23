@@ -250,29 +250,23 @@ def _validate_final_state(payload: dict) -> None:
         profiles = conn.execute(
             "SELECT COUNT(DISTINCT profile_id) FROM sites"
         ).fetchone()[0]
-        without_real = conn.execute(
+        without_persona = conn.execute(
             "SELECT COUNT(*) FROM sites s WHERE NOT EXISTS ("
-            "  SELECT 1 FROM persona_sites ps"
-            "  WHERE ps.app_id = s.app_id AND ps.persona_id != 'all'"
+            "  SELECT 1 FROM persona_sites ps WHERE ps.app_id = s.app_id"
             ")"
-        ).fetchone()[0]
-        all_links = conn.execute(
-            "SELECT COUNT(*) FROM persona_sites WHERE persona_id = 'all'"
         ).fetchone()[0]
         rows = conn.execute(
             "SELECT app_id, profile_id FROM sites"
         ).fetchall()
 
-    if personas != EXPECTED_PERSONAS + 1:
-        _fail(f"esperadas {EXPECTED_PERSONAS + 1} personas, encontradas {personas}")
+    if personas != EXPECTED_PERSONAS:
+        _fail(f"esperadas {EXPECTED_PERSONAS} personas, encontradas {personas}")
     if sites != EXPECTED_SITES:
         _fail(f"esperados {EXPECTED_SITES} sites, encontrados {sites}")
     if profiles != EXPECTED_PROFILES:
         _fail(f"esperados {EXPECTED_PROFILES} perfis, encontrados {profiles}")
-    if without_real:
-        _fail(f"{without_real} site(s) sem persona real")
-    if all_links:
-        _fail(f"{all_links} vínculo(s) redundante(s) no balde all")
+    if without_persona:
+        _fail(f"{without_persona} site(s) sem persona")
     missing_dirs = [
         r["profile_id"] for r in rows
         if not (profiles_io.REAL_PROFILES_DIR / r["profile_id"]).is_dir()
@@ -308,13 +302,6 @@ def main() -> None:
             _fail(f"import do config falhou: {imported['error']}")
         import_personas(payload, replace=True, key=key)
         with get_connection() as conn:
-            conn.execute(
-                "DELETE FROM persona_sites"
-                " WHERE persona_id = 'all'"
-                " AND app_id IN ("
-                "   SELECT app_id FROM persona_sites WHERE persona_id != 'all'"
-                " )"
-            )
             persona_ids = [
                 r["id"] for r in conn.execute("SELECT id FROM personas").fetchall()
             ]
@@ -338,7 +325,7 @@ def main() -> None:
     print(f"  demo:      {demo_root}")
     print(f"  senha:     {PASSWORD}")
     print(f"  idioma:    {lang}")
-    print(f"  personas:  {EXPECTED_PERSONAS + 1} (inclui All)")
+    print(f"  personas:  {EXPECTED_PERSONAS} (visões Todos e Sem persona são derivadas)")
     print(f"  sites:     {EXPECTED_SITES}")
     print(f"  perfis:    {EXPECTED_PROFILES}")
     print(f"  add-on:    {ADDON_NAME}")

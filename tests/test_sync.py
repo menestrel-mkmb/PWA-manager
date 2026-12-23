@@ -149,29 +149,20 @@ def test_desktop_visibility_drift_detected(app_env):
     assert AnomalyType.DESKTOP_VISIBILITY_DRIFT.value in _types(report)
 
 
-def test_stale_site_detected_via_firefoxpwa_config(app_env, monkeypatch):
-    """Site no DB mas ausente do config.json do firefoxpwa -> stale_site.
-
-    Reconcilição on-demand (fora do modo instalação) via pwm.firefoxpwa.
-    """
+def test_stale_site_is_no_longer_a_recovery_anomaly(app_env, monkeypatch):
+    """Remoção externa vira evento no runtime sync (não anomaly de recovery)."""
     import json
 
     from db_helpers import add_site
 
     init_db()
-    add_site("installed")
     add_site("removido")
-
     cfg = app_env.parent / "fw.json"
-    cfg.write_text(json.dumps({"sites": {"installed": {}}}))
+    cfg.write_text(json.dumps({"sites": {}}))
     monkeypatch.setenv("PWM_FIREFOX_CONFIG", str(cfg))
 
     report = run_sync()
-
-    assert AnomalyType.STALE_SITE.value in _types(report)
-    stale = next(a for a in report.anomalies if a["type"] == "stale_site")
-    assert stale["entity_id"] == "removido"
-
+    assert "stale_site" not in _types(report)
 
 def _site_with_profile(app_id: str, profile_id: str) -> None:
     from db_helpers import add_site
@@ -191,7 +182,9 @@ def test_real_pending_decrypt_detected(app_env):
 
     init_db()
     _site_with_profile("app1", "P1")
-    profiles_io.profile_path("P1").mkdir(parents=True)
+    d = profiles_io.profile_path("P1")
+    d.mkdir(parents=True)
+    (d / "cookies.sqlite").write_bytes(b"planos")
     profiles_io.archive_path("P1").parent.mkdir(parents=True, exist_ok=True)
     profiles_io.archive_path("P1").write_bytes(b"PWM2\x01" + b"\x00" * 48)
 
@@ -209,8 +202,8 @@ def test_real_missing_profile_detected(app_env):
     assert AnomalyType.REAL_MISSING_PROFILE.value in _types(report)
 
 
-def test_resolve_real_pending_complete_keeps_dir(app_env):
-    from pwm import profiles_io
+def test_resolve_real_pending_complete_keeps_archive(app_env):
+    from pwm import config, profiles_io
     from pwm.sync import resolve_real_pending_complete
 
     init_db()
@@ -218,6 +211,7 @@ def test_resolve_real_pending_complete_keeps_dir(app_env):
     d = profiles_io.profile_path("P1")
     d.mkdir(parents=True)
     (d / "user.js").write_text("x")
+    (d / "cookies.sqlite").write_bytes(b"plain")
     aes = profiles_io.archive_path("P1")
     aes.parent.mkdir(parents=True, exist_ok=True)
     aes.write_bytes(b"PWM2\x01" + b"\x00" * 48)
@@ -225,7 +219,10 @@ def test_resolve_real_pending_complete_keeps_dir(app_env):
     resolve_real_pending_complete("P1")
 
     assert d.exists()
-    assert not aes.exists()
+    assert aes.exists()
+    assert not (d / "cookies.sqlite").exists()
+    backups = list((config.BACKUP_DIR / "lock-conflicts").iterdir())
+    assert backups and (backups[0] / "cookies.sqlite").read_bytes() == b"plain"
 
 
 def test_resolve_real_pending_discard_keeps_archive(app_env):
@@ -236,13 +233,15 @@ def test_resolve_real_pending_discard_keeps_archive(app_env):
     _site_with_profile("app1", "P1")
     d = profiles_io.profile_path("P1")
     d.mkdir(parents=True)
+    (d / "cookies.sqlite").write_bytes(b"plain")
     aes = profiles_io.archive_path("P1")
     aes.parent.mkdir(parents=True, exist_ok=True)
     aes.write_bytes(b"PWM2\x01" + b"\x00" * 48)
 
     resolve_real_pending_discard("P1")
 
-    assert not d.exists()
+    assert d.exists()
+    assert not (d / "cookies.sqlite").exists()
     assert aes.exists()
 
 
@@ -257,6 +256,7 @@ def test_real_pending_discard_refuses_when_in_use(app_env):
     _site_with_profile("app1", "P1")
     d = profiles_io.profile_path("P1")
     d.mkdir(parents=True)
+    (d / "cookies.sqlite").write_bytes(b"plain")
     aes = profiles_io.archive_path("P1")
     aes.parent.mkdir(parents=True, exist_ok=True)
     aes.write_bytes(b"PWM2\x01" + b"\x00" * 48)
@@ -265,4 +265,22 @@ def test_real_pending_discard_refuses_when_in_use(app_env):
         resolve_real_pending_discard("P1")
 
     assert d.exists()
+    assert (d / "cookies.sqlite").exists()
     assert aes.exists()
+
+
+def test_empty_orphan_dir_is_ignored(app_env):
+    init_db()
+    (app_env / "profiles" / "ghost").mkdir()
+    report = run_sync()
+    assert "unmanaged_decrypted" not in _types(report)
+    assert report.requires_resolution is False
+
+
+def test_empty_managed_dir_still_counts_as_present(app_env):
+    init_db()
+    add_persona("p")
+    (app_env / "profiles" / "p").mkdir()
+    report = run_sync()
+    assert "missing_profile" not in _types(report)
+    assert "unmanaged_decrypted" not in _types(report)

@@ -17,9 +17,9 @@
 
 ### `archive_path(profile_id: str) -> Path`
 
-- **@purpose** compor o caminho do arquivo `.aes` cifrado do profile real.
-- **@contract** inputs: id do profile real; outputs: `REAL_ARCHIVE_DIR / "<profile_id>.aes"` (sob `data/real-profiles/`); errors: —; sideEffects: —.
-- **@constraints** mantido dentro de `data/` para integrar o bundle de rescue; o plaintext fica no store real do firefoxpwa. Consumo por `pwm/crypto` (encrypt/restore) e `pwm/recovery`.
+- **@purpose** compor o caminho do pacote selado `.lock.aes` do profile real.
+- **@contract** inputs: id do profile real; outputs: `REAL_ARCHIVE_DIR / "<profile_id>.lock.aes"` (sob `data/real-profiles/`); errors: —; sideEffects: —.
+- **@constraints** lock parcial: o pacote contém apenas `sensitive_entries()` (cookies, logins, storage web e estado de extensões); o diretório do perfil permanece no store real do firefoxpwa com prefs/histórico/caches. Consumo por `session.lock_profile`/`unlock_profile` e `pwm/recovery`.
 
 ### `running_profile_dirs() -> frozenset[Path]`
 

@@ -179,7 +179,7 @@ CREATE TABLE IF NOT EXISTS desktop_files (
 );
 """
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 # Migrações ordenadas: cada entrada eleva o schema à versão do seu índice (1-based).
 # Evolução futura: adicionar novas entradas ao final; nunca editar as já aplicadas.
 MIGRATIONS: list[str] = [
@@ -229,6 +229,12 @@ WHERE id = 'seed-cache-50mb'
 UPDATE scripts SET description = 'Single-site PWAs store little media: limits browser.cache.disk.capacity to 51200 KB (50 MB) - keeps the cache2 folder from growing to 1 GB.'
 WHERE id = 'seed-cache-50mb'
   AND description = 'PWA de site único guarda pouca mídia: limita browser.cache.disk.capacity a 51200 KB (50 MB) — segura a pasta cache2 que chega a 1 GB.';
+""",
+    # v4 — `all`/`temp-new` deixam de existir como personas no DB: "sem
+    # persona" é visão derivada e sempre ativa; vínculos sintéticos saem.
+    """
+DELETE FROM persona_sites WHERE persona_id IN ('all', 'temp-new');
+DELETE FROM personas WHERE id IN ('all', 'temp-new');
 """,
 ]
 

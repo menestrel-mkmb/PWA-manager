@@ -431,7 +431,7 @@ def _mutate(
                 rows[r["app_id"]] = r
 
     with profile_ops():
-        for app_id in app_ids:
+        for app_id in dict.fromkeys(app_ids):
             row = rows.get(app_id)
             if row is None:
                 result["skipped"].append({"id": app_id, "reason": "unknown site"})

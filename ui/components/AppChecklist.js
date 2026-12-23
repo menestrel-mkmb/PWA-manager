@@ -4,7 +4,7 @@
 // persona" com botões remover/adicionar operando no BUFFER LOCAL — persiste
 // só no "Salvar e Sair" (D2).
 import { computed, ref, watch } from "vue";
-import { useDashboardStore } from "../stores/dashboard.js";
+import { isVirtualPersona, useDashboardStore } from "../stores/dashboard.js";
 import { useDialogStore } from "../stores/dialog.js";
 import { useDetailContext } from "../lib/detailContext.js";
 import { t } from "../lib/i18n.js";
@@ -28,11 +28,11 @@ export default {
         // Índice REATIVO app_id -> {count, names} derivado de store.personas:
         // a tag de contagem passa a acompanhar criar/excluir/salvar personas
         // sem depender de um refetch de /api/sites (o hook que "sumiu").
-        // O balde `all` não conta — é bucket, não persona (Fase 12).
+        // As visões derivadas `all`/`unassigned` não contam como persona.
         const siteIndex = computed(() => {
             const idx = new Map();
             for (const p of store.personas) {
-                if (p.id === "all") continue;
+                if (isVirtualPersona(p.id)) continue;
                 for (const id of p.site_ids || []) {
                     const entry = idx.get(id) || { count: 0, names: [] };
                     entry.count += 1;
@@ -53,7 +53,23 @@ export default {
                 ? store.editingPersona
                 : store.activePersona
         );
-        const isAll = computed(() => current.value?.id === "all");
+        const isVirtual = computed(() => isVirtualPersona(current.value?.id));
+
+        function viewLabel(p) {
+            if (p.id === "all") return t("personas.all");
+            if (p.id === "unassigned") return t("personas.unassigned");
+            return p.name;
+        }
+
+        function viewDescription(p) {
+            if (p.id === "all") return t("personas.allDescription");
+            if (p.id === "unassigned") return t("personas.unassignedDescription");
+            return p.enabled ? t("personas.active") : t("personas.inactive");
+        }
+
+        const currentLabel = computed(() => (
+            current.value ? viewLabel(current.value) : t("appChecklist.selectPersona")
+        ));
 
         watch(() => store.editingPersona, (p) => {
             if (p) localSiteIds.value = [...(p.site_ids || [])];
@@ -98,7 +114,7 @@ export default {
 
         async function renameCurrent() {
             const p = current.value;
-            if (!p || p.id === "all") return;
+            if (!p || isVirtualPersona(p.id)) return;
             const name = await dialog.prompt(t("appChecklist.renamePrompt"), {
                 title: t("appChecklist.renameTitle"),
                 value: p.name,
@@ -111,7 +127,7 @@ export default {
             const editing = store.currentMode === "edit";
             if (editing) {
                 return {
-                    title: current.value.name,
+                    title: currentLabel.value,
                     description: "",
                     onBack: cancel,
                     actions: [],
@@ -119,7 +135,7 @@ export default {
                 };
             }
             const actions = [];
-            if (!isAll.value) {
+            if (!isVirtual.value) {
                 actions.push({
                     id: "rename",
                     label: t("appChecklist.rename"),
@@ -141,10 +157,8 @@ export default {
                 });
             }
             return {
-                title: current.value.name,
-                description: current.value.enabled
-                    ? t("personas.active")
-                    : t("personas.inactive"),
+                title: currentLabel.value,
+                description: viewDescription(current.value),
                 onBack: () => store.selectPersonaCatalog(),
                 actions,
                 edit: { active: false },
@@ -153,7 +167,7 @@ export default {
         useDetailContext(() => detail.value);
 
         return {
-            store, localSiteIds, current, isAll,
+            store, localSiteIds, current, currentLabel, isVirtual,
             inPersona, outPersona, addSite, removeSite,
             save, cancel, renameCurrent, cleanUrl, siteInfo, t,
         };
@@ -167,11 +181,11 @@ export default {
               <div class="detail-header-main">
                 <h5 class="detail-title">
                   <template v-if="store.currentMode === 'edit' && current">
-                    {{ current.name }}
+                    {{ currentLabel }}
                     <span class="badge bg-warning text-dark ms-2">{{ t("appChecklist.editing") }}</span>
                   </template>
                   <template v-else-if="current">
-                    {{ current.name }}
+                    {{ currentLabel }}
                     <span v-if="!current.enabled" class="badge bg-secondary ms-2">{{ t("appChecklist.inactive") }}</span>
                   </template>
                   <template v-else>{{ t("appChecklist.selectPersona") }}</template>
@@ -179,7 +193,7 @@ export default {
               </div>
 
               <!-- D1: ativar/desativar também dentro da página -->
-              <div v-if="store.currentMode === 'runtime' && current && !isAll"
+              <div v-if="store.currentMode === 'runtime' && current && !isVirtual"
                    class="form-check form-switch text-white mb-0 flex-shrink-0">
                 <input class="form-check-input" type="checkbox" role="switch"
                        id="personaActiveSwitch"
@@ -200,7 +214,7 @@ export default {
                   <i class="bi bi-check-lg me-1"></i>{{ t("common.save") }} &amp; {{ t("common.back") }}
                 </button>
               </template>
-              <template v-else-if="current && !isAll">
+              <template v-else-if="current && !isVirtual">
                 <button class="btn btn-sm btn-outline-secondary"
                         :title="t('appChecklist.rename')" @click="renameCurrent">
                   <i class="bi pwm-icon-rename"></i>
@@ -222,8 +236,7 @@ export default {
         <div class="flex-grow-1 overflow-auto p-3" style="min-height:0;">
           <div class="detail-compact-heading">
             <h1 class="h5 mb-1">
-              {{ current ? current.name
-                  : t("appChecklist.selectPersona") }}
+              {{ currentLabel }}
               <span v-if="store.currentMode === 'edit'" class="badge bg-warning text-dark ms-1">
                 {{ t("appChecklist.editing") }}
               </span>
@@ -231,7 +244,7 @@ export default {
                 {{ t("appChecklist.inactive") }}
               </span>
             </h1>
-            <div v-if="store.currentMode === 'runtime' && current && !isAll"
+            <div v-if="store.currentMode === 'runtime' && current && !isVirtual"
                  class="form-check form-switch text-white mb-1">
               <input class="form-check-input" type="checkbox" role="switch"
                      id="personaActiveSwitchCompact"

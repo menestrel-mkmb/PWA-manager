@@ -1,15 +1,21 @@
-// Estado do dashboard: personas, sites, install-mode, edit-mode e log
+// Estado do dashboard: personas, sites, edit-mode e log
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { Api, onLog } from "../lib/api.js";
 import { t } from "../lib/i18n.js";
 import { useDialogStore } from "./dialog.js";
 
+// Visões derivadas (não são personas reais): `all` = todos os sites
+// detectados; `unassigned` = sites pendentes/sem persona (sempre ativos).
+export const VIRTUAL_PERSONA_IDS = Object.freeze(["all", "unassigned"]);
+export function isVirtualPersona(id) {
+    return VIRTUAL_PERSONA_IDS.includes(id);
+}
+
 export const useDashboardStore = defineStore("dashboard", () => {
     const personas = ref([]);
     const sites = ref([]);
     const activePersonaId = ref(null);
-    const installMode = ref(false);
     // Fase 11 (F11-E1): cifrar todos os perfis ao encerrar sessão (default sim)
     const lockOnLogout = ref(true);
     const loaded = ref(false);
@@ -78,7 +84,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
         });
     }
 
-    // 3-mode state machine: runtime | edit | install
+    // 2-mode state machine: runtime | edit
     const currentMode = ref("runtime");
     const editingPersonaId = ref(null);
     // Seção ativa (docs/sidebar-reimagined.md, D1-D3): o menu lateral e o
@@ -89,6 +95,12 @@ export const useDashboardStore = defineStore("dashboard", () => {
     // personas com Novo + toggles); 'estado' = Resultante; 'lista' = página
     // interna da persona (instalados / modo edição).
     const personaPage = ref("catalogo"); // "catalogo" | "estado" | "lista"
+    // Página dentro da seção Configuração (Geral · Perfis · Trocar senhas).
+    const configPage = ref("geral"); // "geral" | "perfis" | "senhas"
+    // Perfis reais do runtime + histórico recente de mudanças (sync).
+    const runtimeProfiles = ref([]);
+    const syncEvents = ref([]);
+    const runtimeProfilesLoading = ref(false);
 
     // Log
     const log = ref([]);
@@ -115,6 +127,15 @@ export const useDashboardStore = defineStore("dashboard", () => {
     const sortedPersonas = computed(() =>
         [...personas.value].sort((a, b) => a.name.localeCompare(b.name))
     );
+    const realPersonas = computed(() =>
+        sortedPersonas.value.filter(p => !isVirtualPersona(p.id))
+    );
+    const allPersona = computed(() =>
+        personas.value.find(p => p.id === "all") || null
+    );
+    const unassignedPersona = computed(() =>
+        personas.value.find(p => p.id === "unassigned") || null
+    );
 
     const activePersona = computed(() =>
         personas.value.find(p => p.id === activePersonaId.value)
@@ -132,40 +153,23 @@ export const useDashboardStore = defineStore("dashboard", () => {
 
     // Actions
     async function load() {
-        // Regeneração pós-limpeza de dados locais: roda em toda entrada no
-        // dashboard (login/unlock/expiração de sessão — Dashboard remonta).
-        const sync = syncAddonInstallMode();
-        if (sync.corrected) {
-            addLog(t("dashboard.log.addonModeReset"), false);
-        }
         error.value = "";
         try {
-            const [p, s, im, lol, pend, st] = await Promise.all([
+            const [p, s, lol, pend, st, ais] = await Promise.all([
                 Api.get("/personas"),
                 Api.get("/sites"),
-                Api.get("/settings/install-mode"),
                 Api.get("/settings/lock-on-logout").catch(() => ({ enabled: true })),
                 Api.get("/actions/pending").catch(() => ({ items: [] })),
                 Api.get("/status").catch(() => ({ reconcile_pending: false, firefoxpwa_ok: true })),
+                Api.get("/settings/addon-install").catch(() => null),
             ]);
             personas.value = p;
             sites.value = s;
-            installMode.value = im.enabled;
             lockOnLogout.value = lol.enabled !== false;
+            if (ais) _applyAddonInstallSettings(ais);
             pending.value = pend.items || [];
             reconcilePending.value = !!st.reconcile_pending;
             firefoxpwaOk.value = st.firefoxpwa_ok !== false;
-            // Modo edição não é sobrescrito pelo estado do modo instalação
-            // (docs/refactor-async-life-cycles.md, §2.2): alternar o toggle
-            // durante a edição chamaria load() e derrubaria o edit silencioso.
-            if (!editingPersonaId.value) {
-                if (im.enabled) {
-                    currentMode.value = "install";
-                } else if (currentMode.value === "install") {
-                    currentMode.value = "runtime";
-                }
-            }
-
             // Decisão 2: apply em andamento (F5/restart/outro cliente) não
             // pode deixar o usuário cego -> indicador em fase "externo" +
             // polling de /status até running=false (guarda de reentrada do
@@ -241,7 +245,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
 
     // ES-D2: expiração de sessão apaga TUDO que a aba carregou — o Dashboard
     // é desmontado em seguida, então nada resta no DOM. Preferências
-    // persistidas (installMode, lockOnLogout, addons) permanecem.
+    // persistidas (lockOnLogout, addons) permanecem.
     function reset() {
         stopExternalPolling();
         lastProgressAt = 0;
@@ -254,6 +258,9 @@ export const useDashboardStore = defineStore("dashboard", () => {
         scripts.value = [];
         addonsList.value = [];
         addonCapture.value = null;
+        addonInstallMode.value = "dialog";
+        silentConsent.value = false;
+        addonManagedPolicies.value = [];
         scriptStatus.value = null;
         scriptRun.value = null;
         selectedScriptId.value = null;
@@ -263,6 +270,10 @@ export const useDashboardStore = defineStore("dashboard", () => {
         currentMode.value = "runtime";
         mainTab.value = "personas";
         personaPage.value = "catalogo";
+        configPage.value = "geral";
+        runtimeProfiles.value = [];
+        syncEvents.value = [];
+        runtimeProfilesLoading.value = false;
         reconcilePending.value = false;
         firefoxpwaOk.value = true;
         activity.value = { running: false, phase: "", current: 0, total: 0, message: "" };
@@ -275,6 +286,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
             addLog(t("personas.log.editModeExit"));
             return;
         }
+        if (isVirtualPersona(personaId)) return; // visão derivada sempre ativa
         const p = personas.value.find(x => x.id === personaId);
         if (!p) return;
         const prev = p.enabled;
@@ -307,7 +319,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
 
     async function renamePersona(id, newName) {
         if (!newName?.trim()) return;
-        if (id === 'all') { addLog(t("personas.log.allRename")); return; }
+        if (isVirtualPersona(id)) { addLog(t("personas.log.allRename")); return; }
         try {
             await Api.post(`/personas/${id}/rename`, { name: newName.trim() });
             const p = personas.value.find(x => x.id === id);
@@ -323,7 +335,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
     async function deletePersona(id) {
         const p = personas.value.find(x => x.id === id);
         if (!p) return;
-        if (id === 'all') { addLog(t("personas.log.allDelete")); return; }
+        if (isVirtualPersona(id)) { addLog(t("personas.log.allDelete")); return; }
         const ok = await useDialogStore().confirm(
             t("personas.confirmDelete", { name: p.name }),
             { danger: true, label: t("personas.deleteLabel") },
@@ -349,7 +361,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
     function enterEditMode(personaId) {
         const p = personas.value.find(x => x.id === personaId);
         if (!p) return;
-        if (personaId === 'all') { addLog(t("personas.log.allEdit")); return; }
+        if (isVirtualPersona(personaId)) { addLog(t("personas.log.allEdit")); return; }
         currentMode.value = "edit";
         editingPersonaId.value = personaId;
         activePersonaId.value = personaId;
@@ -430,31 +442,6 @@ export const useDashboardStore = defineStore("dashboard", () => {
         }
     }
 
-    async function setInstallMode(enabled) {
-        if (activity.value.running) return; // reentrada (toggle ficava clicável)
-        addLog(t("dashboard.install.toggling"));
-        try {
-            // POST rápido: flag + marcador, sem apply inline (era o bug do
-            // POST que "sumia" por minutos sem indicador nenhum)
-            const resp = await Api.post("/settings/install-mode", { enabled });
-            installMode.value = resp.enabled;
-            currentMode.value = resp.enabled ? "install" : "runtime";
-            addLog(t(resp.enabled
-                ? "dashboard.install.enabled"
-                : "dashboard.install.disabled"));
-            await runApply({
-                title: t(resp.enabled
-                    ? "dashboard.install.applyEnabled"
-                    : "dashboard.install.applyDisabled"),
-            });
-        } catch (e) {
-            addLog(t("dashboard.install.failed", { error: e.message }), false);
-            pushToast(t("dashboard.install.failed", { error: e.message }), "danger");
-        } finally {
-            await load();
-        }
-    }
-
     function selectPersona(id) {
         activePersonaId.value = id;
         personaPage.value = "lista";
@@ -468,6 +455,93 @@ export const useDashboardStore = defineStore("dashboard", () => {
     // Entrada fixa "Catálogo" do menu lateral (normalize-ui, D9)
     function selectPersonaCatalog() {
         personaPage.value = "catalogo";
+    }
+
+    function selectConfigPage(page) {
+        configPage.value = page;
+    }
+
+    // Configuração → Perfis: perfis reais do runtime + eventos recentes.
+    async function loadRuntimeProfiles() {
+        runtimeProfilesLoading.value = true;
+        try {
+            const [profilesResp, eventsResp] = await Promise.all([
+                Api.get("/runtime/profiles"),
+                Api.get("/sites/events").catch(() => ({ items: [] })),
+            ]);
+            runtimeProfiles.value = profilesResp.profiles || [];
+            syncEvents.value = eventsResp.items || [];
+        } catch (e) {
+            addLog(t("profiles.log.loadFailed", { error: e.message }), false);
+        } finally {
+            runtimeProfilesLoading.value = false;
+        }
+    }
+
+    async function extractRuntimeProfile(appId, name) {
+        try {
+            const r = await Api.post(
+                `/runtime/profiles/${encodeURIComponent(appId)}/extract`,
+                { name },
+            );
+            addLog(t("profiles.log.extracted", {
+                name: r.name || appId, profile: r.profile_id,
+            }));
+            pushToast(t("profiles.toast.extracted", {
+                name: r.name || appId,
+            }), "success");
+            await loadRuntimeProfiles();
+            await load();
+            await loadResultante();
+            return r;
+        } catch (e) {
+            addLog(t("profiles.log.extractFailed", { error: e.message }), false);
+            pushToast(t("profiles.toast.extractFailed", {
+                error: e.message,
+            }), "danger");
+            return null;
+        }
+    }
+
+    async function dismissSyncEvent(eventId) {
+        try {
+            await Api.post(
+                `/sites/events/${encodeURIComponent(eventId)}/dismiss`,
+            );
+            addLog(t("profiles.log.eventDismissed"));
+            await loadRuntimeProfiles();
+            return true;
+        } catch (e) {
+            addLog(t("profiles.log.eventFailed", { error: e.message }), false);
+            pushToast(t("profiles.toast.eventFailed", {
+                error: e.message,
+            }), "danger");
+            return false;
+        }
+    }
+
+    async function reinstallSyncEvent(eventId) {
+        try {
+            const r = await Api.post(
+                `/sites/events/${encodeURIComponent(eventId)}/reinstall`,
+            );
+            addLog(t("profiles.log.reinstalled", {
+                name: r.name || r.app_id || eventId,
+            }));
+            pushToast(t("profiles.toast.reinstalled", {
+                name: r.name || r.app_id || eventId,
+            }), "success");
+            await loadRuntimeProfiles();
+            await load();
+            await loadResultante();
+            return r;
+        } catch (e) {
+            addLog(t("profiles.log.reinstallFailed", { error: e.message }), false);
+            pushToast(t("profiles.toast.reinstallFailed", {
+                error: e.message,
+            }), "danger");
+            return null;
+        }
     }
 
     // Fase 11 (F11-E1): opcional "criptografar tudo ao encerrar"
@@ -870,40 +944,43 @@ export const useDashboardStore = defineStore("dashboard", () => {
     const selectedAddonId = ref(null);
     // Modos de instalação (docs/addons-ui-v2.md §0/D14): padrão = diálogo
     // (autorização 1 a 1 no Gecko) × silencioso = policy (consentimento
-    // explícito, literal "bloatware"). Persistem em localStorage (Q4).
-    const addonInstallMode = ref(
-        localStorage.getItem("pwm.addons.installMode") || "dialog"
-    );
-    const silentConsent = ref(
-        localStorage.getItem("pwm.addons.silentConsent") === "1"
-    );
+    // explícito). Estado no backend (runtime_state), não em localStorage.
+    const addonInstallMode = ref("dialog");
+    const silentConsent = ref(false);
+    const addonManagedPolicies = ref([]);
 
-    // Ciclo regenerativo (docs/addons-ui-v2.md "Bug do ciclo de
-    // consentimento"): as chaves são relidas a cada decisão de modo e no
-    // login — limpeza de dados locais nunca silencia o modal nem deixa o
-    // modo silencioso sem consentimento em disco.
-    function syncAddonInstallMode() {
-        const mode = localStorage.getItem("pwm.addons.installMode") || "dialog";
-        const consent = localStorage.getItem("pwm.addons.silentConsent") === "1";
-        // Invariante: silenciosa exige consentimento em disco; divergência
-        // (limpeza parcial) rebaixa para o default seguro.
-        const saneado = mode === "silent" && !consent ? "dialog" : mode;
-        if (saneado !== mode) {
-            localStorage.setItem("pwm.addons.installMode", saneado);
+    function _applyAddonInstallSettings(r) {
+        addonInstallMode.value = r.mode === "silent" ? "silent" : "dialog";
+        silentConsent.value = !!r.consent;
+        addonManagedPolicies.value = r.managed_policies || [];
+    }
+
+    async function refreshAddonInstallSettings() {
+        const r = await Api.get("/settings/addon-install");
+        _applyAddonInstallSettings(r);
+        return r;
+    }
+
+    async function syncAddonInstallMode() {
+        try {
+            const r = await refreshAddonInstallSettings();
+            return { mode: addonInstallMode.value, consent: silentConsent.value, corrected: false, ...r };
+        } catch (e) {
+            addLog(t("addons.log.loadFailed", { error: e.message }), false);
+            return { mode: addonInstallMode.value, consent: silentConsent.value, corrected: false };
         }
-        addonInstallMode.value = saneado;
-        silentConsent.value = consent;
-        return { mode: saneado, consent, corrected: saneado !== mode };
     }
 
-    function setAddonInstallMode(mode) {
-        addonInstallMode.value = mode;
-        localStorage.setItem("pwm.addons.installMode", mode);
+    async function setAddonInstallMode(mode) {
+        const r = await Api.post("/settings/addon-install", { mode });
+        _applyAddonInstallSettings(r);
+        return r;
     }
 
-    function setSilentConsent(ok) {
-        silentConsent.value = ok;
-        if (ok) localStorage.setItem("pwm.addons.silentConsent", "1");
+    async function setSilentConsent(ok) {
+        const r = await Api.post("/settings/addon-install", { consent: !!ok });
+        _applyAddonInstallSettings(r);
+        return r;
     }
 
     async function loadAddons() {
@@ -934,7 +1011,8 @@ export const useDashboardStore = defineStore("dashboard", () => {
 
     function _addonSummary(r) {
         return t("addons.summary.capture", {
-            keys: Object.keys(r.keys || {}).length,
+            keys: Object.keys(r.keys || {}).length
+                + Object.keys(r.sync_keys || {}).length,
             skipped: (r.skipped || []).length,
         });
     }
@@ -1385,21 +1463,26 @@ export const useDashboardStore = defineStore("dashboard", () => {
     }
 
     return {
-        personas, sites, activePersonaId, installMode, lockOnLogout,
+        personas, sites, activePersonaId, lockOnLogout,
         loaded, error, log, pending, resultante, mainTab, personaPage,
+        configPage, runtimeProfiles, syncEvents, runtimeProfilesLoading,
         currentMode, editingPersonaId,
         activity, toasts, reconcilePending, firefoxpwaOk,
-        sortedPersonas, activePersona, editingPersona, sitesForActivePersona,
+        sortedPersonas, realPersonas, allPersona, unassignedPersona,
+        activePersona, editingPersona, sitesForActivePersona,
         scripts, sortedScripts, selectedScriptId, scriptStatus, scriptRun,
         addonsList, sortedAddons, addonCapture, selectedAddonId,
-        addonInstallMode, silentConsent, syncAddonInstallMode,
+        addonInstallMode, silentConsent, addonManagedPolicies,
+        syncAddonInstallMode, refreshAddonInstallSettings,
         setAddonInstallMode, setSilentConsent,
         load, addLog, clearLog, togglePersona, createPersona, renamePersona, deletePersona,
         reset,
         exportPersonas, importPersonas,
         enterEditMode, exitEditMode, savePersonaSites,
-        setInstallMode, setLockOnLogout, selectPersona, selectEstadoAtual,
-        selectPersonaCatalog,
+        setLockOnLogout, selectPersona, selectEstadoAtual,
+        selectPersonaCatalog, selectConfigPage,
+        loadRuntimeProfiles, extractRuntimeProfile,
+        dismissSyncEvent, reinstallSyncEvent,
         retryPending, closePending,
         runApply, runLock, syncSites, pushToast, loadResultante,
         loadScripts, loadScriptStatus, selectScript, closeScriptDetail,
