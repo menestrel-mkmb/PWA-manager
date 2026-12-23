@@ -97,9 +97,9 @@ The images below were generated from the fictional data in the `demo/` sandbox (
 
 ![uBlock Origin Add-on detail](docs/screenshots/09-addon-detail-en-us.png)
 
-### Security
+### Settings
 
-![Security tab and password change](docs/screenshots/10-security-en-us.png)
+![Settings General page](docs/screenshots/10-settings-en-us.png)
 
 ### Light theme — dashboard (pt-BR)
 
