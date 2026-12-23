@@ -106,6 +106,9 @@ def _resolve(body: ResolveRequest, aes_key: bytes) -> dict:
             return {"status": "snapshot_restored", "path": str(src)}
 
     elif body.type == "pending_decrypt":
+        if body.action == "quarantine":
+            path = resolve_pending_discard(body.entity_id, aes_key)
+            return {"status": "discarded", "kept": str(path)}
         if body.action == "complete":
             path = resolve_pending_complete(
                 body.entity_id,
@@ -129,6 +132,9 @@ def _resolve(body: ResolveRequest, aes_key: bytes) -> dict:
             resolve_real_pending_discard,
         )
 
+        if body.action == "quarantine":
+            path = resolve_real_pending_discard(body.entity_id, aes_key)
+            return {"status": "discarded", "kept": str(path)}
         if body.action == "complete":
             path = resolve_real_pending_complete(body.entity_id, aes_key)
             return {"status": "completed", "path": str(path)}
@@ -168,7 +174,9 @@ async def resolve_anomaly(
         await asyncio.to_thread(
             recovery_state.unsuppress_auto, body.type, body.entity_id
         )
-        recovery_state.clear_failure(body.type, body.entity_id)
+        await asyncio.to_thread(
+            recovery_state.clear_failure, body.type, body.entity_id
+        )
         return result
     except FileNotFoundError as e:
         raise ApiError(404, "recovery.not_found") from e

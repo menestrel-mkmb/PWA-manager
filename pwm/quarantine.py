@@ -935,9 +935,7 @@ def restore_capsule(capsule_id: str, vault_key: bytes) -> dict[str, Any]:
                 col = "id" if table == "personas" else "app_id" if table == "sites" else None
                 if col is None:
                     continue
-                from pwm.db import get_connection as _conn
-
-                with _conn() as conn:
+                with get_connection() as conn:
                     placeholders = ",".join("?" * len(ids))
                     cur_rows = [
                         dict(r) for r in conn.execute(
@@ -1048,15 +1046,3 @@ def rewrap_all(old_key: bytes, new_key: bytes) -> int:
         raise
     return len(staged)
 
-
-def list_metadata_snapshot_ids(manifest: dict[str, Any]) -> dict[str, list[Any]]:
-    """Helper de leitura para UI/testes: ids presentes em metadados."""
-    out: dict[str, list[Any]] = {}
-    for desc in manifest.get("restore", []):
-        if desc.get("kind") != "metadata":
-            continue
-        for table, rows in (desc.get("tables") or {}).items():
-            out.setdefault(table, []).extend(
-                r.get("id") or r.get("app_id") for r in rows
-            )
-    return out

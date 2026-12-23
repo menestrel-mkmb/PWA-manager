@@ -14,6 +14,7 @@ from pwm.db import (
 EXPECTED_TABLES = {
     "personas", "sites", "persona_sites", "runtime_state", "desktop_files",
     "scripts",  # v2 — aba Scripts (docs/scripts-tab.md)
+    "quarantine_index",  # v5 — índice das Cópias de Quarentena
 }
 
 

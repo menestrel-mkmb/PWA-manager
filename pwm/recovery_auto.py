@@ -259,8 +259,6 @@ def _resolve_auto_anomaly(
         return "quarantine", cap["quarantine_id"], "quarantined"
 
     if t == AnomalyType.PENDING_DECRYPT.value:
-        from pwm import profiles_io
-
         d = config.PROFILES_DIR / eid
         aes = config.PROFILES_DIR / f"{eid}.aes"
         if not aes.exists():
@@ -272,7 +270,6 @@ def _resolve_auto_anomaly(
         )
         # `.aes` é a cópia completa/verificada; a pasta pode estar parcial.
         shutil.rmtree(d)
-        _ = profiles_io
         return "quarantine_dir", qid, "quarantined"
 
     if t == AnomalyType.ORPHAN_ARCHIVE.value:

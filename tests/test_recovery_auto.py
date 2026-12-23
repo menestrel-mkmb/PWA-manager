@@ -103,7 +103,11 @@ def test_auto_resolve_keeps_manual_anomalies_and_enriches_names(app_env):
     enriched = recovery_auto.enrich_anomalies(report2)
     by_type = {a["type"]: a for a in enriched}
     assert by_type["unmanaged_decrypted"]["subject"]["name"] == "stray"
-    assert by_type["missing_profile"]["subject"]["name"] == "Fantasma"
+    missing = [
+        a for a in enriched
+        if a["type"] == "missing_profile" and a["entity_id"] == "ghost"
+    ]
+    assert missing and missing[0]["subject"]["name"] == "Fantasma"
     assert by_type["real_missing_profile"]["subject"]["name"] == "YouTube"
     assert by_type["real_missing_profile"]["subject"]["sites"][0]["url"] == "https://youtube.com"
     assert "stale_site" not in {a["type"] for a in report.anomalies}
@@ -222,3 +226,40 @@ def test_runtime_reimport_same_app_id_restores_persona_links(app_env, monkeypatc
             ).fetchall()
         ]
     assert links == ["p"]
+
+
+def test_auto_resolve_reapplies_desktop_and_catalog_without_capsule(
+    app_env, monkeypatch, tmp_path
+):
+    from pwm.desktop import APPS_DIR, toggle_visibility
+
+    init_db()
+    _vault()
+    add_persona("p", enabled=False)
+    add_site("APP1", name="App 1")
+    assign("p", "APP1")
+    with get_connection() as conn:
+        conn.execute("UPDATE sites SET profile_id='P1' WHERE app_id='APP1'")
+    # desktop drift: launcher oculto recriado visível
+    (APPS_DIR / "APP1.desktop").write_text("[Desktop Entry]\n")
+    toggle_visibility("APP1", hide=True)
+    (APPS_DIR / "APP1.desktop").write_text("[Desktop Entry]\n")
+    # catalog drift: APP1 suspenso reaparece no config do runtime
+    cfg = tmp_path / "fw.json"
+    cfg.write_text(json.dumps({
+        "sites": {"APP1": {"ulid": "APP1", "profile": "P1",
+                           "config": {"name": "App 1"}}},
+        "profiles": {"P1": {"ulid": "P1", "name": "App 1", "sites": ["APP1"]}},
+    }))
+    monkeypatch.setenv("PWM_FIREFOX_CONFIG", str(cfg))
+
+    created = recovery_auto.auto_resolve(KEY)
+    types = {i["type"] for i in created}
+    assert {"desktop_visibility_drift", "catalog_drift"} <= types
+    # reversed without quarantine capsule
+    for item in created:
+        if item["type"] in {"desktop_visibility_drift", "catalog_drift"}:
+            assert item["quarantine_id"] is None
+    assert not (APPS_DIR / "APP1.desktop").exists()
+    assert "APP1" not in json.loads(cfg.read_text())["sites"]
+    assert quarantine.list_capsules()["items"] == []

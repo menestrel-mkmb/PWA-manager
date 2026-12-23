@@ -133,10 +133,14 @@ def test_resolve_pending_complete_uses_provided_password(app_env):
 
     assert result.exit_code == 0, result.output
     assert not d.exists()
+    # o .aes original é mantido; a pasta vai para quarentena
     blob = decrypt_profile(
         app_env / "profiles" / "pd.aes", derive_vault_key(b"nova-master")
     )
-    assert b"user.js" in blob
+    assert blob == b"velho"
+    from pwm import quarantine
+    items = quarantine.list_capsules()["items"]
+    assert items and items[0]["anomaly_type"] == "pending_decrypt"
 
 
 def test_resolve_config_drift_restore_without_snapshot_fails_cleanly(app_env):
