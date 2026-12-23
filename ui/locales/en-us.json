@@ -677,7 +677,7 @@
   "dashboard.summary.result": "{prefix}: {summary}",
   "common.language": "Language",
   "common.theme": "Theme",
-  "theme.system": "System",
+  "theme.system": "Automatic",
   "theme.dark": "Dark",
   "theme.light": "Light",
   "common.navigation": "Navigation",
