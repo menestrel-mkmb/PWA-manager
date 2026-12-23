@@ -803,7 +803,7 @@
   "recovery.actionImpact.missing_profile.relink": "Renames the chosen folder to the persona id; content is not validated.",
   "recovery.actionImpact.missing_profile.restore_archive": "Moves backups/ID.aes back to profiles/.",
   "recovery.actionImpact.missing_profile.forget": "Removes the persona and its links from the database (with a quarantine copy).",
-  "recovery.actionImpact.real_missing_profile.forget": "Removes the profile's sites and links from the database (with a quarantine copy).",
+  "recovery.actionImpact.real_missing_profile.forget": "Removes the profile's sites and links from the database and the Firefox PWA catalog (with a quarantine copy).",
   "recovery.actionImpact.config_drift.regenerate": "Rewrites the live configuration from the database.",
   "recovery.actionImpact.desktop_visibility_drift.reapply": "Reapplies the visibility state from the database.",
   "recovery.actionImpact.catalog_drift.reapply": "Suspends inactive entries in the catalog again.",

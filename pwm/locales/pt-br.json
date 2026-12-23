@@ -541,5 +541,6 @@
   "runtime_profiles.oplock_timeout": "Outra operação está usando os perfis; tente novamente.",
   "runtime_profiles.permission_denied": "Sem permissão para alterar o catálogo do runtime firefoxpwa.",
   "runtime_profiles.site_not_found": "PWA não encontrado no runtime firefoxpwa.",
-  "runtime_profiles.host_store_blocked": "Escrita bloqueada no store de host do firefoxpwa — autorize os stores de host primeiro."
+  "runtime_profiles.host_store_blocked": "Escrita bloqueada no store de host do firefoxpwa — autorize os stores de host primeiro.",
+  "recovery.catalog_unreadable": "Catálogo do Firefox PWA ilegível ou sem permissão de escrita; nada foi alterado."
 }

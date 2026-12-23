@@ -9,6 +9,7 @@ from pwm.config import BACKUP_DIR, LIVE_CONFIG_PATH, PROFILES_DIR
 from pwm.db import get_connection
 from pwm.logging_config import get_logger
 from pwm.merge import generate_config
+from pwm.oplock import profile_ops
 
 log = get_logger("sync")
 
@@ -444,79 +445,84 @@ def resolve_real_pending_discard(
 def resolve_real_missing_forget(
     profile_id: str, vault_key: bytes | None = None, *, origin: str = "manual"
 ) -> int:
-    """Profile real ausente (sem dir e sem .aes): remove referências do DB.
+    """Profile real ausente (sem dir e sem .aes): remove do DB e do catálogo.
 
-    Fase 8: sem resolução, a anomalia `real_missing_profile` prendia a UI na
-    RecoveryView (todo `finalize` re-detectar e exigia novo sync). Remove os
-    sites que apontavam para o profile e a persona auto-criada (se ficar
-    vazia). Retorna quantos sites foram removidos.
+    Remove os sites do catálogo do firefoxpwa (atual + `.pwm.bak`) antes de
+    apagar as referências no DB; senão o warm-up seguinte reimporta tudo do
+    catálogo e o card volta em loop. Remove também a persona auto-criada se
+    ficar vazia. Retorna quantos sites foram removidos do DB.
     """
+    from pwm import catalog
     from pwm.merge import publish_config
 
-    if vault_key is not None:
-        from pwm import quarantine
+    with profile_ops():
+        catalog.validate_catalog_writable()
 
-        with get_connection() as conn:
-            sites_rows = [
-                dict(r) for r in conn.execute(
-                    "SELECT * FROM sites WHERE profile_id = ?", (profile_id,)
-                ).fetchall()
-            ]
-            app_ids = [r["app_id"] for r in sites_rows]
-            links_rows: list[dict] = []
-            personas_rows: list[dict] = []
-            if app_ids:
-                placeholders = ",".join("?" * len(app_ids))
-                links_rows = [
+        if vault_key is not None:
+            from pwm import quarantine
+
+            with get_connection() as conn:
+                sites_rows = [
                     dict(r) for r in conn.execute(
-                        f"SELECT * FROM persona_sites WHERE app_id IN ({placeholders})",
-                        app_ids,
+                        "SELECT * FROM sites WHERE profile_id = ?", (profile_id,)
                     ).fetchall()
                 ]
-            persona_row = conn.execute(
-                "SELECT * FROM personas WHERE id = ?", (profile_id,)
+                app_ids = [r["app_id"] for r in sites_rows]
+                links_rows: list[dict] = []
+                personas_rows: list[dict] = []
+                if app_ids:
+                    placeholders = ",".join("?" * len(app_ids))
+                    links_rows = [
+                        dict(r) for r in conn.execute(
+                            f"SELECT * FROM persona_sites WHERE app_id IN ({placeholders})",
+                            app_ids,
+                        ).fetchall()
+                    ]
+                persona_row = conn.execute(
+                    "SELECT * FROM personas WHERE id = ?", (profile_id,)
+                ).fetchone()
+                if persona_row:
+                    personas_rows.append(dict(persona_row))
+            metadata: dict[str, list[dict]] = {
+                "sites": sites_rows, "persona_sites": links_rows,
+            }
+            if personas_rows:
+                metadata["personas"] = personas_rows
+            if any(metadata.values()):
+                name = ", ".join(str(r["name"]) for r in sites_rows) or profile_id
+                quarantine.create_capsule(
+                    vault_key,
+                    anomaly_type="real_missing_profile",
+                    action="forget",
+                    entity_id=profile_id,
+                    entity_name=name,
+                    origin=origin,
+                    impact="quarantined",
+                    metadata=metadata,
+                )
+
+        catalog.forget_profile_sites(profile_id)
+
+        with get_connection() as conn:
+            app_ids = [
+                r["app_id"]
+                for r in conn.execute(
+                    "SELECT app_id FROM sites WHERE profile_id = ?", (profile_id,)
+                ).fetchall()
+            ]
+            for app_id in app_ids:
+                conn.execute(
+                    "DELETE FROM persona_sites WHERE app_id = ?", (app_id,)
+                )
+                conn.execute("DELETE FROM sites WHERE app_id = ?", (app_id,))
+            has_sites_left = conn.execute(
+                "SELECT 1 FROM persona_sites WHERE persona_id = ? LIMIT 1",
+                (profile_id,),
             ).fetchone()
-            if persona_row:
-                personas_rows.append(dict(persona_row))
-        metadata: dict[str, list[dict]] = {
-            "sites": sites_rows, "persona_sites": links_rows,
-        }
-        if personas_rows:
-            metadata["personas"] = personas_rows
-        if any(metadata.values()):
-            name = ", ".join(str(r["name"]) for r in sites_rows) or profile_id
-            quarantine.create_capsule(
-                vault_key,
-                anomaly_type="real_missing_profile",
-                action="forget",
-                entity_id=profile_id,
-                entity_name=name,
-                origin=origin,
-                impact="quarantined",
-                metadata=metadata,
-            )
-
-    with get_connection() as conn:
-        app_ids = [
-            r["app_id"]
-            for r in conn.execute(
-                "SELECT app_id FROM sites WHERE profile_id = ?", (profile_id,)
-            ).fetchall()
-        ]
-        for app_id in app_ids:
-            conn.execute(
-                "DELETE FROM persona_sites WHERE app_id = ?", (app_id,)
-            )
-            conn.execute("DELETE FROM sites WHERE app_id = ?", (app_id,))
-        has_sites_left = conn.execute(
-            "SELECT 1 FROM persona_sites WHERE persona_id = ? LIMIT 1",
-            (profile_id,),
-        ).fetchone()
-        if not has_sites_left:
-            conn.execute("DELETE FROM personas WHERE id = ?", (profile_id,))
-    publish_config()
-    return len(app_ids)
-
+            if not has_sites_left:
+                conn.execute("DELETE FROM personas WHERE id = ?", (profile_id,))
+        publish_config()
+        return len(app_ids)
 
 def resolve_catalog_reapply() -> dict:
     """Reaplica o catalog lock (suspende de novo entradas recriadas)."""

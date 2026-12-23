@@ -125,6 +125,7 @@ Raiz `DATA_DIR` (`PWM_DATA_DIR`, default `<repo>/data` ou `~/.local/share/pwa-ma
 | `key-sentinel.aes` | Sentinela (`pwm-sentinel-v1`) | `vault.py` |
 | `profiles/*.aes` + `profiles/<id>/` | Cópias gerenciadas: arquivo cifrado ↔ diretório decifrado | `session.py` |
 | `real-profiles/<id>.lock.aes` | Pacote selado só dos dados sensíveis do perfil real (`REAL_ARCHIVE_DIR`); o diretório do perfil permanece com prefs/histórico/caches | `session.py`, `profiles_io.py` |
+| `backups/catalog-forget/<profile>-<ts>/` | Snapshot do `config.json` e `.pwm.bak` antes de esquecer um profile ausente | `catalog.py` |
 | `backups/quarantine/<id>.tar.aes` + `<id>.key` | Cópia de Quarentena cifrada (manifesto + payload, DEK com duplo wrap); índice em `quarantine_index` | `quarantine.py` |
 | `backups/runtime-profiles/` | Snapshots do `config.json` do runtime antes de extrair um PWA para perfil dedicado | `runtime_profiles.py` |
 | `backups/` | `persona_manager.<ts>.db` (cipher F2.3), `addon-store/<pid>/<aid>/<ts>/` + selo `<ts>.tar.aes` (v3 D11), `runtime-profiles/<app_id>-<ts>.json` (snapshot de extrações); demais pastas antigas são Cópias legadas (somente leitura na UI) | `db.py`, `quarantine.py`, `addons.py`, `meta.py`, `runtime_profiles.py` |

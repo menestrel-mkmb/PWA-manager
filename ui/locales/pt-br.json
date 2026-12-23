@@ -803,7 +803,7 @@
   "recovery.actionImpact.missing_profile.relink": "Renomeia a pasta escolhida para o id da persona; o conteúdo não é validado.",
   "recovery.actionImpact.missing_profile.restore_archive": "Move backups/ID.aes de volta para profiles/.",
   "recovery.actionImpact.missing_profile.forget": "Remove a persona e seus vínculos do banco (com cópia de quarentena).",
-  "recovery.actionImpact.real_missing_profile.forget": "Remove os sites e vínculos do profile do banco (com cópia de quarentena).",
+  "recovery.actionImpact.real_missing_profile.forget": "Remove os sites e vínculos do profile do banco e do catálogo do Firefox PWA (com cópia de quarentena).",
   "recovery.actionImpact.config_drift.regenerate": "Reescreve a configuração viva a partir do banco.",
   "recovery.actionImpact.desktop_visibility_drift.reapply": "Reaplica o estado de visibilidade do banco.",
   "recovery.actionImpact.catalog_drift.reapply": "Suspende novamente entradas inativas no catálogo.",

@@ -20,12 +20,17 @@ continua lá) são reconstruídas a partir do DB.
 import base64
 import json
 import os
+import secrets
 import shutil
 import urllib.parse
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
-from pwm import external
+from pwm import config, external
+from pwm.errors import PwmError
 from pwm.logging_config import get_logger
+from pwm.oplock import profile_ops
 
 log = get_logger("catalog")
 
@@ -86,6 +91,175 @@ def backup_catalog(path: Path | None = None) -> Path | None:
     # suspensão tirou do catálogo. Restringe ao dono (o config vivo já é 0600).
     os.chmod(bak, 0o600)
     return bak
+
+
+class CatalogUnreadableError(PwmError):
+    """Catálogo ausente/ilegível ou não gravável — nada foi alterado."""
+
+    code = "recovery.catalog_unreadable"
+    default_message = "Firefox PWA catalog is unreadable or not writable; nothing was changed."
+
+
+def _read_catalog_strict(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise CatalogUnreadableError(params={"path": str(path)}) from e
+    if not isinstance(data, dict):
+        raise CatalogUnreadableError(params={"path": str(path)})
+    return data
+
+
+def validate_catalog_writable() -> None:
+    """Valida leitura/escrita do catálogo atual e do `.pwm.bak` sem mutar."""
+    path = catalog_path()
+    if not path or not path.exists():
+        return
+    _read_catalog_strict(path)
+    bak = backup_path(path)
+    if bak and bak.exists():
+        _read_catalog_strict(bak)
+        external.assert_writable(bak)
+    external.assert_writable(path)
+
+
+def _write_catalog_snapshot(
+    profile_id: str, path: Path, bak: Path | None
+) -> Path:
+    root = config.BACKUP_DIR / "catalog-forget"
+    try:
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        safe = "".join(c if c.isalnum() or c in "._-" else "-" for c in profile_id)[:48]
+        dest = root / f"{safe or 'profile'}-{ts}-{secrets.token_hex(2)}"
+        n = 0
+        while dest.exists():
+            n += 1
+            dest = root / f"{safe or 'profile'}-{ts}-{secrets.token_hex(2)}-{n}"
+        dest.mkdir(parents=True, mode=0o700)
+        shutil.copy2(path, dest / path.name)
+        os.chmod(dest / path.name, 0o600)
+        if bak is not None and bak.exists():
+            shutil.copy2(bak, dest / bak.name)
+            os.chmod(dest / bak.name, 0o600)
+    except OSError as e:
+        raise CatalogUnreadableError(params={"path": str(root)}) from e
+    return dest
+
+
+def _strip_profile_from_catalog(
+    data: dict[str, Any], profile_id: str
+) -> tuple[dict[str, Any], list[str], bool]:
+    sites = data.get("sites")
+    if sites is None:
+        sites = {}
+    if not isinstance(sites, dict):
+        raise CatalogUnreadableError()
+    profiles = data.get("profiles")
+    if profiles is None:
+        profiles = {}
+    if not isinstance(profiles, dict):
+        raise CatalogUnreadableError()
+
+    prof = profiles.get(profile_id)
+    listed: list[str] = []
+    if isinstance(prof, dict) and isinstance(prof.get("sites"), list):
+        listed = [s for s in prof["sites"] if isinstance(s, str)]
+
+    removed: set[str] = {
+        str(app_id)
+        for app_id, entry in sites.items()
+        if isinstance(entry, dict) and str(entry.get("profile") or "") == profile_id
+    }
+    removed.update(app_id for app_id in listed if app_id in sites)
+
+    new_sites = {
+        app_id: entry for app_id, entry in sites.items() if app_id not in removed
+    }
+    still_referenced = any(
+        isinstance(entry, dict) and str(entry.get("profile") or "") == profile_id
+        for entry in new_sites.values()
+    )
+
+    new_profiles: dict[str, Any] = {}
+    removed_profile = False
+    for pid, profile in profiles.items():
+        if not isinstance(profile, dict):
+            new_profiles[pid] = profile
+            continue
+        updated = dict(profile)
+        if isinstance(updated.get("sites"), list):
+            updated["sites"] = [s for s in updated["sites"] if s not in removed]
+        if (
+            pid == profile_id
+            and pid != DEFAULT_PROFILE_ID
+            and not still_referenced
+        ):
+            removed_profile = True
+            continue
+        new_profiles[pid] = updated
+
+    desired = dict(data)
+    desired["sites"] = new_sites
+    desired["profiles"] = new_profiles
+    return desired, sorted(removed), removed_profile
+
+
+def forget_profile_sites(profile_id: str) -> dict[str, Any]:
+    """Remove um profile ausente do catálogo atual e do `.pwm.bak`.
+
+    Nunca toca no profile Default; preserva o resto do catálogo. Grava um
+    snapshot datado em `BACKUP_DIR` antes de qualquer escrita.
+    """
+    with profile_ops():
+        path = catalog_path()
+        if not path or not path.exists():
+            return {"removed_sites": [], "removed_profile": False, "snapshot": None}
+        current = _read_catalog_strict(path)
+        bak = backup_path(path)
+        bak_data = (
+            _read_catalog_strict(bak) if bak and bak.exists() else None
+        )
+        external.assert_writable(path)
+        if bak_data is not None and bak is not None:
+            external.assert_writable(bak)
+
+        current_desired, current_removed, current_profile_removed = (
+            _strip_profile_from_catalog(current, profile_id)
+        )
+        bak_desired = None
+        bak_removed: list[str] = []
+        bak_profile_removed = False
+        if bak_data is not None:
+            bak_desired, bak_removed, bak_profile_removed = (
+                _strip_profile_from_catalog(bak_data, profile_id)
+            )
+
+        snapshot = _write_catalog_snapshot(
+            profile_id, path, bak if bak_data is not None else None
+        )
+        try:
+            # backup primeiro: se o atual falhar, o backup limpo não
+            # ressuscita entradas no próximo apply_catalog.
+            if bak is not None and bak_desired is not None:
+                save_catalog(bak_desired, bak)
+            save_catalog(current_desired, path)
+        except PermissionError:
+            raise
+        except OSError as e:
+            raise CatalogUnreadableError(params={"path": str(path)}) from e
+
+        removed = sorted(set(current_removed) | set(bak_removed))
+        removed_profile = current_profile_removed or bak_profile_removed
+        log.info(
+            "Catalog forget profile %s: %d site(s), profile_removed=%s, snapshot=%s",
+            profile_id, len(removed), removed_profile, snapshot,
+        )
+        return {
+            "removed_sites": removed,
+            "removed_profile": removed_profile,
+            "snapshot": str(snapshot),
+        }
 
 
 def _profile_sites(profiles: dict) -> dict[str, list[str]]:

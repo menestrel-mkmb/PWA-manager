@@ -111,7 +111,7 @@ Anomalias manuais bloqueiam o dashboard até resolver:
 | `pending_decrypt` | `quarantine` / `complete` / `discard` | mantém `.aes` e quarentena a pasta |
 | `desktop_visibility_drift` | `reapply` | reaplica estado de `desktop_files` |
 | `real_pending_decrypt` | `quarantine` / `complete` / `discard` | quarentena dados sensíveis planos, mantém `.lock.aes`; `PermissionError` se em uso |
-| `real_missing_profile` | `forget` | remove sites/personas refs (cápsula de metadados) + `publish_config` |
+| `real_missing_profile` | `forget` | remove sites/personas refs do DB (cápsula de metadados), do `config.json` do firefoxpwa e do `.pwm.bak` (snapshot em `backups/catalog-forget/`) + `publish_config` |
 | `catalog_drift` | `reapply` | `catalog.apply_catalog` |
 
 Cada remoção/substituição cria uma **Cópia de Quarentena** (`.tar.aes` +

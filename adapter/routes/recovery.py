@@ -167,6 +167,8 @@ async def resolve_anomaly(
 ):
     # Fase 2 do plano fix-abba: dispatch inteiro (pack/crypto/rmtree) em thread.
     # Fase 3: `OpLockTimeout` -> 409 com orientação de novo clique.
+    from pwm.catalog import CatalogUnreadableError
+
     try:
         result = await asyncio.to_thread(_resolve, body, aes_key)
         from pwm import recovery_state
@@ -178,6 +180,8 @@ async def resolve_anomaly(
             recovery_state.clear_failure, body.type, body.entity_id
         )
         return result
+    except CatalogUnreadableError as e:
+        raise ApiError(409, e.code) from e
     except FileNotFoundError as e:
         raise ApiError(404, "recovery.not_found") from e
     except OpLockTimeout as e:

@@ -40,6 +40,19 @@
 - **@contract** inputs: path opcional do catálogo; outputs: path do backup (criado por `copy2` quando inexistente) ou `None` quando não há catálogo em disco; errors: `HostStoreBlockedError` (ES-4, mesmo diretório do catálogo); sideEffects: cria `<config.json>.pwm.bak` (não sobrescreve backup existente), chmod `0o600`, registra `log.info` na criação.
 - **@constraints** backup é byte-a-byte do estado na primeira escrita; ampliação pontual só via `_extend_backup` (dentro de `apply_catalog`).
 
+### `CatalogUnreadableError`
+
+- **@purpose** erro de domínio (`recovery.catalog_unreadable`) quando o catálogo atual ou o `.pwm.bak` está ilegível/não gravável; nada é alterado.
+
+### `validate_catalog_writable() -> None`
+
+- **@purpose** valida leitura estrita do catálogo atual e do `.pwm.bak` (se existir) e permissão de escrita antes de qualquer mutação/cápsula.
+
+### `forget_profile_sites(profile_id: str) -> dict`
+
+- **@purpose** remove um profile ausente do `config.json` e do `.pwm.bak` (sites com `profile == profile_id`, listas `profiles[*].sites` e a entrada do profile quando vazia — nunca o Default), gravando snapshot datado em `data/backups/catalog-forget/` antes de escrever.
+- **@contract** rodada sob `profile_ops()`; falha em leitura/escrita aborta sem alterar o DB; retorna `{removed_sites, removed_profile, snapshot}`.
+
 ### `restorable_sites(candidate_ids) -> set[str]`
 
 - **@purpose** identificar sites ausentes do catálogo que ainda têm launcher no sistema.
