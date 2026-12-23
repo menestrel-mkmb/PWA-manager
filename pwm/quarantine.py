@@ -448,6 +448,37 @@ def create_capsule(
     }
 
 
+def capture_live_config(
+    vault_key: bytes,
+    *,
+    anomaly_type: str = "config_drift",
+    action: str = "regenerate",
+    entity_id: str = "",
+    entity_name: str = "",
+    origin: str = "manual",
+) -> str | None:
+    live = config.LIVE_CONFIG_PATH
+    if not live.exists() or not live.is_file():
+        return None
+    eid = entity_id or live.name
+    cap = create_capsule(
+        vault_key,
+        anomaly_type=anomaly_type,
+        action=action,
+        entity_id=eid,
+        entity_name=entity_name or eid,
+        origin=origin,
+        impact="regenerated",
+        path_sources=[{
+            "kind": "file",
+            "root": "live_config",
+            "path": "",
+            "source": live,
+        }],
+    )
+    return cap["id"]
+
+
 def _index_row(capsule_id: str) -> dict[str, Any]:
     with get_connection() as conn:
         row = conn.execute(

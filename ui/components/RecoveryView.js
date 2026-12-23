@@ -9,7 +9,6 @@ import { useDialogStore } from "../stores/dialog.js";
 const TYPE_LABELS = {
     unmanaged_decrypted: "recovery.type.unmanaged_decrypted",
     orphan_archive: "recovery.type.orphan_archive",
-    external_install: "recovery.type.external_install",
     missing_profile: "recovery.type.missing_profile",
     config_drift: "recovery.type.config_drift",
     pending_decrypt: "recovery.type.pending_decrypt",

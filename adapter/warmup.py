@@ -76,9 +76,22 @@ def post_unlock_warmup(aes_key: bytes) -> None:
         from adapter.routes import system as _sys
 
         _sys._import_sites_from_config()
+    except Exception:
+        log.exception("post-unlock runtime site import failed")
+
+    try:
+        from pwm import recovery_auto
+
+        recovery_auto.auto_resolve(aes_key)
+    except Exception:
+        log.exception("post-unlock auto-resolution failed")
+
+    try:
+        from adapter.routes import system as _sys
+
         _sys._sync_live_config()
     except Exception:
-        log.exception("post-unlock live config import/sync failed")
+        log.exception("post-unlock live config sync failed")
 
     try:
         from pwm.db import set_runtime_state

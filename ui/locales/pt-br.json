@@ -106,7 +106,6 @@
   "recovery.relinkPrompt": "Nome ATUAL da pasta dentro de profiles/:",
   "recovery.type.unmanaged_decrypted": "Perfil descriptografado não gerenciado",
   "recovery.type.orphan_archive": "Arquivo .aes órfão",
-  "recovery.type.external_install": "Instalação externa detectada",
   "recovery.type.missing_profile": "Perfil faltante",
   "recovery.type.config_drift": "Configuração dessincronizada",
   "recovery.type.pending_decrypt": "Ciclo interrompido (dir + .aes)",

@@ -536,10 +536,68 @@ def _record_lock_conflict(
         log.warning("Could not persist lock conflict record: %s", e)
 
 
-def quarantine_plain_sensitive(profile_id: str) -> Path:
+def quarantine_profile_sensitive(
+    vault_key: bytes,
+    profile_id: str,
+    *,
+    origin: str = "manual",
+    entity_name: str = "",
+) -> dict:
+    """Quarentena os dados sensíveis planos; mantém o pacote `.lock.aes`."""
+    from pwm import external, profiles_io, quarantine
+
+    external.assert_writable(profiles_io.REAL_PROFILES_DIR)
+    with profile_ops():
+        archive = profiles_io.archive_path(profile_id)
+        if not archive.exists():
+            raise FileNotFoundError(f"File {archive} not found")
+        if profiles_io.is_profile_in_use(profile_id):
+            raise PermissionError(
+                f"Profile {profile_id} in use: close the app before resolving"
+            )
+        src = profiles_io.profile_path(profile_id)
+        entries = profiles_io.sensitive_entries(src) if src.is_dir() else []
+        capsule_id = None
+        moved: list[str] = []
+        if entries:
+            rel_items = [
+                str(e.relative_to(src)) for e in entries
+            ]
+            capsule = quarantine.create_capsule(
+                vault_key,
+                anomaly_type="real_pending_decrypt",
+                action="quarantine",
+                entity_id=profile_id,
+                entity_name=entity_name or profile_id,
+                origin=origin,
+                impact="quarantined",
+                path_sources=[{
+                    "kind": "dir_items",
+                    "root": "real_profile",
+                    "path": profile_id,
+                    "source_dir": src,
+                    "rel_items": rel_items,
+                }],
+            )
+            capsule_id = capsule["id"]
+            profiles_io.remove_sensitive_data(src)
+            moved = rel_items
+            _record_lock_conflict(
+                profile_id, Path(capsule["path"]), moved, restored_files=0
+            )
+        return {"archive": archive, "quarantine_id": capsule_id}
+
+
+def quarantine_plain_sensitive(
+    profile_id: str, vault_key: bytes | None = None, *, origin: str = "manual"
+) -> Path:
     """Move dados sensíveis planos para backup (pacote selado permanece)."""
     from pwm import external, profiles_io
 
+    if vault_key is not None:
+        return quarantine_profile_sensitive(
+            vault_key, profile_id, origin=origin
+        )["archive"]
     external.assert_writable(profiles_io.REAL_PROFILES_DIR)
     with profile_ops():
         if profiles_io.is_profile_in_use(profile_id):

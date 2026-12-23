@@ -106,7 +106,6 @@
   "recovery.relinkPrompt": "CURRENT folder name inside profiles/:",
   "recovery.type.unmanaged_decrypted": "Unmanaged decrypted profile",
   "recovery.type.orphan_archive": "Orphan .aes archive",
-  "recovery.type.external_install": "External installation detected",
   "recovery.type.missing_profile": "Missing profile",
   "recovery.type.config_drift": "Out-of-sync configuration",
   "recovery.type.pending_decrypt": "Interrupted cycle (dir + .aes)",
