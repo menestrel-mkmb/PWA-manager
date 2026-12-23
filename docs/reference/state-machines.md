@@ -93,21 +93,42 @@ Todos os casos gravam `last_apply = {ts, ok, locked, unlocked, pending, failed, 
 
 ## Recuperação — anomalia × ação (`AnomalyType` × `resolve`)
 
-Consumido identicamente por `POST /api/recovery/resolve` e `pwm resolve`.
+Anomalias auto-resolvíveis rodam no warm-up pós-unlock (antes do manifesto):
+`config_drift` (regenerar do DB, com cápsula da config viva), `desktop_visibility_drift`
+e `catalog_drift` (reapply reversível, sem cápsula), `real_pending_decrypt`
+(quarentena dos dados sensíveis planos, mantendo `.lock.aes`),
+`pending_decrypt` (`.aes` vence; pasta vai para cápsula) e `orphan_archive`
+(`.aes` vai para cápsula). Falhas ficam registradas no card manual
+(`auto_failure`).
+
+Anomalias manuais bloqueiam o dashboard até resolver:
 
 | Anomalia | Ações | Efeito / resultado |
 |---|---|---|
-| `unmanaged_decrypted` | `archive` / `import` | arquivado → `backups/`; importado como persona desabilitada |
-| `orphan_archive` | `archive` | `.aes` movido para `backups/` |
-| `missing_profile` | `forget` / `relink` / `restore_archive` | remove persona+junções / aponta para dir existente / restaura `backups/*.aes` |
-| `config_drift` | `regenerate` / `restore_snapshot` | `publish_config` / copia snapshots sobre config viva (global: `entity_id="__global_reset__"`) |
-| `pending_decrypt` | `complete` / `discard` | re-cifra sobre `.aes` (`archive_profile`) / `rmtree` dir mantendo `.aes` |
+| `unmanaged_decrypted` | `archive` / `import` | arquivado em `.aes` / importado como persona desabilitada |
+| `missing_profile` | `forget` / `relink` / `restore_archive` | remove persona+junções (cápsula de metadados) / aponta para dir existente / restaura `backups/*.aes` |
+| `config_drift` | `regenerate` / `restore_snapshot` | `publish_config` / copia snapshot sobre config viva (cápsula da config viva) |
+| `pending_decrypt` | `quarantine` / `complete` / `discard` | mantém `.aes` e quarentena a pasta |
 | `desktop_visibility_drift` | `reapply` | reaplica estado de `desktop_files` |
-| `real_pending_decrypt` | `complete` / `discard` | mantém dir, remove `.aes` / `PermissionError` se em uso |
-| `real_missing_profile` | `forget` | remove sites/perfis refs + `publish_config` |
+| `real_pending_decrypt` | `quarantine` / `complete` / `discard` | quarentena dados sensíveis planos, mantém `.lock.aes`; `PermissionError` se em uso |
+| `real_missing_profile` | `forget` | remove sites/personas refs (cápsula de metadados) + `publish_config` |
 | `catalog_drift` | `reapply` | `catalog.apply_catalog` |
 
-Erros: par não suportado → 400; `FileNotFoundError` → 404; `PermissionError` (incl. `VaultKeyMismatch`) → 409. `finalize` re-gateia `requires_auth`.
+Cada remoção/substituição cria uma **Cópia de Quarentena** (`.tar.aes` +
+sidecar `.key`, DEK embrulhada por `meta_key` e por chave derivada da senha
+mestra). O índice fica em `quarantine_index` (schema v5), com caminho relativo
+a `DATA_DIR`. A página Configuração → Backups lista, restaura (tudo-ou-nada,
+com quarentena prévia do estado atual), apaga e "Apaga antigos" (mantém a
+mais recente por tipo+entidade). Cápsulas legadas ficam em inventário
+somente leitura.
+
+Restaurar uma cápsula de auto-resolução suprime a auto-resolução daquele
+tipo+entidade até uma resolução manual. O relatório de auto-resoluções fica
+pendente em `runtime_state["recovery_auto_report"]` até `POST
+/api/recovery/report/ack`.
+
+Erros: par não suportado → 400; `FileNotFoundError` → 404; `PermissionError`
+(incl. `VaultKeyMismatch`) → 409. `finalize` re-gateia `requires_auth`.
 
 ## user.js / pref (`pwm/userjs.py`)
 

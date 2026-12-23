@@ -45,7 +45,7 @@ O DB é a verdade para personas, vínculos e reconciliação; o `config.json` do
 
 **Selo dos metadados (v3)**: os artefatos privativos do manager fora do DB (envelopes, diários, snapshots, config vivo, backups de add-on) são selados PWM2 sob `meta_key = HKDF(vault_key, "pwm-meta")` no ciclo lock/shutdown (incondicional) e deselados no unlock; o filesystem é o estado (`.aes` = selado). Inventário e contratos: [modules/meta.md](modules/meta.md).
 
-**Lock parcial dos perfis**: `lock_profile` sela somente o conjunto sensível em `data/real-profiles/<ulid>.lock.aes` (TAR cifrado PWM2) e remove esses arquivos do diretório; o perfil continua no disco com prefs, histórico e caches. Um journal `. <ulid>.lock-journal.json` cobre interrupção entre empacotar e remover o plaintext; no unlock, plaintext regenerado pelo Firefox é movido para `backups/lock-conflicts/` antes de restaurar o pacote (o pacote vence, sem merge silencioso). Não há compatibilidade com o `.aes` antigo de perfil inteiro.
+**Lock parcial dos perfis**: `lock_profile` sela somente o conjunto sensível em `data/real-profiles/<ulid>.lock.aes` (TAR cifrado PWM2) e remove esses arquivos do diretório; o perfil continua no disco com prefs, histórico e caches. Um journal `. <ulid>.lock-journal.json` cobre interrupção entre empacotar e remover o plaintext; no unlock, plaintext regenerado pelo Firefox é movido para uma Cópia de Quarentena antes de restaurar o pacote (o pacote vence, sem merge silencioso). Não há compatibilidade com o `.aes` antigo de perfil inteiro.
 
 Reconciliação: mutações alteram o DB e marcam `reconcile_pending`; `converge_state()` planeja o diff desejado↔real e aplica até estado estacionário. Detalhes em [state-machines.md](state-machines.md#máquina-de-convergência).
 
@@ -55,7 +55,7 @@ Reconciliação: mutações alteram o DB e marcam `reconcile_pending`; `converge
 2. **Uso de perfil detectado em execução** — `profiles_io.is_profile_in_use()`: varredura de `/proc/*/cmdline` por `--profile <dir>` (cache TTL 2 s) → teste `flock` em `.parentlock` → `lsof +D` opcional. Perfis em uso recebem status `pending`, não bloqueio.
 3. **Guarda de escrita em stores externos do host** — `external.assert_writable(path)`: em instância sandbox (`PWM_EXTERNAL_HOME` declarado), toda escrita fora de `DATA_DIR`/home declarada levanta `HostStoreBlockedError`. Escapes: autorização pelo caminho, jamais pelo env fino.
 4. **Segurança de conteúdo**: ver [workflows.md](workflows.md#autenticação-e-desbloqueio) e [runtime.md](runtime.md).
-5. **Selo parcial do perfil real**: `lock_profile` sela apenas `profiles_io.sensitive_entries` em `.lock.aes` com TAR + PWM2 e journal atômico; o diretório permanece e nunca é apagado. `unlock_profile` restaura o pacote e move qualquer plaintext recriado pelo Firefox para `backups/lock-conflicts/` (o pacote selado vence; conflito fica registrado em `runtime_state.lock_conflicts`). Scripts (`user.js`) continuam aplicáveis a perfis selados.
+5. **Selo parcial do perfil real**: `lock_profile` sela apenas `profiles_io.sensitive_entries` em `.lock.aes` com TAR + PWM2 e journal atômico; o diretório permanece e nunca é apagado. `unlock_profile` restaura o pacote e move qualquer plaintext recriado pelo Firefox para uma Cópia de Quarentena (o pacote selado vence; conflito fica registrado em `runtime_state.lock_conflicts`). Scripts (`user.js`) continuam aplicáveis a perfis selados.
 
 ## Pilha de segurança
 
