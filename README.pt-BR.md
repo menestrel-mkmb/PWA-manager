@@ -1,4 +1,4 @@
-# PWA Manager
+# <img src="ui/assets/mark.svg" width="32" height="32" alt="Logo do PWA Manager"> PWA Manager
 
 > Leia este documento em inglês: [README.md](README.md)
 
