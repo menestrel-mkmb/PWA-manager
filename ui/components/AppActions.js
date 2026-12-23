@@ -128,7 +128,7 @@ export default {
               <span class="actions-sheet-label">
                 <i class="bi bi-translate me-2"></i>{{ t("common.language") }}
               </span>
-              <LocaleSwitch />
+              <LocaleSwitch variant="row" />
             </div>
             <div class="actions-sheet-row">
               <span class="actions-sheet-label">

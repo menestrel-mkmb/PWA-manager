@@ -262,7 +262,7 @@ def test_theme_runtime_storage_and_prepaint_order() -> None:
 def test_theme_switch_lives_in_header_sheet_and_auth() -> None:
     switch = _read(THEME_SWITCH)
     for needle in (
-        "Automático", "theme.system", "theme.dark", "theme.light",
+        "Sistema", "theme.system", "theme.dark", "theme.light",
         "bi-display", "bi-moon-stars", "bi-sun", "aria-pressed",
         "common.theme", "variant === 'row'", "setTheme", "themePreference",
     ):
@@ -293,13 +293,13 @@ def test_theme_switch_lives_in_header_sheet_and_auth() -> None:
     expected = {
         "pt-br.json": {
             "common.theme": "Tema",
-            "theme.system": "Automático",
+            "theme.system": "Sistema",
             "theme.dark": "Escuro",
             "theme.light": "Claro",
         },
         "en-us.json": {
             "common.theme": "Theme",
-            "theme.system": "Automatic",
+            "theme.system": "System",
             "theme.dark": "Dark",
             "theme.light": "Light",
         },

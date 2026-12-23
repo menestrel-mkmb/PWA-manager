@@ -1,4 +1,4 @@
-// Seletor de tema (Automático / Escuro / Claro): compacto no header/auth,
+// Seletor de tema (Sistema / Escuro / Claro): compacto no header/auth,
 // com rótulos na linha de Ações do sheet compacto.
 import { themePreference, setTheme } from "../lib/theme.js";
 import { t } from "../lib/i18n.js";

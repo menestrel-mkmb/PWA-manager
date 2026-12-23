@@ -1971,13 +1971,17 @@ def test_locale_switch_mounted() -> None:
     actions = (UI / "components" / "AppActions.js").read_text(encoding="utf-8")
     assert "LocaleSwitch" in app and "<LocaleSwitch />" in app
     assert "AppActions" in dash and "<AppActions" in dash
-    assert "LocaleSwitch" in actions and "<LocaleSwitch />" in actions
+    assert "LocaleSwitch" in actions
     assert "./components/LocaleSwitch.js" in html
     assert app.index("<LocaleSwitch />") < app.index("<ThemeSwitch />")
     header = actions.split("v-else", 1)[0]
     sheet = actions.split("v-else", 1)[1]
+    assert "<LocaleSwitch />" in header
+    assert '<LocaleSwitch variant="row" />' in sheet
     assert header.index("<LocaleSwitch />") < header.index("<ThemeSwitch />")
-    assert sheet.index("<LocaleSwitch />") < sheet.index("<ThemeSwitch variant=\"row\" />")
+    assert sheet.index('<LocaleSwitch variant="row" />') < sheet.index(
+        '<ThemeSwitch variant="row" />'
+    )
     assert "./components/AppActions.js" in html
     assert "aria-pressed" in switch and "<svg" in switch
     assert "setLocale('system')" in switch
@@ -1985,8 +1989,10 @@ def test_locale_switch_mounted() -> None:
     assert "localePreference" in switch and "bi-globe" in switch
     assert "locale.system" in switch
     assert 'class="locale-switch"' in switch and "btn-group" not in switch
-    assert _locale("pt-br.json")["locale.system"] == "Sistema"
-    assert _locale("en-us.json")["locale.system"] == "System"
+    assert "variant === 'row'" in switch and 'class="locale-label"' in switch
+    assert ".locale-label" in html
+    assert _locale("pt-br.json")["locale.system"] == "Automático"
+    assert _locale("en-us.json")["locale.system"] == "Automatic"
 
 
 def test_theme_and_locale_selectors_use_rounded_toggle() -> None:
