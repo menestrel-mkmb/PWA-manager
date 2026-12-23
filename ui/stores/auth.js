@@ -110,7 +110,7 @@ export const useAuthStore = defineStore("auth", () => {
     // Pós-unlock compartilhado: recovery pendente ou dashboard.
     async function finishUnlock() {
         const manifest = await Api.get("/recovery/manifest").catch(() => null);
-        if (manifest?.requires_auth) {
+        if (manifest?.requires_auth || manifest?.report_pending) {
             state.value = "recovery";
         } else {
             state.value = "dashboard";

@@ -14,6 +14,7 @@ import ConfigSidebar from "./ConfigSidebar.js";
 import ConfigGeneralView from "./ConfigGeneralView.js";
 import ConfigProfilesView from "./ConfigProfilesView.js";
 import ConfigDataView from "./ConfigDataView.js";
+import ConfigBackupsView from "./ConfigBackupsView.js";
 import PendingPanel from "./PendingPanel.js";
 import ResultanteView from "./ResultanteView.js";
 import PersonasView from "./PersonasView.js";
@@ -29,7 +30,7 @@ export default {
     components: {
         PersonaSidebar, ScriptsSidebar, AddonsSidebar, AppChecklist, ActionLog,
         SecureLockBtn, ConfigSidebar, ConfigGeneralView, ConfigProfilesView,
-        ConfigDataView, PendingPanel, ResultanteView, PersonasView, ScriptsView, AddonsView,
+        ConfigDataView, ConfigBackupsView, PendingPanel, ResultanteView, PersonasView, ScriptsView, AddonsView,
         Toaster, ChangePasswordWizard, LocaleSwitch, AppActions,
     },
     setup() {
@@ -152,6 +153,9 @@ export default {
             if (name === "addons") store.loadAddons();
             if (name === "config" && store.configPage === "perfis") {
                 store.loadRuntimeProfiles();
+            }
+            if (name === "config" && store.configPage === "backups") {
+                store.loadBackups();
             }
             if (name === "personas" && store.personaPage === "estado") {
                 store.loadResultante();
@@ -411,6 +415,13 @@ export default {
                         ? 'bi-box-seam-fill' : 'bi-box-seam'"></i>{{ t("config.data") }}
                   </button>
                   <button type="button"
+                          :class="{ active: store.configPage === 'backups' }"
+                          :aria-pressed="store.configPage === 'backups' ? 'true' : 'false'"
+                          @click="store.selectConfigPage('backups')">
+                    <i class="bi" :class="store.configPage === 'backups'
+                        ? 'bi-archive-fill' : 'bi-archive'"></i>{{ t("config.backups") }}
+                  </button>
+                  <button type="button"
                           :class="{ active: store.configPage === 'senhas' }"
                           :aria-pressed="store.configPage === 'senhas' ? 'true' : 'false'"
                           @click="store.selectConfigPage('senhas')">
@@ -436,6 +447,8 @@ export default {
                   v-else-if="store.mainTab === 'config' && store.configPage === 'perfis'" />
                 <ConfigDataView
                   v-else-if="store.mainTab === 'config' && store.configPage === 'dados'" />
+                <ConfigBackupsView
+                  v-else-if="store.mainTab === 'config' && store.configPage === 'backups'" />
                 <ChangePasswordWizard
                   v-else-if="store.mainTab === 'config' && store.configPage === 'senhas'" />
               </div>
