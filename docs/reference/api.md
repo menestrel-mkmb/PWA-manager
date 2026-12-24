@@ -100,9 +100,19 @@ Wizard de troca de senha — mestra e administrador (ciclo v3, plano
 
 | Rota | Req | Res |
 |---|---|---|
-| `GET /manifest` | — | `{requires_auth, anomalies, fs_consistent, config_valid}` |
-| `POST /resolve` | `{type, entity_id, action, target_persona_id?, target?}` | `{"status": <por par tipo×ação>}` — matriz completa em [state-machines.md](state-machines.md#recuperação--anomalia--ação); erros: 400 par inválido, 404 ausente, 409 permissão/vault. `stale_site` deixou de existir: remoções externas viram eventos em `/api/sites/events` |
+| `GET /manifest` | — | `{requires_auth, anomalies, fs_consistent, config_valid, report_pending, auto_resolved[], backup_issues[]}` — anomalias enriquecidas com `subject`, `auto_failure`/`auto_paused`; `auto_resolved` traz caminho/status da cápsula |
+| `POST /resolve` | `{type, entity_id, action, target_persona_id?, target?}` | `{"status": <por par tipo×ação>}` — matriz completa em [state-machines.md](state-machines.md#recuperação--anomalia--ação); `entity_id`/`target`/`target_persona_id` são componentes únicos (sem `/`, `..`, absoluto ou symlink para fora da raiz); erros: 400 `recovery.invalid_target`/par inválido, 404 ausente, 409 `recovery.oplock_timeout`/permissão/vault |
+| `POST /report/ack` | — | `{acknowledged}` — marca itens pendentes de `recovery_auto_report` como lidos |
 | `POST /finalize` | — | `{requires_auth, anomalies}` |
+
+## Backups — `/api/backups` (`get_aes_key`)
+
+| Rota | Req | Res | Erros |
+|---|---|---|---|
+| `GET ""` | — | `{items: [{id, created_at, anomaly_type, action, origin, entity_id, entity_name, rel_path, key_rel_path, size_bytes, capsule_sha256, restored_at, acknowledged_at, status, path, key_path}], total_bytes, legacy: [{name, path, entries, size_bytes}], legacy_total_bytes}` — `status ∈ available\|missing\|corrupt` reconciliado a cada listagem | — |
+| `POST /{id}/restore` | — | `{status: "restored", id, pre_restore_capsule, restored, skipped}` — nova cápsula `pre_restore` do estado atual, verificação/extração completa, lock `profile_ops`, `external.assert_writable`, troca de paths com rollback, transação de metadados (links órfãos são skipped, nunca 500 parcial) e `reconcile_pending` quando metadados mudam | 404 `backups.missing`/`not_found`; 409 `backups.corrupt`/`in_use`/`busy`; 403 `backups.host_blocked` |
+| `POST /{id}/delete` | — | `{deleted, size_bytes}` — remove `.tar.aes` + `.key` + índice | 404 `backups.not_found` |
+| `POST /delete-old` | `{dry_run?}` | `{count, size_bytes, ids, dry_run}` — mantém a mais recente por `(anomaly_type, entity_id)` (`created_at DESC, rowid DESC`); cápsulas legadas nunca entram | — |
 
 ## Personas — `/api/personas` (`get_aes_key`)
 
@@ -111,7 +121,7 @@ Wizard de troca de senha — mestra e administrador (ciclo v3, plano
 | `GET ""` | — | `[PersonaOut {id, name, enabled, sort_order, site_ids}]` — personas reais do DB + duas visões derivadas sem linha no DB: `{id: "all", name: "All", enabled: true, sort_order: 0, site_ids: [todos os sites detectados]}` e `{id: "unassigned", name: "No Persona", enabled: true, sort_order: 1, site_ids: [sites sem persona real]}` | — |
 | `POST ""` | `{name}` | PersonaOut (id `uuid4().hex[:8]`) | 400 nome vazio |
 | `POST /{id}/rename` | `{name}` | `{status, id, name}` | 400 se `id` for `all`/`unassigned`/`temp-new` (visão derivada/legado); 404 |
-| `POST /{id}/delete` | — | `{status: "deleted", id}` | 400 se `all`/`unassigned`/`temp-new`; 404; cascatada de `persona_sites` |
+| `POST /{id}/delete` | — | `{status: "deleted", id, reconcile_pending: true}` — artefatos não vazios em `PROFILES_DIR` viram cápsula de quarentena cifrada (`deleted_persona`) antes de sair do disco | 400 se `all`/`unassigned`/`temp-new`; 404; cascatada de `persona_sites` |
 | `POST /{id}/sites` | `{site_ids[]}` | `{status: "saved", id, count, reconcile_pending: true}` | 400 se `all`/`unassigned`/`temp-new`; 404 |
 | `POST /{id}/toggle` | — | `{status: "toggled", id, reconcile_pending}` | 400 se `all`/`unassigned`/`temp-new` (visão derivada sempre ativa); 404 |
 | `POST /enable-all` | — | `{status: "enabled_all", enabled, reconcile_pending}` — ativa personas reais desabilitadas (`enabled` = alteradas, 0 = idempotente) + `publish_config` + reconcile (botão "Descriptografar tudo" em Configuração → Trocar senhas; a aplicação via SSE `/actions/apply` segue sendo da UI) | — |
