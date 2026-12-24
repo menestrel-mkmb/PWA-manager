@@ -1062,9 +1062,9 @@ def restore_capsule(capsule_id: str, vault_key: bytes) -> dict[str, Any]:
                 )
                 _swap_restore(planned, token, swaps)
             except Exception:
-                _undo_swaps(swaps, created_dirs)
                 for path in staged_paths:
                     _unlink_target(path)
+                _undo_swaps(swaps, created_dirs)
                 raise
 
             try:
@@ -1086,9 +1086,9 @@ def restore_capsule(capsule_id: str, vault_key: bytes) -> dict[str, Any]:
                         conn.execute("ROLLBACK")
                         raise
             except Exception:
-                _undo_swaps(swaps, created_dirs)
                 for path in staged_paths:
                     _unlink_target(path)
+                _undo_swaps(swaps, created_dirs)
                 raise
 
             for _, backup in swaps:
@@ -1239,8 +1239,9 @@ def commit_rewrap() -> int:
             continue
         backup.unlink(missing_ok=True)
         removed += 1
-    for tmp in sorted(qdir.glob("*.rewrap.tmp")):
-        tmp.unlink(missing_ok=True)
+    for pattern in ("*.rewrap.tmp", "*.rewrap.bak.tmp"):
+        for tmp in sorted(qdir.glob(pattern)):
+            tmp.unlink(missing_ok=True)
     return removed
 
 
@@ -1276,7 +1277,8 @@ def recover_rewrap(current_key: bytes) -> int:
             )
         backup.unlink(missing_ok=True)
         changed += 1
-    for tmp in sorted(qdir.glob("*.rewrap.tmp")):
-        tmp.unlink(missing_ok=True)
+    for pattern in ("*.rewrap.tmp", "*.rewrap.bak.tmp"):
+        for tmp in sorted(qdir.glob(pattern)):
+            tmp.unlink(missing_ok=True)
     return changed
 
