@@ -3,7 +3,7 @@ import asyncio
 import time
 from contextlib import contextmanager
 
-from db_helpers import init_db
+from db_helpers import add_persona, init_db
 from test_phase4_api import _auth
 
 
@@ -91,3 +91,22 @@ async def test_personas_does_not_block_event_loop(client, api_env, monkeypatch):
     monkeypatch.setattr(personas_route, "get_connection", slow_connection)
     ticks = await _ticks_during(client.get("/api/personas"))
     assert ticks >= 5, f"audit #7: /personas blocked the loop ({ticks} ticks)"
+
+
+async def test_persona_toggle_does_not_block_event_loop(
+    client, api_env, monkeypatch
+):
+    init_db()
+    add_persona("slow", name="Slow")
+    await _auth(client)
+    import adapter.routes.personas as personas_route
+
+    real = personas_route.publish_config
+
+    def slow_publish(*args, **kwargs):
+        time.sleep(0.2)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(personas_route, "publish_config", slow_publish)
+    ticks = await _ticks_during(client.post("/api/personas/slow/toggle"))
+    assert ticks >= 5, f"persona toggle blocked the loop ({ticks} ticks)"
