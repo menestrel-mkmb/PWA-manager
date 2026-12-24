@@ -3,12 +3,13 @@
 Cobre o contrato de docs/plans/vault-n-backup-v4.md sem depender do browser.
 """
 import base64
+from pathlib import Path
 
 import bcrypt
 import pytest
 from db_helpers import add_persona, add_site, assign, init_db
 
-from pwm import config, maintenance, profiles_io, scripts, vault
+from pwm import config, maintenance, profiles_io, quarantine, scripts, vault
 
 MASTER = b"mestra-v4"
 
@@ -224,6 +225,85 @@ def test_switch_removes_sentinel_before_reconfirm(app_env, monkeypatch):
     # O DB antigo ainda é a fonte de verdade; a chave antiga recria o sentinel.
     vault.create_sentinel(old_key)
     assert vault.verify_sentinel(old_key)
+
+
+def _make_capsule(key: bytes) -> dict:
+    return quarantine.create_capsule(
+        key, anomaly_type="missing_profile", action="forget",
+        entity_id="p1", origin="manual",
+        metadata={"personas": [{
+            "id": "p1", "name": "P", "enabled": 1, "sort_order": 0,
+        }]},
+    )
+
+
+def _capsule_opens(cap: dict, key: bytes) -> bool:
+    try:
+        quarantine.extract_capsule(
+            Path(cap["path"]), None, vault_key=key
+        )
+    except quarantine.CapsuleCorrupt:
+        return False
+    return True
+
+
+def test_switch_rekey_failure_restores_quarantine_old_key(
+    app_env, monkeypatch
+):
+    init_db()
+    vault.load_or_create_vault()
+    old_key = vault.derive_vault_key(b"velha")
+    new_key = vault.derive_vault_key(b"nova")
+    vault.create_sentinel(old_key)
+    cap = _make_capsule(old_key)
+
+    from pwm import db
+
+    monkeypatch.setattr(
+        db, "rekey_database",
+        lambda _key: (_ for _ in ()).throw(RuntimeError("rekey failed")),
+    )
+    result = vault.run_password_switch(old_key, new_key)
+    assert result["complete"] is False
+    assert result["stage"] == "rekey"
+    assert _capsule_opens(cap, old_key)
+    assert not _capsule_opens(cap, new_key)
+    assert not list(quarantine.quarantine_dir().glob("*.rewrap.bak"))
+
+
+def test_switch_cancel_after_rewrap_restores_sentinel_and_capsules(app_env):
+    init_db()
+    vault.load_or_create_vault()
+    old_key = vault.derive_vault_key(b"velha")
+    new_key = vault.derive_vault_key(b"nova")
+    vault.create_sentinel(old_key)
+    cap = _make_capsule(old_key)
+
+    class CancelAfterRewrap:
+        def __init__(self) -> None:
+            self.checks = 0
+            self.metadata: dict = {}
+
+        def update(self, **fields) -> dict:
+            self.metadata.update(fields)
+            return self.metadata
+
+        def check(self, phase=None) -> None:
+            self.checks += 1
+            if self.checks >= 2:
+                raise maintenance.MaintenanceCancelled("cancel requested")
+
+    with pytest.raises(maintenance.MaintenanceCancelled):
+        vault.run_password_switch(
+            old_key, new_key, lock=CancelAfterRewrap()
+        )
+
+    assert vault.sentinel_exists()
+    assert vault.verify_sentinel(old_key)
+    assert vault.read_vault_state() is None
+    assert _capsule_opens(cap, old_key)
+    assert not _capsule_opens(cap, new_key)
+    assert not list(quarantine.quarantine_dir().glob("*.rewrap.bak"))
 
 
 def test_request_cancel_does_not_rewrite_lock_metadata(app_env):

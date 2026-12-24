@@ -45,6 +45,13 @@ def post_unlock_warmup(aes_key: bytes) -> None:
     except Exception:
         log.exception("metadata unseal (v3) failed - disk remains in transition")
 
+    try:
+        from pwm import quarantine
+
+        quarantine.recover_rewrap(aes_key)
+    except Exception:
+        log.exception("quarantine rewrap recovery failed")
+
     from pwm import db, effective
 
     db.set_database_key(db.derive_db_key(aes_key))

@@ -186,6 +186,12 @@ def _gate_seal_start(key: bytes, *, seal: bool = True) -> None:
         logger.warning("metadata unseal failed: %s: %s", f["id"], f["error"])
     if _gate_unsealed:
         atexit.register(_gate_seal_exit)
+    try:
+        from pwm import quarantine
+
+        quarantine.recover_rewrap(key)
+    except Exception as e:  # noqa: BLE001 — não derruba o comando
+        logger.warning("quarantine rewrap recovery failed: %s", e)
 
 
 def _gate_seal_exit() -> None:
@@ -2141,6 +2147,9 @@ def vault_resume_pre_switch():
         with maintenance.internal():
             if marker.get("admin_changed") and marker.get("backup_id"):
                 restore_admin_from_backup(marker["backup_id"])
+            from pwm import quarantine
+
+            quarantine.recover_rewrap(key)
             if not sentinel_exists() or not verify_sentinel(key):
                 create_sentinel(key)
             clear_vault_state()
@@ -2206,6 +2215,9 @@ def vault_restore_pre_switch():
                 )
                 raise typer.Exit(1)
             report = restore_pre_switch_backup(backup_id, key=vault_key)
+            from pwm import quarantine
+
+            quarantine.recover_rewrap(vault_key)
             create_sentinel(vault_key)
             clear_vault_state()
         maintenance.clear_marker()

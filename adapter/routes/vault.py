@@ -725,6 +725,17 @@ async def password_switch(
                 }}
                 _push(("complete", result))
             except maintenance.MaintenanceCancelled:
+                if admin_changed:
+                    try:
+                        restore_admin_from_backup(backup_id)
+                    except Exception:
+                        log.exception("env.bak rollback failed")
+                try:
+                    from pwm import quarantine
+
+                    quarantine.recover_rewrap(old_key)
+                except Exception:
+                    log.exception("quarantine rewrap rollback failed")
                 maintenance.clear_marker()
                 _push((
                     "error",
@@ -872,6 +883,9 @@ async def password_switch_resume(
                 await asyncio.to_thread(
                     restore_admin_from_backup, str(marker_backup)
                 )
+            from pwm import quarantine
+
+            await asyncio.to_thread(quarantine.recover_rewrap, aes_key)
             if not sentinel_exists() or not verify_sentinel(aes_key):
                 await asyncio.to_thread(create_sentinel, aes_key)
             await asyncio.to_thread(clear_vault_state)
