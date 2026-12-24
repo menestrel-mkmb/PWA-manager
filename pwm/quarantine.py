@@ -785,46 +785,109 @@ def _unlink_target(path: Path) -> None:
         shutil.rmtree(path)
 
 
-def _restore_item(src: Path, dst: Path) -> None:
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    if dst.exists() or dst.is_symlink():
-        _unlink_target(dst)
+def _ensure_dir_tracked(path: Path, created: list[Path]) -> None:
+    missing: list[Path] = []
+    current = path
+    while not current.exists():
+        missing.append(current)
+        if current.parent == current:
+            break
+        current = current.parent
+    for directory in reversed(missing):
+        directory.mkdir(exist_ok=True)
+        created.append(directory)
+
+
+def _stage_path(src: Path, dst: Path) -> None:
     if src.is_symlink():
         os.symlink(os.readlink(src), dst)
     elif src.is_dir():
         shutil.copytree(src, dst, symlinks=True)
     else:
-        tmp = dst.with_name(f".{dst.name}.tmp-{uuid.uuid4().hex[:6]}")
-        shutil.copy2(src, tmp)
-        tmp.replace(dst)
+        shutil.copy2(src, dst)
 
 
-def _restore_paths(unpacked: Path, manifest: dict[str, Any]) -> None:
+def _stage_restore(
+    unpacked: Path,
+    manifest: dict[str, Any],
+    token: str,
+    staged_paths: list[Path],
+    created_dirs: list[Path],
+) -> list[tuple[Path, Path]]:
+    """Copy every payload target to a sibling temp path before any swap."""
     payload_root = unpacked / "payload"
+    planned: list[tuple[Path, Path]] = []
     for idx, desc in enumerate(manifest.get("restore", [])):
         kind = desc.get("kind")
         if kind == "metadata":
             continue
-        root = desc["root"]
-        path = desc["path"]
-        target = target_path(root, path)
+        target = target_path(desc["root"], desc["path"])
         base = payload_root / str(idx)
         if kind == "file":
-            target.parent.mkdir(parents=True, exist_ok=True)
-            _restore_item(base / "item", target)
+            _ensure_dir_tracked(target.parent, created_dirs)
+            staged = target.with_name(f".{target.name}.restore-new-{token}")
+            _stage_path(base / "item", staged)
+            staged_paths.append(staged)
+            planned.append((staged, target))
         elif kind == "dir":
-            _restore_item(base / "tree", target)
+            _ensure_dir_tracked(target.parent, created_dirs)
+            staged = target.with_name(f".{target.name}.restore-new-{token}")
+            _stage_path(base / "tree", staged)
+            staged_paths.append(staged)
+            planned.append((staged, target))
         elif kind == "dir_items":
-            target.mkdir(parents=True, exist_ok=True)
+            _ensure_dir_tracked(target, created_dirs)
             tree = base / "tree"
             for item in desc.get("items", []):
                 rel = item["rel"]
                 src = _ensure_under(tree, rel)
                 dst = _ensure_under(target, rel)
                 if src.is_dir() and not src.is_symlink():
-                    dst.mkdir(parents=True, exist_ok=True)
-                else:
-                    _restore_item(src, dst)
+                    _ensure_dir_tracked(dst, created_dirs)
+                    continue
+                _ensure_dir_tracked(dst.parent, created_dirs)
+                index = len(staged_paths)
+                staged = dst.with_name(f".{dst.name}.restore-new-{token}-{index}")
+                _stage_path(src, staged)
+                staged_paths.append(staged)
+                planned.append((staged, dst))
+    return planned
+
+
+def _swap_restore(
+    planned: list[tuple[Path, Path]],
+    token: str,
+    swaps: list[tuple[Path, Path | None]],
+) -> None:
+    for staged, target in planned:
+        backup: Path | None = None
+        if target.exists() or target.is_symlink():
+            backup = target.with_name(
+                f".{target.name}.restore-old-{token}-{len(swaps)}"
+            )
+            target.rename(backup)
+        try:
+            staged.rename(target)
+        except Exception:
+            if backup is not None and (backup.exists() or backup.is_symlink()):
+                backup.rename(target)
+            raise
+        swaps.append((target, backup))
+
+
+def _undo_swaps(
+    swaps: list[tuple[Path, Path | None]], created_dirs: list[Path]
+) -> None:
+    for target, backup in reversed(swaps):
+        if target.exists() or target.is_symlink():
+            _unlink_target(target)
+        if backup is not None and (backup.exists() or backup.is_symlink()):
+            backup.rename(target)
+    for directory in reversed(created_dirs):
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
 
 
 def _current_sources_for(manifest: dict[str, Any]) -> list[dict[str, Any]]:
@@ -863,7 +926,19 @@ def _current_sources_for(manifest: dict[str, Any]) -> list[dict[str, Any]]:
     return sources
 
 
-def _restore_metadata(tables: dict[str, list[dict[str, Any]]]) -> dict[str, int]:
+def _metadata_tables(manifest: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    merged: dict[str, list[dict[str, Any]]] = {}
+    for desc in manifest.get("restore", []):
+        if desc.get("kind") != "metadata":
+            continue
+        for table, rows in (desc.get("tables") or {}).items():
+            merged.setdefault(table, []).extend(rows)
+    return merged
+
+
+def _apply_metadata(
+    tables: dict[str, list[dict[str, Any]]], conn
+) -> dict[str, int]:
     restored = 0
     skipped = 0
     allowed = {
@@ -871,28 +946,52 @@ def _restore_metadata(tables: dict[str, list[dict[str, Any]]]) -> dict[str, int]
         "sites": ("app_id", "profile_id", "name", "url", "icon_url", "source"),
         "persona_sites": ("persona_id", "app_id"),
     }
-    with get_connection() as conn:
-        for table, cols in allowed.items():
-            for row in tables.get(table, []):
-                values = [row.get(c) for c in cols]
-                q_cols = ", ".join(cols)
-                q_vals = ", ".join("?" * len(cols))
-                cur = conn.execute(
-                    f"INSERT OR IGNORE INTO {table} ({q_cols}) VALUES ({q_vals})",
-                    values,
-                )
-                if cur.rowcount:
-                    restored += 1
-                else:
+    for table, cols in allowed.items():
+        for row in tables.get(table, []):
+            if table == "persona_sites":
+                persona_id = row.get("persona_id")
+                app_id = row.get("app_id")
+                if (
+                    not persona_id
+                    or not app_id
+                    or not conn.execute(
+                        "SELECT 1 FROM personas WHERE id = ?", (persona_id,)
+                    ).fetchone()
+                    or not conn.execute(
+                        "SELECT 1 FROM sites WHERE app_id = ?", (app_id,)
+                    ).fetchone()
+                ):
                     skipped += 1
-    if restored:
-        try:
-            from pwm import merge
-
-            merge.publish_config()
-        except Exception as e:  # noqa: BLE001 — restore não falha por config
-            log.warning("Quarantine restore could not publish config: %s", e)
+                    continue
+            values = [row.get(c) for c in cols]
+            q_cols = ", ".join(cols)
+            q_vals = ", ".join("?" * len(cols))
+            cur = conn.execute(
+                f"INSERT OR IGNORE INTO {table} ({q_cols}) VALUES ({q_vals})",
+                values,
+            )
+            if cur.rowcount:
+                restored += 1
+            else:
+                skipped += 1
     return {"restored": restored, "skipped": skipped}
+
+
+def _mark_reconcile_pending(conn) -> None:
+    from pwm.effective import APPLY_GEN_KEY, RECONCILE_KEY
+
+    row = conn.execute(
+        "SELECT value FROM runtime_state WHERE key = ?", (APPLY_GEN_KEY,)
+    ).fetchone()
+    gen = int((json.loads(row["value"]) if row else {}).get("gen") or 0) + 1
+    conn.execute(
+        "INSERT OR REPLACE INTO runtime_state (key, value) VALUES (?, ?)",
+        (APPLY_GEN_KEY, json.dumps({"gen": gen})),
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO runtime_state (key, value) VALUES (?, ?)",
+        (RECONCILE_KEY, json.dumps({"pending": True})),
+    )
 
 
 def _assert_restore_writable(manifest: dict[str, Any]) -> None:
@@ -972,19 +1071,61 @@ def restore_capsule(capsule_id: str, vault_key: bytes) -> dict[str, Any]:
                 )
                 pre_id = pre["id"]
 
-            metadata_result = {"restored": 0, "skipped": 0}
-            for desc in manifest.get("restore", []):
-                if desc.get("kind") == "metadata":
-                    res = _restore_metadata(desc.get("tables") or {})
-                    metadata_result["restored"] += res["restored"]
-                    metadata_result["skipped"] += res["skipped"]
-            _restore_paths(unpacked, manifest)
-
-            with get_connection() as conn:
-                conn.execute(
-                    "UPDATE quarantine_index SET restored_at = ? WHERE id = ?",
-                    (_now(), capsule_id),
+            token = uuid.uuid4().hex[:8]
+            staged_paths: list[Path] = []
+            created_dirs: list[Path] = []
+            swaps: list[tuple[Path, Path | None]] = []
+            try:
+                planned = _stage_restore(
+                    unpacked, manifest, token, staged_paths, created_dirs
                 )
+                _swap_restore(planned, token, swaps)
+            except Exception:
+                _undo_swaps(swaps, created_dirs)
+                for path in staged_paths:
+                    _unlink_target(path)
+                raise
+
+            try:
+                with get_connection() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        metadata_result = _apply_metadata(
+                            _metadata_tables(manifest), conn
+                        )
+                        conn.execute(
+                            "UPDATE quarantine_index SET restored_at = ?"
+                            " WHERE id = ?",
+                            (_now(), capsule_id),
+                        )
+                        if metadata_result["restored"]:
+                            _mark_reconcile_pending(conn)
+                        conn.execute("COMMIT")
+                    except Exception:
+                        conn.execute("ROLLBACK")
+                        raise
+            except Exception:
+                _undo_swaps(swaps, created_dirs)
+                for path in staged_paths:
+                    _unlink_target(path)
+                raise
+
+            for _, backup in swaps:
+                if backup is not None:
+                    try:
+                        _unlink_target(backup)
+                    except OSError as e:
+                        log.warning(
+                            "Quarantine restore left temporary backup %s: %s",
+                            backup, e,
+                        )
+            if metadata_result["restored"]:
+                try:
+                    from pwm import merge
+
+                    merge.publish_config()
+                except Exception as e:  # noqa: BLE001 — restore não falha por config
+                    log.warning("Quarantine restore could not publish config: %s", e)
             if row.get("origin") == "auto":
                 recovery_state.suppress_auto(
                     str(row["anomaly_type"]), str(row["entity_id"])

@@ -159,6 +159,73 @@ def test_metadata_restore_is_additive(app_env):
         ).fetchone()["name"] == "Atual"
 
 
+def test_restore_metadata_skips_missing_link_and_sets_reconcile(app_env):
+    init_db()
+    key = _key()
+    cap = quarantine.create_capsule(
+        key, anomaly_type="missing_profile", action="forget",
+        entity_id="newp", origin="manual",
+        metadata={
+            "personas": [{
+                "id": "newp", "name": "Restored", "enabled": 1,
+                "sort_order": 0,
+            }],
+            "persona_sites": [{"persona_id": "newp", "app_id": "gone"}],
+        },
+    )
+    res = quarantine.restore_capsule(cap["id"], key)
+    assert res["restored"] == 1
+    assert res["skipped"] == 1
+    with get_connection() as conn:
+        assert conn.execute(
+            "SELECT name FROM personas WHERE id='newp'"
+        ).fetchone()["name"] == "Restored"
+        assert conn.execute(
+            "SELECT 1 FROM persona_sites WHERE persona_id='newp'"
+        ).fetchone() is None
+    from pwm import effective
+
+    assert effective.reconcile_pending() is True
+
+
+def test_restore_rolls_back_files_and_metadata_on_db_failure(
+    app_env, monkeypatch
+):
+    init_db()
+    key = _key()
+    src = app_env / "profiles" / "f.aes"
+    src.write_bytes(b"original")
+    cap = quarantine.create_capsule(
+        key, anomaly_type="missing_profile", action="forget",
+        entity_id="newp", metadata={
+            "personas": [{
+                "id": "newp", "name": "Restored", "enabled": 1,
+                "sort_order": 0,
+            }],
+        }, path_sources=[{
+            "kind": "file", "root": "profiles", "path": "f.aes", "source": src,
+        }],
+    )
+    src.write_bytes(b"current")
+
+    def fail_metadata(tables, conn):
+        raise RuntimeError("injected restore failure")
+
+    monkeypatch.setattr(quarantine, "_apply_metadata", fail_metadata)
+    with pytest.raises(RuntimeError, match="injected"):
+        quarantine.restore_capsule(cap["id"], key)
+
+    assert src.read_bytes() == b"current"
+    assert list((app_env / "profiles").glob(".*restore-*")) == []
+    with get_connection() as conn:
+        assert conn.execute(
+            "SELECT 1 FROM personas WHERE id='newp'"
+        ).fetchone() is None
+    from pwm import effective
+
+    assert effective.reconcile_pending() is False
+
+
 def test_delete_old_keeps_latest_per_type_entity(app_env):
     init_db()
     key = _key()
