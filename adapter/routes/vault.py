@@ -687,6 +687,12 @@ async def password_switch(
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue = asyncio.Queue()
 
+        def _push(item: tuple[str, dict]) -> None:
+            try:
+                loop.call_soon_threadsafe(queue.put_nowait, item)
+            except RuntimeError:
+                pass  # cliente desconectou e o loop fechou
+
         def _run() -> None:
             try:
                 with maintenance.internal():
@@ -717,10 +723,10 @@ async def password_switch(
                 result = {**result, "backup": {
                     "backup_id": backup["backup_id"], "dir": backup["dir"],
                 }}
-                queue.put_nowait(("complete", result))
+                _push(("complete", result))
             except maintenance.MaintenanceCancelled:
                 maintenance.clear_marker()
-                queue.put_nowait((
+                _push((
                     "error",
                     {
                         "code": "vault.switch_cancelled",
@@ -746,7 +752,7 @@ async def password_switch(
                     admin_changed=admin_changed,
                     failure={"phase": phase_now, "error": str(e)},
                 )
-                queue.put_nowait((
+                _push((
                     "error",
                     {
                         "code": "vault.switch_failed",

@@ -171,6 +171,13 @@ async def apply_effective_sse(
 
     async def event_generator():
         queue: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+
+        def push(item: tuple[str, dict]) -> None:
+            try:
+                loop.call_soon_threadsafe(queue.put_nowait, item)
+            except RuntimeError:
+                pass  # cliente desconectou e o loop fechou
 
         # Callback síncrono -> bridge para async queue (thread-safe via loop).
         # `extra` ({profile_id, action, label}) vira parte do payload: a UI
@@ -180,11 +187,10 @@ async def apply_effective_sse(
             extra: dict | None = None,
         ) -> None:
             payload = _progress_payload(current, total, event, extra, lang)
-            queue.put_nowait(("progress", payload))
+            push(("progress", payload))
 
         from pwm.effective import converge_state
 
-        loop = asyncio.get_running_loop()
         task = loop.run_in_executor(
             None,
             lambda: converge_state(aes_key, False, sync_progress),
@@ -262,17 +268,22 @@ async def secure_lock_sse(
 
     async def event_generator():
         queue: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+
+        def push(item: tuple[str, dict]) -> None:
+            try:
+                loop.call_soon_threadsafe(queue.put_nowait, item)
+            except RuntimeError:
+                pass  # cliente desconectou e o loop fechou
 
         # Callback síncrono -> bridge para async queue (thread-safe via loop)
         def sync_progress(
             current: int, total: int, event: Progress | str
         ) -> None:
-            queue.put_nowait(
-                (
-                    "progress",
-                    _progress_payload(current, total, event, None, lang),
-                )
-            )
+            push((
+                "progress",
+                _progress_payload(current, total, event, None, lang),
+            ))
 
         def run_lock() -> None:
             """Lock + pós-lock no executor: a limpeza roda mesmo se o SSE cair."""
@@ -294,7 +305,7 @@ async def secure_lock_sse(
 
             if failed:
                 message = tr("actions.lock_failed", lang)
-                queue.put_nowait((
+                push((
                     "error",
                     {
                         "code": "actions.lock_failed",
@@ -303,7 +314,7 @@ async def secure_lock_sse(
                     },
                 ))
             else:
-                queue.put_nowait(("complete", result))
+                push(("complete", result))
 
             # v3/D5: selo dos metadados — incondicional (política separada da
             # de perfis), com a chave ainda em RAM; conflito D4 recusa e
@@ -325,10 +336,9 @@ async def secure_lock_sse(
                 post_lock_cleanup()
             except Exception:
                 log.exception("post-lock cleanup failed")
-            queue.put_nowait(("wiped", {}))
+            push(("wiped", {}))
 
         # CPU-bound: executor para não bloquear o event loop.
-        loop = asyncio.get_running_loop()
         task = loop.run_in_executor(None, run_lock)
 
         # Stream até task concluir, drenando eventos pendentes (sem perder nada)
