@@ -78,7 +78,7 @@ async def list_pending(_: bytes = Depends(get_aes_key)):
     """Locks adiados por app em uso (Fase 6, decisão D4)."""
     from pwm.effective import get_pending
 
-    return {"items": get_pending()}
+    return {"items": await asyncio.to_thread(get_pending)}
 
 
 @router.post("/retry")
@@ -122,14 +122,18 @@ async def close_pwa(body: CloseRequest, aes_key: bytes = Depends(get_aes_key)):
     from pwm.db import get_connection
     from pwm.effective import get_pending, retry_pending
 
-    profile_id = body.profile_id
-    if not profile_id and body.app_id:
+    def _resolve_profile() -> str | None:
+        if body.profile_id:
+            return body.profile_id
+        if not body.app_id:
+            return None
         with get_connection() as conn:
             row = conn.execute(
                 "SELECT profile_id FROM sites WHERE app_id = ?", (body.app_id,)
             ).fetchone()
-        if row and row["profile_id"]:
-            profile_id = row["profile_id"]
+        return row["profile_id"] if row and row["profile_id"] else None
+
+    profile_id = await asyncio.to_thread(_resolve_profile)
     if not profile_id:
         raise ApiError(404, "actions.close_not_found")
 
@@ -144,6 +148,7 @@ async def close_pwa(body: CloseRequest, aes_key: bytes = Depends(get_aes_key)):
         )
     except OpLockTimeout as e:
         raise ApiError(409, "actions.oplock_timeout") from e
+    pending = await asyncio.to_thread(get_pending)
     return {
         "profile_id": profile_id,
         "pids": result["pids"],
@@ -151,7 +156,7 @@ async def close_pwa(body: CloseRequest, aes_key: bytes = Depends(get_aes_key)):
         "forced": result["forced"],
         "locked": report.locked,
         "hidden": report.hidden,
-        "pending": get_pending(),
+        "pending": pending,
         "failed": report.failed,
     }
 
