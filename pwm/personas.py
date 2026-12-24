@@ -25,6 +25,7 @@ from pwm.crypto import decrypt_check
 from pwm.db import get_connection
 from pwm.errors import PwmError
 from pwm.logging_config import get_logger
+from pwm.paths import safe_component
 
 log = get_logger("personas")
 
@@ -49,13 +50,16 @@ def ensure_persona_dir(persona_id: str) -> None:
     (profiles_dir / persona_id).mkdir(exist_ok=True)
 
 
-def retire_persona_artifacts(persona_id: str) -> list[Path]:
+def retire_persona_artifacts(
+    persona_id: str, *, vault_key: bytes | None = None
+) -> list[Path]:
     """Retira artefatos de `PROFILES_DIR` de uma persona apagada.
 
-    Diretório vazio some; diretório com dados ou `.aes` legado vai para
-    `BACKUP_DIR/deleted-personas/<id>-<ts>/` — silencioso, fora do recovery.
-    Retorna os caminhos movidos para backup.
+    Diretório vazio some; diretório com dados ou `.aes` legado vira Cópia de
+    Quarentena cifrada antes de sair do disco. Sem chave, os artefatos ficam
+    intactos (nunca viram backup em texto claro). Retorna as cápsulas criadas.
     """
+    persona_id = safe_component(persona_id, field="persona id")
     profiles_dir = config.PROFILES_DIR
     dir_path = profiles_dir / persona_id
     aes_path = profiles_dir / f"{persona_id}.aes"
@@ -68,28 +72,49 @@ def retire_persona_artifacts(persona_id: str) -> list[Path]:
         has_dir = False
     if not has_dir and not has_aes:
         return []
+    if vault_key is None:
+        log.warning(
+            "Persona artifacts kept (no vault key to quarantine): %s",
+            persona_id,
+        )
+        return []
 
-    backup_root = config.BACKUP_DIR / "deleted-personas"
-    backup_root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    dest = backup_root / f"{persona_id}-{ts}"
-    n = 0
-    while dest.exists():
-        n += 1
-        dest = backup_root / f"{persona_id}-{ts}-{n}"
-    dest.mkdir(parents=True, mode=0o700)
+    from pwm import quarantine
 
-    moved: list[Path] = []
+    sources: list[dict[str, object]] = []
     if has_aes:
-        target = dest / aes_path.name
-        shutil.move(str(aes_path), str(target))
-        moved.append(target)
+        sources.append({
+            "kind": "file",
+            "root": "profiles",
+            "path": f"{persona_id}.aes",
+            "source": aes_path,
+        })
     if has_dir:
-        target = dest / dir_path.name
-        shutil.move(str(dir_path), str(target))
-        moved.append(target)
-    log.info("Persona profile artifacts archived: %s -> %s", persona_id, dest)
-    return moved
+        sources.append({
+            "kind": "dir",
+            "root": "profiles",
+            "path": persona_id,
+            "source": dir_path,
+        })
+    capsule = quarantine.create_capsule(
+        vault_key,
+        anomaly_type="deleted_persona",
+        action="delete",
+        entity_id=persona_id,
+        entity_name=persona_id,
+        origin="manual",
+        impact="quarantined",
+        path_sources=sources,
+    )
+    if has_aes:
+        aes_path.unlink(missing_ok=True)
+    if has_dir:
+        shutil.rmtree(dir_path)
+    log.info(
+        "Persona profile artifacts quarantined: %s (%s)",
+        persona_id, capsule["id"],
+    )
+    return [Path(capsule["path"])]
 
 
 # --------------------------------------------------------------- export
@@ -453,7 +478,7 @@ def import_personas(
 
     for pid in removed_ids:
         try:
-            retire_persona_artifacts(pid)
+            retire_persona_artifacts(pid, vault_key=key)
         except OSError as e:
             log.warning("Persona artifacts not retired (%s): %s", pid, e)
 

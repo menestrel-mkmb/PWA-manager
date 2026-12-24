@@ -188,7 +188,7 @@ def _rename_persona(persona_id: str, name: str) -> dict:
     return {"status": "renamed", "id": persona_id, "name": name}
 
 
-def _delete_persona(persona_id: str) -> dict:
+def _delete_persona(persona_id: str, vault_key: bytes) -> dict:
     if persona_id in RESERVED_PERSONA_IDS:
         raise ApiError(400, "personas.all_delete")
     with get_connection() as conn:
@@ -198,7 +198,7 @@ def _delete_persona(persona_id: str) -> dict:
     if not exists:
         raise ApiError(404, "personas.not_found", params={"id": persona_id})
     # Antes do DB: falha ao arquivar/mover não apaga a persona pela metade.
-    retire_persona_artifacts(persona_id)
+    retire_persona_artifacts(persona_id, vault_key=vault_key)
     with get_connection() as conn:
         conn.execute("DELETE FROM personas WHERE id = ?", (persona_id,))
         # Sem isto sobram persona_sites órfãs: a tag de contagem passaria a
@@ -311,9 +311,9 @@ async def rename_persona(persona_id: str, body: RenamePersonaIn, _: bytes = Depe
 
 
 @router.post("/{persona_id}/delete")
-async def delete_persona(persona_id: str, _: bytes = Depends(get_aes_key)):
+async def delete_persona(persona_id: str, aes_key: bytes = Depends(get_aes_key)):
     """Exclui uma persona e suas associações."""
-    return await asyncio.to_thread(_delete_persona, persona_id)
+    return await asyncio.to_thread(_delete_persona, persona_id, aes_key)
 
 
 @router.post("/{persona_id}/sites")

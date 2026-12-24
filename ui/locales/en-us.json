@@ -113,6 +113,7 @@
   "recovery.type.real_pending_decrypt": "Plain sensitive data with sealed package",
   "recovery.type.real_missing_profile": "Real profile missing",
   "recovery.type.catalog_drift": "Firefox PWA catalog out of sync",
+  "recovery.type.deleted_persona": "Deleted persona profile data",
   "recovery.action.importPersona": "Import as Persona",
   "recovery.action.archiveEncrypt": "Encrypt and archive",
   "recovery.action.moveBackups": "Move to backups",
