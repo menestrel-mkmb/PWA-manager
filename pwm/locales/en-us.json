@@ -398,6 +398,7 @@
   "progress.replanning_plain": "Changes detected — replanning...",
   "progress.starting": "Starting reconciliation...",
   "recovery.not_found": "Recovery item not found.",
+  "recovery.invalid_target": "Invalid target name: use a single folder or profile name.",
   "recovery.oplock_timeout": "Another operation is using the profiles; try again.",
   "recovery.permission_denied": "Permission denied to resolve this item.",
   "recovery.relink_target_required": "relink requires --target (directory name).",

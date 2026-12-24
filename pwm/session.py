@@ -15,6 +15,7 @@ from pwm.crypto import (
 )
 from pwm.logging_config import get_logger
 from pwm.oplock import OpLockTimeout, profile_ops
+from pwm.paths import safe_component
 from pwm.profiles import CACHE_DIRS
 
 log = get_logger("session")
@@ -217,6 +218,7 @@ def restore_profile(
     — repassado ao `profile_ops()`; estourou → `OpLockTimeout` (a rota
     traduz em 409 e permite novo clique).
     """
+    profile_id = safe_component(profile_id, field="profile id")
     aes_path = PROFILES_DIR / f"{profile_id}.aes"
     if not aes_path.exists():
         raise FileNotFoundError(f"File {aes_path} not found")
@@ -357,6 +359,7 @@ def archive_profile(
 
     `ops_timeout`: watchdog das rotas interativas (Fase 3 do plano fix-abba).
     """
+    profile_id = safe_component(profile_id, field="profile id")
     profile_dir = PROFILES_DIR / profile_id
     if not profile_dir.is_dir():
         return None
@@ -546,6 +549,7 @@ def quarantine_profile_sensitive(
     """Quarentena os dados sensíveis planos; mantém o pacote `.lock.aes`."""
     from pwm import external, profiles_io, quarantine
 
+    profile_id = safe_component(profile_id, field="profile id")
     external.assert_writable(profiles_io.REAL_PROFILES_DIR)
     with profile_ops():
         archive = profiles_io.archive_path(profile_id)
@@ -609,6 +613,7 @@ def quarantine_plain_sensitive(
     """Move dados sensíveis planos para backup (pacote selado permanece)."""
     from pwm import external, profiles_io
 
+    profile_id = safe_component(profile_id, field="profile id")
     if vault_key is not None:
         return quarantine_profile_sensitive(
             vault_key, profile_id, origin=origin
@@ -646,6 +651,7 @@ def lock_profile(
     """
     from pwm import external, profiles_io
 
+    profile_id = safe_component(profile_id, field="profile id")
     external.assert_writable(profiles_io.REAL_PROFILES_DIR)  # ES-3
     with profile_ops(timeout=ops_timeout):
         _recover_lock_journal(profile_id)
@@ -723,6 +729,7 @@ def unlock_profile(
     """
     from pwm import external, profiles_io
 
+    profile_id = safe_component(profile_id, field="profile id")
     external.assert_writable(profiles_io.REAL_PROFILES_DIR)  # ES-3
     with profile_ops(timeout=ops_timeout):
         _recover_lock_journal(profile_id)

@@ -398,6 +398,7 @@
   "progress.replanning_plain": "Mudanças detectadas — replanejando...",
   "progress.starting": "Iniciando reconciliação...",
   "recovery.not_found": "Item de recuperação não encontrado.",
+  "recovery.invalid_target": "Nome de destino inválido: use um único nome de pasta ou perfil.",
   "recovery.oplock_timeout": "Outra operação está usando os perfis; tente novamente.",
   "recovery.permission_denied": "Sem permissão para resolver este item.",
   "recovery.relink_target_required": "relink exige --target (nome do dir).",

@@ -1543,7 +1543,7 @@ def resolve(
             raise typer.Exit(1)
 
         console.print(f"[green]✅ {result_msg}[/]")
-    except (FileNotFoundError, FileExistsError, PermissionError) as e:
+    except (ValueError, FileNotFoundError, FileExistsError, PermissionError) as e:
         console.print(f"[red]{cli_tr('cli.resolve.failed', error=e)}[/]")
         raise typer.Exit(1) from e
 

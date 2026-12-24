@@ -9,6 +9,7 @@ from adapter.dependencies import get_aes_key
 from adapter.errors import ApiError
 from pwm import oplock
 from pwm.oplock import OpLockTimeout
+from pwm.paths import InvalidPathError, safe_component
 from pwm.session import archive_profile
 from pwm.sync import (
     regenerate_config,
@@ -61,6 +62,17 @@ async def acknowledge_recovery_report(_: bytes = Depends(get_aes_key)):
 
     count = await asyncio.to_thread(recovery_state.acknowledge_report)
     return {"acknowledged": count}
+
+
+def _validate_resolve_body(body: ResolveRequest) -> None:
+    try:
+        safe_component(body.entity_id, field="entity id")
+        if body.target is not None:
+            safe_component(body.target, field="target")
+        if body.target_persona_id is not None:
+            safe_component(body.target_persona_id, field="target persona id")
+    except InvalidPathError as e:
+        raise ApiError(400, "recovery.invalid_target") from e
 
 
 def _resolve(body: ResolveRequest, aes_key: bytes) -> dict:
@@ -169,6 +181,7 @@ async def resolve_anomaly(
     # Fase 3: `OpLockTimeout` -> 409 com orientação de novo clique.
     from pwm.catalog import CatalogUnreadableError
 
+    _validate_resolve_body(body)
     try:
         result = await asyncio.to_thread(_resolve, body, aes_key)
         from pwm import recovery_state
@@ -182,6 +195,8 @@ async def resolve_anomaly(
         return result
     except CatalogUnreadableError as e:
         raise ApiError(409, e.code) from e
+    except InvalidPathError as e:
+        raise ApiError(400, "recovery.invalid_target") from e
     except FileNotFoundError as e:
         raise ApiError(404, "recovery.not_found") from e
     except OpLockTimeout as e:

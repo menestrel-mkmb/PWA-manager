@@ -10,6 +10,7 @@ from pwm.db import get_connection
 from pwm.logging_config import get_logger
 from pwm.merge import generate_config
 from pwm.oplock import profile_ops
+from pwm.paths import resolve_under, safe_component
 
 log = get_logger("sync")
 
@@ -185,7 +186,8 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
 
 def resolve_orphan_archive(entity_id: str, vault_key: bytes | None = None) -> Path:
     """Quarentena o .aes órfão (ou legado: move para backups/)."""
-    src = PROFILES_DIR / f"{entity_id}.aes"
+    entity_id = safe_component(entity_id, field="entity id")
+    src = resolve_under(PROFILES_DIR, f"{entity_id}.aes", field="entity id")
     if not src.exists():
         raise FileNotFoundError(f"Archive {entity_id}.aes not found")
     if vault_key is not None:
@@ -209,7 +211,7 @@ def resolve_orphan_archive(entity_id: str, vault_key: bytes | None = None) -> Pa
         src.unlink()
         return Path(cap["path"])
     BACKUP_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    dest = BACKUP_DIR / f"{entity_id}.aes"
+    dest = resolve_under(BACKUP_DIR, f"{entity_id}.aes", field="entity id")
     shutil.move(str(src), str(dest))
     return dest
 
@@ -219,6 +221,7 @@ def resolve_unmanaged_import(profile_id: str) -> str:
 
     Cria persona com o mesmo id (desabilitada) — sync para de flaggear.
     """
+    profile_id = safe_component(profile_id, field="persona id")
     with get_connection() as conn:
         conn.execute(
             "INSERT INTO personas (id, name, enabled, sort_order)"
@@ -330,8 +333,8 @@ def restore_snapshot(
 
 def resolve_missing_relink(persona_id: str, found_name: str) -> Path:
     """Usuário renomeou/movou a pasta: aponta de volta ao id esperado."""
-    src = PROFILES_DIR / found_name
-    dest = PROFILES_DIR / persona_id
+    src = resolve_under(PROFILES_DIR, found_name, field="target")
+    dest = resolve_under(PROFILES_DIR, persona_id, field="persona id")
     if not src.is_dir():
         raise FileNotFoundError(f"Directory {src} not found")
     if dest.exists():
@@ -344,10 +347,11 @@ def resolve_missing_restore_archive(persona_id: str) -> Path:
     """O .aes da persona está em backups/: traz de volta para profiles/."""
     from pwm.config import BACKUP_DIR
 
-    src = BACKUP_DIR / f"{persona_id}.aes"
+    persona_id = safe_component(persona_id, field="persona id")
+    src = resolve_under(BACKUP_DIR, f"{persona_id}.aes", field="persona id")
     if not src.exists():
         raise FileNotFoundError(f"Backup {src} not found")
-    dest = PROFILES_DIR / f"{persona_id}.aes"
+    dest = resolve_under(PROFILES_DIR, f"{persona_id}.aes", field="persona id")
     shutil.move(str(src), str(dest))
     return dest
 
@@ -357,8 +361,9 @@ def _quarantine_pending_dir(
 ) -> Path:
     from pwm import quarantine
 
-    d = PROFILES_DIR / profile_id
-    aes = PROFILES_DIR / f"{profile_id}.aes"
+    profile_id = safe_component(profile_id, field="profile id")
+    d = resolve_under(PROFILES_DIR, profile_id, field="profile id")
+    aes = resolve_under(PROFILES_DIR, f"{profile_id}.aes", field="profile id")
     if not aes.exists():
         raise FileNotFoundError(f"Archive {aes} not found")
     if not d.is_dir():
@@ -413,11 +418,14 @@ def resolve_pending_discard(
         return _quarantine_pending_dir(profile_id, vault_key, origin="manual")
     import shutil as _shutil
 
-    d = PROFILES_DIR / profile_id
+    profile_id = safe_component(profile_id, field="profile id")
+    d = resolve_under(PROFILES_DIR, profile_id, field="profile id")
     if not d.is_dir():
         raise FileNotFoundError(f"Dir {d} not found")
     _shutil.rmtree(d)
-    return PROFILES_DIR / f"{profile_id}.aes"
+    return resolve_under(
+        PROFILES_DIR, f"{profile_id}.aes", field="profile id"
+    )
 
 
 def resolve_real_pending_complete(
