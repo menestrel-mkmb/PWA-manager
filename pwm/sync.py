@@ -274,6 +274,11 @@ def resolve_missing_forget(
         # Limpa as associações: persona órfã continua contando na tag de
         # persona_count enquanto o JOIN de nomes já não a devolve.
         conn.execute("DELETE FROM persona_sites WHERE persona_id = ?", (persona_id,))
+    from pwm.effective import set_reconcile_pending
+    from pwm.merge import publish_config
+
+    set_reconcile_pending(True)
+    publish_config()
 
 
 def regenerate_config(

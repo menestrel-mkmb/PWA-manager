@@ -4,6 +4,7 @@ GET /api/personas/export e POST /api/personas/import — mesmo contrato de
 auth do scripts export/import (unlock de sessão) e header de download.
 """
 import base64
+import json
 
 from db_helpers import add_persona, add_site, assign, init_db
 
@@ -29,6 +30,22 @@ def _seed():
 
 
 # ------------------------------------------------------------------ export
+
+
+async def test_rename_persona_republishes_config(client):
+    _seed()
+    await _auth(client)
+    resp = await client.post(
+        "/api/personas/trab/rename", json={"name": "Renomeada"}
+    )
+    assert resp.status_code == 200, resp.text
+    live = json.loads(config.LIVE_CONFIG_PATH.read_text())
+    assert live["personas"]["trab"]["name"] == "Renomeada"
+    from pwm.sync import run_sync
+
+    assert not any(
+        a["type"] == "config_drift" for a in run_sync().anomalies
+    )
 
 
 async def test_export_requires_auth(client):

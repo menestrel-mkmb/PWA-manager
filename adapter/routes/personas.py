@@ -184,6 +184,7 @@ def _rename_persona(persona_id: str, name: str) -> dict:
             raise ApiError(
                 404, "personas.not_found", params={"id": persona_id}
             )
+    publish_config()
     return {"status": "renamed", "id": persona_id, "name": name}
 
 

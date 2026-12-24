@@ -138,6 +138,27 @@ async def test_resolve_missing_forget_removes_persona(client):
     assert left is None
 
 
+async def test_resolve_missing_forget_publishes_and_flags_reconcile(client):
+    init_db()
+    add_persona("ghost", name="Ghost", enabled=True)
+    add_site("site-ghost")
+    assign("ghost", "site-ghost")
+    await _auth(client)
+    from pwm.effective import reconcile_pending
+    from pwm.merge import publish_config
+    from pwm.sync import run_sync
+
+    publish_config()
+    resp = await client.post("/api/recovery/resolve", json={
+        "type": "missing_profile", "entity_id": "ghost", "action": "forget",
+    })
+    assert resp.status_code == 200, resp.text
+    assert reconcile_pending() is True
+    assert not any(
+        a["type"] == "config_drift" for a in run_sync().anomalies
+    )
+
+
 async def test_delete_persona_cleans_assignments(client):
     init_db()
     add_persona("p-ghost")
