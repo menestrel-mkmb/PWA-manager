@@ -834,6 +834,7 @@
   "backups.origin.auto": "automática",
   "backups.origin.manual": "manual",
   "backups.origin.restore": "pré-restauração",
+  "backups.origin.unlock_conflict": "conflito de desbloqueio",
   "backups.restoredAt": "restaurada em {ts}",
   "backups.path": "Arquivo:",
   "backups.log.loadFailed": "Falha ao carregar backups: {error}",

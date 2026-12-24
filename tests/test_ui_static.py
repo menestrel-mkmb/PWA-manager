@@ -1912,6 +1912,14 @@ def test_i18n_json_parse_and_terms() -> None:
         assert catalog["terms.pwaManager"] == "PWA Manager"
 
 
+def test_backup_origin_keys_cover_producers() -> None:
+    origins = {"auto", "manual", "restore", "unlock_conflict"}
+    for name in ("pt-br.json", "en-us.json"):
+        catalog = _locale(name)
+        for origin in origins:
+            assert f"backups.origin.{origin}" in catalog, (name, origin)
+
+
 def test_i18n_catalog_parity() -> None:
     pt = _locale("pt-br.json")
     en = _locale("en-us.json")
