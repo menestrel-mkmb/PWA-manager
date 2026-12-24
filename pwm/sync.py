@@ -476,18 +476,7 @@ def resolve_real_pending_complete(
     )
 
 
-def resolve_real_pending_discard(
-    profile_id: str,
-    vault_key: bytes | None = None,
-    *,
-    ops_timeout: float | None = None,
-) -> Path:
-    """Descarta os dados sensíveis planos (vão para quarentena), mantém o pacote."""
-    from pwm.session import quarantine_plain_sensitive
-
-    return quarantine_plain_sensitive(
-        profile_id, vault_key, origin="manual", ops_timeout=ops_timeout
-    )
+resolve_real_pending_discard = resolve_real_pending_complete
 
 
 def resolve_real_missing_forget(

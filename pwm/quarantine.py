@@ -74,10 +74,6 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def _sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
 def _sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -159,23 +155,6 @@ def target_path(root: str, rel: str) -> Path:
 
         return _ensure_under(profiles_io.REAL_PROFILES_DIR, rel)
     raise QuarantineError(f"Unknown restore root: {root}")
-
-
-def _root_relative(path: Path, root: str) -> str:
-    if root == "live_config":
-        return ""
-    base = {
-        "data": config.DATA_DIR,
-        "profiles": config.PROFILES_DIR,
-        "backups": config.BACKUP_DIR,
-    }.get(root)
-    if base is None and root == "real_profile":
-        from pwm import profiles_io
-
-        base = profiles_io.REAL_PROFILES_DIR
-    if base is None:
-        raise QuarantineError(f"Unknown restore root: {root}")
-    return Path(os.path.relpath(path, base)).as_posix()
 
 
 def _relative_to_data(path: Path) -> str:
