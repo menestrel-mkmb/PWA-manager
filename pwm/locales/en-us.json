@@ -3,6 +3,7 @@
   "actions.close_not_found": "app_id/profile_id not found.",
   "actions.lock_failed": "Failed to end the session.",
   "actions.oplock_timeout": "Another operation is using the profiles; try again.",
+  "actions.invalid_profile_id": "Invalid profile identifier.",
   "actions.profile_ids_required": "Enter profile_ids or all=true.",
   "addons.addon.multiple_profiles": "Addon '{addon}' is in {count} profiles: specify the profile ({profiles}).",
   "addons.addon.not_found_any_profile": "Addon '{addon}' not found in any profile.",

@@ -97,3 +97,22 @@ async def test_api_recovery_rejects_traversal(client, api_env):
 
     assert (outside / "keep.txt").read_text() == "keep"
     assert not (api_env / "profiles" / "ghost").exists()
+
+
+def test_profile_paths_reject_traversal(app_env):
+    from pwm import profiles_io
+
+    with pytest.raises(InvalidPathError):
+        profiles_io.profile_path("../outside")
+    with pytest.raises(InvalidPathError):
+        profiles_io.archive_path("../outside")
+
+
+async def test_actions_restore_rejects_traversal(client, api_env):
+    init_db()
+    await _auth(client)
+    resp = await client.post(
+        "/api/actions/restore", json={"profile_ids": ["../outside"]}
+    )
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["detail"]["code"] == "actions.invalid_profile_id"

@@ -3,6 +3,7 @@
   "actions.close_not_found": "app_id/profile_id não encontrado.",
   "actions.lock_failed": "Falha ao encerrar a sessão.",
   "actions.oplock_timeout": "Outra operação está usando os perfis; tente novamente.",
+  "actions.invalid_profile_id": "Identificador de perfil inválido.",
   "actions.profile_ids_required": "Informe profile_ids ou all=true.",
   "addons.addon.multiple_profiles": "Addon '{addon}' está em {count} perfis: indique --profile ({profiles}).",
   "addons.addon.not_found_any_profile": "Addon '{addon}' não encontrado em nenhum perfil.",

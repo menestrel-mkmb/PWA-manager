@@ -19,6 +19,7 @@ from pathlib import Path
 
 from pwm import config, external
 from pwm.logging_config import get_logger
+from pwm.paths import safe_component
 
 log = get_logger("profiles_io")
 
@@ -30,7 +31,7 @@ REAL_PROFILES_DIR = external.real_profiles_dir()
 
 
 def profile_path(profile_id: str) -> Path:
-    return REAL_PROFILES_DIR / profile_id
+    return REAL_PROFILES_DIR / safe_component(profile_id, field="profile id")
 
 
 ARCHIVE_SUFFIX = ".lock.aes"
@@ -75,7 +76,8 @@ def archive_path(profile_id: str) -> Path:
     inventário de backup); o diretório do profile permanece em claro com o
     restante dos arquivos.
     """
-    return config.REAL_ARCHIVE_DIR / f"{profile_id}{ARCHIVE_SUFFIX}"
+    pid = safe_component(profile_id, field="profile id")
+    return config.REAL_ARCHIVE_DIR / f"{pid}{ARCHIVE_SUFFIX}"
 
 
 def archive_paths(directory: Path | None = None) -> list[Path]:

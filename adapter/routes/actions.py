@@ -64,11 +64,20 @@ async def restore_profiles_route(
         ids = body.profile_ids or []
         if not ids:
             raise ApiError(400, "actions.profile_ids_required")
+        from pwm.paths import InvalidPathError, safe_component
+
+        try:
+            for pid in ids:
+                safe_component(pid, field="profile id")
+        except InvalidPathError as e:
+            raise ApiError(400, "actions.invalid_profile_id") from e
 
         # CPU/IO-bound: não bloquear o event loop
         return await asyncio.to_thread(
             restore_many, ids, aes_key, ops_timeout=oplock.INTERACTIVE_OPS_TIMEOUT
         )
+    except ValueError as e:
+        raise ApiError(400, "actions.invalid_profile_id") from e
     except OpLockTimeout as e:
         raise ApiError(409, "actions.oplock_timeout") from e
 
@@ -137,9 +146,12 @@ async def close_pwa(body: CloseRequest, aes_key: bytes = Depends(get_aes_key)):
     if not profile_id:
         raise ApiError(404, "actions.close_not_found")
 
-    result = await asyncio.to_thread(
-        profiles_io.terminate_profile, profile_id, body.force
-    )
+    try:
+        result = await asyncio.to_thread(
+            profiles_io.terminate_profile, profile_id, body.force
+        )
+    except ValueError as e:
+        raise ApiError(400, "actions.invalid_profile_id") from e
     try:
         # Fase 3 do plano fix-abba: interativa — timeout no `profile_ops` → 409.
         report = await asyncio.to_thread(
