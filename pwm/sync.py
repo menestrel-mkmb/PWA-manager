@@ -184,36 +184,42 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
 # ------------------------------------------------------------------
 
 
-def resolve_orphan_archive(entity_id: str, vault_key: bytes | None = None) -> Path:
+def resolve_orphan_archive(
+    entity_id: str,
+    vault_key: bytes | None = None,
+    *,
+    ops_timeout: float | None = None,
+) -> Path:
     """Quarentena o .aes órfão (ou legado: move para backups/)."""
     entity_id = safe_component(entity_id, field="entity id")
     src = resolve_under(PROFILES_DIR, f"{entity_id}.aes", field="entity id")
-    if not src.exists():
-        raise FileNotFoundError(f"Archive {entity_id}.aes not found")
-    if vault_key is not None:
-        from pwm import quarantine
+    with profile_ops(timeout=ops_timeout):
+        if not src.exists():
+            raise FileNotFoundError(f"Archive {entity_id}.aes not found")
+        if vault_key is not None:
+            from pwm import quarantine
 
-        cap = quarantine.create_capsule(
-            vault_key,
-            anomaly_type="orphan_archive",
-            action="archive",
-            entity_id=entity_id,
-            entity_name=entity_id,
-            origin="manual",
-            impact="quarantined",
-            path_sources=[{
-                "kind": "file",
-                "root": "profiles",
-                "path": f"{entity_id}.aes",
-                "source": src,
-            }],
-        )
-        src.unlink()
-        return Path(cap["path"])
-    BACKUP_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    dest = resolve_under(BACKUP_DIR, f"{entity_id}.aes", field="entity id")
-    shutil.move(str(src), str(dest))
-    return dest
+            cap = quarantine.create_capsule(
+                vault_key,
+                anomaly_type="orphan_archive",
+                action="archive",
+                entity_id=entity_id,
+                entity_name=entity_id,
+                origin="manual",
+                impact="quarantined",
+                path_sources=[{
+                    "kind": "file",
+                    "root": "profiles",
+                    "path": f"{entity_id}.aes",
+                    "source": src,
+                }],
+            )
+            src.unlink()
+            return Path(cap["path"])
+        BACKUP_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+        dest = resolve_under(BACKUP_DIR, f"{entity_id}.aes", field="entity id")
+        shutil.move(str(src), str(dest))
+        return dest
 
 
 def resolve_unmanaged_import(profile_id: str) -> str:
@@ -331,72 +337,88 @@ def restore_snapshot(
     )
 
 
-def resolve_missing_relink(persona_id: str, found_name: str) -> Path:
+def resolve_missing_relink(
+    persona_id: str,
+    found_name: str,
+    *,
+    ops_timeout: float | None = None,
+) -> Path:
     """Usuário renomeou/movou a pasta: aponta de volta ao id esperado."""
     src = resolve_under(PROFILES_DIR, found_name, field="target")
     dest = resolve_under(PROFILES_DIR, persona_id, field="persona id")
-    if not src.is_dir():
-        raise FileNotFoundError(f"Directory {src} not found")
-    if dest.exists():
-        raise FileExistsError(f"Destination {dest} already exists")
-    src.rename(dest)
-    return dest
+    with profile_ops(timeout=ops_timeout):
+        if not src.is_dir():
+            raise FileNotFoundError(f"Directory {src} not found")
+        if dest.exists():
+            raise FileExistsError(f"Destination {dest} already exists")
+        src.rename(dest)
+        return dest
 
 
-def resolve_missing_restore_archive(persona_id: str) -> Path:
+def resolve_missing_restore_archive(
+    persona_id: str,
+    *,
+    ops_timeout: float | None = None,
+) -> Path:
     """O .aes da persona está em backups/: traz de volta para profiles/."""
     from pwm.config import BACKUP_DIR
 
     persona_id = safe_component(persona_id, field="persona id")
     src = resolve_under(BACKUP_DIR, f"{persona_id}.aes", field="persona id")
-    if not src.exists():
-        raise FileNotFoundError(f"Backup {src} not found")
     dest = resolve_under(PROFILES_DIR, f"{persona_id}.aes", field="persona id")
-    shutil.move(str(src), str(dest))
-    return dest
+    with profile_ops(timeout=ops_timeout):
+        if not src.exists():
+            raise FileNotFoundError(f"Backup {src} not found")
+        shutil.move(str(src), str(dest))
+        return dest
 
 
 def _quarantine_pending_dir(
-    profile_id: str, vault_key: bytes, *, origin: str
+    profile_id: str,
+    vault_key: bytes,
+    *,
+    origin: str,
+    ops_timeout: float | None = None,
 ) -> Path:
     from pwm import quarantine
 
     profile_id = safe_component(profile_id, field="profile id")
     d = resolve_under(PROFILES_DIR, profile_id, field="profile id")
     aes = resolve_under(PROFILES_DIR, f"{profile_id}.aes", field="profile id")
-    if not aes.exists():
-        raise FileNotFoundError(f"Archive {aes} not found")
-    if not d.is_dir():
-        raise FileNotFoundError(f"Dir {d} not found")
-    name = profile_id
-    try:
-        with get_connection() as conn:
-            row = conn.execute(
-                "SELECT name FROM personas WHERE id = ?", (profile_id,)
-            ).fetchone()
-            if row:
-                name = str(row["name"])
-    except Exception as e:  # noqa: BLE001
-        log.debug("pending dir quarantine: persona lookup failed: %s", e)
-    quarantine.create_capsule(
-        vault_key,
-        anomaly_type="pending_decrypt",
-        action="quarantine_dir",
-        entity_id=profile_id,
-        entity_name=name,
-        origin=origin,
-        impact="quarantined",
-        path_sources=[{
-            "kind": "dir",
-            "root": "profiles",
-            "path": profile_id,
-            "source": d,
-        }],
-    )
-    import shutil as _shutil
+    with profile_ops(timeout=ops_timeout):
+        if not aes.exists():
+            raise FileNotFoundError(f"Archive {aes} not found")
+        if not d.is_dir():
+            raise FileNotFoundError(f"Dir {d} not found")
+        name = profile_id
+        try:
+            with get_connection() as conn:
+                row = conn.execute(
+                    "SELECT name FROM personas WHERE id = ?", (profile_id,)
+                ).fetchone()
+                if row:
+                    name = str(row["name"])
+        except Exception as e:  # noqa: BLE001
+            log.debug("pending dir quarantine: persona lookup failed: %s", e)
+        quarantine.create_capsule(
+            vault_key,
+            anomaly_type="pending_decrypt",
+            action="quarantine_dir",
+            entity_id=profile_id,
+            entity_name=name,
+            origin=origin,
+            impact="quarantined",
+            path_sources=[{
+                "kind": "dir",
+                "root": "profiles",
+                "path": profile_id,
+                "source": d,
+            }],
+        )
+        import shutil as _shutil
 
-    _shutil.rmtree(d)
-    return aes
+        _shutil.rmtree(d)
+        return aes
 
 
 def resolve_pending_complete(
@@ -406,52 +428,69 @@ def resolve_pending_complete(
     ops_timeout: float | None = None,
 ) -> Path:
     """Ciclo interrompido: mantém o `.aes` (cópia completa) e quarentena o dir."""
-    _ = ops_timeout
-    return _quarantine_pending_dir(profile_id, master_password, origin="manual")
+    return _quarantine_pending_dir(
+        profile_id, master_password, origin="manual", ops_timeout=ops_timeout
+    )
 
 
 def resolve_pending_discard(
-    profile_id: str, vault_key: bytes | None = None
+    profile_id: str,
+    vault_key: bytes | None = None,
+    *,
+    ops_timeout: float | None = None,
 ) -> Path:
     """Descarta a pasta parcial e mantém o .aes já válido."""
     if vault_key is not None:
-        return _quarantine_pending_dir(profile_id, vault_key, origin="manual")
+        return _quarantine_pending_dir(
+            profile_id, vault_key, origin="manual", ops_timeout=ops_timeout
+        )
     import shutil as _shutil
 
     profile_id = safe_component(profile_id, field="profile id")
     d = resolve_under(PROFILES_DIR, profile_id, field="profile id")
-    if not d.is_dir():
-        raise FileNotFoundError(f"Dir {d} not found")
-    _shutil.rmtree(d)
-    return resolve_under(
-        PROFILES_DIR, f"{profile_id}.aes", field="profile id"
-    )
+    with profile_ops(timeout=ops_timeout):
+        if not d.is_dir():
+            raise FileNotFoundError(f"Dir {d} not found")
+        _shutil.rmtree(d)
+        return resolve_under(
+            PROFILES_DIR, f"{profile_id}.aes", field="profile id"
+        )
 
 
 def resolve_real_pending_complete(
-    profile_id: str, vault_key: bytes | None = None
+    profile_id: str,
+    vault_key: bytes | None = None,
+    *,
+    ops_timeout: float | None = None,
 ) -> Path:
     """Conflito selado × dados planos: mantém o pacote e quarentena o plano."""
     from pwm.session import quarantine_plain_sensitive
 
     return quarantine_plain_sensitive(
-        profile_id, vault_key, origin="manual"
+        profile_id, vault_key, origin="manual", ops_timeout=ops_timeout
     )
 
 
 def resolve_real_pending_discard(
-    profile_id: str, vault_key: bytes | None = None
+    profile_id: str,
+    vault_key: bytes | None = None,
+    *,
+    ops_timeout: float | None = None,
 ) -> Path:
     """Descarta os dados sensíveis planos (vão para quarentena), mantém o pacote."""
     from pwm.session import quarantine_plain_sensitive
 
     return quarantine_plain_sensitive(
-        profile_id, vault_key, origin="manual"
+        profile_id, vault_key, origin="manual", ops_timeout=ops_timeout
     )
 
 
 def resolve_real_missing_forget(
-    profile_id: str, vault_key: bytes | None = None, *, origin: str = "manual"
+    profile_id: str,
+    vault_key: bytes | None = None,
+    *,
+    origin: str = "manual",
+    ops_timeout: float | None = None,
 ) -> int:
     """Profile real ausente (sem dir e sem .aes): remove do DB e do catálogo.
 
@@ -463,7 +502,8 @@ def resolve_real_missing_forget(
     from pwm import catalog
     from pwm.merge import publish_config
 
-    with profile_ops():
+    profile_id = safe_component(profile_id, field="profile id")
+    with profile_ops(timeout=ops_timeout):
         catalog.validate_catalog_writable()
 
         if vault_key is not None:

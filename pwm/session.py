@@ -545,13 +545,14 @@ def quarantine_profile_sensitive(
     *,
     origin: str = "manual",
     entity_name: str = "",
+    ops_timeout: float | None = None,
 ) -> dict:
     """Quarentena os dados sensíveis planos; mantém o pacote `.lock.aes`."""
     from pwm import external, profiles_io, quarantine
 
     profile_id = safe_component(profile_id, field="profile id")
     external.assert_writable(profiles_io.REAL_PROFILES_DIR)
-    with profile_ops():
+    with profile_ops(timeout=ops_timeout):
         archive = profiles_io.archive_path(profile_id)
         if not archive.exists():
             raise FileNotFoundError(f"File {archive} not found")
@@ -608,7 +609,11 @@ def quarantine_profile_sensitive(
 
 
 def quarantine_plain_sensitive(
-    profile_id: str, vault_key: bytes | None = None, *, origin: str = "manual"
+    profile_id: str,
+    vault_key: bytes | None = None,
+    *,
+    origin: str = "manual",
+    ops_timeout: float | None = None,
 ) -> Path:
     """Move dados sensíveis planos para backup (pacote selado permanece)."""
     from pwm import external, profiles_io
@@ -616,10 +621,10 @@ def quarantine_plain_sensitive(
     profile_id = safe_component(profile_id, field="profile id")
     if vault_key is not None:
         return quarantine_profile_sensitive(
-            vault_key, profile_id, origin=origin
+            vault_key, profile_id, origin=origin, ops_timeout=ops_timeout
         )["archive"]
     external.assert_writable(profiles_io.REAL_PROFILES_DIR)
-    with profile_ops():
+    with profile_ops(timeout=ops_timeout):
         if profiles_io.is_profile_in_use(profile_id):
             raise PermissionError(
                 f"Profile {profile_id} in use: close the app before resolving"

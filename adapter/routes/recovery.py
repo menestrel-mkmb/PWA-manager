@@ -93,7 +93,11 @@ def _resolve(body: ResolveRequest, aes_key: bytes) -> dict:
             return {"status": "imported", "persona_id": pid}
 
     elif body.type == "orphan_archive" and body.action == "archive":
-        path = resolve_orphan_archive(body.entity_id, aes_key)
+        path = resolve_orphan_archive(
+            body.entity_id,
+            aes_key,
+            ops_timeout=oplock.INTERACTIVE_OPS_TIMEOUT,
+        )
         return {"status": "moved_to_backup", "path": str(path)}
 
     elif body.type == "missing_profile":
@@ -103,10 +107,16 @@ def _resolve(body: ResolveRequest, aes_key: bytes) -> dict:
         if body.action == "relink":
             if not body.target:
                 raise ApiError(400, "recovery.relink_target_required")
-            path = resolve_missing_relink(body.entity_id, body.target)
+            path = resolve_missing_relink(
+                body.entity_id,
+                body.target,
+                ops_timeout=oplock.INTERACTIVE_OPS_TIMEOUT,
+            )
             return {"status": "relinked", "path": str(path)}
         if body.action == "restore_archive":
-            path = resolve_missing_restore_archive(body.entity_id)
+            path = resolve_missing_restore_archive(
+                body.entity_id, ops_timeout=oplock.INTERACTIVE_OPS_TIMEOUT
+            )
             return {"status": "archive_restored", "path": str(path)}
 
     elif body.type == "config_drift":
@@ -119,7 +129,11 @@ def _resolve(body: ResolveRequest, aes_key: bytes) -> dict:
 
     elif body.type == "pending_decrypt":
         if body.action == "quarantine":
-            path = resolve_pending_discard(body.entity_id, aes_key)
+            path = resolve_pending_discard(
+                body.entity_id,
+                aes_key,
+                ops_timeout=oplock.INTERACTIVE_OPS_TIMEOUT,
+            )
             return {"status": "discarded", "kept": str(path)}
         if body.action == "complete":
             path = resolve_pending_complete(
@@ -129,7 +143,11 @@ def _resolve(body: ResolveRequest, aes_key: bytes) -> dict:
             )
             return {"status": "completed", "path": str(path)}
         if body.action == "discard":
-            path = resolve_pending_discard(body.entity_id, aes_key)
+            path = resolve_pending_discard(
+                body.entity_id,
+                aes_key,
+                ops_timeout=oplock.INTERACTIVE_OPS_TIMEOUT,
+            )
             return {"status": "discarded", "kept": str(path)}
 
     elif body.type == "desktop_visibility_drift" and body.action == "reapply":
@@ -145,19 +163,35 @@ def _resolve(body: ResolveRequest, aes_key: bytes) -> dict:
         )
 
         if body.action == "quarantine":
-            path = resolve_real_pending_discard(body.entity_id, aes_key)
+            path = resolve_real_pending_discard(
+                body.entity_id,
+                aes_key,
+                ops_timeout=oplock.INTERACTIVE_OPS_TIMEOUT,
+            )
             return {"status": "discarded", "kept": str(path)}
         if body.action == "complete":
-            path = resolve_real_pending_complete(body.entity_id, aes_key)
+            path = resolve_real_pending_complete(
+                body.entity_id,
+                aes_key,
+                ops_timeout=oplock.INTERACTIVE_OPS_TIMEOUT,
+            )
             return {"status": "completed", "path": str(path)}
         if body.action == "discard":
-            path = resolve_real_pending_discard(body.entity_id, aes_key)
+            path = resolve_real_pending_discard(
+                body.entity_id,
+                aes_key,
+                ops_timeout=oplock.INTERACTIVE_OPS_TIMEOUT,
+            )
             return {"status": "discarded", "kept": str(path)}
 
     elif body.type == "real_missing_profile" and body.action == "forget":
         from pwm.sync import resolve_real_missing_forget
 
-        removed = resolve_real_missing_forget(body.entity_id, aes_key)
+        removed = resolve_real_missing_forget(
+            body.entity_id,
+            aes_key,
+            ops_timeout=oplock.INTERACTIVE_OPS_TIMEOUT,
+        )
         return {"status": "forgotten", "id": body.entity_id, "sites_removed": removed}
 
     elif body.type == "catalog_drift" and body.action == "reapply":
