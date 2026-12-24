@@ -42,6 +42,13 @@ class PersonaError(PwmError, ValueError):
     default_message = "Invalid persona data."
 
 
+def ensure_persona_dir(persona_id: str) -> None:
+    """Garante o diretório vazio da persona no store gerenciado."""
+    profiles_dir = config.PROFILES_DIR
+    profiles_dir.mkdir(parents=True, exist_ok=True)
+    (profiles_dir / persona_id).mkdir(exist_ok=True)
+
+
 def retire_persona_artifacts(persona_id: str) -> list[Path]:
     """Retira artefatos de `PROFILES_DIR` de uma persona apagada.
 
@@ -454,6 +461,12 @@ def import_personas(
     # em streaming — pode demorar e nunca deve segurar a conexão).
     linked = 0
     unlinked = 0
+    for pid, _entry, _order in plan:
+        try:
+            ensure_persona_dir(pid)
+        except OSError as e:
+            log.warning("Persona profile dir not created (%s): %s", pid, e)
+
     for p in profiles:
         if _link_profile(p["app_id"], p["profile_id"], key):
             linked += 1

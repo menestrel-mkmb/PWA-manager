@@ -17,7 +17,7 @@ Lifespan do adapter (`adapter/main.py`) — com FS-mode da Fase 2 (DB em repouso
 
 Não existe `ExecStop=pwm lock`: não há TTY para a senha mestre; o lock do shutdown cifra perfis com a chave que já está na RAM e o DB permanece automático (páginas sob SQLCipher).
 
-Manifesto de recuperação em `DATA_DIR/recovery-manifest.json` (0600) — `{timestamp, requires_auth, anomalies: {…}, integrity: {db_ok, config_ok}}` — gravado por `pwm recovery --full-scan --strict` (exit 1 se `PRAGMA quick_check` falha; anomalies não vazio → `requires_auth=true`; config vivo selado (par `.aes`) → `config_ok: null` — v3).
+Manifesto de boot em `DATA_DIR/recovery-manifest.json` (0600) — `{timestamp, requires_auth, anomalies: {…}, integrity: {db_ok, config_ok}}` — gravado por `pwm recovery --full-scan --strict` (exit 1 se `PRAGMA quick_check` falha; anomalies não vazio → `requires_auth=true`; config vivo selado (par `.aes`) → `config_ok: null` — v3). A tela de login usa `GET /api/recovery/manifest` (scan `run_sync`, não este arquivo).
 
 ## Autenticação e desbloqueio
 
@@ -64,7 +64,7 @@ Mesmo fluxo no shutdown do processo, com `deadline_seconds=25`.
 
 ## Recuperação
 
-Roteamento: após unlock, `finishUnlock` faz GET `/recovery/manifest`; `requires_auth=true` → RecoveryView. Para cada anomalia: ação tipada via POST `/recovery/resolve`; botão "Concluir" desabilitado enquanto houver pendências; `finalize` reavalia `requires_auth`. Equivalentes de CLI: `pwm resolve --type … --action …`, `pwm db rebuild-from-snapshot data/config.last_valid.json`, `pwm catalog restore`.
+Roteamento: após unlock, o warm-up roda `recovery_auto.auto_resolve` (Cópias de Quarentena antes de qualquer remoção/substituição) e `finishUnlock` faz GET `/recovery/manifest`; `requires_auth=true` ou `report_pending=true` → RecoveryView. A tela mostra o relatório das auto-resoluções (entidade, descrição, ação, impacto, caminho/status da cápsula), avisos de cápsulas ausentes/corrompidas e só os cards manuais. "Ir para backups" fica sempre disponível (Configuração → Backups); "Ir para dashboard" só habilita sem anomalia manual. Ações destrutivas geram cápsula antes de mutar; `finalize` reavalia `requires_auth`. Equivalentes de CLI: `pwm resolve --type … --action …`, `pwm db rebuild-from-snapshot data/config.last_valid.json`, `pwm catalog restore`, `pwm backup restore <capsula> --out <dir>` (standalone, sem DB).
 
 ## Scripts (user.js)
 
@@ -111,7 +111,7 @@ POST /addons/install {mode} → por alvo (fila guiada na UI)
 
 - **Sincronização automática**: `runtime_sync.sync_runtime_sites()` reconcilia `config.json` ↔ tabela `sites`; `all`/`unassigned`/`temp-new` não existem como personas persistentes — `all` e `unassigned` são visões derivadas e sites sem persona são sempre ativos; remoções externas viram eventos recentes (máx. 30) com `dismiss` (não apaga perfil nem `.lock.aes`) e `reinstall` (mesmo perfil, restaura vínculos de persona via `firefoxpwa site install`).
 - **Perfis do runtime**: `GET /api/runtime/profiles` lê o `config.json` (contagens, `shared`, `is_default`). `POST /api/runtime/profiles/{app_id}/extract` cria um perfil vazio via `firefoxpwa profile create` e move o mesmo `app_id` no `config.json` + `sites.profile_id`, sob `profile_ops` (backup em `backups/runtime-profiles/` + `config.json.pwm.bak`, restauração em falha; recusa perfil em uso e perfil já dedicado). Nenhum dado é copiado.
-- **UI**: seção Configuração (`Geral` · `Perfis` · `Importar/Exportar` · `Trocar senhas`) substitui Segurança; `Geral` concentra cifra ao sair e modo de instalação de add-ons (Diálogo/Silencioso com consentimento e lista de policies); `Perfis` lista perfis, extrai com aviso de perfil compartilhado e mostra o histórico do runtime; `Importar/Exportar` reúne backups portáteis de personas e scripts (export JSON + import com merge); `Trocar senhas` mantém wizard e log.
+- **UI**: seção Configuração (`Geral` · `Perfis` · `Importar/Exportar` · `Backups` · `Trocar senhas`) substitui Segurança; `Geral` concentra cifra ao sair e modo de instalação de add-ons (Diálogo/Silencioso com consentimento e lista de policies); `Perfis` lista perfis, extrai com aviso de perfil compartilhado e mostra o histórico do runtime; `Importar/Exportar` reúne backups portáteis de personas e scripts (export JSON + import com merge); `Trocar senhas` mantém wizard e log.
 
 ## Watcher da config viva
 

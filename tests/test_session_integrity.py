@@ -336,11 +336,18 @@ def test_unlock_conflict_backups_regenerated_and_restores_sealed(app_env, fast_k
     assert res.status == "unlocked"
     assert (d / "cookies.sqlite").read_bytes() == COOKIES  # selado venceu
     assert not (d / "storage" / "default").exists()  # regenerado foi p/ backup
-    conflicts = list((config.BACKUP_DIR / "lock-conflicts").iterdir())
-    assert conflicts and (conflicts[0] / "cookies.sqlite").read_bytes() == b"REALMENTE-NOVO"
+    from pathlib import Path
+
+    from pwm import quarantine
+
+    assert not (config.BACKUP_DIR / "lock-conflicts").exists()
+    caps = quarantine.list_capsules()["items"]
+    assert caps and caps[-1]["origin"] == "unlock_conflict"
+    assert caps[-1]["status"] == "available"
     items = (get_runtime_state("lock_conflicts") or {}).get("items", [])
     assert items and items[-1]["profile_id"] == "P1"
     assert items[-1]["moved_files"] >= 1
+    assert Path(items[-1]["backup"]).exists()
 
 
 def test_unlock_deferred_when_profile_in_use(app_env, fast_kdf):

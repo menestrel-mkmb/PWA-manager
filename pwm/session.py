@@ -536,10 +536,83 @@ def _record_lock_conflict(
         log.warning("Could not persist lock conflict record: %s", e)
 
 
-def quarantine_plain_sensitive(profile_id: str) -> Path:
+def quarantine_profile_sensitive(
+    vault_key: bytes,
+    profile_id: str,
+    *,
+    origin: str = "manual",
+    entity_name: str = "",
+) -> dict:
+    """Quarentena os dados sensíveis planos; mantém o pacote `.lock.aes`."""
+    from pwm import external, profiles_io, quarantine
+
+    external.assert_writable(profiles_io.REAL_PROFILES_DIR)
+    with profile_ops():
+        archive = profiles_io.archive_path(profile_id)
+        if not archive.exists():
+            raise FileNotFoundError(f"File {archive} not found")
+        if profiles_io.is_profile_in_use(profile_id):
+            raise PermissionError(
+                f"Profile {profile_id} in use: close the app before resolving"
+            )
+        src = profiles_io.profile_path(profile_id)
+        entries = profiles_io.sensitive_entries(src) if src.is_dir() else []
+        capsule_id = None
+        moved: list[str] = []
+        if entries:
+            rel_items = [
+                str(e.relative_to(src)) for e in entries
+            ]
+            if not entity_name:
+                try:
+                    from pwm.db import get_connection
+
+                    with get_connection() as conn:
+                        names = [
+                            str(r["name"]) for r in conn.execute(
+                                "SELECT name FROM sites WHERE profile_id = ?"
+                                " ORDER BY name",
+                                (profile_id,),
+                            ).fetchall()
+                        ]
+                    entity_name = ", ".join(names)
+                except Exception:  # noqa: BLE001
+                    entity_name = ""
+            capsule = quarantine.create_capsule(
+                vault_key,
+                anomaly_type="real_pending_decrypt",
+                action="quarantine",
+                entity_id=profile_id,
+                entity_name=entity_name or profile_id,
+                origin=origin,
+                impact="quarantined",
+                path_sources=[{
+                    "kind": "dir_items",
+                    "root": "real_profile",
+                    "path": profile_id,
+                    "source_dir": src,
+                    "rel_items": rel_items,
+                }],
+            )
+            capsule_id = capsule["id"]
+            profiles_io.remove_sensitive_data(src)
+            moved = rel_items
+            _record_lock_conflict(
+                profile_id, Path(capsule["path"]), moved, restored_files=0
+            )
+        return {"archive": archive, "quarantine_id": capsule_id}
+
+
+def quarantine_plain_sensitive(
+    profile_id: str, vault_key: bytes | None = None, *, origin: str = "manual"
+) -> Path:
     """Move dados sensíveis planos para backup (pacote selado permanece)."""
     from pwm import external, profiles_io
 
+    if vault_key is not None:
+        return quarantine_profile_sensitive(
+            vault_key, profile_id, origin=origin
+        )["archive"]
     external.assert_writable(profiles_io.REAL_PROFILES_DIR)
     with profile_ops():
         if profiles_io.is_profile_in_use(profile_id):
@@ -644,7 +717,7 @@ def unlock_profile(
     """Restaura os dados sensíveis do pacote `.lock.aes` no diretório.
 
     Se o Firefox recriou dados sensíveis enquanto o profile estava selado,
-    eles vão para `backups/lock-conflicts/` e o pacote selado vence; nunca
+    eles vão para uma Cópia de Quarentena e o pacote selado vence; nunca
     há merge/remoção silenciosa. O pacote só é apagado após restauração
     conferida.
     """
@@ -681,8 +754,11 @@ def unlock_profile(
                 )
             restored_files = expected[0]
             if dest.is_dir() and profiles_io.has_sensitive_data(dest):
-                backup, moved = _backup_sensitive_entries(dest, profile_id)
-                _record_lock_conflict(profile_id, backup, moved, restored_files)
+                quarantine_profile_sensitive(
+                    vault_key,
+                    profile_id,
+                    origin="unlock_conflict",
+                )
             dest.mkdir(parents=True, exist_ok=True)
             for entry in sorted(tmp.iterdir()):
                 target = dest / entry.name

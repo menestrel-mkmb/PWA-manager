@@ -7,14 +7,17 @@ from typing import Any
 
 from pwm.config import BACKUP_DIR, LIVE_CONFIG_PATH, PROFILES_DIR
 from pwm.db import get_connection
+from pwm.logging_config import get_logger
 from pwm.merge import generate_config
+from pwm.oplock import profile_ops
+
+log = get_logger("sync")
 
 
 class AnomalyType(str, Enum):
     UNMANAGED_DECRYPTED = "unmanaged_decrypted"
     ORPHAN_ARCHIVE = "orphan_archive"
     MISSING_PROFILE = "missing_profile"
-    EXTERNAL_INSTALL = "external_install"
     CONFIG_DRIFT = "config_drift"
     PENDING_DECRYPT = "pending_decrypt"  # dir + .aes coexistindo (ciclo interrompido)
     DESKTOP_VISIBILITY_DRIFT = "desktop_visibility_drift"  # .desktop recriado
@@ -57,10 +60,6 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
     #    global amplia qualquer bloqueio para todos os usuários).
     with get_connection() as conn:
         db_profiles = {r["id"] for r in conn.execute("SELECT id FROM personas")}
-        site_rows = conn.execute(
-            "SELECT app_id, name, url FROM sites"
-        ).fetchall()
-    db_sites = {r["app_id"] for r in site_rows}
 
     # 2. Scan filesystem (fora de qualquer conexão)
     if PROFILES_DIR.exists():
@@ -110,8 +109,6 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
                 "archive": str(PROFILES_DIR / f"{pid}.aes"),
             },
         )
-
-    _ = db_sites  # external_installs: detecção completa na Fase 3 (adapter)
 
     # 4. Valida config vivo contra DB
     if live_cfg.exists():
@@ -186,11 +183,31 @@ def run_sync(live_config_path: Path | None = None) -> SyncReport:
 # ------------------------------------------------------------------
 
 
-def resolve_orphan_archive(entity_id: str) -> Path:
-    """Move .aes órfão para backups/ (arquivamento manual reversível)."""
+def resolve_orphan_archive(entity_id: str, vault_key: bytes | None = None) -> Path:
+    """Quarentena o .aes órfão (ou legado: move para backups/)."""
     src = PROFILES_DIR / f"{entity_id}.aes"
     if not src.exists():
         raise FileNotFoundError(f"Archive {entity_id}.aes not found")
+    if vault_key is not None:
+        from pwm import quarantine
+
+        cap = quarantine.create_capsule(
+            vault_key,
+            anomaly_type="orphan_archive",
+            action="archive",
+            entity_id=entity_id,
+            entity_name=entity_id,
+            origin="manual",
+            impact="quarantined",
+            path_sources=[{
+                "kind": "file",
+                "root": "profiles",
+                "path": f"{entity_id}.aes",
+                "source": src,
+            }],
+        )
+        src.unlink()
+        return Path(cap["path"])
     BACKUP_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     dest = BACKUP_DIR / f"{entity_id}.aes"
     shutil.move(str(src), str(dest))
@@ -212,8 +229,35 @@ def resolve_unmanaged_import(profile_id: str) -> str:
     return profile_id
 
 
-def resolve_missing_forget(persona_id: str) -> None:
+def resolve_missing_forget(
+    persona_id: str, vault_key: bytes | None = None, *, origin: str = "manual"
+) -> None:
     """Esquece persona cujos arquivos sumiram (remove intenção do DB)."""
+    if vault_key is not None:
+        from pwm import quarantine
+
+        with get_connection() as conn:
+            persona = conn.execute(
+                "SELECT * FROM personas WHERE id = ?", (persona_id,)
+            ).fetchone()
+            links = conn.execute(
+                "SELECT * FROM persona_sites WHERE persona_id = ?", (persona_id,)
+            ).fetchall()
+        if persona is None:
+            raise FileNotFoundError(f"Persona {persona_id} not found")
+        quarantine.create_capsule(
+            vault_key,
+            anomaly_type="missing_profile",
+            action="forget",
+            entity_id=persona_id,
+            entity_name=str(persona["name"]),
+            origin=origin,
+            impact="quarantined",
+            metadata={
+                "personas": [dict(persona)],
+                "persona_sites": [dict(r) for r in links],
+            },
+        )
     with get_connection() as conn:
         cur = conn.execute("DELETE FROM personas WHERE id = ?", (persona_id,))
         if cur.rowcount == 0:
@@ -223,24 +267,51 @@ def resolve_missing_forget(persona_id: str) -> None:
         conn.execute("DELETE FROM persona_sites WHERE persona_id = ?", (persona_id,))
 
 
-def regenerate_config() -> Path:
+def regenerate_config(
+    vault_key: bytes | None = None, *, origin: str = "manual"
+) -> Path:
     """Resolve config_drift regenerando o derivado a partir do DB.
 
     Fase 8 (F8-D5): passa a publicar o config VIVO junto do snapshot —
     antes escrevia só data/config.complete.json e o drift persistia.
     """
+    if vault_key is not None:
+        from pwm import quarantine
+
+        quarantine.capture_live_config(
+            vault_key,
+            anomaly_type="config_drift",
+            action="regenerate",
+            entity_id=LIVE_CONFIG_PATH.name,
+            entity_name=LIVE_CONFIG_PATH.name,
+            origin=origin,
+        )
     from pwm.merge import publish_config
 
     return publish_config()
 
 
-def restore_snapshot() -> Path:
+def restore_snapshot(
+    vault_key: bytes | None = None, *, origin: str = "manual"
+) -> Path:
     """Resolve config_drift confiando no último snapshot gerado.
 
     Copia config.complete.json (ou last_valid, em falta do primeiro)
     por cima do config vivo — byte-a-byte, sem tocar no DB.
     """
     from pwm import external
+
+    if vault_key is not None:
+        from pwm import quarantine
+
+        quarantine.capture_live_config(
+            vault_key,
+            anomaly_type="config_drift",
+            action="restore_snapshot",
+            entity_id=LIVE_CONFIG_PATH.name,
+            entity_name=LIVE_CONFIG_PATH.name,
+            origin=origin,
+        )
     from pwm.config import DATA_DIR
 
     external.assert_writable(LIVE_CONFIG_PATH)  # ES-6
@@ -281,26 +352,65 @@ def resolve_missing_restore_archive(persona_id: str) -> Path:
     return dest
 
 
+def _quarantine_pending_dir(
+    profile_id: str, vault_key: bytes, *, origin: str
+) -> Path:
+    from pwm import quarantine
+
+    d = PROFILES_DIR / profile_id
+    aes = PROFILES_DIR / f"{profile_id}.aes"
+    if not aes.exists():
+        raise FileNotFoundError(f"Archive {aes} not found")
+    if not d.is_dir():
+        raise FileNotFoundError(f"Dir {d} not found")
+    name = profile_id
+    try:
+        with get_connection() as conn:
+            row = conn.execute(
+                "SELECT name FROM personas WHERE id = ?", (profile_id,)
+            ).fetchone()
+            if row:
+                name = str(row["name"])
+    except Exception as e:  # noqa: BLE001
+        log.debug("pending dir quarantine: persona lookup failed: %s", e)
+    quarantine.create_capsule(
+        vault_key,
+        anomaly_type="pending_decrypt",
+        action="quarantine_dir",
+        entity_id=profile_id,
+        entity_name=name,
+        origin=origin,
+        impact="quarantined",
+        path_sources=[{
+            "kind": "dir",
+            "root": "profiles",
+            "path": profile_id,
+            "source": d,
+        }],
+    )
+    import shutil as _shutil
+
+    _shutil.rmtree(d)
+    return aes
+
+
 def resolve_pending_complete(
     profile_id: str,
     master_password: bytes,
     *,
     ops_timeout: float | None = None,
 ) -> Path:
-    """Conclui ciclo interrompido: re-criptografa o dir sobre o .aes antigo.
-
-    `ops_timeout`: watchdog das rotas interativas (Fase 3 do plano fix-abba).
-    """
-    from pwm.session import archive_profile  # import tardio: evita ciclo
-
-    result = archive_profile(profile_id, master_password, ops_timeout=ops_timeout)
-    if result is None:
-        raise FileNotFoundError(f"Profile {profile_id} missing")
-    return result
+    """Ciclo interrompido: mantém o `.aes` (cópia completa) e quarentena o dir."""
+    _ = ops_timeout
+    return _quarantine_pending_dir(profile_id, master_password, origin="manual")
 
 
-def resolve_pending_discard(profile_id: str) -> Path:
-    """Descarta o dir parcial e mantém o .aes já válido."""
+def resolve_pending_discard(
+    profile_id: str, vault_key: bytes | None = None
+) -> Path:
+    """Descarta a pasta parcial e mantém o .aes já válido."""
+    if vault_key is not None:
+        return _quarantine_pending_dir(profile_id, vault_key, origin="manual")
     import shutil as _shutil
 
     d = PROFILES_DIR / profile_id
@@ -310,51 +420,109 @@ def resolve_pending_discard(profile_id: str) -> Path:
     return PROFILES_DIR / f"{profile_id}.aes"
 
 
-def resolve_real_pending_complete(profile_id: str) -> Path:
-    """Conflito selado × dados planos: mantém o pacote e guarda o plano em backup."""
+def resolve_real_pending_complete(
+    profile_id: str, vault_key: bytes | None = None
+) -> Path:
+    """Conflito selado × dados planos: mantém o pacote e quarentena o plano."""
     from pwm.session import quarantine_plain_sensitive
 
-    return quarantine_plain_sensitive(profile_id)
+    return quarantine_plain_sensitive(
+        profile_id, vault_key, origin="manual"
+    )
 
 
-def resolve_real_pending_discard(profile_id: str) -> Path:
-    """Descarta os dados sensíveis planos (vão para backup), mantém o pacote."""
+def resolve_real_pending_discard(
+    profile_id: str, vault_key: bytes | None = None
+) -> Path:
+    """Descarta os dados sensíveis planos (vão para quarentena), mantém o pacote."""
     from pwm.session import quarantine_plain_sensitive
 
-    return quarantine_plain_sensitive(profile_id)
+    return quarantine_plain_sensitive(
+        profile_id, vault_key, origin="manual"
+    )
 
 
-def resolve_real_missing_forget(profile_id: str) -> int:
-    """Profile real ausente (sem dir e sem .aes): remove referências do DB.
+def resolve_real_missing_forget(
+    profile_id: str, vault_key: bytes | None = None, *, origin: str = "manual"
+) -> int:
+    """Profile real ausente (sem dir e sem .aes): remove do DB e do catálogo.
 
-    Fase 8: sem resolução, a anomalia `real_missing_profile` prendia a UI na
-    RecoveryView (todo `finalize` re-detectar e exigia novo sync). Remove os
-    sites que apontavam para o profile e a persona auto-criada (se ficar
-    vazia). Retorna quantos sites foram removidos.
+    Remove os sites do catálogo do firefoxpwa (atual + `.pwm.bak`) antes de
+    apagar as referências no DB; senão o warm-up seguinte reimporta tudo do
+    catálogo e o card volta em loop. Remove também a persona auto-criada se
+    ficar vazia. Retorna quantos sites foram removidos do DB.
     """
+    from pwm import catalog
     from pwm.merge import publish_config
 
-    with get_connection() as conn:
-        app_ids = [
-            r["app_id"]
-            for r in conn.execute(
-                "SELECT app_id FROM sites WHERE profile_id = ?", (profile_id,)
-            ).fetchall()
-        ]
-        for app_id in app_ids:
-            conn.execute(
-                "DELETE FROM persona_sites WHERE app_id = ?", (app_id,)
-            )
-            conn.execute("DELETE FROM sites WHERE app_id = ?", (app_id,))
-        has_sites_left = conn.execute(
-            "SELECT 1 FROM persona_sites WHERE persona_id = ? LIMIT 1",
-            (profile_id,),
-        ).fetchone()
-        if not has_sites_left:
-            conn.execute("DELETE FROM personas WHERE id = ?", (profile_id,))
-    publish_config()
-    return len(app_ids)
+    with profile_ops():
+        catalog.validate_catalog_writable()
 
+        if vault_key is not None:
+            from pwm import quarantine
+
+            with get_connection() as conn:
+                sites_rows = [
+                    dict(r) for r in conn.execute(
+                        "SELECT * FROM sites WHERE profile_id = ?", (profile_id,)
+                    ).fetchall()
+                ]
+                app_ids = [r["app_id"] for r in sites_rows]
+                links_rows: list[dict] = []
+                personas_rows: list[dict] = []
+                if app_ids:
+                    placeholders = ",".join("?" * len(app_ids))
+                    links_rows = [
+                        dict(r) for r in conn.execute(
+                            f"SELECT * FROM persona_sites WHERE app_id IN ({placeholders})",
+                            app_ids,
+                        ).fetchall()
+                    ]
+                persona_row = conn.execute(
+                    "SELECT * FROM personas WHERE id = ?", (profile_id,)
+                ).fetchone()
+                if persona_row:
+                    personas_rows.append(dict(persona_row))
+            metadata: dict[str, list[dict]] = {
+                "sites": sites_rows, "persona_sites": links_rows,
+            }
+            if personas_rows:
+                metadata["personas"] = personas_rows
+            if any(metadata.values()):
+                name = ", ".join(str(r["name"]) for r in sites_rows) or profile_id
+                quarantine.create_capsule(
+                    vault_key,
+                    anomaly_type="real_missing_profile",
+                    action="forget",
+                    entity_id=profile_id,
+                    entity_name=name,
+                    origin=origin,
+                    impact="quarantined",
+                    metadata=metadata,
+                )
+
+        catalog.forget_profile_sites(profile_id)
+
+        with get_connection() as conn:
+            app_ids = [
+                r["app_id"]
+                for r in conn.execute(
+                    "SELECT app_id FROM sites WHERE profile_id = ?", (profile_id,)
+                ).fetchall()
+            ]
+            for app_id in app_ids:
+                conn.execute(
+                    "DELETE FROM persona_sites WHERE app_id = ?", (app_id,)
+                )
+                conn.execute("DELETE FROM sites WHERE app_id = ?", (app_id,))
+            has_sites_left = conn.execute(
+                "SELECT 1 FROM persona_sites WHERE persona_id = ? LIMIT 1",
+                (profile_id,),
+            ).fetchone()
+            if not has_sites_left:
+                conn.execute("DELETE FROM personas WHERE id = ?", (profile_id,))
+        publish_config()
+        return len(app_ids)
 
 def resolve_catalog_reapply() -> dict:
     """Reaplica o catalog lock (suspende de novo entradas recriadas)."""
@@ -383,6 +551,9 @@ def rebuild_db_from_snapshot(snapshot_path: Path) -> int:
                 " COALESCE((SELECT MAX(sort_order) + 1 FROM personas), 0))",
                 (pid, persona.get("name", pid)),
             )
+            from pwm import config as _config
+
+            (_config.PROFILES_DIR / pid).mkdir(parents=True, exist_ok=True)
             imported += 1
 
             for aid, site in persona.get("sites", {}).items():
