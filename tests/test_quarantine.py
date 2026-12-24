@@ -1,6 +1,8 @@
 """Cópias de Quarentena: cápsula cifrada, índice, restore e rewrap."""
 import base64
 import json
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -8,6 +10,28 @@ from db_helpers import add_persona, add_site, init_db
 
 from pwm import config, crypto, profiles_io, quarantine, recovery_state
 from pwm.db import get_connection
+from pwm.external import HostStoreBlockedError
+from pwm.oplock import OpLockTimeout, profile_ops
+
+
+@contextmanager
+def _held_profile_lock():
+    entered = threading.Event()
+    release = threading.Event()
+
+    def holder():
+        with profile_ops():
+            entered.set()
+            release.wait(5)
+
+    thread = threading.Thread(target=holder, daemon=True)
+    thread.start()
+    assert entered.wait(1)
+    try:
+        yield
+    finally:
+        release.set()
+        thread.join(2)
 
 
 def _vault(tmp_path, salt: bytes = b"\x07" * 16, iterations: int = 1000):
@@ -249,3 +273,51 @@ def test_empty_capsule_rejected(app_env):
             _key(), anomaly_type="x", action="y", entity_id="z"
         )
     assert quarantine.list_capsules()["items"] == []
+
+
+def test_restore_capsule_serializes_on_profile_ops(app_env, monkeypatch):
+    init_db()
+    key = _key()
+    src = app_env / "profiles" / "f.aes"
+    src.write_bytes(b"original")
+    cap = quarantine.create_capsule(
+        key, anomaly_type="orphan_archive", action="archive",
+        entity_id="f", path_sources=[{
+            "kind": "file", "root": "profiles", "path": "f.aes", "source": src,
+        }],
+    )
+    src.write_bytes(b"current")
+    monkeypatch.setattr(quarantine, "INTERACTIVE_OPS_TIMEOUT", 0.05)
+
+    with _held_profile_lock(), pytest.raises(OpLockTimeout):
+        quarantine.restore_capsule(cap["id"], key)
+
+    assert src.read_bytes() == b"current"
+    quarantine.restore_capsule(cap["id"], key)
+    assert src.read_bytes() == b"original"
+
+
+def test_restore_capsule_blocks_host_store_without_guard(
+    app_env, monkeypatch
+):
+    init_db()
+    key = _key()
+    live = config.LIVE_CONFIG_PATH
+    live.write_text("original")
+    cap = quarantine.create_capsule(
+        key, anomaly_type="config_drift", action="regenerate",
+        entity_id=live.name, path_sources=[{
+            "kind": "file", "root": "live_config", "path": "", "source": live,
+        }],
+    )
+    live.write_text("current")
+    monkeypatch.delenv("PWM_EXTERNAL_HOME", raising=False)
+    monkeypatch.delenv("PWM_HOST_STORES", raising=False)
+
+    with pytest.raises(HostStoreBlockedError):
+        quarantine.restore_capsule(cap["id"], key)
+    assert live.read_text() == "current"
+
+    monkeypatch.setenv("PWM_EXTERNAL_HOME", str(app_env.parent))
+    quarantine.restore_capsule(cap["id"], key)
+    assert live.read_text() == "original"

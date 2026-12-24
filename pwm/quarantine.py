@@ -24,10 +24,11 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from pwm import config, crypto
+from pwm import config, crypto, external
 from pwm.db import get_connection
 from pwm.errors import PwmError
 from pwm.logging_config import get_logger
+from pwm.oplock import INTERACTIVE_OPS_TIMEOUT, profile_ops
 
 log = get_logger("quarantine")
 
@@ -894,6 +895,13 @@ def _restore_metadata(tables: dict[str, list[dict[str, Any]]]) -> dict[str, int]
     return {"restored": restored, "skipped": skipped}
 
 
+def _assert_restore_writable(manifest: dict[str, Any]) -> None:
+    for desc in manifest.get("restore", []):
+        if desc.get("kind") == "metadata":
+            continue
+        external.assert_writable(target_path(desc["root"], desc["path"]))
+
+
 def restore_capsule(capsule_id: str, vault_key: bytes) -> dict[str, Any]:
     """Restaura uma cápsula: nova quarentena do estado atual + aplica tudo."""
     row = _index_row(capsule_id)
@@ -907,80 +915,86 @@ def restore_capsule(capsule_id: str, vault_key: bytes) -> dict[str, Any]:
 
     manifest, unpacked = extract_capsule(capsule, key, vault_key=vault_key)
     try:
-        from pwm import profiles_io
+        _assert_restore_writable(manifest)
+        with profile_ops(timeout=INTERACTIVE_OPS_TIMEOUT):
+            from pwm import profiles_io
 
-        touched_profiles = {
-            desc["path"] for desc in manifest.get("restore", [])
-            if desc.get("root") == "real_profile"
-        }
-        for pid in touched_profiles:
-            if pid and profiles_io.is_profile_in_use(pid):
-                raise PermissionError(
-                    f"Profile {pid} in use: close the app before restoring"
+            touched_profiles = {
+                desc["path"] for desc in manifest.get("restore", [])
+                if desc.get("root") == "real_profile"
+            }
+            for pid in touched_profiles:
+                if pid and profiles_io.is_profile_in_use(pid):
+                    raise PermissionError(
+                        f"Profile {pid} in use: close the app before restoring"
+                    )
+
+            from pwm import recovery_state
+
+            pre_id: str | None = None
+            current_sources = _current_sources_for(manifest)
+            metadata_current: dict[str, list[dict[str, Any]]] = {}
+            for desc in manifest.get("restore", []):
+                if desc.get("kind") != "metadata":
+                    continue
+                for table, rows in (desc.get("tables") or {}).items():
+                    ids = [r.get("id") or r.get("app_id") for r in rows]
+                    ids = [i for i in ids if i]
+                    if not ids:
+                        continue
+                    col = (
+                        "id" if table == "personas"
+                        else "app_id" if table == "sites" else None
+                    )
+                    if col is None:
+                        continue
+                    with get_connection() as conn:
+                        placeholders = ",".join("?" * len(ids))
+                        cur_rows = [
+                            dict(r) for r in conn.execute(
+                                f"SELECT * FROM {table}"
+                                f" WHERE {col} IN ({placeholders})",
+                                ids,
+                            ).fetchall()
+                        ]
+                    if cur_rows:
+                        metadata_current.setdefault(table, []).extend(cur_rows)
+            if current_sources or metadata_current:
+                pre = create_capsule(
+                    vault_key,
+                    anomaly_type=row["anomaly_type"],
+                    action="pre_restore",
+                    entity_id=row["entity_id"],
+                    entity_name=row.get("entity_name") or "",
+                    origin="restore",
+                    path_sources=current_sources,
+                    metadata=metadata_current or None,
                 )
+                pre_id = pre["id"]
 
-        from pwm import recovery_state
+            metadata_result = {"restored": 0, "skipped": 0}
+            for desc in manifest.get("restore", []):
+                if desc.get("kind") == "metadata":
+                    res = _restore_metadata(desc.get("tables") or {})
+                    metadata_result["restored"] += res["restored"]
+                    metadata_result["skipped"] += res["skipped"]
+            _restore_paths(unpacked, manifest)
 
-        pre_id: str | None = None
-        current_sources = _current_sources_for(manifest)
-        metadata_current: dict[str, list[dict[str, Any]]] = {}
-        for desc in manifest.get("restore", []):
-            if desc.get("kind") != "metadata":
-                continue
-            for table, rows in (desc.get("tables") or {}).items():
-                ids = [r.get("id") or r.get("app_id") for r in rows]
-                ids = [i for i in ids if i]
-                if not ids:
-                    continue
-                col = "id" if table == "personas" else "app_id" if table == "sites" else None
-                if col is None:
-                    continue
-                with get_connection() as conn:
-                    placeholders = ",".join("?" * len(ids))
-                    cur_rows = [
-                        dict(r) for r in conn.execute(
-                            f"SELECT * FROM {table} WHERE {col} IN ({placeholders})",
-                            ids,
-                        ).fetchall()
-                    ]
-                if cur_rows:
-                    metadata_current.setdefault(table, []).extend(cur_rows)
-        if current_sources or metadata_current:
-            pre = create_capsule(
-                vault_key,
-                anomaly_type=row["anomaly_type"],
-                action="pre_restore",
-                entity_id=row["entity_id"],
-                entity_name=row.get("entity_name") or "",
-                origin="restore",
-                path_sources=current_sources,
-                metadata=metadata_current or None,
-            )
-            pre_id = pre["id"]
-
-        metadata_result = {"restored": 0, "skipped": 0}
-        for desc in manifest.get("restore", []):
-            if desc.get("kind") == "metadata":
-                res = _restore_metadata(desc.get("tables") or {})
-                metadata_result["restored"] += res["restored"]
-                metadata_result["skipped"] += res["skipped"]
-        _restore_paths(unpacked, manifest)
-
-        with get_connection() as conn:
-            conn.execute(
-                "UPDATE quarantine_index SET restored_at = ? WHERE id = ?",
-                (_now(), capsule_id),
-            )
-        if row.get("origin") == "auto":
-            recovery_state.suppress_auto(
-                str(row["anomaly_type"]), str(row["entity_id"])
-            )
-        return {
-            "status": "restored",
-            "id": capsule_id,
-            "pre_restore_capsule": pre_id,
-            **metadata_result,
-        }
+            with get_connection() as conn:
+                conn.execute(
+                    "UPDATE quarantine_index SET restored_at = ? WHERE id = ?",
+                    (_now(), capsule_id),
+                )
+            if row.get("origin") == "auto":
+                recovery_state.suppress_auto(
+                    str(row["anomaly_type"]), str(row["entity_id"])
+                )
+            return {
+                "status": "restored",
+                "id": capsule_id,
+                "pre_restore_capsule": pre_id,
+                **metadata_result,
+            }
     finally:
         shutil.rmtree(unpacked.parent, ignore_errors=True)
 

@@ -408,6 +408,8 @@
   "backups.corrupt": "Cópia de quarentena corrompida ou ilegível.",
   "backups.quarantine_error": "Erro na cópia de quarentena.",
   "backups.in_use": "Perfil em uso: feche o app antes de restaurar.",
+  "backups.busy": "Outra operação de perfil está em andamento; tente novamente em instantes.",
+  "backups.host_blocked": "Escrita no store do host bloqueada pela guarda de sandbox.",
   "cli.group.backup.help": "Cópias de Quarentena (restauração standalone).",
   "cli.backup.restore.help": "Restaura uma cápsula .tar.aes usando só a cápsula e a senha mestra.",
   "cli.backup.restored": "Cápsula '{id}' restaurada em {path}.",

@@ -408,6 +408,8 @@
   "backups.corrupt": "Quarantine copy is corrupted or unreadable.",
   "backups.quarantine_error": "Quarantine copy error.",
   "backups.in_use": "Profile in use: close the app before restoring.",
+  "backups.busy": "Another profile operation is running; try again shortly.",
+  "backups.host_blocked": "Host store write blocked by the sandbox guard.",
   "cli.group.backup.help": "Quarantine Copies (standalone restore).",
   "cli.backup.restore.help": "Restore a .tar.aes capsule using only the capsule and the master password.",
   "cli.backup.restored": "Capsule '{id}' restored to {path}.",
