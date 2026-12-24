@@ -268,6 +268,93 @@ def test_delete_old_keeps_latest_per_type_entity(app_env):
     assert ids[0] not in left and ids[1] not in left
 
 
+def test_rewrap_recover_rolls_back_or_commits_by_current_key(app_env):
+    init_db()
+    old_key = b"\x01" * 32
+    new_key = b"\x02" * 32
+    src = app_env / "profiles" / "f.aes"
+    src.write_bytes(b"data")
+    cap = quarantine.create_capsule(
+        old_key, anomaly_type="orphan_archive", action="archive",
+        entity_id="e", path_sources=[{
+            "kind": "file", "root": "profiles", "path": "f.aes", "source": src,
+        }],
+    )
+    capsule_path = Path(cap["path"])
+    key_path = Path(cap["key_path"])
+
+    assert quarantine.rewrap_all(old_key, new_key) == 1
+    assert list(quarantine.quarantine_dir().glob("*.rewrap.bak"))
+    with pytest.raises(quarantine.CapsuleCorrupt):
+        quarantine.extract_capsule(capsule_path, None, vault_key=old_key)
+    quarantine.extract_capsule(capsule_path, None, vault_key=new_key)
+
+    # Old key is still the DB key: recover restores the old wrap.
+    assert quarantine.recover_rewrap(old_key) == 1
+    quarantine.extract_capsule(capsule_path, None, vault_key=old_key)
+    with pytest.raises(quarantine.CapsuleCorrupt):
+        quarantine.extract_capsule(capsule_path, None, vault_key=new_key)
+    assert not list(quarantine.quarantine_dir().glob("*.rewrap.bak"))
+
+    # After the switch commits, the new key commits the wrap.
+    assert quarantine.rewrap_all(old_key, new_key) == 1
+    assert quarantine.recover_rewrap(new_key) == 1
+    quarantine.extract_capsule(capsule_path, None, vault_key=new_key)
+    assert key_path.exists()
+    assert not list(quarantine.quarantine_dir().glob("*.rewrap.bak"))
+
+
+def test_rewrap_recover_handles_partial_replace(app_env):
+    init_db()
+    old_key = b"\x03" * 32
+    new_key = b"\x04" * 32
+    src = app_env / "profiles" / "f.aes"
+    src.write_bytes(b"data")
+    caps = [
+        quarantine.create_capsule(
+            old_key, anomaly_type="orphan_archive", action="archive",
+            entity_id=f"e{i}", path_sources=[{
+                "kind": "file", "root": "profiles", "path": "f.aes",
+                "source": src,
+            }],
+        )
+        for i in range(2)
+    ]
+    assert quarantine.rewrap_all(old_key, new_key) == 2
+    first_key = Path(caps[0]["key_path"])
+    first_backup = quarantine._rewrap_backup_path(first_key)
+    # Simulate a crash after one sidecar was replaced: put the first back
+    # to the old wrap while keeping its backup around.
+    first_key.write_bytes(first_backup.read_bytes())
+
+    assert quarantine.recover_rewrap(old_key) == 2
+    for cap in caps:
+        quarantine.extract_capsule(
+            Path(cap["path"]), None, vault_key=old_key
+        )
+        with pytest.raises(quarantine.CapsuleCorrupt):
+            quarantine.extract_capsule(
+                Path(cap["path"]), None, vault_key=new_key
+            )
+
+
+def test_rewrap_commit_removes_backups(app_env):
+    init_db()
+    old_key = b"\x05" * 32
+    new_key = b"\x06" * 32
+    src = app_env / "profiles" / "f.aes"
+    src.write_bytes(b"data")
+    quarantine.create_capsule(
+        old_key, anomaly_type="orphan_archive", action="archive",
+        entity_id="e", path_sources=[{
+            "kind": "file", "root": "profiles", "path": "f.aes", "source": src,
+        }],
+    )
+    quarantine.rewrap_all(old_key, new_key)
+    assert quarantine.commit_rewrap() == 1
+    assert not list(quarantine.quarantine_dir().glob("*.rewrap.bak"))
+
+
 def test_standalone_password_and_rewrap(app_env):
     init_db()
     salt, iterations = _vault(config.DATA_DIR.parent)

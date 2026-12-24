@@ -1140,11 +1140,43 @@ def restore_capsule(capsule_id: str, vault_key: bytes) -> dict[str, Any]:
         shutil.rmtree(unpacked.parent, ignore_errors=True)
 
 
+REWRAP_BACKUP_SUFFIX = ".rewrap.bak"
+
+
+def _rewrap_backup_path(key_path: Path) -> Path:
+    return key_path.with_name(key_path.name + REWRAP_BACKUP_SUFFIX)
+
+
+def _sidecar_matches_key(key_path: Path, wrap_key: bytes) -> bool:
+    try:
+        header = json.loads(key_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    capsule_id = str(header.get("capsule_id") or "")
+    wraps = header.get("wraps") or {}
+    try:
+        _unwrap_key(wraps.get("meta") or {}, wrap_key, capsule_id.encode())
+    except CapsuleCorrupt:
+        return False
+    return True
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_bytes(data)
+        os.chmod(tmp, 0o600)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def rewrap_all(old_key: bytes, new_key: bytes) -> int:
     """Re-embrulha as DEKs de todas as cápsulas para a chave nova.
 
-    Atômico em duas fases: prepara/valida todos os sidecars temporários e só
-    então substitui; em falha restaura os bytes antigos já trocados.
+    Prepara todos os sidecars e mantém um backup `.rewrap.bak` de cada um até
+    `commit_rewrap()`; em falha restaura os bytes antigos já trocados. Sidecars
+    que já estão na chave nova são pulados (retomada idempotente).
     """
     if old_key == new_key:
         return 0
@@ -1156,7 +1188,8 @@ def rewrap_all(old_key: bytes, new_key: bytes) -> int:
     old_meta = meta.derive_meta_key(old_key)
     new_meta = meta.derive_meta_key(new_key)
     new_backup = derive_backup_key(new_key)
-    staged: list[tuple[Path, Path, bytes, dict[str, Any]]] = []
+    staged: list[tuple[Path, Path, bytes, Path | None]] = []
+    created_backups: list[Path] = []
     try:
         for key_path in sorted(qdir.glob(f"*{KEY_SUFFIX}")):
             if key_path.name.startswith("."):
@@ -1169,6 +1202,8 @@ def rewrap_all(old_key: bytes, new_key: bytes) -> int:
             capsule_id = str(header.get("capsule_id") or "")
             aad = capsule_id.encode()
             wraps = header.get("wraps") or {}
+            if _sidecar_matches_key(key_path, new_meta):
+                continue
             dek = _unwrap_key(wraps.get("meta") or {}, old_meta, aad)
             header["wraps"] = {
                 "meta": _wrap_key(dek, new_meta, aad),
@@ -1176,15 +1211,23 @@ def rewrap_all(old_key: bytes, new_key: bytes) -> int:
             }
             _unwrap_key(header["wraps"]["meta"], new_meta, aad)
             _unwrap_key(header["wraps"]["master"], new_backup, aad)
+            backup = _rewrap_backup_path(key_path)
+            created_backup: Path | None = None
+            if not backup.exists():
+                _write_private(backup, raw)
+                created_backup = backup
+                created_backups.append(backup)
             tmp = key_path.with_name(key_path.name + ".rewrap.tmp")
             tmp.write_text(
                 json.dumps(header, ensure_ascii=False, indent=2), encoding="utf-8"
             )
             os.chmod(tmp, 0o600)
-            staged.append((key_path, tmp, raw, header))
+            staged.append((key_path, tmp, raw, created_backup))
     except Exception:
         for _, tmp, _, _ in staged:
             tmp.unlink(missing_ok=True)
+        for backup in created_backups:
+            backup.unlink(missing_ok=True)
         raise
 
     replaced: list[tuple[Path, bytes]] = []
@@ -1198,6 +1241,61 @@ def rewrap_all(old_key: bytes, new_key: bytes) -> int:
             os.chmod(key_path, 0o600)
         for _, tmp, _, _ in staged:
             tmp.unlink(missing_ok=True)
+        for backup in created_backups:
+            backup.unlink(missing_ok=True)
         raise
     return len(staged)
+
+
+def commit_rewrap() -> int:
+    """Remove os backups de rewrap depois que a troca foi confirmada."""
+    qdir = quarantine_dir()
+    if not qdir.is_dir():
+        return 0
+    removed = 0
+    for backup in sorted(qdir.glob(f"*{KEY_SUFFIX}{REWRAP_BACKUP_SUFFIX}")):
+        if backup.name.startswith("."):
+            continue
+        backup.unlink(missing_ok=True)
+        removed += 1
+    for tmp in sorted(qdir.glob("*.rewrap.tmp")):
+        tmp.unlink(missing_ok=True)
+    return removed
+
+
+def recover_rewrap(current_key: bytes) -> int:
+    """Reconcile sidecars after a crash/failure in `rewrap_all`.
+
+    For each pending `.rewrap.bak`: keep/commit the new wrap when it already
+    opens with `current_key`; otherwise restore the backed-up old wrap. Called
+    on unlock and at the start of a password switch.
+    """
+    from pwm import meta
+
+    qdir = quarantine_dir()
+    if not qdir.is_dir():
+        return 0
+    current_meta = meta.derive_meta_key(current_key)
+    changed = 0
+    for backup in sorted(qdir.glob(f"*{KEY_SUFFIX}{REWRAP_BACKUP_SUFFIX}")):
+        if backup.name.startswith("."):
+            continue
+        key_path = qdir / backup.name[: -len(REWRAP_BACKUP_SUFFIX)]
+        if key_path.exists() and _sidecar_matches_key(key_path, current_meta):
+            backup.unlink(missing_ok=True)
+            changed += 1
+            continue
+        if not backup.exists():
+            continue
+        raw = backup.read_bytes()
+        _write_private(key_path, raw)
+        if not _sidecar_matches_key(key_path, current_meta):
+            raise CapsuleCorrupt(
+                f"Capsule key {key_path.name} does not match current vault key"
+            )
+        backup.unlink(missing_ok=True)
+        changed += 1
+    for tmp in sorted(qdir.glob("*.rewrap.tmp")):
+        tmp.unlink(missing_ok=True)
+    return changed
 
