@@ -355,6 +355,31 @@ def test_rewrap_commit_removes_backups(app_env):
     assert not list(quarantine.quarantine_dir().glob("*.rewrap.bak"))
 
 
+def test_delete_old_same_second_keeps_last_created(app_env, monkeypatch):
+    init_db()
+    key = _key()
+    monkeypatch.setattr(quarantine, "_now", lambda: "2026-01-01T00:00:00+00:00")
+    src = app_env / "profiles" / "f.aes"
+    src.write_bytes(b"x")
+    ids = []
+    for _ in range(3):
+        cap = quarantine.create_capsule(
+            key, anomaly_type="orphan_archive", action="archive",
+            entity_id="same", path_sources=[{
+                "kind": "file", "root": "profiles", "path": "f.aes",
+                "source": src,
+            }],
+        )
+        ids.append(cap["id"])
+
+    dry = quarantine.delete_old_capsules(dry_run=True)
+    assert dry["count"] == 2
+    assert set(dry["ids"]) == {ids[0], ids[1]}
+    assert quarantine.delete_old_capsules()["count"] == 2
+    left = {r["id"] for r in quarantine.list_capsules()["items"]}
+    assert left == {ids[2]}
+
+
 def test_standalone_password_and_rewrap(app_env):
     init_db()
     salt, iterations = _vault(config.DATA_DIR.parent)

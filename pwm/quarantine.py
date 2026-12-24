@@ -684,7 +684,8 @@ def list_capsules() -> dict[str, Any]:
     with get_connection() as conn:
         rows = [
             dict(r) for r in conn.execute(
-                "SELECT * FROM quarantine_index ORDER BY created_at DESC, id DESC"
+                "SELECT * FROM quarantine_index"
+                " ORDER BY created_at DESC, rowid DESC"
             ).fetchall()
         ]
     items: list[dict[str, Any]] = []
@@ -743,7 +744,8 @@ def delete_old_capsules(*, dry_run: bool = False) -> dict[str, Any]:
     with get_connection() as conn:
         rows = [
             dict(r) for r in conn.execute(
-                "SELECT * FROM quarantine_index ORDER BY created_at DESC, id DESC"
+                "SELECT * FROM quarantine_index"
+                " ORDER BY created_at DESC, rowid DESC"
             ).fetchall()
         ]
     keep: set[str] = set()
