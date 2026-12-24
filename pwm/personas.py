@@ -25,7 +25,7 @@ from pwm.crypto import decrypt_check
 from pwm.db import get_connection
 from pwm.errors import PwmError
 from pwm.logging_config import get_logger
-from pwm.paths import safe_component
+from pwm.paths import InvalidPathError, safe_component
 
 log = get_logger("personas")
 
@@ -45,6 +45,7 @@ class PersonaError(PwmError, ValueError):
 
 def ensure_persona_dir(persona_id: str) -> None:
     """Garante o diretório vazio da persona no store gerenciado."""
+    persona_id = safe_component(persona_id, field="persona id")
     profiles_dir = config.PROFILES_DIR
     profiles_dir.mkdir(parents=True, exist_ok=True)
     (profiles_dir / persona_id).mkdir(exist_ok=True)
@@ -235,6 +236,13 @@ def _validate_persona_entry(entry: Any, index: int) -> dict:
         raise PersonaError(
             code="personas.persona.synthetic_all", params={"index": index}
         )
+    if pid:
+        try:
+            pid = safe_component(pid, field="persona id")
+        except InvalidPathError as e:
+            raise PersonaError(
+                code="personas.persona.id_invalid", params={"index": index}
+            ) from e
     name = entry.get("name")
     if not isinstance(name, str) or not name.strip():
         raise PersonaError(
@@ -280,7 +288,13 @@ def _validate_profile_entry(entry: Any, index: int) -> dict:
         raise PersonaError(
             code="personas.profile.profile_id_required", params={"index": index}
         )
-    return {"app_id": app_id.strip(), "profile_id": profile_id.strip()}
+    try:
+        profile_id = safe_component(profile_id.strip(), field="profile id")
+    except InvalidPathError as e:
+        raise PersonaError(
+            code="personas.profile.profile_id_invalid", params={"index": index}
+        ) from e
+    return {"app_id": app_id.strip(), "profile_id": profile_id}
 
 
 def _link_profile(app_id: str, profile_id: str, key: bytes | None) -> bool:
@@ -479,7 +493,7 @@ def import_personas(
     for pid in removed_ids:
         try:
             retire_persona_artifacts(pid, vault_key=key)
-        except OSError as e:
+        except (OSError, ValueError) as e:
             log.warning("Persona artifacts not retired (%s): %s", pid, e)
 
     # Passo 6: vínculos de perfil (fora do bloco: envolve FS + decrypt_check
