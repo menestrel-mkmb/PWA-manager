@@ -90,8 +90,8 @@ async def _config_watcher_loop():
                         log.debug("Watcher: maintenance pending; sync paused")
                     else:
                         result = await asyncio.to_thread(_import_sites_from_config)
+                        await asyncio.to_thread(_sync_live_config)
                         if result.get("changed"):
-                            await asyncio.to_thread(_sync_live_config)
                             log.info(
                                 "Watcher: runtime sync (%d added, %d removed)",
                                 result.get("imported", 0),
