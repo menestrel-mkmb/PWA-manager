@@ -876,19 +876,20 @@ async def password_switch_resume(
             owner="adapter",
         )
         marker_backup = marker.get("backup_id")
-        with maintenance.internal():
-            if marker.get("admin_changed") and marker_backup:
-                from pwm.vault import restore_admin_from_backup
 
-                await asyncio.to_thread(
-                    restore_admin_from_backup, str(marker_backup)
-                )
+        def _run_resume() -> None:
             from pwm import quarantine
+            from pwm.vault import restore_admin_from_backup
 
-            await asyncio.to_thread(quarantine.recover_rewrap, aes_key)
-            if not sentinel_exists() or not verify_sentinel(aes_key):
-                await asyncio.to_thread(create_sentinel, aes_key)
-            await asyncio.to_thread(clear_vault_state)
+            with maintenance.internal():
+                if marker.get("admin_changed") and marker_backup:
+                    restore_admin_from_backup(str(marker_backup))
+                quarantine.recover_rewrap(aes_key)
+                if not sentinel_exists() or not verify_sentinel(aes_key):
+                    create_sentinel(aes_key)
+                clear_vault_state()
+
+        await asyncio.to_thread(_run_resume)
         await asyncio.to_thread(maintenance.clear_marker)
         return {"status": "resumed"}
     except Exception as e:
@@ -979,13 +980,17 @@ async def password_switch_restore(
             backup_id=body.backup_id,
             owner="adapter",
         )
-        with maintenance.internal():
-            result = await asyncio.to_thread(
-                restore_pre_switch_backup, body.backup_id, key=aes_key
-            )
-            if not sentinel_exists() or not verify_sentinel(aes_key):
-                await asyncio.to_thread(create_sentinel, aes_key)
-            await asyncio.to_thread(clear_vault_state)
+        def _run_restore() -> dict:
+            with maintenance.internal():
+                result = restore_pre_switch_backup(
+                    body.backup_id, key=aes_key
+                )
+                if not sentinel_exists() or not verify_sentinel(aes_key):
+                    create_sentinel(aes_key)
+                clear_vault_state()
+                return result
+
+        result = await asyncio.to_thread(_run_restore)
         await asyncio.to_thread(maintenance.clear_marker)
         return {"status": "restored", **result}
     except Exception as e:
@@ -1027,12 +1032,15 @@ async def password_switch_discard(
         )
         from pwm.vault import clear_vault_state
 
-        with maintenance.internal():
-            try:
-                await asyncio.to_thread(clear_vault_state)
-            except Exception:  # noqa: BLE001 — DB pode estar locked/ausente
-                log.debug("discard without DB: vault state was not cleared")
-            await asyncio.to_thread(maintenance.clear_marker)
+        def _run_discard() -> None:
+            with maintenance.internal():
+                try:
+                    clear_vault_state()
+                except Exception:  # noqa: BLE001 — DB pode estar locked/ausente
+                    log.debug("discard without DB: vault state was not cleared")
+
+        await asyncio.to_thread(_run_discard)
+        await asyncio.to_thread(maintenance.clear_marker)
         return {"status": "discarded"}
     except Exception as e:
         raise _maintenance_error(e) from e

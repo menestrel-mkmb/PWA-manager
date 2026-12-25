@@ -122,6 +122,45 @@ def test_backup_snapshot_compare_latest_and_restore(v4_env):
     assert restored["prefs"] == [{"key": "a", "value": 1}]
 
 
+async def test_discard_does_not_leak_maintenance_bypass_into_event_loop(
+    client, api_env, monkeypatch
+):
+    import asyncio
+    import threading
+
+    from pwm import vault as vault_mod
+
+    maintenance.write_marker("failed", operation_id="op-leak")
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_clear() -> None:
+        entered.set()
+        release.wait(5)
+
+    monkeypatch.setattr(vault_mod, "clear_vault_state", slow_clear)
+    await client.post("/api/auth/login", json={"password": "testpw"})
+    task = asyncio.create_task(client.post(
+        "/api/vault/password-switch/discard",
+        json={"operation_id": "op-leak", "confirm": "DESCARTAR"},
+    ))
+    try:
+        for _ in range(100):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert entered.is_set()
+        with pytest.raises((
+            maintenance.MaintenanceBlocked, maintenance.MaintenanceLocked
+        )):
+            maintenance.guard_mutation()
+    finally:
+        release.set()
+        resp = await task
+        maintenance.clear_marker()
+    assert resp.status_code == 200, resp.text
+
+
 def test_restore_pre_switch_publishes_config_and_flags_reconcile(v4_env):
     import json
 
