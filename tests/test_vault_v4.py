@@ -205,6 +205,49 @@ async def test_maintenance_guard_blocks_http_mutations(client, v4_env):
         maintenance.clear_marker()
 
 
+def test_warmup_and_lifespan_skip_mutations_during_maintenance(
+    app_env, monkeypatch
+):
+    from adapter import main as main_mod
+    from adapter import warmup
+    from adapter.routes import system as sys_mod
+    from db_helpers import init_db
+    from pwm import db, effective, recovery_auto
+
+    init_db()
+    maintenance.write_marker("failed", operation_id="op-warm")
+    called: list[str] = []
+    monkeypatch.setattr(
+        sys_mod, "_import_sites_from_config",
+        lambda: called.append("import") or {"imported": 0, "changed": False},
+    )
+    monkeypatch.setattr(
+        recovery_auto, "auto_resolve",
+        lambda *a, **k: called.append("auto") or [],
+    )
+    monkeypatch.setattr(
+        sys_mod, "_sync_live_config", lambda: called.append("sync")
+    )
+    monkeypatch.setattr(sys_mod, "_start_watcher", lambda: called.append("watch"))
+    monkeypatch.setattr(
+        effective, "set_reconcile_pending",
+        lambda *a, **k: called.append("pending"),
+    )
+    monkeypatch.setattr(
+        db, "set_runtime_state",
+        lambda *a, **k: called.append("state"),
+    )
+    try:
+        warmup.post_unlock_warmup(b"\x01" * 32)
+        assert called == ["watch"], called
+        called.clear()
+        main_mod._lifespan_db_work()
+        assert called == ["watch"], called
+    finally:
+        maintenance.clear_marker()
+        db.clear_database_key()
+
+
 def test_switch_removes_sentinel_before_reconfirm(app_env, monkeypatch):
     init_db()
     old_key = vault.derive_vault_key(b"velha")

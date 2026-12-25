@@ -229,6 +229,40 @@ async def test_watcher_start_is_idempotent(api_env, monkeypatch):
     sys_mod._stop_watcher()
 
 
+async def test_watcher_pauses_during_maintenance_and_resumes(
+    api_env, monkeypatch, tmp_path
+):
+    from adapter.routes import system as sys_mod
+    from pwm import maintenance
+
+    init_db()
+    cfg_path = tmp_path / "firefoxpwa.json"
+    _write_fw_config(cfg_path, {})
+    monkeypatch.setattr(sys_mod, "_last_mtime", 0.0)
+    monkeypatch.setattr(sys_mod, "_last_size", -1)
+    monkeypatch.setattr(sys_mod, "_WATCH_INTERVAL", 0.02)
+    monkeypatch.setattr(sys_mod, "_find_firefoxpwa_config", lambda: cfg_path)
+    maintenance.write_marker("failed", operation_id="op-watch")
+    sys_mod._start_watcher()
+    try:
+        _write_fw_config(cfg_path, {"w1": _sample_site("W1", "https://w1.example")})
+        await asyncio.sleep(0.15)
+        with get_connection() as conn:
+            n = conn.execute("SELECT COUNT(*) n FROM sites").fetchone()["n"]
+        assert n == 0
+        maintenance.clear_marker()
+        for _ in range(150):
+            await asyncio.sleep(0.02)
+            with get_connection() as conn:
+                n = conn.execute("SELECT COUNT(*) n FROM sites").fetchone()["n"]
+            if n == 1:
+                return
+        raise AssertionError("watcher não retomou após limpar o marker")
+    finally:
+        sys_mod._stop_watcher()
+        maintenance.clear_marker()
+
+
 async def test_watcher_imports_new_sites_on_change(api_env, monkeypatch, tmp_path):
     from adapter.routes import system as sys_mod
 

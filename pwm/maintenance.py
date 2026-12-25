@@ -275,6 +275,15 @@ def guard_mutation(*, allow_recovery: bool = False) -> None:
         raise MaintenanceLocked(read_lock())
 
 
+def mutation_blocked() -> bool:
+    """True quando `guard_mutation()` recusaria uma mutação agora."""
+    try:
+        guard_mutation()
+    except (MaintenanceBlocked, MaintenanceLocked):
+        return True
+    return False
+
+
 def ensure_no_pending_marker() -> None:
     marker = read_marker()
     if marker and marker.get("state") in BLOCKING_STATES:
