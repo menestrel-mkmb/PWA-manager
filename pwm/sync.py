@@ -327,16 +327,18 @@ def restore_snapshot(
             origin=origin,
         )
     from pwm.config import DATA_DIR
+    from pwm.merge import _atomic_copy
 
     external.assert_writable(LIVE_CONFIG_PATH)  # ES-6
-    for candidate in (
-        DATA_DIR / "config.complete.json",
-        DATA_DIR / "config.last_valid.json",
-    ):
-        if candidate.exists():
-            LIVE_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(candidate, LIVE_CONFIG_PATH)
-            return candidate
+    with profile_ops():
+        for candidate in (
+            DATA_DIR / "config.complete.json",
+            DATA_DIR / "config.last_valid.json",
+        ):
+            if candidate.exists():
+                LIVE_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+                _atomic_copy(candidate, LIVE_CONFIG_PATH)
+                return candidate
     raise FileNotFoundError(
         "No snapshot found (config.complete.json / config.last_valid.json)"
     )
