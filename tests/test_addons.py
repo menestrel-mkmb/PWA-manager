@@ -652,6 +652,30 @@ def test_backup_ts_collision_suffix(app_env, monkeypatch):
     assert b2.name.endswith("-1")
 
 
+def test_backup_store_only_sync_extra(app_env):
+    """Envelope só com storage.sync (sem dirs locais) não estoura."""
+    profile_dir = app_env / "sync-only-profile"
+    profile_dir.mkdir()
+    sync_db = profile_dir / "storage-sync-v2.sqlite"
+    sync_db.write_bytes(b"sync")
+    envelope = {
+        "format": addons.FORMAT,
+        "version": addons.FORMAT_VERSION,
+        "addon_id": ADDON,
+        "keys": {},
+        "sync_keys": {"k": 1},
+    }
+
+    base = addons.backup_store(
+        PROFILE, ADDON, profile_dir, [], envelope, extra_files=[sync_db]
+    )
+
+    manifest = json.loads((base / "manifest.json").read_text())
+    paths = [f["path"] for f in manifest["files"]]
+    assert paths == ["storage-sync-v2.sqlite"]
+    assert manifest["roots"] == []
+
+
 def test_backup_store_keeps_last_five(app_env, monkeypatch):
     _make_profile(app_env, rows=_rows_config())
     fixed = datetime(2026, 10, 8, 12, 0, 0, tzinfo=UTC)

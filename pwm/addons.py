@@ -775,7 +775,7 @@ def backup_store(
                 "sha256": _sha256(dst),
             }
         )
-        seen.add(rel)
+        seen.add(extra_rel)
     manifest = {
         "profile": profile_id,
         "addon": addon_id,
