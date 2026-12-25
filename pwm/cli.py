@@ -53,21 +53,30 @@ def _print_error(exc: Exception) -> None:
     console.print(f"[red]⛔ {message}[/]")
 
 
-def _guard_mutation(fn):
+def _check_mutation_guard(*, allow_recovery: bool = False) -> None:
+    """Aplica o guard de manutenção, reconciliando antes um crash de start."""
+    from pwm import maintenance
+
+    try:
+        maintenance.reconcile_startup()
+        maintenance.guard_mutation(allow_recovery=allow_recovery)
+    except (maintenance.MaintenanceBlocked, maintenance.MaintenanceLocked) as e:
+        _print_error(e)
+        raise typer.Exit(1) from e
+
+
+def _guard_mutation(fn=None, *, allow_recovery: bool = False):
     """Bloqueia comandos mutantes durante lock/marker de manutenção (v4)."""
 
-    @functools.wraps(fn)
-    def _wrapped(*args, **kwargs):
-        from pwm import maintenance
+    def _decorate(func):
+        @functools.wraps(func)
+        def _wrapped(*args, **kwargs):
+            _check_mutation_guard(allow_recovery=allow_recovery)
+            return func(*args, **kwargs)
 
-        try:
-            maintenance.guard_mutation()
-        except (maintenance.MaintenanceBlocked, maintenance.MaintenanceLocked) as e:
-            _print_error(e)
-            raise typer.Exit(1) from e
-        return fn(*args, **kwargs)
+        return _wrapped
 
-    return _wrapped
+    return _decorate if fn is None else _decorate(fn)
 
 # Contorno documentado para caixas sem o runtime. VIVE só no ambiente do
 # processo (Environment= da unit) — NUNCA no .env: Settings é extra="forbid"
@@ -467,7 +476,7 @@ def service_enable():
 
 
 @app.command()
-@_guard_mutation
+@_guard_mutation(allow_recovery=True)
 def recovery(
     full_scan: bool = typer.Option(False, "--full-scan"),
     strict: bool = typer.Option(
