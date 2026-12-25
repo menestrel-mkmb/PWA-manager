@@ -41,6 +41,7 @@ from pwm import config, external, policy, profiles_io
 from pwm.errors import PwmError
 from pwm.logging_config import get_logger
 from pwm.oplock import profile_ops
+from pwm.paths import InvalidPathError, safe_component
 
 log = get_logger("addons")
 
@@ -2404,8 +2405,13 @@ def _site_names() -> tuple[set[str], dict[str, str]]:
             " WHERE profile_id IS NOT NULL"
             " ORDER BY name COLLATE NOCASE"
         ).fetchall():
-            pids.add(r["profile_id"])
-            names.setdefault(r["profile_id"], r["name"])
+            pid = r["profile_id"]
+            try:
+                safe_component(pid, field="profile id")
+            except InvalidPathError:
+                continue
+            pids.add(pid)
+            names.setdefault(pid, r["name"])
     return pids, names
 
 
@@ -2421,6 +2427,14 @@ def overview() -> dict:
     root = profiles_io.REAL_PROFILES_DIR
     if root.is_dir():
         pids.update(d.name for d in sorted(root.iterdir()) if d.is_dir())
+    valid_pids: set[str] = set()
+    for pid in pids:
+        try:
+            safe_component(pid, field="profile id")
+        except InvalidPathError:
+            continue
+        valid_pids.add(pid)
+    pids = valid_pids
     entries = {(e["profile"], e["addon"]): e for e in status_rows()}
     installed: dict[str, list[str]] = {}
     addon_names: dict[str, str] = {}
