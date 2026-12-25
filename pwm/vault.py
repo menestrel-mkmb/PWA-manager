@@ -1092,6 +1092,11 @@ def restore_pre_switch_backup(
         if line.startswith("ADMIN_PASSWORD_HASH="):
             restore_admin_hash(line.split("=", 1)[1])
             admin_restored = True
+    from pwm.effective import set_reconcile_pending
+    from pwm.merge import publish_config
+
+    set_reconcile_pending(True)
+    publish_config()
     return {
         "backup_id": backup_id,
         "personas": p_report,

@@ -122,6 +122,29 @@ def test_backup_snapshot_compare_latest_and_restore(v4_env):
     assert restored["prefs"] == [{"key": "a", "value": 1}]
 
 
+def test_restore_pre_switch_publishes_config_and_flags_reconcile(v4_env):
+    import json
+
+    from pwm.db import get_connection
+    from pwm.effective import reconcile_pending, set_reconcile_pending
+    from pwm.merge import generate_config, publish_config
+
+    _seed_content()
+    backup = vault.backup_personas_scripts(operation_id="op-restore-publish")
+    publish_config()
+    with get_connection() as conn:
+        conn.execute("UPDATE personas SET name='Changed' WHERE id='p1'")
+        conn.execute("UPDATE scripts SET title='Changed'")
+    publish_config()
+    set_reconcile_pending(False)
+    assert "Changed" in config.LIVE_CONFIG_PATH.read_text()
+
+    vault.restore_pre_switch_backup(backup["backup_id"], key=v4_env)
+
+    assert json.loads(config.LIVE_CONFIG_PATH.read_text()) == generate_config()
+    assert reconcile_pending() is True
+
+
 def test_backup_env_bak_restores_previous_admin(v4_env):
     _seed_content()
     old_hash = config.get_settings().admin_password_hash
@@ -208,10 +231,11 @@ async def test_maintenance_guard_blocks_http_mutations(client, v4_env):
 def test_warmup_and_lifespan_skip_mutations_during_maintenance(
     app_env, monkeypatch
 ):
+    from db_helpers import init_db
+
     from adapter import main as main_mod
     from adapter import warmup
     from adapter.routes import system as sys_mod
-    from db_helpers import init_db
     from pwm import db, effective, recovery_auto
 
     init_db()
