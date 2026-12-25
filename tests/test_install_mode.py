@@ -263,6 +263,39 @@ async def test_watcher_pauses_during_maintenance_and_resumes(
         maintenance.clear_marker()
 
 
+async def test_watcher_retries_after_import_failure(
+    api_env, monkeypatch, tmp_path
+):
+    from adapter.routes import system as sys_mod
+
+    init_db()
+    cfg_path = tmp_path / "firefoxpwa.json"
+    _write_fw_config(cfg_path, {})
+    calls: list[int] = []
+
+    def flaky_import():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("transient failure")
+        return {"changed": False, "imported": 0, "removed": 0}
+
+    monkeypatch.setattr(sys_mod, "_last_mtime", 0.0)
+    monkeypatch.setattr(sys_mod, "_last_size", -1)
+    monkeypatch.setattr(sys_mod, "_WATCH_INTERVAL", 0.02)
+    monkeypatch.setattr(sys_mod, "_find_firefoxpwa_config", lambda: cfg_path)
+    monkeypatch.setattr(sys_mod, "_import_sites_from_config", flaky_import)
+
+    sys_mod._start_watcher()
+    try:
+        for _ in range(100):
+            await asyncio.sleep(0.02)
+            if len(calls) >= 2:
+                return
+        raise AssertionError(f"watcher não tentou de novo: {calls}")
+    finally:
+        sys_mod._stop_watcher()
+
+
 async def test_watcher_imports_new_sites_on_change(api_env, monkeypatch, tmp_path):
     from adapter.routes import system as sys_mod
 

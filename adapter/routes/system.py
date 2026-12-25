@@ -89,8 +89,6 @@ async def _config_watcher_loop():
                     if maintenance.mutation_blocked():
                         log.debug("Watcher: maintenance pending; sync paused")
                     else:
-                        _last_mtime = stat.st_mtime
-                        _last_size = stat.st_size
                         result = await asyncio.to_thread(_import_sites_from_config)
                         if result.get("changed"):
                             await asyncio.to_thread(_sync_live_config)
@@ -99,6 +97,8 @@ async def _config_watcher_loop():
                                 result.get("imported", 0),
                                 result.get("removed", 0),
                             )
+                        _last_mtime = stat.st_mtime
+                        _last_size = stat.st_size
         except Exception:
             log.exception("Watcher: error checking config.json")
         await asyncio.sleep(_WATCH_INTERVAL)
