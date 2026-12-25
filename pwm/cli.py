@@ -610,6 +610,7 @@ def catalog_status():
 
 
 @catalog_app.command("restore")
+@_guard_mutation
 def catalog_restore():
     """Restaura o catálogo integral do backup (config.json.pwm.bak)."""
     _ensure_db_key()
@@ -727,6 +728,7 @@ def lock(
 
 
 @profile_app.command("edit")
+@_guard_mutation
 def profile_edit(
     profile_id: str,
     set_values: list[str] = typer.Option(
@@ -1142,6 +1144,7 @@ ADDON_UBLOCK = "uBlock0@raymondhill.net"
 
 
 @addon_app.command("export")
+@_guard_mutation
 def addon_export(
     addon_id: str = typer.Argument(
         ADDON_UBLOCK, help=cli_tr("cli.option.addon.id.help")
@@ -1254,6 +1257,7 @@ def addon_rollback(
 
 
 @addon_app.command("verify")
+@_guard_mutation
 def addon_verify(
     profile: str = typer.Option(
         ..., "--profile", help=cli_tr("cli.option.addon.profile.help")
@@ -1298,6 +1302,7 @@ def addon_status():
 
 
 @desktop_app.command("toggle")
+@_guard_mutation
 def desktop_toggle(
     app_id: str,
     hide: bool = typer.Option(True, "--hide/--show"),
@@ -1388,6 +1393,8 @@ def desktop_fix_kde(
     ),
 ):
     """Corrige o agrupamento de PWAs no KDE Plasma 6.8 (reversível)."""
+    if not dry_run:
+        _check_mutation_guard()
     from pwm.desktop import (
         KdeGroupingError,
         fix_kde_grouping,

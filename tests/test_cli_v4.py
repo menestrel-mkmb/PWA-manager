@@ -1,4 +1,6 @@
 """v4: guard de mutações no CLI e recuperação via comandos locais."""
+import pytest
+
 from pwm import maintenance
 
 
@@ -39,5 +41,27 @@ def test_cli_recovery_reconciles_crash_marker(app_env):
         # Mutações continuam bloqueadas até resolver/descartar.
         r = runner.invoke(cli.app, ["script", "create", "X", "--pref", "a=1"])
         assert r.exit_code == 1
+    finally:
+        maintenance.clear_marker()
+
+
+@pytest.mark.parametrize("argv", [
+    ["catalog", "restore"],
+    ["profile", "edit", "someid", "--set", "a=1"],
+    ["addon", "export", "x@y", "-o", "-"],
+    ["addon", "verify", "--profile", "P", "x@y"],
+    ["desktop", "toggle", "APPID"],
+    ["desktop", "fix-kde", "--no-rebuild"],
+])
+def test_cli_mutating_commands_respect_maintenance_guard(app_env, argv):
+    from typer.testing import CliRunner
+
+    from pwm import cli
+
+    maintenance.write_marker("failed", operation_id="op-cli")
+    try:
+        r = CliRunner().invoke(cli.app, argv)
+        assert r.exit_code == 1, r.output
+        assert "Manutenção" in r.output, r.output
     finally:
         maintenance.clear_marker()
