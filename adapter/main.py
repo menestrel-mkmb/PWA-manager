@@ -107,7 +107,10 @@ def _lifespan_db_work() -> None:
         print("⏸️  Maintenance pending: reconciliation check skipped")
     else:
         try:
-            from pwm.effective import has_encrypted_active_profiles, set_reconcile_pending
+            from pwm.effective import (
+                has_encrypted_active_profiles,
+                set_reconcile_pending,
+            )
             pending = has_encrypted_active_profiles()
             set_reconcile_pending(pending)
             if pending:
