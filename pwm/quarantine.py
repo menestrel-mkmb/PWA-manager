@@ -174,7 +174,7 @@ def _copy_entry(src: Path, dst: Path) -> None:
     if src.is_symlink():
         os.symlink(os.readlink(src), dst)
     elif src.is_dir():
-        shutil.copytree(src, dst, symlinks=True)
+        shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=True)
     else:
         shutil.copy2(src, dst)
 

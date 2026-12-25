@@ -445,6 +445,30 @@ def test_dir_items_and_directory_capsule(app_env):
     assert (profile / "user.js").exists()
 
 
+def test_dir_items_restore_with_nested_current_state(app_env):
+    init_db()
+    key = _key()
+    target = config.PROFILES_DIR / "persona"
+    (target / "storage" / "default").mkdir(parents=True)
+    (target / "storage" / "default" / "file.txt").write_bytes(b"original")
+    cap = quarantine.create_capsule(
+        key, anomaly_type="pending_decrypt", action="quarantine",
+        entity_id="persona", path_sources=[{
+            "kind": "dir_items", "root": "profiles", "path": "persona",
+            "source_dir": target, "rel_items": ["storage"],
+        }],
+    )
+    # Firefox recriou dados aninhados no destino antes do restore.
+    (target / "storage" / "default" / "file.txt").write_bytes(b"current")
+    (target / "storage" / "default" / "nested").mkdir()
+    (target / "storage" / "default" / "nested" / "x").write_bytes(b"x")
+
+    res = quarantine.restore_capsule(cap["id"], key)
+
+    assert res["status"] == "restored"
+    assert (target / "storage" / "default" / "file.txt").read_bytes() == b"original"
+
+
 def test_empty_capsule_rejected(app_env):
     init_db()
     with pytest.raises(quarantine.QuarantineError):
