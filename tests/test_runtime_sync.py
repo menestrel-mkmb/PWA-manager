@@ -58,6 +58,27 @@ def test_dismiss_event_keeps_profile_and_sealed_archive(app_env, tmp_path, monke
     assert d.is_dir() and archive.exists()
 
 
+def test_runtime_sync_change_marks_reconcile_pending(app_env, tmp_path, monkeypatch):
+    from pwm.effective import (
+        apply_generation,
+        reconcile_pending,
+        set_reconcile_pending,
+    )
+
+    init_db()
+    cfg = _fw(tmp_path, monkeypatch, {
+        "newapp": _entry(name="New", url="https://new.example", profile="P-NEW"),
+    })
+    set_reconcile_pending(False)
+    before = apply_generation()
+
+    result = sync_runtime_sites(cfg)
+
+    assert result["changed"] is True
+    assert reconcile_pending() is True
+    assert apply_generation() > before
+
+
 def test_reinstall_event_same_profile_restores_personas(app_env, tmp_path, monkeypatch):
     ev = _seed_removed_event(app_env, tmp_path, monkeypatch)
     cfg = tmp_path / "firefoxpwa.json"
