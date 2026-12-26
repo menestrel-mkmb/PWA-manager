@@ -93,6 +93,37 @@ _Avoid_: resultante, status
 Item de lock ou criptografia que ainda precisa de ação.
 _Avoid_: fila, backlog
 
+**Anomalia auto-resolvível**:
+Anomalia com uma única resolução determinística e segura, aplicada
+automaticamente após o desbloqueio e registrada no relatório de recuperação.
+_Avoid_: erro automático, auto-fix
+
+**Anomalia manual**:
+Anomalia que exige decisão do usuário e mantém o dashboard bloqueado até ser
+resolvida.
+_Avoid_: pendência (quando confundir com pendência de lock)
+
+**Cópia de Quarentena** (Quarantine Copy):
+Cópia cifrada, datada e autocontida de dados removidos ou substituídos,
+criada antes da mudança e restaurável pela página de Backups ou por
+ferramenta standalone.
+_Avoid_: backup automático, backup local
+
+**Cópia legada**:
+Cópia antiga do diretório de backups sem o formato de Cópia de Quarentena;
+aparece apenas como inventário somente leitura.
+_Avoid_: backup antigo
+
+**Relatório de recuperação**:
+Resumo pós-desbloqueio das resoluções automáticas e das anomalias manuais
+pendentes, exibido até ser reconhecido.
+_Avoid_: log de recuperação
+
+**Backup completo**:
+Exportação portátil externa para troca de máquina ou recuperação
+catastrófica; não inclui Cópias de Quarentena.
+_Avoid_: backup automático
+
 **Configuração** (Settings):
 Seção da UI com `Geral` (cifra ao sair e modo de instalação de add-ons),
 `Perfis` (perfis do runtime, extração e histórico) e `Trocar senhas` (wizard e

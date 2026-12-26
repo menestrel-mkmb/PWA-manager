@@ -20,14 +20,11 @@ async def _auth(client):
 
 
 async def test_pending_decrypt_complete_uses_session_key(client, api_env):
-    """Ciclo interrompido concluído com a CHAVE DA SESSÃO (sem senha nova)."""
+    """Ciclo interrompido: mantém o .aes completo e quarentena a pasta."""
     init_db()
     await _auth(client)
     add_persona("alvo")
     d = make_profile(api_env / "profiles", "alvo")
-    # .aes antigo + dir descriptografado coexistem. Ele foi cifrado com a
-    # MESMA chave da sessão — é o que um ciclo real interrompido teria
-    # deixado (a prova de abertura, fix-vault-key-mismatch §3.2, exige).
     from pwm.crypto import encrypt_profile
 
     encrypt_profile(b"antigo", b"\x03" * 32, api_env / "profiles" / "alvo.aes")
@@ -42,12 +39,15 @@ async def test_pending_decrypt_complete_uses_session_key(client, api_env):
     body = resp.json()
     assert resp.status_code == 200 and body["status"] == "completed"
 
-    # blob re-criptografado abre com a chave da SESSÃO
+    # o .aes original (cópia completa) NÃO é sobrescrito; o dir vai à quarentena
+    from pwm import quarantine
     from pwm.crypto import decrypt_profile
 
     blob = decrypt_profile(api_env / "profiles" / "alvo.aes", b"\x03" * 32)
-    assert b"user.js\x00" in blob
+    assert blob == b"antigo"
     assert not d.exists()
+    items = quarantine.list_capsules()["items"]
+    assert items and items[0]["anomaly_type"] == "pending_decrypt"
 
 
 async def test_pending_decrypt_discard_keeps_archive(client, api_env):

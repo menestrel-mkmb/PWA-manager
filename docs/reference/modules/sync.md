@@ -8,17 +8,16 @@ A matriz completa anomalia × ação de resolução vive em `../state-machines.m
 
 ### `AnomalyType(str, Enum)`
 
-- **@purpose** Enumeração dos 11 tipos de anomalia detectáveis; os valores são os literais usados nos payloads do relatório.
+- **@purpose** Enumeração dos 9 tipos de anomalia detectáveis; os valores são os literais usados nos payloads do relatório.
 - **@contract** variants:
   - `UNMANAGED_DECRYPTED` = `"unmanaged_decrypted"` — diretório de perfil descriptografado fora do DB.
   - `ORPHAN_ARCHIVE` = `"orphan_archive"` — `.aes` sem persona correspondente.
   - `MISSING_PROFILE` = `"missing_profile"` — persona do DB sem dir e sem `.aes` (namespace gerenciado).
-  - `EXTERNAL_INSTALL` = `"external_install"` — instalação externa (detecção completa na Fase 3, adapter).
   - `CONFIG_DRIFT` = `"config_drift"` — config vivo diverge do DB, ou JSON inválido.
   - `PENDING_DECRYPT` = `"pending_decrypt"` — dir + `.aes` coexistindo (ciclo interrompido, namespace gerenciado).
   - `DESKTOP_VISIBILITY_DRIFT` = `"desktop_visibility_drift"` — `.desktop` recriado externamente (firefoxpwa site update).
-  - `REAL_PENDING_DECRYPT` = `"real_pending_decrypt"` — profile real do firefoxpwa com dir + `.aes` coexistindo.
-  - `REAL_MISSING_PROFILE` = `"real_missing_profile"` — profile real do firefoxpwa ausente (sem dir e sem `.aes`).
+  - `REAL_PENDING_DECRYPT` = `"real_pending_decrypt"` — pacote `.lock.aes` + dados sensíveis planos no profile real.
+  - `REAL_MISSING_PROFILE` = `"real_missing_profile"` — profile real do firefoxpwa ausente (sem dir e sem `.lock.aes`).
   - `CATALOG_DRIFT` = `"catalog_drift"` — entrada suspensa do catálogo recriada externamente.
 
 ### `SyncReport`
@@ -48,7 +47,7 @@ A matriz completa anomalia × ação de resolução vive em `../state-machines.m
   3. Config vivo: comparado ao `generate_config()`; JSON inválido vira `config_drift` com `error`, divergência com `diff_summary`.
   4. `.desktop`: `desktop_visibility_drift` por app detectado, detalhes incluem hint de resolução.
   5. Catálogo: um único item `catalog_drift` agregado (`entity_id="*"`, sites amostrados em até 20 + hint), já que a resolução é global.
-  6. Profiles reais do firefoxpwa: `real_pending_decrypt` (dir + `.aes`) e `real_missing_profile` (nenhum dos dois) por profile gerenciado.
+  6. Profiles reais do firefoxpwa: `real_pending_decrypt` (`.lock.aes` + dados sensíveis planos) e `real_missing_profile` (sem dir e sem `.lock.aes`) por profile gerenciado.
 
 ## Resolutores
 
@@ -111,13 +110,13 @@ Cada função corrige UMA anomalia; nenhuma é destrutiva para dados além do qu
 
 ### `resolve_real_pending_complete(profile_id: str) -> Path`
 
-- **@purpose** Conclui ciclo interrompido no profile REAL: mantém o dir e remove o `.aes`.
-- **@contract** outputs: caminho do dir do profile; errors: `FileNotFoundError` — `.aes` inexistente.
+- **@purpose** Conflito selado × dados planos: mantém o pacote `.lock.aes` e quarentena os dados sensíveis planos.
+- **@contract** outputs: caminho do archive mantido; errors: `FileNotFoundError` — `.lock.aes` inexistente.
 
-### `resolve_real_pending_discard(profile_id: str) -> Path`
+### `resolve_real_pending_discard(profile_id: str, vault_key: bytes | None = None) -> Path`
 
-- **@purpose** Descarta o dir parcial e mantém o `.aes` (fonte confiável) — para o namespace real.
-- **@contract** outputs: caminho do `.aes` mantido; errors: `FileNotFoundError` — dir inexistente; `PermissionError` — profile em uso (nunca `rmtree` de diretório que o Firefox está usando).
+- **@purpose** Quarentena os dados sensíveis planos e mantém o `.lock.aes` (fonte confiável).
+- **@contract** outputs: caminho do `.lock.aes` mantido; errors: `FileNotFoundError` — archive inexistente; `PermissionError` — profile em uso.
 
 ### `resolve_real_missing_forget(profile_id: str) -> int`
 
@@ -151,6 +150,5 @@ Cada função corrige UMA anomalia; nenhuma é destrutiva para dados além do qu
 | `real_pending_decrypt` | `resolve_real_pending_complete` / `resolve_real_pending_discard` |
 | `real_missing_profile` | `resolve_real_missing_forget` / restore de bundle |
 | `catalog_drift` | `resolve_catalog_reapply` (ação global) |
-| `external_install` | detecção completa na Fase 3 (adapter) |
 
 Comportamento detalhado por estado/transição: `../state-machines.md`.

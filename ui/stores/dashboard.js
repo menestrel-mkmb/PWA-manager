@@ -101,6 +101,8 @@ export const useDashboardStore = defineStore("dashboard", () => {
     const runtimeProfiles = ref([]);
     const syncEvents = ref([]);
     const runtimeProfilesLoading = ref(false);
+    const backups = ref({ items: [], total_bytes: 0, legacy: [], legacy_total_bytes: 0 });
+    const backupsLoading = ref(false);
 
     // Log
     const log = ref([]);
@@ -274,6 +276,8 @@ export const useDashboardStore = defineStore("dashboard", () => {
         runtimeProfiles.value = [];
         syncEvents.value = [];
         runtimeProfilesLoading.value = false;
+        backups.value = { items: [], total_bytes: 0, legacy: [], legacy_total_bytes: 0 };
+        backupsLoading.value = false;
         reconcilePending.value = false;
         firefoxpwaOk.value = true;
         activity.value = { running: false, phase: "", current: 0, total: 0, message: "" };
@@ -540,6 +544,61 @@ export const useDashboardStore = defineStore("dashboard", () => {
             pushToast(t("profiles.toast.reinstallFailed", {
                 error: e.message,
             }), "danger");
+            return null;
+        }
+    }
+
+    async function loadBackups() {
+        backupsLoading.value = true;
+        try {
+            backups.value = await Api.get("/backups");
+        } catch (e) {
+            addLog(t("backups.log.loadFailed", { error: e.message }), false);
+        } finally {
+            backupsLoading.value = false;
+        }
+    }
+
+    async function restoreBackup(id, name) {
+        try {
+            const r = await Api.post(`/backups/${encodeURIComponent(id)}/restore`);
+            addLog(t("backups.log.restored", { name: name || id }));
+            pushToast(t("backups.toast.restored"), "success");
+            await loadBackups();
+            await load();
+            await loadResultante();
+            return r;
+        } catch (e) {
+            addLog(t("backups.log.restoreFailed", { error: e.message }), false);
+            pushToast(t("backups.toast.restoreFailed", { error: e.message }), "danger");
+            return null;
+        }
+    }
+
+    async function deleteBackup(id) {
+        try {
+            await Api.post(`/backups/${encodeURIComponent(id)}/delete`);
+            addLog(t("backups.log.deleted"));
+            await loadBackups();
+            return true;
+        } catch (e) {
+            addLog(t("backups.log.deleteFailed", { error: e.message }), false);
+            pushToast(t("backups.toast.deleteFailed", { error: e.message }), "danger");
+            return false;
+        }
+    }
+
+    async function deleteOldBackups(dryRun) {
+        try {
+            const r = await Api.post("/backups/delete-old", { dry_run: dryRun });
+            if (!dryRun) {
+                addLog(t("backups.log.deleteOld", { count: r.count }));
+                await loadBackups();
+            }
+            return r;
+        } catch (e) {
+            addLog(t("backups.log.deleteOldFailed", { error: e.message }), false);
+            pushToast(t("backups.toast.deleteOldFailed", { error: e.message }), "danger");
             return null;
         }
     }
@@ -1466,6 +1525,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
         personas, sites, activePersonaId, lockOnLogout,
         loaded, error, log, pending, resultante, mainTab, personaPage,
         configPage, runtimeProfiles, syncEvents, runtimeProfilesLoading,
+        backups, backupsLoading,
         currentMode, editingPersonaId,
         activity, toasts, reconcilePending, firefoxpwaOk,
         sortedPersonas, realPersonas, allPersona, unassignedPersona,
@@ -1483,6 +1543,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
         selectPersonaCatalog, selectConfigPage,
         loadRuntimeProfiles, extractRuntimeProfile,
         dismissSyncEvent, reinstallSyncEvent,
+        loadBackups, restoreBackup, deleteBackup, deleteOldBackups,
         retryPending, closePending,
         runApply, runLock, syncSites, pushToast, loadResultante,
         loadScripts, loadScriptStatus, selectScript, closeScriptDetail,

@@ -2280,3 +2280,39 @@ def test_addon_install_actions_allow_open_pwa_but_direct_writes_require_closed()
     for handler in ("captureRow(p)", "injectRow(p)"):
         block = view.split(f'@click="{handler}"')[0][-300:]
         assert "p.in_use" in block, f"escrita direta {handler} deve exigir PWA fechado"
+
+
+def test_recovery_report_and_backups_page_wired() -> None:
+    """Tela de recuperação com relatório/pré-visualização e página de backups."""
+    rec = RECOVERY_VIEW.read_text(encoding="utf-8")
+    backups_view = (UI / "components" / "ConfigBackupsView.js").read_text(
+        encoding="utf-8"
+    )
+    store = DASHBOARD_STORE.read_text(encoding="utf-8")
+    dash = DASHBOARD_JS.read_text(encoding="utf-8")
+    side = CONFIG_SIDEBAR.read_text(encoding="utf-8")
+    html = (UI / "index.html").read_text(encoding="utf-8")
+    for token in (
+        "report_pending", "auto_resolved", "backup_issues",
+        "recovery.goDashboard", "recovery.goBackups",
+        "recovery.actionTaken", "recovery.impact", "recovery.backupPath",
+        "/recovery/report/ack", "quarantine_status",
+    ):
+        assert token in rec, f"RecoveryView sem {token}"
+    assert "ConfigBackupsView" in dash
+    assert "configPage === 'backups'" in dash
+    assert "selectConfigPage('backups')" in side
+    for token in (
+        "loadBackups", "restoreBackup", "deleteBackup", "deleteOldBackups",
+        '"/backups"', "/restore", "/delete-old",
+    ):
+        assert token in store, f"store sem {token}"
+    for token in (
+        "backups.restoreConfirm", "backups.deleteConfirm",
+        "backups.deleteOldConfirm", "backups.legacyTitle",
+        "dialog.confirm(", "store.loadBackups()",
+    ):
+        assert token in backups_view, f"ConfigBackupsView sem {token}"
+    assert "./components/ConfigBackupsView.js" in html
+    assert "manifest?.report_pending" in AUTH_JS.read_text(encoding="utf-8")
+    assert "dialog.prompt(" in rec and not NATIVE_DIALOG.search(rec)

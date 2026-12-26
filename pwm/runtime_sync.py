@@ -137,7 +137,20 @@ def sync_runtime_sites(config_path: Path | None = None) -> dict[str, Any]:
 
     events: list[dict] = []
     added_events: list[dict] = []
+    existing_events = load_events()
+    removed_by_app = {
+        str(e.get("app_id")): e for e in existing_events
+        if e.get("kind") == "removed" and not e.get("resolved")
+    }
+    restored_links = False
     with get_connection() as conn:
+        known_personas = {
+            str(r["id"])
+            for r in conn.execute(
+                "SELECT id FROM personas"
+                " WHERE id NOT IN ('all', 'temp-new', 'unassigned')"
+            ).fetchall()
+        }
         for sid in sorted(runtime_ids):
             f = runtime[sid]
             old = db_rows.get(sid)
@@ -159,6 +172,23 @@ def sync_runtime_sites(config_path: Path | None = None) -> dict[str, Any]:
             if old is None:
                 base["imported"] += 1
                 base["added_ids"].append(sid)
+                restored_personas: list[str] = []
+                removed_event = removed_by_app.get(sid)
+                if removed_event is not None:
+                    for pid in removed_event.get("persona_ids", []):
+                        if str(pid) in known_personas:
+                            conn.execute(
+                                "INSERT OR IGNORE INTO persona_sites"
+                                " (persona_id, app_id) VALUES (?, ?)",
+                                (pid, sid),
+                            )
+                            restored_personas.append(str(pid))
+                    if restored_personas:
+                        restored_links = True
+                    removed_event["resolved"] = True
+                    removed_event["reinstalled_app_id"] = sid
+                    removed_event["resolved_at"] = _now()
+                    removed_event["restored_persona_ids"] = restored_personas
                 added_events.append({
                     "id": secrets.token_hex(6),
                     "kind": "added",
@@ -168,7 +198,7 @@ def sync_runtime_sites(config_path: Path | None = None) -> dict[str, Any]:
                     "url": f["url"],
                     "icon_url": f["icon_url"],
                     "profile_id": f["profile_id"],
-                    "persona_ids": [],
+                    "persona_ids": restored_personas,
                 })
             else:
                 base["updated"] += 1
@@ -207,7 +237,14 @@ def sync_runtime_sites(config_path: Path | None = None) -> dict[str, Any]:
         base["changed"] = True
     if new_ids or removed_ids:
         base["changed"] = True
-    _append_events(added_events + events)
+    save_events(existing_events + added_events + events)
+    if restored_links:
+        try:
+            from pwm.effective import set_reconcile_pending
+
+            set_reconcile_pending(True)
+        except Exception as e:  # noqa: BLE001
+            log.warning("Could not flag reconcile after persona restore: %s", e)
 
     if removed_ids:
         # Pendências de lock de um perfil que ficou sem sites não fazem mais sentido.

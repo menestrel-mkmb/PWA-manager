@@ -38,13 +38,29 @@ class ResolveRequest(BaseModel):
 async def recovery_manifest(_: bytes = Depends(get_aes_key)):
     # Fase 2 do plano fix-abba: event loop NUNCA executa I/O síncrono — o
     # `run_sync` varre o filesystem inteiro.
+    from pwm import quarantine, recovery_auto
+
     report = await asyncio.to_thread(run_sync)
+    anomalies = await asyncio.to_thread(recovery_auto.enrich_anomalies, report)
+    payload = await asyncio.to_thread(recovery_auto.report_payload)
+    issues = await asyncio.to_thread(quarantine.backup_issues)
     return {
         "requires_auth": report.requires_resolution,
-        "anomalies": report.anomalies,
+        "anomalies": anomalies,
         "fs_consistent": report.fs_consistent,
         "config_valid": report.config_valid,
+        "backup_issues": issues,
+        **payload,
     }
+
+
+@router.post("/report/ack")
+async def acknowledge_recovery_report(_: bytes = Depends(get_aes_key)):
+    """Marca o relatório de auto-resoluções como lido."""
+    from pwm import recovery_state
+
+    count = await asyncio.to_thread(recovery_state.acknowledge_report)
+    return {"acknowledged": count}
 
 
 def _resolve(body: ResolveRequest, aes_key: bytes) -> dict:
@@ -65,12 +81,12 @@ def _resolve(body: ResolveRequest, aes_key: bytes) -> dict:
             return {"status": "imported", "persona_id": pid}
 
     elif body.type == "orphan_archive" and body.action == "archive":
-        path = resolve_orphan_archive(body.entity_id)
+        path = resolve_orphan_archive(body.entity_id, aes_key)
         return {"status": "moved_to_backup", "path": str(path)}
 
     elif body.type == "missing_profile":
         if body.action == "forget":
-            resolve_missing_forget(body.entity_id)
+            resolve_missing_forget(body.entity_id, aes_key)
             return {"status": "forgotten", "id": body.entity_id}
         if body.action == "relink":
             if not body.target:
@@ -83,13 +99,16 @@ def _resolve(body: ResolveRequest, aes_key: bytes) -> dict:
 
     elif body.type == "config_drift":
         if body.action == "regenerate":
-            path = regenerate_config()
+            path = regenerate_config(aes_key, origin="manual")
             return {"status": "regenerated", "path": str(path)}
         if body.action == "restore_snapshot":
-            src = restore_snapshot()
+            src = restore_snapshot(aes_key, origin="manual")
             return {"status": "snapshot_restored", "path": str(src)}
 
     elif body.type == "pending_decrypt":
+        if body.action == "quarantine":
+            path = resolve_pending_discard(body.entity_id, aes_key)
+            return {"status": "discarded", "kept": str(path)}
         if body.action == "complete":
             path = resolve_pending_complete(
                 body.entity_id,
@@ -98,7 +117,7 @@ def _resolve(body: ResolveRequest, aes_key: bytes) -> dict:
             )
             return {"status": "completed", "path": str(path)}
         if body.action == "discard":
-            path = resolve_pending_discard(body.entity_id)
+            path = resolve_pending_discard(body.entity_id, aes_key)
             return {"status": "discarded", "kept": str(path)}
 
     elif body.type == "desktop_visibility_drift" and body.action == "reapply":
@@ -113,17 +132,20 @@ def _resolve(body: ResolveRequest, aes_key: bytes) -> dict:
             resolve_real_pending_discard,
         )
 
+        if body.action == "quarantine":
+            path = resolve_real_pending_discard(body.entity_id, aes_key)
+            return {"status": "discarded", "kept": str(path)}
         if body.action == "complete":
-            path = resolve_real_pending_complete(body.entity_id)
+            path = resolve_real_pending_complete(body.entity_id, aes_key)
             return {"status": "completed", "path": str(path)}
         if body.action == "discard":
-            path = resolve_real_pending_discard(body.entity_id)
+            path = resolve_real_pending_discard(body.entity_id, aes_key)
             return {"status": "discarded", "kept": str(path)}
 
     elif body.type == "real_missing_profile" and body.action == "forget":
         from pwm.sync import resolve_real_missing_forget
 
-        removed = resolve_real_missing_forget(body.entity_id)
+        removed = resolve_real_missing_forget(body.entity_id, aes_key)
         return {"status": "forgotten", "id": body.entity_id, "sites_removed": removed}
 
     elif body.type == "catalog_drift" and body.action == "reapply":
@@ -145,8 +167,21 @@ async def resolve_anomaly(
 ):
     # Fase 2 do plano fix-abba: dispatch inteiro (pack/crypto/rmtree) em thread.
     # Fase 3: `OpLockTimeout` -> 409 com orientação de novo clique.
+    from pwm.catalog import CatalogUnreadableError
+
     try:
-        return await asyncio.to_thread(_resolve, body, aes_key)
+        result = await asyncio.to_thread(_resolve, body, aes_key)
+        from pwm import recovery_state
+
+        await asyncio.to_thread(
+            recovery_state.unsuppress_auto, body.type, body.entity_id
+        )
+        await asyncio.to_thread(
+            recovery_state.clear_failure, body.type, body.entity_id
+        )
+        return result
+    except CatalogUnreadableError as e:
+        raise ApiError(409, e.code) from e
     except FileNotFoundError as e:
         raise ApiError(404, "recovery.not_found") from e
     except OpLockTimeout as e:

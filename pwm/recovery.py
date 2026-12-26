@@ -38,7 +38,6 @@ def run_full_scan(strict: bool = False) -> dict:
             "unmanaged_decrypted": [],
             "orphan_archives": [],
             "missing_profiles": [],
-            "external_installs": [],
             "pending_decrypt": [],
             "config_drift": [],
             "real_pending_decrypt": [],

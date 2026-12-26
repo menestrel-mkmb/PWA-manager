@@ -1453,11 +1453,13 @@ def resolve(
 
         if anomaly_type == "config_drift" and action == "regenerate":
             result_msg = cli_tr(
-                "cli.resolve.regenerated", path=sync_mod.regenerate_config()
+                "cli.resolve.regenerated",
+                path=sync_mod.regenerate_config(_gate_vault_key, origin="manual"),
             )
         elif anomaly_type == "config_drift" and action == "restore_snapshot":
             result_msg = cli_tr(
-                "cli.resolve.restored_snapshot", path=sync_mod.restore_snapshot()
+                "cli.resolve.restored_snapshot",
+                path=sync_mod.restore_snapshot(_gate_vault_key, origin="manual"),
             )
         elif anomaly_type == "unmanaged_decrypted" and action == "import":
             pid = sync_mod.resolve_unmanaged_import(target or entity_id)
@@ -1473,10 +1475,10 @@ def resolve(
             result_msg = cli_tr("cli.resolve.archived", path=path)
 
         elif anomaly_type == "orphan_archive" and action == "archive":
-            path = sync_mod.resolve_orphan_archive(entity_id)
+            path = sync_mod.resolve_orphan_archive(entity_id, _gate_vault_key)
             result_msg = cli_tr("cli.resolve.moved", path=path)
         elif anomaly_type == "missing_profile" and action == "forget":
-            sync_mod.resolve_missing_forget(entity_id)
+            sync_mod.resolve_missing_forget(entity_id, _gate_vault_key)
             result_msg = cli_tr(
                 "cli.resolve.persona_forgotten", id=entity_id
             )
@@ -1502,7 +1504,7 @@ def resolve(
             )
             result_msg = cli_tr("cli.resolve.cycle_done", path=path)
         elif anomaly_type == "pending_decrypt" and action == "discard":
-            path = sync_mod.resolve_pending_discard(entity_id)
+            path = sync_mod.resolve_pending_discard(entity_id, _gate_vault_key)
             result_msg = cli_tr("cli.resolve.dir_discarded", path=path)
         elif anomaly_type == "desktop_visibility_drift" and action == "reapply":
             from pwm.desktop import reapply_visibility
@@ -1512,11 +1514,22 @@ def resolve(
                 "cli.resolve.visibility_reapplied", path=path
             )
         elif anomaly_type == "real_pending_decrypt" and action == "complete":
-            path = sync_mod.resolve_real_pending_complete(entity_id)
+            path = sync_mod.resolve_real_pending_complete(
+                entity_id, _gate_vault_key
+            )
             result_msg = cli_tr("cli.resolve.cycle_done_kept", path=path)
         elif anomaly_type == "real_pending_decrypt" and action == "discard":
-            path = sync_mod.resolve_real_pending_discard(entity_id)
+            path = sync_mod.resolve_real_pending_discard(
+                entity_id, _gate_vault_key
+            )
             result_msg = cli_tr("cli.resolve.dir_discarded", path=path)
+        elif anomaly_type == "real_missing_profile" and action == "forget":
+            removed = sync_mod.resolve_real_missing_forget(
+                entity_id, _gate_vault_key
+            )
+            result_msg = cli_tr(
+                "cli.resolve.persona_forgotten", id=f"{entity_id} ({removed})"
+            )
         elif anomaly_type == "catalog_drift" and action == "reapply":
             result = sync_mod.resolve_catalog_reapply()
             result_msg = cli_tr(
@@ -1538,6 +1551,42 @@ def resolve(
 # ------------------------------------------------------------------
 # Fase 6: cofre portátil — restore e export/import
 # ------------------------------------------------------------------
+
+backup_app = typer.Typer(help=cli_tr("cli.group.backup.help"))
+app.add_typer(backup_app, name="backup")
+
+
+@backup_app.command("restore")
+def backup_restore(
+    capsule: Path = typer.Argument(
+        ..., help=cli_tr("cli.option.backup.capsule.help")
+    ),
+    out: Path = typer.Option(
+        ..., "--out", help=cli_tr("cli.option.backup.out.help")
+    ),
+):
+    """Restaura uma cápsula de quarentena sem DB/manager rodando."""
+    from pwm import quarantine
+
+    password = os.environ.get("PWM_INIT_MASTER_PASSWORD")
+    if password is None:
+        password = typer.prompt(
+            cli_tr("cli.prompt.master_password"), hide_input=True
+        )
+    try:
+        manifest = quarantine.extract_capsule_to_dir(
+            capsule, None, password=password.encode(), out_dir=out
+        )
+    except (quarantine.QuarantineError, FileNotFoundError, PermissionError,
+            ValueError, OSError) as e:
+        console.print(
+            f"[red]⛔ {cli_tr('cli.backup.restore_failed', error=e)}[/]"
+        )
+        raise typer.Exit(1) from e
+    console.print(
+        f"[green]✅ {cli_tr('cli.backup.restored', id=manifest['id'], path=out)}[/]"
+    )
+
 
 vault_app = typer.Typer(help=cli_tr("cli.group.vault.help"))
 app.add_typer(vault_app, name="vault")

@@ -86,7 +86,7 @@
 
 ### `unlock_profile(profile_id: str, vault_key: bytes) -> ProfileActionResult`
 
-- **@purpose** Restaura os dados sensíveis do `.lock.aes` no diretório original; se o Firefox recriou plaintext sensível enquanto selado, move o regenerado para `backups/lock-conflicts/` e registra o conflito em `runtime_state.lock_conflicts` (o pacote selado vence, sem merge). Apaga o `.lock.aes` somente após restauração conferida.
+- **@purpose** Restaura os dados sensíveis do `.lock.aes` no diretório original; se o Firefox recriou plaintext sensível enquanto selado, move o regenerado para uma Cópia de Quarentena e registra o conflito em `runtime_state.lock_conflicts` (o pacote selado vence, sem merge). Apaga o `.lock.aes` somente após restauração conferida.
 - **@contract** inputs: id do perfil real, chave; outputs: `ProfileActionResult`:
   - `"noop"` — sem `.aes` de origem ou com o diretório de destino já existente (com `reason` apropriado).
   - `"unlocked"` — perfil restaurado e `.aes` removido.

@@ -104,8 +104,16 @@ async def test_resolve_orphan_moves_to_backup(client, api_env):
 
     body = resp.json()
     assert body["status"] == "moved_to_backup"
-    assert (api_env / "backups" / "lost.aes").exists()
+    from pathlib import Path
+
+    from pwm import quarantine
+
+    assert Path(body["path"]).exists()
+    assert Path(body["path"]).name.endswith(".tar.aes")
     assert not (api_env / "profiles" / "lost.aes").exists()
+    items = quarantine.list_capsules()["items"]
+    assert items and items[0]["anomaly_type"] == "orphan_archive"
+    assert items[0]["status"] == "available"
 
 
 async def test_resolve_missing_forget_removes_persona(client):

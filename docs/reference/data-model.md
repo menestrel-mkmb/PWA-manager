@@ -102,7 +102,10 @@ Duas famílias de identificador compartilham `data/profiles/`: `managed_persona_
 | `crypto_salt` | Legada — migrada para `vault.json` por `_migrate_from_db()` | `vault.py` |
 | `addon_install` | `{mode: "dialog"\|"silent", consent: bool}` — modo global de instalação de add-ons; `silent` exige `consent=true` | `addons.set_addon_install_settings` (via POST `/settings/addon-install`) |
 | `runtime_sync_events` | `{items: [...]}` — histórico recente (máx. 30) de adições/remoções detectadas no runtime, com `resolved` para reinstalados | `runtime_sync.save_events` |
-| `lock_conflicts` | `{items: [...]}` — últimos conflitos de desbloqueio (plaintext regenerado movido para `backups/lock-conflicts/`) | `session._record_lock_conflict` |
+| `lock_conflicts` | `{items: [...]}` — últimos conflitos de desbloqueio (dados sensíveis planos movidos para Cópia de Quarentena) | `session._record_lock_conflict` |
+| `recovery_auto_report` | `{items: [...]}` — relatório de auto-resoluções; itens pendentes até `acknowledged_at` | `recovery_state` |
+| `recovery_auto_failures` | `{items: [...]}` — falhas de auto-resolução expostas no card manual | `recovery_state` |
+| `recovery_auto_suppressed` | `{items: [...]}` — pares tipo+entidade com auto-resolução suspensa após restore manual | `recovery_state` |
 | `reconcile_pending` | Flag de reconciliação pendente | `effective.set_reconcile_pending` |
 | `apply_progress` | Marcador de progresso `{running, current, total, message}` | `_start_apply_marker`/`_tick`/`_finish` |
 | `last_apply` | Relatório convergido `{ts, ok, locked, unlocked, hidden, shown, pending, failed, rounds}` | `converge_state`/`apply_state` |
@@ -122,9 +125,10 @@ Raiz `DATA_DIR` (`PWM_DATA_DIR`, default `<repo>/data` ou `~/.local/share/pwa-ma
 | `key-sentinel.aes` | Sentinela (`pwm-sentinel-v1`) | `vault.py` |
 | `profiles/*.aes` + `profiles/<id>/` | Cópias gerenciadas: arquivo cifrado ↔ diretório decifrado | `session.py` |
 | `real-profiles/<id>.lock.aes` | Pacote selado só dos dados sensíveis do perfil real (`REAL_ARCHIVE_DIR`); o diretório do perfil permanece com prefs/histórico/caches | `session.py`, `profiles_io.py` |
-| `backups/lock-conflicts/<id>/` | Plaintext sensível regenerado durante o selo, movido em conflito de desbloqueio | `session.py` |
+| `backups/catalog-forget/<profile>-<ts>/` | Snapshot do `config.json` e `.pwm.bak` antes de esquecer um profile ausente | `catalog.py` |
+| `backups/quarantine/<id>.tar.aes` + `<id>.key` | Cópia de Quarentena cifrada (manifesto + payload, DEK com duplo wrap); índice em `quarantine_index` | `quarantine.py` |
 | `backups/runtime-profiles/` | Snapshots do `config.json` do runtime antes de extrair um PWA para perfil dedicado | `runtime_profiles.py` |
-| `backups/` | `persona_manager.<ts>.db` (cipher F2.3), `backups/*.aes` (orphan archive), `addon-store/<pid>/<aid>/<ts>/` + selo `<ts>.tar.aes` (v3 D11), `lock-conflicts/<id>/<ts>/` (plaintext recriado durante unlock), `runtime-profiles/<app_id>-<ts>.json` (snapshot de extrações) | `db.py`, `sync.py`, `addons.py`, `meta.py`, `session.py`, `runtime_profiles.py` |
+| `backups/` | `persona_manager.<ts>.db` (cipher F2.3), `addon-store/<pid>/<aid>/<ts>/` + selo `<ts>.tar.aes` (v3 D11), `runtime-profiles/<app_id>-<ts>.json` (snapshot de extrações); demais pastas antigas são Cópias legadas (somente leitura na UI) | `db.py`, `quarantine.py`, `addons.py`, `meta.py`, `runtime_profiles.py` |
 | `config.complete.json` / `config.last_valid.json` | Snapshot derivado / último válido — **selados PWM2 no lock** (v3: `pwm/meta.py`) | `merge.py` |
 | `scripts.json` | `scripts.json` dentro do bundle de resgate (export) | `vault.export_bundle` |
 | `addon-envelopes/<addon-id>.json` | Envelope de config persistido — **selado no lock** (v3) | `addons.persist_envelope` |

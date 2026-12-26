@@ -1167,6 +1167,18 @@ def run_password_switch(
             "complete": False,
             **stage_decrypt,
         }
+    # Cápsulas de quarentena: re-embrulha as DEKs para a chave nova ANTES
+    # de qualquer mutação irreversível (falha aqui aborta a troca).
+    try:
+        from pwm import quarantine
+
+        stage_decrypt["capsules_rewrapped"] = quarantine.rewrap_all(old_key, new_key)
+    except Exception as e:  # noqa: BLE001 — aborta a troca antes do rekey
+        failed = list(stage_decrypt.get("failed", []))
+        failed.append({"id": "quarantine", "error": str(e)})
+        result = {**stage_decrypt, "failed": failed}
+        result.update({"stage": "decrypt", "complete": False})
+        return result
     if sentinel_was_present:
         invalidate_sentinel()
 
