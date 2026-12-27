@@ -9,6 +9,7 @@ export const TYPE_KEYS = {
     real_pending_decrypt: "recovery.type.real_pending_decrypt",
     real_missing_profile: "recovery.type.real_missing_profile",
     catalog_drift: "recovery.type.catalog_drift",
+    deleted_persona: "recovery.type.deleted_persona",
 };
 
 export const DESC_KEYS = {

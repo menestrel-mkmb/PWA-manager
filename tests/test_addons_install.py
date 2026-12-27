@@ -118,6 +118,23 @@ def test_policy_add_remove_managed(app_env):
     assert "uBlock0@raymondhill.net" in loaded["policies"]["ExtensionSettings"]
 
 
+def test_policy_managed_file_is_written_atomically(app_env, monkeypatch):
+    path = config.DATA_DIR / "addon-policy.json"
+    policy._save_managed({"a": {"ts": "1"}})
+    before = path.read_text()
+    assert path.stat().st_mode & 0o777 == 0o600
+
+    def boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(addons.os, "replace", boom)
+    with pytest.raises(OSError):
+        policy._save_managed({"a": {"ts": "2"}})
+
+    assert path.read_text() == before
+    assert not list(config.DATA_DIR.glob("addon-policy.json*.tmp"))
+
+
 def test_policy_foreign_entry_untouched(app_env):
     _write_policies(_base_policies())
     st = policy.add_extension_setting(

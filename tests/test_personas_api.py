@@ -4,6 +4,7 @@ GET /api/personas/export e POST /api/personas/import — mesmo contrato de
 auth do scripts export/import (unlock de sessão) e header de download.
 """
 import base64
+import json
 
 from db_helpers import add_persona, add_site, assign, init_db
 
@@ -29,6 +30,22 @@ def _seed():
 
 
 # ------------------------------------------------------------------ export
+
+
+async def test_rename_persona_republishes_config(client):
+    _seed()
+    await _auth(client)
+    resp = await client.post(
+        "/api/personas/trab/rename", json={"name": "Renomeada"}
+    )
+    assert resp.status_code == 200, resp.text
+    live = json.loads(config.LIVE_CONFIG_PATH.read_text())
+    assert live["personas"]["trab"]["name"] == "Renomeada"
+    from pwm.sync import run_sync
+
+    assert not any(
+        a["type"] == "config_drift" for a in run_sync().anomalies
+    )
 
 
 async def test_export_requires_auth(client):
@@ -271,8 +288,8 @@ async def test_delete_persona_removes_empty_manager_profile_dir(client, api_env)
     assert not any(a["entity_id"] == pid for a in manifest["anomalies"])
 
 
-async def test_delete_persona_archives_nonempty_dir_and_aes(client, api_env):
-    """Dados legados no namespace do manager vão para backup, não recovery."""
+async def test_delete_persona_quarantines_nonempty_dir_and_aes(client, api_env):
+    """Dados legados no namespace do manager viram cápsula cifrada."""
     init_db()
     add_persona("p", "Legado")
     await _auth(client)
@@ -286,9 +303,16 @@ async def test_delete_persona_archives_nonempty_dir_and_aes(client, api_env):
 
     assert resp.status_code == 200
     assert not pdir.exists() and not aes.exists()
-    backups = list((config.BACKUP_DIR / "deleted-personas").iterdir())
-    assert len(backups) == 1
-    assert (backups[0] / "p" / "user.js").read_text() == "x"
-    assert (backups[0] / "p.aes").read_bytes() == b"legacy-aes"
+    assert not (config.BACKUP_DIR / "deleted-personas").exists()
+    from pwm import quarantine
+
+    items = quarantine.list_capsules()["items"]
+    assert len(items) == 1
+    assert items[0]["anomaly_type"] == "deleted_persona"
+    assert items[0]["status"] == "available"
     manifest = (await client.get("/api/recovery/manifest")).json()
     assert manifest["requires_auth"] is False
+    restored = quarantine.restore_capsule(items[0]["id"], KEY)
+    assert restored["status"] == "restored"
+    assert (pdir / "user.js").read_text() == "x"
+    assert aes.read_bytes() == b"legacy-aes"

@@ -252,6 +252,24 @@ def _write_az_profile(pid: str, addons: dict[str, str]) -> None:
     )
 
 
+async def test_addons_overview_ignores_empty_profile_id(api_env, client):
+    """Catálogo importado sem vínculos locais não quebra a aba Add-ons."""
+    from pwm.db import get_connection
+
+    init_db()
+    add_site("sem-perfil", name="Sem perfil")
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE sites SET profile_id='' WHERE app_id='sem-perfil'"
+        )
+    await _auth(client)
+
+    resp = await client.get("/api/addons")
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["items"] == []
+
+
 async def test_addons_overview_sorted_az(api_env, client):
     """A→Z por nome do add-on e por nome de site nas linhas de perfil
     (docs/refactor-async-life-cycles.md, §1.2)."""

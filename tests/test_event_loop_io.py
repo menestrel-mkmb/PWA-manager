@@ -3,7 +3,7 @@ import asyncio
 import time
 from contextlib import contextmanager
 
-from db_helpers import init_db
+from db_helpers import add_persona, init_db
 from test_phase4_api import _auth
 
 
@@ -91,3 +91,58 @@ async def test_personas_does_not_block_event_loop(client, api_env, monkeypatch):
     monkeypatch.setattr(personas_route, "get_connection", slow_connection)
     ticks = await _ticks_during(client.get("/api/personas"))
     assert ticks >= 5, f"audit #7: /personas blocked the loop ({ticks} ticks)"
+
+
+async def test_persona_toggle_does_not_block_event_loop(
+    client, api_env, monkeypatch
+):
+    init_db()
+    add_persona("slow", name="Slow")
+    await _auth(client)
+    import adapter.routes.personas as personas_route
+
+    real = personas_route.publish_config
+
+    def slow_publish(*args, **kwargs):
+        time.sleep(0.2)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(personas_route, "publish_config", slow_publish)
+    ticks = await _ticks_during(client.post("/api/personas/slow/toggle"))
+    assert ticks >= 5, f"persona toggle blocked the loop ({ticks} ticks)"
+
+
+async def test_scripts_list_does_not_block_event_loop(
+    client, api_env, monkeypatch
+):
+    init_db()
+    await _auth(client)
+    import pwm.scripts as scripts_mod
+
+    real = scripts_mod.get_connection
+
+    @contextmanager
+    def slow_connection():
+        time.sleep(0.2)
+        with real() as conn:
+            yield conn
+
+    monkeypatch.setattr(scripts_mod, "get_connection", slow_connection)
+    ticks = await _ticks_during(client.get("/api/scripts"))
+    assert ticks >= 5, f"/scripts blocked the loop ({ticks} ticks)"
+
+
+async def test_pending_list_does_not_block_event_loop(
+    client, api_env, monkeypatch
+):
+    init_db()
+    await _auth(client)
+    from pwm import effective
+
+    def slow_pending():
+        time.sleep(0.2)
+        return []
+
+    monkeypatch.setattr(effective, "get_pending", slow_pending)
+    ticks = await _ticks_during(client.get("/api/actions/pending"))
+    assert ticks >= 5, f"/actions/pending blocked the loop ({ticks} ticks)"

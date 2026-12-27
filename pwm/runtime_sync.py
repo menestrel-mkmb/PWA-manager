@@ -142,7 +142,6 @@ def sync_runtime_sites(config_path: Path | None = None) -> dict[str, Any]:
         str(e.get("app_id")): e for e in existing_events
         if e.get("kind") == "removed" and not e.get("resolved")
     }
-    restored_links = False
     with get_connection() as conn:
         known_personas = {
             str(r["id"])
@@ -183,8 +182,6 @@ def sync_runtime_sites(config_path: Path | None = None) -> dict[str, Any]:
                                 (pid, sid),
                             )
                             restored_personas.append(str(pid))
-                    if restored_personas:
-                        restored_links = True
                     removed_event["resolved"] = True
                     removed_event["reinstalled_app_id"] = sid
                     removed_event["resolved_at"] = _now()
@@ -238,13 +235,6 @@ def sync_runtime_sites(config_path: Path | None = None) -> dict[str, Any]:
     if new_ids or removed_ids:
         base["changed"] = True
     save_events(existing_events + added_events + events)
-    if restored_links:
-        try:
-            from pwm.effective import set_reconcile_pending
-
-            set_reconcile_pending(True)
-        except Exception as e:  # noqa: BLE001
-            log.warning("Could not flag reconcile after persona restore: %s", e)
 
     if removed_ids:
         # Pendências de lock de um perfil que ficou sem sites não fazem mais sentido.
@@ -277,6 +267,12 @@ def sync_runtime_sites(config_path: Path | None = None) -> dict[str, Any]:
             log.warning("pending cleanup after runtime removal failed: %s", e)
 
     if base["changed"]:
+        try:
+            from pwm.effective import set_reconcile_pending
+
+            set_reconcile_pending(True)
+        except Exception as e:  # noqa: BLE001
+            log.warning("Could not flag reconcile after runtime sync: %s", e)
         try:
             from pwm.merge import publish_config
 

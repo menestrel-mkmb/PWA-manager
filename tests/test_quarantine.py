@@ -1,6 +1,8 @@
 """Cópias de Quarentena: cápsula cifrada, índice, restore e rewrap."""
 import base64
 import json
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -8,6 +10,28 @@ from db_helpers import add_persona, add_site, init_db
 
 from pwm import config, crypto, profiles_io, quarantine, recovery_state
 from pwm.db import get_connection
+from pwm.external import HostStoreBlockedError
+from pwm.oplock import OpLockTimeout, profile_ops
+
+
+@contextmanager
+def _held_profile_lock():
+    entered = threading.Event()
+    release = threading.Event()
+
+    def holder():
+        with profile_ops():
+            entered.set()
+            release.wait(5)
+
+    thread = threading.Thread(target=holder, daemon=True)
+    thread.start()
+    assert entered.wait(1)
+    try:
+        yield
+    finally:
+        release.set()
+        thread.join(2)
 
 
 def _vault(tmp_path, salt: bytes = b"\x07" * 16, iterations: int = 1000):
@@ -135,6 +159,73 @@ def test_metadata_restore_is_additive(app_env):
         ).fetchone()["name"] == "Atual"
 
 
+def test_restore_metadata_skips_missing_link_and_sets_reconcile(app_env):
+    init_db()
+    key = _key()
+    cap = quarantine.create_capsule(
+        key, anomaly_type="missing_profile", action="forget",
+        entity_id="newp", origin="manual",
+        metadata={
+            "personas": [{
+                "id": "newp", "name": "Restored", "enabled": 1,
+                "sort_order": 0,
+            }],
+            "persona_sites": [{"persona_id": "newp", "app_id": "gone"}],
+        },
+    )
+    res = quarantine.restore_capsule(cap["id"], key)
+    assert res["restored"] == 1
+    assert res["skipped"] == 1
+    with get_connection() as conn:
+        assert conn.execute(
+            "SELECT name FROM personas WHERE id='newp'"
+        ).fetchone()["name"] == "Restored"
+        assert conn.execute(
+            "SELECT 1 FROM persona_sites WHERE persona_id='newp'"
+        ).fetchone() is None
+    from pwm import effective
+
+    assert effective.reconcile_pending() is True
+
+
+def test_restore_rolls_back_files_and_metadata_on_db_failure(
+    app_env, monkeypatch
+):
+    init_db()
+    key = _key()
+    src = app_env / "profiles" / "f.aes"
+    src.write_bytes(b"original")
+    cap = quarantine.create_capsule(
+        key, anomaly_type="missing_profile", action="forget",
+        entity_id="newp", metadata={
+            "personas": [{
+                "id": "newp", "name": "Restored", "enabled": 1,
+                "sort_order": 0,
+            }],
+        }, path_sources=[{
+            "kind": "file", "root": "profiles", "path": "f.aes", "source": src,
+        }],
+    )
+    src.write_bytes(b"current")
+
+    def fail_metadata(tables, conn):
+        raise RuntimeError("injected restore failure")
+
+    monkeypatch.setattr(quarantine, "_apply_metadata", fail_metadata)
+    with pytest.raises(RuntimeError, match="injected"):
+        quarantine.restore_capsule(cap["id"], key)
+
+    assert src.read_bytes() == b"current"
+    assert list((app_env / "profiles").glob(".*restore-*")) == []
+    with get_connection() as conn:
+        assert conn.execute(
+            "SELECT 1 FROM personas WHERE id='newp'"
+        ).fetchone() is None
+    from pwm import effective
+
+    assert effective.reconcile_pending() is False
+
+
 def test_delete_old_keeps_latest_per_type_entity(app_env):
     init_db()
     key = _key()
@@ -175,6 +266,118 @@ def test_delete_old_keeps_latest_per_type_entity(app_env):
     left = {r["id"] for r in quarantine.list_capsules()["items"]}
     assert ids[2] in left and other["id"] in left
     assert ids[0] not in left and ids[1] not in left
+
+
+def test_rewrap_recover_rolls_back_or_commits_by_current_key(app_env):
+    init_db()
+    old_key = b"\x01" * 32
+    new_key = b"\x02" * 32
+    src = app_env / "profiles" / "f.aes"
+    src.write_bytes(b"data")
+    cap = quarantine.create_capsule(
+        old_key, anomaly_type="orphan_archive", action="archive",
+        entity_id="e", path_sources=[{
+            "kind": "file", "root": "profiles", "path": "f.aes", "source": src,
+        }],
+    )
+    capsule_path = Path(cap["path"])
+    key_path = Path(cap["key_path"])
+
+    assert quarantine.rewrap_all(old_key, new_key) == 1
+    assert list(quarantine.quarantine_dir().glob("*.rewrap.bak"))
+    with pytest.raises(quarantine.CapsuleCorrupt):
+        quarantine.extract_capsule(capsule_path, None, vault_key=old_key)
+    quarantine.extract_capsule(capsule_path, None, vault_key=new_key)
+
+    # Old key is still the DB key: recover restores the old wrap.
+    assert quarantine.recover_rewrap(old_key) == 1
+    quarantine.extract_capsule(capsule_path, None, vault_key=old_key)
+    with pytest.raises(quarantine.CapsuleCorrupt):
+        quarantine.extract_capsule(capsule_path, None, vault_key=new_key)
+    assert not list(quarantine.quarantine_dir().glob("*.rewrap.bak"))
+
+    # After the switch commits, the new key commits the wrap.
+    assert quarantine.rewrap_all(old_key, new_key) == 1
+    assert quarantine.recover_rewrap(new_key) == 1
+    quarantine.extract_capsule(capsule_path, None, vault_key=new_key)
+    assert key_path.exists()
+    assert not list(quarantine.quarantine_dir().glob("*.rewrap.bak"))
+
+
+def test_rewrap_recover_handles_partial_replace(app_env):
+    init_db()
+    old_key = b"\x03" * 32
+    new_key = b"\x04" * 32
+    src = app_env / "profiles" / "f.aes"
+    src.write_bytes(b"data")
+    caps = [
+        quarantine.create_capsule(
+            old_key, anomaly_type="orphan_archive", action="archive",
+            entity_id=f"e{i}", path_sources=[{
+                "kind": "file", "root": "profiles", "path": "f.aes",
+                "source": src,
+            }],
+        )
+        for i in range(2)
+    ]
+    assert quarantine.rewrap_all(old_key, new_key) == 2
+    first_key = Path(caps[0]["key_path"])
+    first_backup = quarantine._rewrap_backup_path(first_key)
+    # Simulate a crash after one sidecar was replaced: put the first back
+    # to the old wrap while keeping its backup around.
+    first_key.write_bytes(first_backup.read_bytes())
+
+    assert quarantine.recover_rewrap(old_key) == 2
+    for cap in caps:
+        quarantine.extract_capsule(
+            Path(cap["path"]), None, vault_key=old_key
+        )
+        with pytest.raises(quarantine.CapsuleCorrupt):
+            quarantine.extract_capsule(
+                Path(cap["path"]), None, vault_key=new_key
+            )
+
+
+def test_rewrap_commit_removes_backups(app_env):
+    init_db()
+    old_key = b"\x05" * 32
+    new_key = b"\x06" * 32
+    src = app_env / "profiles" / "f.aes"
+    src.write_bytes(b"data")
+    quarantine.create_capsule(
+        old_key, anomaly_type="orphan_archive", action="archive",
+        entity_id="e", path_sources=[{
+            "kind": "file", "root": "profiles", "path": "f.aes", "source": src,
+        }],
+    )
+    quarantine.rewrap_all(old_key, new_key)
+    assert quarantine.commit_rewrap() == 1
+    assert not list(quarantine.quarantine_dir().glob("*.rewrap.bak"))
+
+
+def test_delete_old_same_second_keeps_last_created(app_env, monkeypatch):
+    init_db()
+    key = _key()
+    monkeypatch.setattr(quarantine, "_now", lambda: "2026-01-01T00:00:00+00:00")
+    src = app_env / "profiles" / "f.aes"
+    src.write_bytes(b"x")
+    ids = []
+    for _ in range(3):
+        cap = quarantine.create_capsule(
+            key, anomaly_type="orphan_archive", action="archive",
+            entity_id="same", path_sources=[{
+                "kind": "file", "root": "profiles", "path": "f.aes",
+                "source": src,
+            }],
+        )
+        ids.append(cap["id"])
+
+    dry = quarantine.delete_old_capsules(dry_run=True)
+    assert dry["count"] == 2
+    assert set(dry["ids"]) == {ids[0], ids[1]}
+    assert quarantine.delete_old_capsules()["count"] == 2
+    left = {r["id"] for r in quarantine.list_capsules()["items"]}
+    assert left == {ids[2]}
 
 
 def test_standalone_password_and_rewrap(app_env):
@@ -242,6 +445,30 @@ def test_dir_items_and_directory_capsule(app_env):
     assert (profile / "user.js").exists()
 
 
+def test_dir_items_restore_with_nested_current_state(app_env):
+    init_db()
+    key = _key()
+    target = config.PROFILES_DIR / "persona"
+    (target / "storage" / "default").mkdir(parents=True)
+    (target / "storage" / "default" / "file.txt").write_bytes(b"original")
+    cap = quarantine.create_capsule(
+        key, anomaly_type="pending_decrypt", action="quarantine",
+        entity_id="persona", path_sources=[{
+            "kind": "dir_items", "root": "profiles", "path": "persona",
+            "source_dir": target, "rel_items": ["storage"],
+        }],
+    )
+    # Firefox recriou dados aninhados no destino antes do restore.
+    (target / "storage" / "default" / "file.txt").write_bytes(b"current")
+    (target / "storage" / "default" / "nested").mkdir()
+    (target / "storage" / "default" / "nested" / "x").write_bytes(b"x")
+
+    res = quarantine.restore_capsule(cap["id"], key)
+
+    assert res["status"] == "restored"
+    assert (target / "storage" / "default" / "file.txt").read_bytes() == b"original"
+
+
 def test_empty_capsule_rejected(app_env):
     init_db()
     with pytest.raises(quarantine.QuarantineError):
@@ -249,3 +476,51 @@ def test_empty_capsule_rejected(app_env):
             _key(), anomaly_type="x", action="y", entity_id="z"
         )
     assert quarantine.list_capsules()["items"] == []
+
+
+def test_restore_capsule_serializes_on_profile_ops(app_env, monkeypatch):
+    init_db()
+    key = _key()
+    src = app_env / "profiles" / "f.aes"
+    src.write_bytes(b"original")
+    cap = quarantine.create_capsule(
+        key, anomaly_type="orphan_archive", action="archive",
+        entity_id="f", path_sources=[{
+            "kind": "file", "root": "profiles", "path": "f.aes", "source": src,
+        }],
+    )
+    src.write_bytes(b"current")
+    monkeypatch.setattr(quarantine, "INTERACTIVE_OPS_TIMEOUT", 0.05)
+
+    with _held_profile_lock(), pytest.raises(OpLockTimeout):
+        quarantine.restore_capsule(cap["id"], key)
+
+    assert src.read_bytes() == b"current"
+    quarantine.restore_capsule(cap["id"], key)
+    assert src.read_bytes() == b"original"
+
+
+def test_restore_capsule_blocks_host_store_without_guard(
+    app_env, monkeypatch
+):
+    init_db()
+    key = _key()
+    live = config.LIVE_CONFIG_PATH
+    live.write_text("original")
+    cap = quarantine.create_capsule(
+        key, anomaly_type="config_drift", action="regenerate",
+        entity_id=live.name, path_sources=[{
+            "kind": "file", "root": "live_config", "path": "", "source": live,
+        }],
+    )
+    live.write_text("current")
+    monkeypatch.delenv("PWM_EXTERNAL_HOME", raising=False)
+    monkeypatch.delenv("PWM_HOST_STORES", raising=False)
+
+    with pytest.raises(HostStoreBlockedError):
+        quarantine.restore_capsule(cap["id"], key)
+    assert live.read_text() == "current"
+
+    monkeypatch.setenv("PWM_EXTERNAL_HOME", str(app_env.parent))
+    quarantine.restore_capsule(cap["id"], key)
+    assert live.read_text() == "original"

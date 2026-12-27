@@ -75,44 +75,58 @@ def _db_openable() -> bool:
 
 
 def _lifespan_db_work() -> None:
+    from pwm import maintenance
+
     # Importa sites do config.json do firefoxpwa (idempotente)
-    try:
-        from adapter.routes.system import _import_sites_from_config
-        result = _import_sites_from_config()
-        imported = result.get("imported", 0)
-        if imported:
-            print(f"📦 {imported} sites imported from firefoxpwa")
-    except Exception as e:  # noqa: BLE001 — importação nunca deve derrubar o server
-        print(f"⚠️  Site import failed: {e}")
+    if maintenance.mutation_blocked():
+        print("⏸️  Maintenance pending: site import skipped")
+    else:
+        try:
+            from adapter.routes.system import _import_sites_from_config
+            result = _import_sites_from_config()
+            imported = result.get("imported", 0)
+            if imported:
+                print(f"📦 {imported} sites imported from firefoxpwa")
+        except Exception as e:  # noqa: BLE001 — importação nunca deve derrubar o server
+            print(f"⚠️  Site import failed: {e}")
 
     # Sincroniza config vivo com o DB (evita config_drift no primeiro boot)
-    try:
-        from adapter.routes.system import _sync_live_config
-        _sync_live_config()
-        print("🔄 Live config synchronized")
-    except Exception as e:  # noqa: BLE001 — sincronização nunca deve derrubar o boot
-        print(f"⚠️  Config sync failed: {e}")
+    if maintenance.mutation_blocked():
+        print("⏸️  Maintenance pending: live config sync skipped")
+    else:
+        try:
+            from adapter.routes.system import _sync_live_config
+            _sync_live_config()
+            print("🔄 Live config synchronized")
+        except Exception as e:  # noqa: BLE001 — sincronização nunca deve derrubar o boot
+            print(f"⚠️  Config sync failed: {e}")
 
     # Fase 10 (F10-D4): sem chave não dá para descriptografar; sinaliza que há
     # perfis ativos criptografados para a UI reconciliar no unlock.
-    try:
-        from pwm.effective import has_encrypted_active_profiles, set_reconcile_pending
-        pending = has_encrypted_active_profiles()
-        set_reconcile_pending(pending)
-        if pending:
-            print("🔐 Active profiles encrypted: reconciliation pending on unlock")
-    except Exception as e:  # noqa: BLE001 — nunca bloquear o boot
-        print(f"⚠️  Reconciliation check failed: {e}")
+    if maintenance.mutation_blocked():
+        print("⏸️  Maintenance pending: reconciliation check skipped")
+    else:
+        try:
+            from pwm.effective import (
+                has_encrypted_active_profiles,
+                set_reconcile_pending,
+            )
+            pending = has_encrypted_active_profiles()
+            set_reconcile_pending(pending)
+            if pending:
+                print("🔐 Active profiles encrypted: reconciliation pending on unlock")
+        except Exception as e:  # noqa: BLE001 — nunca bloquear o boot
+            print(f"⚠️  Reconciliation check failed: {e}")
 
-    # docs/uxui-enhance-loading-state.md §2.3: a task do apply morre com o
-    # processo — sem isto o marcador ficaria "em uso" eterno e a UI só
-    # esperaria polling que nunca termina.
-    try:
-        from pwm.db import set_runtime_state
-        from pwm.effective import APPLY_PROGRESS_KEY
-        set_runtime_state(APPLY_PROGRESS_KEY, {"running": False})
-    except Exception as e:  # noqa: BLE001 — nunca bloquear o boot
-        print(f"⚠️  Apply marker reset failed: {e}")
+        # docs/uxui-enhance-loading-state.md §2.3: a task do apply morre com o
+        # processo — sem isto o marcador ficaria "em uso" eterno e a UI só
+        # esperaria polling que nunca termina.
+        try:
+            from pwm.db import set_runtime_state
+            from pwm.effective import APPLY_PROGRESS_KEY
+            set_runtime_state(APPLY_PROGRESS_KEY, {"running": False})
+        except Exception as e:  # noqa: BLE001 — nunca bloquear o boot
+            print(f"⚠️  Apply marker reset failed: {e}")
 
     # Watcher do config.json do runtime sempre ativo (sync contínuo)
     try:

@@ -61,24 +61,7 @@ def _wrap_script_error(fn, *args, **kwargs):
         raise ApiError(404, "scripts.not_found") from e
 
 
-@router.get("")
-async def list_scripts_route(_: bytes = Depends(get_aes_key)):
-    return list_scripts()
-
-
-@router.get("/export")
-async def export_scripts_route(_: bytes = Depends(get_aes_key)):
-    """JSON portátil da lista (v1.1) — download com nome estável."""
-    return JSONResponse(
-        export_scripts(),
-        headers={
-            "Content-Disposition": 'attachment; filename="pwm-scripts.json"'
-        },
-    )
-
-
-@router.post("/import")
-async def import_scripts_route(body: ScriptsImportIn, _: bytes = Depends(get_aes_key)):
+def _import_scripts(body: ScriptsImportIn) -> dict:
     payload = {
         "format": EXPORT_FORMAT,
         "version": EXPORT_VERSION,
@@ -87,10 +70,68 @@ async def import_scripts_route(body: ScriptsImportIn, _: bytes = Depends(get_aes
     return _wrap_script_error(import_scripts, payload, replace=body.replace)
 
 
+def _update_script(script_id: str, body: ScriptIn) -> dict:
+    _get_or_404(script_id)
+    return _wrap_script_error(
+        update_script, script_id, body.title, body.description, body.prefs
+    )
+
+
+def _delete_script(script_id: str) -> dict:
+    _get_or_404(script_id)
+    _wrap_script_error(delete_script, script_id)
+    return {"deleted": True}
+
+
+def _script_status(script_id: str) -> dict:
+    script = _get_or_404(script_id)
+    return script_status(script)
+
+
+def _batch_targets(body: BatchIn) -> list[str]:
+    if not body.targets and not body.include_template:
+        raise ApiError(400, "scripts.targets_required")
+    return body.targets
+
+
+def _apply_script(script_id: str, body: BatchIn) -> dict:
+    targets = _batch_targets(body)
+    return apply_script(_get_or_404(script_id), targets, body.include_template)
+
+
+def _remove_script(script_id: str, body: BatchIn) -> dict:
+    targets = _batch_targets(body)
+    return remove_from_script(
+        _get_or_404(script_id), targets, body.include_template
+    )
+
+
+@router.get("")
+async def list_scripts_route(_: bytes = Depends(get_aes_key)):
+    return await asyncio.to_thread(list_scripts)
+
+
+@router.get("/export")
+async def export_scripts_route(_: bytes = Depends(get_aes_key)):
+    """JSON portátil da lista (v1.1) — download com nome estável."""
+    return JSONResponse(
+        await asyncio.to_thread(export_scripts),
+        headers={
+            "Content-Disposition": 'attachment; filename="pwm-scripts.json"'
+        },
+    )
+
+
+@router.post("/import")
+async def import_scripts_route(body: ScriptsImportIn, _: bytes = Depends(get_aes_key)):
+    return await asyncio.to_thread(_import_scripts, body)
+
+
 @router.post("", status_code=201)
 async def create_script_route(body: ScriptIn, _: bytes = Depends(get_aes_key)):
-    return _wrap_script_error(
-        create_script, body.title, body.description, body.prefs
+    return await asyncio.to_thread(
+        _wrap_script_error,
+        create_script, body.title, body.description, body.prefs,
     )
 
 
@@ -98,45 +139,29 @@ async def create_script_route(body: ScriptIn, _: bytes = Depends(get_aes_key)):
 async def update_script_route(
     script_id: str, body: ScriptIn, _: bytes = Depends(get_aes_key)
 ):
-    _get_or_404(script_id)
-    return _wrap_script_error(
-        update_script, script_id, body.title, body.description, body.prefs
-    )
+    return await asyncio.to_thread(_update_script, script_id, body)
 
 
 @router.delete("/{script_id}")
 async def delete_script_route(script_id: str, _: bytes = Depends(get_aes_key)):
-    _get_or_404(script_id)
-    _wrap_script_error(delete_script, script_id)
-    return {"deleted": True}
+    return await asyncio.to_thread(_delete_script, script_id)
 
 
 @router.get("/{script_id}/status")
 async def script_status_route(script_id: str, _: bytes = Depends(get_aes_key)):
-    script = _get_or_404(script_id)
     # 65+ leituras de user.js: IO-bound -> fora do event loop
-    return await asyncio.to_thread(script_status, script)
+    return await asyncio.to_thread(_script_status, script_id)
 
 
 @router.post("/{script_id}/apply")
 async def apply_script_route(
     script_id: str, body: BatchIn, _: bytes = Depends(get_aes_key)
 ):
-    script = _get_or_404(script_id)
-    if not body.targets and not body.include_template:
-        raise ApiError(400, "scripts.targets_required")
-    return await asyncio.to_thread(
-        apply_script, script, body.targets, body.include_template
-    )
+    return await asyncio.to_thread(_apply_script, script_id, body)
 
 
 @router.post("/{script_id}/remove")
 async def remove_script_route(
     script_id: str, body: BatchIn, _: bytes = Depends(get_aes_key)
 ):
-    script = _get_or_404(script_id)
-    if not body.targets and not body.include_template:
-        raise ApiError(400, "scripts.targets_required")
-    return await asyncio.to_thread(
-        remove_from_script, script, body.targets, body.include_template
-    )
+    return await asyncio.to_thread(_remove_script, script_id, body)

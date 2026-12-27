@@ -1092,6 +1092,11 @@ def restore_pre_switch_backup(
         if line.startswith("ADMIN_PASSWORD_HASH="):
             restore_admin_hash(line.split("=", 1)[1])
             admin_restored = True
+    from pwm.effective import set_reconcile_pending
+    from pwm.merge import publish_config
+
+    set_reconcile_pending(True)
+    publish_config()
     return {
         "backup_id": backup_id,
         "personas": p_report,
@@ -1155,6 +1160,10 @@ def run_password_switch(
         lock.update(phase="decrypt")
         lock.check("decrypt")
 
+    from pwm import quarantine
+
+    quarantine.recover_rewrap(old_key)
+
     # --- fase 1: decrypt-all (idempotente: presença de .aes decide) ---
     record_vault_state("password_switch", stage="decrypt")
     from pwm import maintenance as _maintenance
@@ -1170,8 +1179,6 @@ def run_password_switch(
     # Cápsulas de quarentena: re-embrulha as DEKs para a chave nova ANTES
     # de qualquer mutação irreversível (falha aqui aborta a troca).
     try:
-        from pwm import quarantine
-
         stage_decrypt["capsules_rewrapped"] = quarantine.rewrap_all(old_key, new_key)
     except Exception as e:  # noqa: BLE001 — aborta a troca antes do rekey
         failed = list(stage_decrypt.get("failed", []))
@@ -1179,24 +1186,37 @@ def run_password_switch(
         result = {**stage_decrypt, "failed": failed}
         result.update({"stage": "decrypt", "complete": False})
         return result
-    if sentinel_was_present:
-        invalidate_sentinel()
 
-    # --- fase 2: rekey do SQLCipher (P4: a db_key deriva da senha — sem
-    # esta fase o próximo unlock não abre o DB). ANTES do reconfirm de
-    # propósito: a chave ANTIGA ainda está viva na RAM/sentinela, e é ela
-    # que precisa abrir o DB para o export; depois do reconfirm a senha
-    # velha não existe mais (retomada só teria a nova). ---
-    record_vault_state("password_switch", stage="rekey")
-    if lock is not None:
-        lock.update(phase="rekey")
-        # Ainda é seguro cancelar até aqui: o DB não foi re-chaveado.
-        lock.check("decrypt")
+    sentinel_removed = False
+    try:
+        if sentinel_was_present:
+            invalidate_sentinel()
+            sentinel_removed = True
+        # --- fase 2: rekey do SQLCipher (P4: a db_key deriva da senha — sem
+        # esta fase o próximo unlock não abre o DB). ANTES do reconfirm de
+        # propósito: a chave ANTIGA ainda está viva na RAM/sentinela, e é ela
+        # que precisa abrir o DB para o export; depois do reconfirm a senha
+        # velha não existe mais (retomada só teria a nova). ---
+        record_vault_state("password_switch", stage="rekey")
+        if lock is not None:
+            lock.update(phase="rekey")
+            # Ainda é seguro cancelar até aqui: o DB não foi re-chaveado.
+            lock.check("decrypt")
+    except Exception:
+        quarantine.recover_rewrap(old_key)
+        if sentinel_removed or (sentinel_was_present and not sentinel_exists()):
+            create_sentinel(old_key)
+        clear_vault_state()
+        raise
     try:
         from pwm import db as _db
 
         rekeyed = _db.rekey_database(new_key)
     except Exception as e:  # noqa: BLE001 — fase retomável (crash/falha de IO)
+        try:
+            quarantine.recover_rewrap(old_key)
+        except Exception:
+            log.exception("quarantine rewrap rollback failed after rekey error")
         return {
             "stage": "rekey",
             "complete": False,
@@ -1213,6 +1233,10 @@ def run_password_switch(
     stage_reconfirm = _switch_reconfirm(new_key)
 
     clear_vault_state()
+    try:
+        quarantine.commit_rewrap()
+    except Exception:
+        log.exception("could not remove quarantine rewrap backups")
     return {
         "stage": "reconfirm",
         "complete": True,

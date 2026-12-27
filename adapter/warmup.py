@@ -45,6 +45,13 @@ def post_unlock_warmup(aes_key: bytes) -> None:
     except Exception:
         log.exception("metadata unseal (v3) failed - disk remains in transition")
 
+    try:
+        from pwm import quarantine
+
+        quarantine.recover_rewrap(aes_key)
+    except Exception:
+        log.exception("quarantine rewrap recovery failed")
+
     from pwm import db, effective
 
     db.set_database_key(db.derive_db_key(aes_key))
@@ -72,34 +79,50 @@ def post_unlock_warmup(aes_key: bytes) -> None:
     except Exception:
         log.exception("post-unlock initialize_db failed")
 
-    try:
-        from adapter.routes import system as _sys
+    from pwm import maintenance
 
-        _sys._import_sites_from_config()
-    except Exception:
-        log.exception("post-unlock runtime site import failed")
+    if maintenance.mutation_blocked():
+        log.info("Maintenance pending: post-unlock runtime import skipped")
+    else:
+        try:
+            from adapter.routes import system as _sys
 
-    try:
-        from pwm import recovery_auto
+            _sys._import_sites_from_config()
+        except Exception:
+            log.exception("post-unlock runtime site import failed")
 
-        recovery_auto.auto_resolve(aes_key)
-    except Exception:
-        log.exception("post-unlock auto-resolution failed")
+    if maintenance.mutation_blocked():
+        log.info("Maintenance pending: post-unlock auto-resolution skipped")
+    else:
+        try:
+            from pwm import recovery_auto
 
-    try:
-        from adapter.routes import system as _sys
+            recovery_auto.auto_resolve(aes_key)
+        except Exception:
+            log.exception("post-unlock auto-resolution failed")
 
-        _sys._sync_live_config()
-    except Exception:
-        log.exception("post-unlock live config sync failed")
+    if maintenance.mutation_blocked():
+        log.info("Maintenance pending: post-unlock live config sync skipped")
+    else:
+        try:
+            from adapter.routes import system as _sys
 
-    try:
-        from pwm.db import set_runtime_state
+            _sys._sync_live_config()
+        except Exception:
+            log.exception("post-unlock live config sync failed")
 
-        effective.set_reconcile_pending(effective.has_encrypted_active_profiles())
-        set_runtime_state(effective.APPLY_PROGRESS_KEY, {"running": False})
-    except Exception:
-        log.exception("post-unlock flags (reconcile/progress) failed")
+    if maintenance.mutation_blocked():
+        log.info("Maintenance pending: post-unlock flag reset skipped")
+    else:
+        try:
+            from pwm.db import set_runtime_state
+
+            effective.set_reconcile_pending(
+                effective.has_encrypted_active_profiles()
+            )
+            set_runtime_state(effective.APPLY_PROGRESS_KEY, {"running": False})
+        except Exception:
+            log.exception("post-unlock flags (reconcile/progress) failed")
 
     try:
         from adapter.routes import system as _sys

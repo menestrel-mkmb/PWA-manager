@@ -84,13 +84,19 @@ Entrada: `pwm = "pwm.cli:main"` (Typer, `pyproject.toml`). Convenções: saída 
 | `verify <addon_id> --profile <id>` | `{"state": "verified", "keys": n}` |
 | `status` | `status_rows()` — tabela de estados + histórico |
 
+## `pwm backup`
+
+| Comando | Efeito |
+|---|---|
+| `restore <capsule> --out <dir>` | restauração standalone de uma Cópia de Quarentena (`.tar.aes` + `.key`) só com a senha mestra (prompt ou `PWM_INIT_MASTER_PASSWORD`), sem DB/manager rodando; valida chave/DEK, extrai `manifest.json` + `payload/` para `--out`; erro de chave/formato → exit 1 |
+
 ## `pwm vault`
 
 | Comando | Efeito |
 |---|---|
 | `export <dest> [--plaintext]` | gate (v3/D10) → desela para ler envelopes/scripts; **sem chave E metadado selado → exit 1 honesto** (o bundle sairia sem envelopes/scripts); tar.gz: `profiles/`, `real-profiles/`, `vault.json`, `manifest.json` (format/version/counts/salt_fp/sentinel), `scripts.json`, `addons/*.json` (em claro — R1), `README.txt` (chmod 600, atômico). `--plaintext` recusa com qualquer `.aes` de perfis (exit 1); export padrão permite estado misto com contagem + aviso; re-selo do conjunto no fim do processo |
 | `import <src> [--yes]` | gate ANTES da extração (v3/D12: unseal evita clobber D4; recusa honesta com metadado selado sem chave); lê manifest e reporta contagens; confirmação (prompt, ou `--yes`) quando `salt_fp` diverge do vault local — sobrescrito sobre `.aes` locais os deixam irrecuperáveis (e o re-selo do atexit é cancelado: plaintext fica para o lock seguinte, que já sela com a chave importada); extração segura; envelopes de `addons/` vão para `addon-envelopes/` (inventário do selo); upsert de scripts; `invalidate_sentinel()`; resumo `{aes_manager, aes_real}` |
-| `change-master-password` | gate puro (`seal=False`, F6.5) + precondições rígidas: perfil(ns) em uso, reconciliação/pendências, sentinel ausente, **conflito de selo D4 não resolvido** (v3) → exit 1. Troca em fases retomáveis: decrypt (todos os `.aes` **de perfis e do selo**, com a chave antiga) → reconfirm (sentinela nova) → reencrypt (dirs → `.aes` **e re-selo do inventário**, `meta_key_new`). Estado da fase em `runtime_state["vault"]`; reexecutar retoma; **sem re-selo no atexit** (I7) |
+| `change-master-password` | gate puro (`seal=False`, F6.5) + precondições rígidas: perfil(ns) em uso, reconciliação/pendências, sentinel ausente, **conflito de selo D4 não resolvido** (v3) → exit 1. Troca em fases retomáveis: decrypt (todos os `.aes` **de perfis e do selo**, com a chave antiga) → re-embrulho das Cópias de Quarentena (backup `.rewrap.bak` por sidecar) → rekey do SQLCipher → reconfirm (sentinela nova); falha/cancelamento antes do rekey restaura sentinela, cápsulas e `vault_state`. Estado da fase em `runtime_state["vault"]`; reexecutar retoma; **sem re-selo no atexit** (I7) |
 
 ## Códigos de saída
 

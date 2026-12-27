@@ -307,6 +307,27 @@ def test_conflict_keeps_local_profile_id_until_verified(app_env):
 # ------------------------------------------- roundtrip arquivo→import
 
 
+def test_import_rejects_traversal_persona_and_profile_ids(app_env):
+    from pwm.personas import PersonaError
+
+    with pytest.raises(PersonaError) as exc:
+        import_personas({
+            "format": EXPORT_FORMAT, "version": EXPORT_VERSION,
+            "personas": [{"id": "../escape", "name": "Bad", "site_ids": []}],
+            "sites": [],
+        })
+    assert exc.value.code == "personas.persona.id_invalid"
+    assert not (app_env.parent / "escape").exists()
+
+    with pytest.raises(PersonaError) as exc:
+        import_personas({
+            "format": EXPORT_FORMAT, "version": EXPORT_VERSION,
+            "personas": [], "sites": [],
+            "profiles": [{"app_id": "s1", "profile_id": "../escape"}],
+        })
+    assert exc.value.code == "personas.profile.profile_id_invalid"
+
+
 def test_export_import_roundtrip(app_env, tmp_path):
     _seed()
     payload = export_personas()
@@ -336,8 +357,15 @@ def test_import_replace_retires_removed_persona_artifacts(app_env):
                       "sort_order": 1, "site_ids": ["site-a"]}],
         "sites": [],
     }
-    r = import_personas(payload, replace=True)
+    key = b"\x07" * 32
+    r = import_personas(payload, replace=True, key=key)
     assert r["removed"] == 1
     assert not pdir.exists()
-    backups = list((config.BACKUP_DIR / "deleted-personas").iterdir())
-    assert any((b / "pessoal" / "user.js").exists() for b in backups)
+    assert not (config.BACKUP_DIR / "deleted-personas").exists()
+    from pwm import quarantine
+
+    items = quarantine.list_capsules()["items"]
+    assert len(items) == 1
+    assert items[0]["anomaly_type"] == "deleted_persona"
+    quarantine.restore_capsule(items[0]["id"], key)
+    assert (pdir / "user.js").read_text() == "x"

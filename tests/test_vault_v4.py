@@ -3,12 +3,13 @@
 Cobre o contrato de docs/plans/vault-n-backup-v4.md sem depender do browser.
 """
 import base64
+from pathlib import Path
 
 import bcrypt
 import pytest
 from db_helpers import add_persona, add_site, assign, init_db
 
-from pwm import config, maintenance, profiles_io, scripts, vault
+from pwm import config, maintenance, profiles_io, quarantine, scripts, vault
 
 MASTER = b"mestra-v4"
 
@@ -121,6 +122,68 @@ def test_backup_snapshot_compare_latest_and_restore(v4_env):
     assert restored["prefs"] == [{"key": "a", "value": 1}]
 
 
+async def test_discard_does_not_leak_maintenance_bypass_into_event_loop(
+    client, api_env, monkeypatch
+):
+    import asyncio
+    import threading
+
+    from pwm import vault as vault_mod
+
+    maintenance.write_marker("failed", operation_id="op-leak")
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_clear() -> None:
+        entered.set()
+        release.wait(5)
+
+    monkeypatch.setattr(vault_mod, "clear_vault_state", slow_clear)
+    await client.post("/api/auth/login", json={"password": "testpw"})
+    task = asyncio.create_task(client.post(
+        "/api/vault/password-switch/discard",
+        json={"operation_id": "op-leak", "confirm": "DESCARTAR"},
+    ))
+    try:
+        for _ in range(100):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert entered.is_set()
+        with pytest.raises((
+            maintenance.MaintenanceBlocked, maintenance.MaintenanceLocked
+        )):
+            maintenance.guard_mutation()
+    finally:
+        release.set()
+        resp = await task
+        maintenance.clear_marker()
+    assert resp.status_code == 200, resp.text
+
+
+def test_restore_pre_switch_publishes_config_and_flags_reconcile(v4_env):
+    import json
+
+    from pwm.db import get_connection
+    from pwm.effective import reconcile_pending, set_reconcile_pending
+    from pwm.merge import generate_config, publish_config
+
+    _seed_content()
+    backup = vault.backup_personas_scripts(operation_id="op-restore-publish")
+    publish_config()
+    with get_connection() as conn:
+        conn.execute("UPDATE personas SET name='Changed' WHERE id='p1'")
+        conn.execute("UPDATE scripts SET title='Changed'")
+    publish_config()
+    set_reconcile_pending(False)
+    assert "Changed" in config.LIVE_CONFIG_PATH.read_text()
+
+    vault.restore_pre_switch_backup(backup["backup_id"], key=v4_env)
+
+    assert json.loads(config.LIVE_CONFIG_PATH.read_text()) == generate_config()
+    assert reconcile_pending() is True
+
+
 def test_backup_env_bak_restores_previous_admin(v4_env):
     _seed_content()
     old_hash = config.get_settings().admin_password_hash
@@ -204,6 +267,50 @@ async def test_maintenance_guard_blocks_http_mutations(client, v4_env):
         maintenance.clear_marker()
 
 
+def test_warmup_and_lifespan_skip_mutations_during_maintenance(
+    app_env, monkeypatch
+):
+    from db_helpers import init_db
+
+    from adapter import main as main_mod
+    from adapter import warmup
+    from adapter.routes import system as sys_mod
+    from pwm import db, effective, recovery_auto
+
+    init_db()
+    maintenance.write_marker("failed", operation_id="op-warm")
+    called: list[str] = []
+    monkeypatch.setattr(
+        sys_mod, "_import_sites_from_config",
+        lambda: called.append("import") or {"imported": 0, "changed": False},
+    )
+    monkeypatch.setattr(
+        recovery_auto, "auto_resolve",
+        lambda *a, **k: called.append("auto") or [],
+    )
+    monkeypatch.setattr(
+        sys_mod, "_sync_live_config", lambda: called.append("sync")
+    )
+    monkeypatch.setattr(sys_mod, "_start_watcher", lambda: called.append("watch"))
+    monkeypatch.setattr(
+        effective, "set_reconcile_pending",
+        lambda *a, **k: called.append("pending"),
+    )
+    monkeypatch.setattr(
+        db, "set_runtime_state",
+        lambda *a, **k: called.append("state"),
+    )
+    try:
+        warmup.post_unlock_warmup(b"\x01" * 32)
+        assert called == ["watch"], called
+        called.clear()
+        main_mod._lifespan_db_work()
+        assert called == ["watch"], called
+    finally:
+        maintenance.clear_marker()
+        db.clear_database_key()
+
+
 def test_switch_removes_sentinel_before_reconfirm(app_env, monkeypatch):
     init_db()
     old_key = vault.derive_vault_key(b"velha")
@@ -224,6 +331,85 @@ def test_switch_removes_sentinel_before_reconfirm(app_env, monkeypatch):
     # O DB antigo ainda é a fonte de verdade; a chave antiga recria o sentinel.
     vault.create_sentinel(old_key)
     assert vault.verify_sentinel(old_key)
+
+
+def _make_capsule(key: bytes) -> dict:
+    return quarantine.create_capsule(
+        key, anomaly_type="missing_profile", action="forget",
+        entity_id="p1", origin="manual",
+        metadata={"personas": [{
+            "id": "p1", "name": "P", "enabled": 1, "sort_order": 0,
+        }]},
+    )
+
+
+def _capsule_opens(cap: dict, key: bytes) -> bool:
+    try:
+        quarantine.extract_capsule(
+            Path(cap["path"]), None, vault_key=key
+        )
+    except quarantine.CapsuleCorrupt:
+        return False
+    return True
+
+
+def test_switch_rekey_failure_restores_quarantine_old_key(
+    app_env, monkeypatch
+):
+    init_db()
+    vault.load_or_create_vault()
+    old_key = vault.derive_vault_key(b"velha")
+    new_key = vault.derive_vault_key(b"nova")
+    vault.create_sentinel(old_key)
+    cap = _make_capsule(old_key)
+
+    from pwm import db
+
+    monkeypatch.setattr(
+        db, "rekey_database",
+        lambda _key: (_ for _ in ()).throw(RuntimeError("rekey failed")),
+    )
+    result = vault.run_password_switch(old_key, new_key)
+    assert result["complete"] is False
+    assert result["stage"] == "rekey"
+    assert _capsule_opens(cap, old_key)
+    assert not _capsule_opens(cap, new_key)
+    assert not list(quarantine.quarantine_dir().glob("*.rewrap.bak"))
+
+
+def test_switch_cancel_after_rewrap_restores_sentinel_and_capsules(app_env):
+    init_db()
+    vault.load_or_create_vault()
+    old_key = vault.derive_vault_key(b"velha")
+    new_key = vault.derive_vault_key(b"nova")
+    vault.create_sentinel(old_key)
+    cap = _make_capsule(old_key)
+
+    class CancelAfterRewrap:
+        def __init__(self) -> None:
+            self.checks = 0
+            self.metadata: dict = {}
+
+        def update(self, **fields) -> dict:
+            self.metadata.update(fields)
+            return self.metadata
+
+        def check(self, phase=None) -> None:
+            self.checks += 1
+            if self.checks >= 2:
+                raise maintenance.MaintenanceCancelled("cancel requested")
+
+    with pytest.raises(maintenance.MaintenanceCancelled):
+        vault.run_password_switch(
+            old_key, new_key, lock=CancelAfterRewrap()
+        )
+
+    assert vault.sentinel_exists()
+    assert vault.verify_sentinel(old_key)
+    assert vault.read_vault_state() is None
+    assert _capsule_opens(cap, old_key)
+    assert not _capsule_opens(cap, new_key)
+    assert not list(quarantine.quarantine_dir().glob("*.rewrap.bak"))
 
 
 def test_request_cancel_does_not_rewrite_lock_metadata(app_env):

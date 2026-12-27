@@ -53,21 +53,30 @@ def _print_error(exc: Exception) -> None:
     console.print(f"[red]⛔ {message}[/]")
 
 
-def _guard_mutation(fn):
+def _check_mutation_guard(*, allow_recovery: bool = False) -> None:
+    """Aplica o guard de manutenção, reconciliando antes um crash de start."""
+    from pwm import maintenance
+
+    try:
+        maintenance.reconcile_startup()
+        maintenance.guard_mutation(allow_recovery=allow_recovery)
+    except (maintenance.MaintenanceBlocked, maintenance.MaintenanceLocked) as e:
+        _print_error(e)
+        raise typer.Exit(1) from e
+
+
+def _guard_mutation(fn=None, *, allow_recovery: bool = False):
     """Bloqueia comandos mutantes durante lock/marker de manutenção (v4)."""
 
-    @functools.wraps(fn)
-    def _wrapped(*args, **kwargs):
-        from pwm import maintenance
+    def _decorate(func):
+        @functools.wraps(func)
+        def _wrapped(*args, **kwargs):
+            _check_mutation_guard(allow_recovery=allow_recovery)
+            return func(*args, **kwargs)
 
-        try:
-            maintenance.guard_mutation()
-        except (maintenance.MaintenanceBlocked, maintenance.MaintenanceLocked) as e:
-            _print_error(e)
-            raise typer.Exit(1) from e
-        return fn(*args, **kwargs)
+        return _wrapped
 
-    return _wrapped
+    return _decorate if fn is None else _decorate(fn)
 
 # Contorno documentado para caixas sem o runtime. VIVE só no ambiente do
 # processo (Environment= da unit) — NUNCA no .env: Settings é extra="forbid"
@@ -186,6 +195,12 @@ def _gate_seal_start(key: bytes, *, seal: bool = True) -> None:
         logger.warning("metadata unseal failed: %s: %s", f["id"], f["error"])
     if _gate_unsealed:
         atexit.register(_gate_seal_exit)
+    try:
+        from pwm import quarantine
+
+        quarantine.recover_rewrap(key)
+    except Exception as e:  # noqa: BLE001 — não derruba o comando
+        logger.warning("quarantine rewrap recovery failed: %s", e)
 
 
 def _gate_seal_exit() -> None:
@@ -461,7 +476,7 @@ def service_enable():
 
 
 @app.command()
-@_guard_mutation
+@_guard_mutation(allow_recovery=True)
 def recovery(
     full_scan: bool = typer.Option(False, "--full-scan"),
     strict: bool = typer.Option(
@@ -595,6 +610,7 @@ def catalog_status():
 
 
 @catalog_app.command("restore")
+@_guard_mutation
 def catalog_restore():
     """Restaura o catálogo integral do backup (config.json.pwm.bak)."""
     _ensure_db_key()
@@ -712,6 +728,7 @@ def lock(
 
 
 @profile_app.command("edit")
+@_guard_mutation
 def profile_edit(
     profile_id: str,
     set_values: list[str] = typer.Option(
@@ -1127,6 +1144,7 @@ ADDON_UBLOCK = "uBlock0@raymondhill.net"
 
 
 @addon_app.command("export")
+@_guard_mutation
 def addon_export(
     addon_id: str = typer.Argument(
         ADDON_UBLOCK, help=cli_tr("cli.option.addon.id.help")
@@ -1239,6 +1257,7 @@ def addon_rollback(
 
 
 @addon_app.command("verify")
+@_guard_mutation
 def addon_verify(
     profile: str = typer.Option(
         ..., "--profile", help=cli_tr("cli.option.addon.profile.help")
@@ -1283,6 +1302,7 @@ def addon_status():
 
 
 @desktop_app.command("toggle")
+@_guard_mutation
 def desktop_toggle(
     app_id: str,
     hide: bool = typer.Option(True, "--hide/--show"),
@@ -1373,6 +1393,8 @@ def desktop_fix_kde(
     ),
 ):
     """Corrige o agrupamento de PWAs no KDE Plasma 6.8 (reversível)."""
+    if not dry_run:
+        _check_mutation_guard()
     from pwm.desktop import (
         KdeGroupingError,
         fix_kde_grouping,
@@ -1543,7 +1565,7 @@ def resolve(
             raise typer.Exit(1)
 
         console.print(f"[green]✅ {result_msg}[/]")
-    except (FileNotFoundError, FileExistsError, PermissionError) as e:
+    except (ValueError, FileNotFoundError, FileExistsError, PermissionError) as e:
         console.print(f"[red]{cli_tr('cli.resolve.failed', error=e)}[/]")
         raise typer.Exit(1) from e
 
@@ -2141,6 +2163,9 @@ def vault_resume_pre_switch():
         with maintenance.internal():
             if marker.get("admin_changed") and marker.get("backup_id"):
                 restore_admin_from_backup(marker["backup_id"])
+            from pwm import quarantine
+
+            quarantine.recover_rewrap(key)
             if not sentinel_exists() or not verify_sentinel(key):
                 create_sentinel(key)
             clear_vault_state()
@@ -2206,6 +2231,9 @@ def vault_restore_pre_switch():
                 )
                 raise typer.Exit(1)
             report = restore_pre_switch_backup(backup_id, key=vault_key)
+            from pwm import quarantine
+
+            quarantine.recover_rewrap(vault_key)
             create_sentinel(vault_key)
             clear_vault_state()
         maintenance.clear_marker()

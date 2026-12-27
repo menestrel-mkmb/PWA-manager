@@ -71,9 +71,12 @@ def _save_managed(managed: dict[str, dict]) -> None:
 
     path = _managed_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
+    from pwm.addons import _atomic_write_text
+
+    _atomic_write_text(
+        path,
         json.dumps({"managed": managed}, indent=1, sort_keys=True) + "\n",
-        encoding="utf-8",
+        0o600,
     )
 
 

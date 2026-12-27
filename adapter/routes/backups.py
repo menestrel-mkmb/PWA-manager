@@ -7,6 +7,8 @@ from pydantic import BaseModel
 from adapter.dependencies import get_aes_key
 from adapter.errors import ApiError
 from pwm import quarantine
+from pwm.external import HostStoreBlockedError
+from pwm.oplock import OpLockTimeout
 
 router = APIRouter(prefix="/api/backups", tags=["backups"])
 
@@ -18,6 +20,10 @@ class DeleteOldBody(BaseModel):
 def _wrap(fn, *args, **kwargs):
     try:
         return fn(*args, **kwargs)
+    except OpLockTimeout as e:
+        raise ApiError(409, "backups.busy") from e
+    except HostStoreBlockedError as e:
+        raise ApiError(403, "backups.host_blocked") from e
     except FileNotFoundError as e:
         raise ApiError(404, "backups.not_found") from e
     except PermissionError as e:

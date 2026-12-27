@@ -123,40 +123,11 @@ def _list_personas() -> list[dict]:
     return result
 
 
-@router.get("", response_model=list[PersonaOut])
-async def list_personas(_: bytes = Depends(get_aes_key)):
-    """Lista personas com seus site_ids. Requer unlock."""
-    return await asyncio.to_thread(_list_personas)
+def _export_personas(profiles: bool) -> dict:
+    return export_personas(include_profiles=profiles)
 
 
-@router.get("/export")
-async def export_personas_route(
-    profiles: bool = False, _: bytes = Depends(get_aes_key)
-):
-    """Backup portátil das personas (envelope `pwm-personas` v1).
-
-    `?profiles=true` = backup completo, com vínculos site→perfil
-    (estado computado no FS; docs/plans/personas-backup.md).
-    """
-    payload = export_personas(include_profiles=profiles)
-    return JSONResponse(
-        payload,
-        headers={
-            "Content-Disposition": 'attachment; filename="pwm-personas.json"',
-        },
-    )
-
-
-@router.post("/import")
-async def import_personas_route(
-    body: PersonasImportIn, aes_key: bytes = Depends(get_aes_key)
-):
-    """Importa um backup de personas (merge por id; UI nunca envia replace).
-
-    Vínculos de perfil (`profiles`) são religados apenas quando o dado
-    local existe (dir → direto; `.aes` → `decrypt_check` com a chave da
-    sessão); sem chave/dados → skip reportado no payload de resposta.
-    """
+def _import_personas(body: PersonasImportIn, aes_key: bytes) -> dict:
     payload: dict = {
         "format": EXPORT_FORMAT,
         "version": EXPORT_VERSION,
@@ -174,10 +145,8 @@ async def import_personas_route(
     return {"status": "imported", **result}
 
 
-@router.post("", response_model=PersonaOut)
-async def create_persona(body: CreatePersonaIn, _: bytes = Depends(get_aes_key)):
-    """Cria uma nova persona."""
-    name = body.name.strip()
+def _create_persona(name: str) -> dict:
+    name = name.strip()
     if not name:
         raise ApiError(400, "personas.name_empty")
     persona_id = uuid.uuid4().hex[:8]
@@ -200,12 +169,10 @@ async def create_persona(body: CreatePersonaIn, _: bytes = Depends(get_aes_key))
     return d
 
 
-@router.post("/{persona_id}/rename")
-async def rename_persona(persona_id: str, body: RenamePersonaIn, _: bytes = Depends(get_aes_key)):
-    """Renomeia uma persona."""
+def _rename_persona(persona_id: str, name: str) -> dict:
     if persona_id in RESERVED_PERSONA_IDS:
         raise ApiError(400, "personas.all_rename")
-    name = body.name.strip()
+    name = name.strip()
     if not name:
         raise ApiError(400, "personas.name_empty")
     with get_connection() as conn:
@@ -217,12 +184,11 @@ async def rename_persona(persona_id: str, body: RenamePersonaIn, _: bytes = Depe
             raise ApiError(
                 404, "personas.not_found", params={"id": persona_id}
             )
+    publish_config()
     return {"status": "renamed", "id": persona_id, "name": name}
 
 
-@router.post("/{persona_id}/delete")
-async def delete_persona(persona_id: str, _: bytes = Depends(get_aes_key)):
-    """Exclui uma persona e suas associações."""
+def _delete_persona(persona_id: str, vault_key: bytes) -> dict:
     if persona_id in RESERVED_PERSONA_IDS:
         raise ApiError(400, "personas.all_delete")
     with get_connection() as conn:
@@ -232,7 +198,7 @@ async def delete_persona(persona_id: str, _: bytes = Depends(get_aes_key)):
     if not exists:
         raise ApiError(404, "personas.not_found", params={"id": persona_id})
     # Antes do DB: falha ao arquivar/mover não apaga a persona pela metade.
-    retire_persona_artifacts(persona_id)
+    retire_persona_artifacts(persona_id, vault_key=vault_key)
     with get_connection() as conn:
         conn.execute("DELETE FROM personas WHERE id = ?", (persona_id,))
         # Sem isto sobram persona_sites órfãs: a tag de contagem passaria a
@@ -243,9 +209,7 @@ async def delete_persona(persona_id: str, _: bytes = Depends(get_aes_key)):
     return {"status": "deleted", "id": persona_id, **result}
 
 
-@router.post("/{persona_id}/sites")
-async def set_persona_sites(persona_id: str, body: SetSitesIn, aes_key: bytes = Depends(get_aes_key)):
-    """Substitui os sites atribuídos a uma persona."""
+def _set_persona_sites(persona_id: str, site_ids: list[str]) -> dict:
     if persona_id in RESERVED_PERSONA_IDS:
         raise ApiError(400, "personas.all_sites_managed")
     with get_connection() as conn:
@@ -257,19 +221,17 @@ async def set_persona_sites(persona_id: str, body: SetSitesIn, aes_key: bytes = 
                 404, "personas.not_found", params={"id": persona_id}
             )
         conn.execute("DELETE FROM persona_sites WHERE persona_id = ?", (persona_id,))
-        for app_id in body.site_ids:
+        for app_id in site_ids:
             conn.execute(
                 "INSERT OR IGNORE INTO persona_sites (persona_id, app_id) VALUES (?, ?)",
                 (persona_id, app_id),
             )
     publish_config()
     result = _request_reconcile()
-    return {"status": "saved", "id": persona_id, "count": len(body.site_ids), **result}
+    return {"status": "saved", "id": persona_id, "count": len(site_ids), **result}
 
 
-@router.post("/{persona_id}/toggle")
-async def toggle_persona(persona_id: str, aes_key: bytes = Depends(get_aes_key)):
-    """Toggle enabled/disabled. Idempotente. Re-gera config e aplica estado."""
+def _toggle_persona(persona_id: str) -> dict:
     if persona_id in RESERVED_PERSONA_IDS:
         raise ApiError(400, "personas.all_not_toggleable")
     with get_connection() as conn:
@@ -282,11 +244,90 @@ async def toggle_persona(persona_id: str, aes_key: bytes = Depends(get_aes_key))
             raise ApiError(
                 404, "personas.not_found", params={"id": persona_id}
             )
-
     publish_config()
-
     result = _request_reconcile()
     return {"status": "toggled", "id": persona_id, **result}
+
+
+def _enable_all_personas() -> dict:
+    with get_connection() as conn:
+        cur = conn.execute(
+            "UPDATE personas SET enabled = 1, updated_at = CURRENT_TIMESTAMP"
+            " WHERE enabled = 0 AND id NOT IN ('all', 'temp-new', 'unassigned')",
+        )
+        enabled = cur.rowcount
+    publish_config()
+    result = _request_reconcile()
+    return {"status": "enabled_all", "enabled": enabled, **result}
+
+
+@router.get("", response_model=list[PersonaOut])
+async def list_personas(_: bytes = Depends(get_aes_key)):
+    """Lista personas com seus site_ids. Requer unlock."""
+    return await asyncio.to_thread(_list_personas)
+
+
+@router.get("/export")
+async def export_personas_route(
+    profiles: bool = False, _: bytes = Depends(get_aes_key)
+):
+    """Backup portátil das personas (envelope `pwm-personas` v1).
+
+    `?profiles=true` = backup completo, com vínculos site→perfil
+    (estado computado no FS; docs/plans/personas-backup.md).
+    """
+    payload = await asyncio.to_thread(_export_personas, profiles)
+    return JSONResponse(
+        payload,
+        headers={
+            "Content-Disposition": 'attachment; filename="pwm-personas.json"',
+        },
+    )
+
+
+@router.post("/import")
+async def import_personas_route(
+    body: PersonasImportIn, aes_key: bytes = Depends(get_aes_key)
+):
+    """Importa um backup de personas (merge por id; UI nunca envia replace).
+
+    Vínculos de perfil (`profiles`) são religados apenas quando o dado
+    local existe (dir → direto; `.aes` → `decrypt_check` com a chave da
+    sessão); sem chave/dados → skip reportado no payload de resposta.
+    """
+    return await asyncio.to_thread(_import_personas, body, aes_key)
+
+
+@router.post("", response_model=PersonaOut)
+async def create_persona(body: CreatePersonaIn, _: bytes = Depends(get_aes_key)):
+    """Cria uma nova persona."""
+    return await asyncio.to_thread(_create_persona, body.name)
+
+
+@router.post("/{persona_id}/rename")
+async def rename_persona(persona_id: str, body: RenamePersonaIn, _: bytes = Depends(get_aes_key)):
+    """Renomeia uma persona."""
+    return await asyncio.to_thread(_rename_persona, persona_id, body.name)
+
+
+@router.post("/{persona_id}/delete")
+async def delete_persona(persona_id: str, aes_key: bytes = Depends(get_aes_key)):
+    """Exclui uma persona e suas associações."""
+    return await asyncio.to_thread(_delete_persona, persona_id, aes_key)
+
+
+@router.post("/{persona_id}/sites")
+async def set_persona_sites(persona_id: str, body: SetSitesIn, aes_key: bytes = Depends(get_aes_key)):
+    """Substitui os sites atribuídos a uma persona."""
+    return await asyncio.to_thread(
+        _set_persona_sites, persona_id, body.site_ids
+    )
+
+
+@router.post("/{persona_id}/toggle")
+async def toggle_persona(persona_id: str, aes_key: bytes = Depends(get_aes_key)):
+    """Toggle enabled/disabled. Idempotente. Re-gera config e aplica estado."""
+    return await asyncio.to_thread(_toggle_persona, persona_id)
 
 
 @router.post("/enable-all")
@@ -300,14 +341,4 @@ async def enable_all_personas(aes_key: bytes = Depends(get_aes_key)):
     `enabled` = personas alteradas (0 na 2ª chamada). A aplicação
     (SSE `/actions/apply`) segue sendo da UI — mesmo contrato do toggle.
     """
-    with get_connection() as conn:
-        cur = conn.execute(
-            "UPDATE personas SET enabled = 1, updated_at = CURRENT_TIMESTAMP"
-            " WHERE enabled = 0 AND id NOT IN ('all', 'temp-new', 'unassigned')",
-        )
-        enabled = cur.rowcount
-
-    publish_config()
-
-    result = _request_reconcile()
-    return {"status": "enabled_all", "enabled": enabled, **result}
+    return await asyncio.to_thread(_enable_all_personas)

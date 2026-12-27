@@ -64,11 +64,20 @@ async def restore_profiles_route(
         ids = body.profile_ids or []
         if not ids:
             raise ApiError(400, "actions.profile_ids_required")
+        from pwm.paths import InvalidPathError, safe_component
+
+        try:
+            for pid in ids:
+                safe_component(pid, field="profile id")
+        except InvalidPathError as e:
+            raise ApiError(400, "actions.invalid_profile_id") from e
 
         # CPU/IO-bound: não bloquear o event loop
         return await asyncio.to_thread(
             restore_many, ids, aes_key, ops_timeout=oplock.INTERACTIVE_OPS_TIMEOUT
         )
+    except ValueError as e:
+        raise ApiError(400, "actions.invalid_profile_id") from e
     except OpLockTimeout as e:
         raise ApiError(409, "actions.oplock_timeout") from e
 
@@ -78,7 +87,7 @@ async def list_pending(_: bytes = Depends(get_aes_key)):
     """Locks adiados por app em uso (Fase 6, decisão D4)."""
     from pwm.effective import get_pending
 
-    return {"items": get_pending()}
+    return {"items": await asyncio.to_thread(get_pending)}
 
 
 @router.post("/retry")
@@ -122,20 +131,27 @@ async def close_pwa(body: CloseRequest, aes_key: bytes = Depends(get_aes_key)):
     from pwm.db import get_connection
     from pwm.effective import get_pending, retry_pending
 
-    profile_id = body.profile_id
-    if not profile_id and body.app_id:
+    def _resolve_profile() -> str | None:
+        if body.profile_id:
+            return body.profile_id
+        if not body.app_id:
+            return None
         with get_connection() as conn:
             row = conn.execute(
                 "SELECT profile_id FROM sites WHERE app_id = ?", (body.app_id,)
             ).fetchone()
-        if row and row["profile_id"]:
-            profile_id = row["profile_id"]
+        return row["profile_id"] if row and row["profile_id"] else None
+
+    profile_id = await asyncio.to_thread(_resolve_profile)
     if not profile_id:
         raise ApiError(404, "actions.close_not_found")
 
-    result = await asyncio.to_thread(
-        profiles_io.terminate_profile, profile_id, body.force
-    )
+    try:
+        result = await asyncio.to_thread(
+            profiles_io.terminate_profile, profile_id, body.force
+        )
+    except ValueError as e:
+        raise ApiError(400, "actions.invalid_profile_id") from e
     try:
         # Fase 3 do plano fix-abba: interativa — timeout no `profile_ops` → 409.
         report = await asyncio.to_thread(
@@ -144,6 +160,7 @@ async def close_pwa(body: CloseRequest, aes_key: bytes = Depends(get_aes_key)):
         )
     except OpLockTimeout as e:
         raise ApiError(409, "actions.oplock_timeout") from e
+    pending = await asyncio.to_thread(get_pending)
     return {
         "profile_id": profile_id,
         "pids": result["pids"],
@@ -151,7 +168,7 @@ async def close_pwa(body: CloseRequest, aes_key: bytes = Depends(get_aes_key)):
         "forced": result["forced"],
         "locked": report.locked,
         "hidden": report.hidden,
-        "pending": get_pending(),
+        "pending": pending,
         "failed": report.failed,
     }
 
@@ -171,6 +188,13 @@ async def apply_effective_sse(
 
     async def event_generator():
         queue: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+
+        def push(item: tuple[str, dict]) -> None:
+            try:
+                loop.call_soon_threadsafe(queue.put_nowait, item)
+            except RuntimeError:
+                pass  # cliente desconectou e o loop fechou
 
         # Callback síncrono -> bridge para async queue (thread-safe via loop).
         # `extra` ({profile_id, action, label}) vira parte do payload: a UI
@@ -180,11 +204,10 @@ async def apply_effective_sse(
             extra: dict | None = None,
         ) -> None:
             payload = _progress_payload(current, total, event, extra, lang)
-            queue.put_nowait(("progress", payload))
+            push(("progress", payload))
 
         from pwm.effective import converge_state
 
-        loop = asyncio.get_running_loop()
         task = loop.run_in_executor(
             None,
             lambda: converge_state(aes_key, False, sync_progress),
@@ -262,17 +285,22 @@ async def secure_lock_sse(
 
     async def event_generator():
         queue: asyncio.Queue[tuple[str, dict]] = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+
+        def push(item: tuple[str, dict]) -> None:
+            try:
+                loop.call_soon_threadsafe(queue.put_nowait, item)
+            except RuntimeError:
+                pass  # cliente desconectou e o loop fechou
 
         # Callback síncrono -> bridge para async queue (thread-safe via loop)
         def sync_progress(
             current: int, total: int, event: Progress | str
         ) -> None:
-            queue.put_nowait(
-                (
-                    "progress",
-                    _progress_payload(current, total, event, None, lang),
-                )
-            )
+            push((
+                "progress",
+                _progress_payload(current, total, event, None, lang),
+            ))
 
         def run_lock() -> None:
             """Lock + pós-lock no executor: a limpeza roda mesmo se o SSE cair."""
@@ -294,7 +322,7 @@ async def secure_lock_sse(
 
             if failed:
                 message = tr("actions.lock_failed", lang)
-                queue.put_nowait((
+                push((
                     "error",
                     {
                         "code": "actions.lock_failed",
@@ -303,7 +331,7 @@ async def secure_lock_sse(
                     },
                 ))
             else:
-                queue.put_nowait(("complete", result))
+                push(("complete", result))
 
             # v3/D5: selo dos metadados — incondicional (política separada da
             # de perfis), com a chave ainda em RAM; conflito D4 recusa e
@@ -325,10 +353,9 @@ async def secure_lock_sse(
                 post_lock_cleanup()
             except Exception:
                 log.exception("post-lock cleanup failed")
-            queue.put_nowait(("wiped", {}))
+            push(("wiped", {}))
 
         # CPU-bound: executor para não bloquear o event loop.
-        loop = asyncio.get_running_loop()
         task = loop.run_in_executor(None, run_lock)
 
         # Stream até task concluir, drenando eventos pendentes (sem perder nada)

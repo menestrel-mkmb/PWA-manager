@@ -6,7 +6,7 @@ Contratos de persistência. Fontes: `pwm/db.py`, `pwm/config.py`, `pwm/external.
 
 **Driver (Fase 2/v2)**: DB em repouso é **SQLCipher** (`sqlcipher3-wheels`); `db_key = HKDF(vault_key, info="pwm-db")` vive só na RAM (unlock/lock). Header do arquivo nunca é `SQLite format 3\x00`. Base plaintext é a superfície de TRANSIÇÃO (pré-F2.1): abre sem chave; migração idempotente corre no primeiro unlock (`db.migrate_db_to_cipher`, `vault.mode = "db_migration"` — receita `sqlcipher_export`; `user_version` reposto manualmente).
 
-Conexão (`pwm/db.py`): `sqlite3.Row`/`cipher3.Row` (Row do próprio driver), autocommit (`isolation_level=None`), `PRAGMA journal_mode=WAL`, `PRAGMA foreign_keys=ON`, `PRAGMA busy_timeout=5000`. `SCHEMA_VERSION = 4`; migrações idempotentes aplicadas por `initialize_db()` (cipher sem chave → `DatabaseLockedError` → FS-mode adiada ao unlock). Arquivo ausente COM chave na RAM nasce CIPHER direto (init novo).
+Conexão (`pwm/db.py`): `sqlite3.Row`/`cipher3.Row` (Row do próprio driver), autocommit (`isolation_level=None`), `PRAGMA journal_mode=WAL`, `PRAGMA foreign_keys=ON`, `PRAGMA busy_timeout=5000`. `SCHEMA_VERSION = 5`; migrações idempotentes aplicadas por `initialize_db()` (cipher sem chave → `DatabaseLockedError` → FS-mode adiada ao unlock). Arquivo ausente COM chave na RAM nasce CIPHER direto (init novo).
 
 ### v1 — `SCHEMA_SQL`
 
@@ -61,11 +61,26 @@ Escritores: `runtime_sync.sync_runtime_sites` (UPSERT de novos/alterados, `sourc
 
 Upsert idempotente em `toggle_visibility`; lido por `detect_visibility_drift`/`reapply_visibility`.
 
-### v2–v4 — migrações
+### v2–v5 — migrações
 
 - **v2**: tabela `scripts` (seeds `seed-permissoes`, `seed-cache-50mb`).
 - **v3**: traduz títulos/descrições dos seeds para en-US.
 - **v4**: remove `persona_sites` e `personas` de ids sintéticos `all`/`temp-new` (a visão "sem persona" passa a ser derivada e os sites sem persona ficam sempre ativos).
+- **v5**: tabela e índice do catálogo de Cópias de Quarentena (`docs/plans/recovery-screen-enhance.md`).
+
+#### `quarantine_index` (v5)
+| Coluna | Tipo | Restrições |
+|---|---|---|
+| `id` | TEXT | PRIMARY KEY (`<ts>-<type>-<entity>-<rand>`) |
+| `created_at` | TEXT | NOT NULL (ISO UTC, segundos) |
+| `anomaly_type` / `action` / `origin` | TEXT | NOT NULL (`origin ∈ auto, manual, restore, unlock_conflict`) |
+| `entity_id` / `entity_name` | TEXT | NOT NULL / DEFAULT `''` |
+| `rel_path` / `key_rel_path` | TEXT | NOT NULL — caminhos relativos a `DATA_DIR` |
+| `size_bytes` | INTEGER | DEFAULT 0 — tamanho do `.tar.aes` |
+| `capsule_sha256` | TEXT | NOT NULL — checksum de integridade |
+| `acknowledged_at` / `restored_at` | TEXT | NULL — marcadores de leitura/restauração |
+
+Índice `idx_quarantine_group(anomaly_type, entity_id, created_at)`; listagem e poda desempatam por `rowid DESC`. A restauração atualiza metadados, `restored_at`, `reconcile_pending`/`apply_gen` na mesma transação.
 
 #### `scripts`
 | Coluna | Tipo | Restrições |
@@ -127,6 +142,7 @@ Raiz `DATA_DIR` (`PWM_DATA_DIR`, default `<repo>/data` ou `~/.local/share/pwa-ma
 | `real-profiles/<id>.lock.aes` | Pacote selado só dos dados sensíveis do perfil real (`REAL_ARCHIVE_DIR`); o diretório do perfil permanece com prefs/histórico/caches | `session.py`, `profiles_io.py` |
 | `backups/catalog-forget/<profile>-<ts>/` | Snapshot do `config.json` e `.pwm.bak` antes de esquecer um profile ausente | `catalog.py` |
 | `backups/quarantine/<id>.tar.aes` + `<id>.key` | Cópia de Quarentena cifrada (manifesto + payload, DEK com duplo wrap); índice em `quarantine_index` | `quarantine.py` |
+| `backups/quarantine/<id>.key.rewrap.bak` | Backup temporário do sidecar durante troca de senha; restaurado/consumido por `recover_rewrap` e removido por `commit_rewrap` | `quarantine.py`, `vault.py` |
 | `backups/runtime-profiles/` | Snapshots do `config.json` do runtime antes de extrair um PWA para perfil dedicado | `runtime_profiles.py` |
 | `backups/` | `persona_manager.<ts>.db` (cipher F2.3), `addon-store/<pid>/<aid>/<ts>/` + selo `<ts>.tar.aes` (v3 D11), `runtime-profiles/<app_id>-<ts>.json` (snapshot de extrações); demais pastas antigas são Cópias legadas (somente leitura na UI) | `db.py`, `quarantine.py`, `addons.py`, `meta.py`, `runtime_profiles.py` |
 | `config.complete.json` / `config.last_valid.json` | Snapshot derivado / último válido — **selados PWM2 no lock** (v3: `pwm/meta.py`) | `merge.py` |

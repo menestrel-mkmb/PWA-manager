@@ -131,6 +131,33 @@ async def test_config_drift_restore_snapshot_global_reset(client, api_env):
     assert live.read_bytes() == good
 
 
+def test_restore_snapshot_locks_and_replaces_atomically(app_env, monkeypatch):
+    import os
+    import stat
+    from contextlib import contextmanager
+
+    from pwm import config, sync
+
+    init_db()
+    snapshot = app_env / "config.complete.json"
+    snapshot.write_text('{"restored": true}\n')
+    os.chmod(snapshot, 0o644)
+    config.LIVE_CONFIG_PATH.write_text('{"old": true}\n')
+    entered: list[bool] = []
+
+    @contextmanager
+    def fake_ops():
+        entered.append(True)
+        yield
+
+    monkeypatch.setattr(sync, "profile_ops", fake_ops)
+    sync.restore_snapshot()
+
+    assert entered == [True]
+    assert config.LIVE_CONFIG_PATH.read_text() == '{"restored": true}\n'
+    assert stat.S_IMODE(config.LIVE_CONFIG_PATH.stat().st_mode) == 0o600
+
+
 # ------------------------------------------------------------------ session deadline
 
 

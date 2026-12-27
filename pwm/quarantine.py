@@ -24,10 +24,11 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from pwm import config, crypto
+from pwm import config, crypto, external
 from pwm.db import get_connection
 from pwm.errors import PwmError
 from pwm.logging_config import get_logger
+from pwm.oplock import INTERACTIVE_OPS_TIMEOUT, profile_ops
 
 log = get_logger("quarantine")
 
@@ -71,10 +72,6 @@ def derive_backup_key(vault_key: bytes) -> bytes:
 
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
-
-
-def _sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
 
 
 def _sha256_file(path: Path) -> str:
@@ -160,23 +157,6 @@ def target_path(root: str, rel: str) -> Path:
     raise QuarantineError(f"Unknown restore root: {root}")
 
 
-def _root_relative(path: Path, root: str) -> str:
-    if root == "live_config":
-        return ""
-    base = {
-        "data": config.DATA_DIR,
-        "profiles": config.PROFILES_DIR,
-        "backups": config.BACKUP_DIR,
-    }.get(root)
-    if base is None and root == "real_profile":
-        from pwm import profiles_io
-
-        base = profiles_io.REAL_PROFILES_DIR
-    if base is None:
-        raise QuarantineError(f"Unknown restore root: {root}")
-    return Path(os.path.relpath(path, base)).as_posix()
-
-
 def _relative_to_data(path: Path) -> str:
     try:
         return path.resolve().relative_to(config.DATA_DIR.resolve()).as_posix()
@@ -194,7 +174,7 @@ def _copy_entry(src: Path, dst: Path) -> None:
     if src.is_symlink():
         os.symlink(os.readlink(src), dst)
     elif src.is_dir():
-        shutil.copytree(src, dst, symlinks=True)
+        shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=True)
     else:
         shutil.copy2(src, dst)
 
@@ -683,7 +663,8 @@ def list_capsules() -> dict[str, Any]:
     with get_connection() as conn:
         rows = [
             dict(r) for r in conn.execute(
-                "SELECT * FROM quarantine_index ORDER BY created_at DESC, id DESC"
+                "SELECT * FROM quarantine_index"
+                " ORDER BY created_at DESC, rowid DESC"
             ).fetchall()
         ]
     items: list[dict[str, Any]] = []
@@ -742,7 +723,8 @@ def delete_old_capsules(*, dry_run: bool = False) -> dict[str, Any]:
     with get_connection() as conn:
         rows = [
             dict(r) for r in conn.execute(
-                "SELECT * FROM quarantine_index ORDER BY created_at DESC, id DESC"
+                "SELECT * FROM quarantine_index"
+                " ORDER BY created_at DESC, rowid DESC"
             ).fetchall()
         ]
     keep: set[str] = set()
@@ -784,46 +766,109 @@ def _unlink_target(path: Path) -> None:
         shutil.rmtree(path)
 
 
-def _restore_item(src: Path, dst: Path) -> None:
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    if dst.exists() or dst.is_symlink():
-        _unlink_target(dst)
+def _ensure_dir_tracked(path: Path, created: list[Path]) -> None:
+    missing: list[Path] = []
+    current = path
+    while not current.exists():
+        missing.append(current)
+        if current.parent == current:
+            break
+        current = current.parent
+    for directory in reversed(missing):
+        directory.mkdir(exist_ok=True)
+        created.append(directory)
+
+
+def _stage_path(src: Path, dst: Path) -> None:
     if src.is_symlink():
         os.symlink(os.readlink(src), dst)
     elif src.is_dir():
         shutil.copytree(src, dst, symlinks=True)
     else:
-        tmp = dst.with_name(f".{dst.name}.tmp-{uuid.uuid4().hex[:6]}")
-        shutil.copy2(src, tmp)
-        tmp.replace(dst)
+        shutil.copy2(src, dst)
 
 
-def _restore_paths(unpacked: Path, manifest: dict[str, Any]) -> None:
+def _stage_restore(
+    unpacked: Path,
+    manifest: dict[str, Any],
+    token: str,
+    staged_paths: list[Path],
+    created_dirs: list[Path],
+) -> list[tuple[Path, Path]]:
+    """Copy every payload target to a sibling temp path before any swap."""
     payload_root = unpacked / "payload"
+    planned: list[tuple[Path, Path]] = []
     for idx, desc in enumerate(manifest.get("restore", [])):
         kind = desc.get("kind")
         if kind == "metadata":
             continue
-        root = desc["root"]
-        path = desc["path"]
-        target = target_path(root, path)
+        target = target_path(desc["root"], desc["path"])
         base = payload_root / str(idx)
         if kind == "file":
-            target.parent.mkdir(parents=True, exist_ok=True)
-            _restore_item(base / "item", target)
+            _ensure_dir_tracked(target.parent, created_dirs)
+            staged = target.with_name(f".{target.name}.restore-new-{token}")
+            _stage_path(base / "item", staged)
+            staged_paths.append(staged)
+            planned.append((staged, target))
         elif kind == "dir":
-            _restore_item(base / "tree", target)
+            _ensure_dir_tracked(target.parent, created_dirs)
+            staged = target.with_name(f".{target.name}.restore-new-{token}")
+            _stage_path(base / "tree", staged)
+            staged_paths.append(staged)
+            planned.append((staged, target))
         elif kind == "dir_items":
-            target.mkdir(parents=True, exist_ok=True)
+            _ensure_dir_tracked(target, created_dirs)
             tree = base / "tree"
             for item in desc.get("items", []):
                 rel = item["rel"]
                 src = _ensure_under(tree, rel)
                 dst = _ensure_under(target, rel)
                 if src.is_dir() and not src.is_symlink():
-                    dst.mkdir(parents=True, exist_ok=True)
-                else:
-                    _restore_item(src, dst)
+                    _ensure_dir_tracked(dst, created_dirs)
+                    continue
+                _ensure_dir_tracked(dst.parent, created_dirs)
+                index = len(staged_paths)
+                staged = dst.with_name(f".{dst.name}.restore-new-{token}-{index}")
+                _stage_path(src, staged)
+                staged_paths.append(staged)
+                planned.append((staged, dst))
+    return planned
+
+
+def _swap_restore(
+    planned: list[tuple[Path, Path]],
+    token: str,
+    swaps: list[tuple[Path, Path | None]],
+) -> None:
+    for staged, target in planned:
+        backup: Path | None = None
+        if target.exists() or target.is_symlink():
+            backup = target.with_name(
+                f".{target.name}.restore-old-{token}-{len(swaps)}"
+            )
+            target.rename(backup)
+        try:
+            staged.rename(target)
+        except Exception:
+            if backup is not None and (backup.exists() or backup.is_symlink()):
+                backup.rename(target)
+            raise
+        swaps.append((target, backup))
+
+
+def _undo_swaps(
+    swaps: list[tuple[Path, Path | None]], created_dirs: list[Path]
+) -> None:
+    for target, backup in reversed(swaps):
+        if target.exists() or target.is_symlink():
+            _unlink_target(target)
+        if backup is not None and (backup.exists() or backup.is_symlink()):
+            backup.rename(target)
+    for directory in reversed(created_dirs):
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
 
 
 def _current_sources_for(manifest: dict[str, Any]) -> list[dict[str, Any]]:
@@ -862,7 +907,19 @@ def _current_sources_for(manifest: dict[str, Any]) -> list[dict[str, Any]]:
     return sources
 
 
-def _restore_metadata(tables: dict[str, list[dict[str, Any]]]) -> dict[str, int]:
+def _metadata_tables(manifest: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    merged: dict[str, list[dict[str, Any]]] = {}
+    for desc in manifest.get("restore", []):
+        if desc.get("kind") != "metadata":
+            continue
+        for table, rows in (desc.get("tables") or {}).items():
+            merged.setdefault(table, []).extend(rows)
+    return merged
+
+
+def _apply_metadata(
+    tables: dict[str, list[dict[str, Any]]], conn
+) -> dict[str, int]:
     restored = 0
     skipped = 0
     allowed = {
@@ -870,28 +927,59 @@ def _restore_metadata(tables: dict[str, list[dict[str, Any]]]) -> dict[str, int]
         "sites": ("app_id", "profile_id", "name", "url", "icon_url", "source"),
         "persona_sites": ("persona_id", "app_id"),
     }
-    with get_connection() as conn:
-        for table, cols in allowed.items():
-            for row in tables.get(table, []):
-                values = [row.get(c) for c in cols]
-                q_cols = ", ".join(cols)
-                q_vals = ", ".join("?" * len(cols))
-                cur = conn.execute(
-                    f"INSERT OR IGNORE INTO {table} ({q_cols}) VALUES ({q_vals})",
-                    values,
-                )
-                if cur.rowcount:
-                    restored += 1
-                else:
+    for table, cols in allowed.items():
+        for row in tables.get(table, []):
+            if table == "persona_sites":
+                persona_id = row.get("persona_id")
+                app_id = row.get("app_id")
+                if (
+                    not persona_id
+                    or not app_id
+                    or not conn.execute(
+                        "SELECT 1 FROM personas WHERE id = ?", (persona_id,)
+                    ).fetchone()
+                    or not conn.execute(
+                        "SELECT 1 FROM sites WHERE app_id = ?", (app_id,)
+                    ).fetchone()
+                ):
                     skipped += 1
-    if restored:
-        try:
-            from pwm import merge
-
-            merge.publish_config()
-        except Exception as e:  # noqa: BLE001 — restore não falha por config
-            log.warning("Quarantine restore could not publish config: %s", e)
+                    continue
+            values = [row.get(c) for c in cols]
+            q_cols = ", ".join(cols)
+            q_vals = ", ".join("?" * len(cols))
+            cur = conn.execute(
+                f"INSERT OR IGNORE INTO {table} ({q_cols}) VALUES ({q_vals})",
+                values,
+            )
+            if cur.rowcount:
+                restored += 1
+            else:
+                skipped += 1
     return {"restored": restored, "skipped": skipped}
+
+
+def _mark_reconcile_pending(conn) -> None:
+    from pwm.effective import APPLY_GEN_KEY, RECONCILE_KEY
+
+    row = conn.execute(
+        "SELECT value FROM runtime_state WHERE key = ?", (APPLY_GEN_KEY,)
+    ).fetchone()
+    gen = int((json.loads(row["value"]) if row else {}).get("gen") or 0) + 1
+    conn.execute(
+        "INSERT OR REPLACE INTO runtime_state (key, value) VALUES (?, ?)",
+        (APPLY_GEN_KEY, json.dumps({"gen": gen})),
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO runtime_state (key, value) VALUES (?, ?)",
+        (RECONCILE_KEY, json.dumps({"pending": True})),
+    )
+
+
+def _assert_restore_writable(manifest: dict[str, Any]) -> None:
+    for desc in manifest.get("restore", []):
+        if desc.get("kind") == "metadata":
+            continue
+        external.assert_writable(target_path(desc["root"], desc["path"]))
 
 
 def restore_capsule(capsule_id: str, vault_key: bytes) -> dict[str, Any]:
@@ -907,89 +995,169 @@ def restore_capsule(capsule_id: str, vault_key: bytes) -> dict[str, Any]:
 
     manifest, unpacked = extract_capsule(capsule, key, vault_key=vault_key)
     try:
-        from pwm import profiles_io
+        _assert_restore_writable(manifest)
+        with profile_ops(timeout=INTERACTIVE_OPS_TIMEOUT):
+            from pwm import profiles_io
 
-        touched_profiles = {
-            desc["path"] for desc in manifest.get("restore", [])
-            if desc.get("root") == "real_profile"
-        }
-        for pid in touched_profiles:
-            if pid and profiles_io.is_profile_in_use(pid):
-                raise PermissionError(
-                    f"Profile {pid} in use: close the app before restoring"
+            touched_profiles = {
+                desc["path"] for desc in manifest.get("restore", [])
+                if desc.get("root") == "real_profile"
+            }
+            for pid in touched_profiles:
+                if pid and profiles_io.is_profile_in_use(pid):
+                    raise PermissionError(
+                        f"Profile {pid} in use: close the app before restoring"
+                    )
+
+            from pwm import recovery_state
+
+            pre_id: str | None = None
+            current_sources = _current_sources_for(manifest)
+            metadata_current: dict[str, list[dict[str, Any]]] = {}
+            for desc in manifest.get("restore", []):
+                if desc.get("kind") != "metadata":
+                    continue
+                for table, rows in (desc.get("tables") or {}).items():
+                    ids = [r.get("id") or r.get("app_id") for r in rows]
+                    ids = [i for i in ids if i]
+                    if not ids:
+                        continue
+                    col = (
+                        "id" if table == "personas"
+                        else "app_id" if table == "sites" else None
+                    )
+                    if col is None:
+                        continue
+                    with get_connection() as conn:
+                        placeholders = ",".join("?" * len(ids))
+                        cur_rows = [
+                            dict(r) for r in conn.execute(
+                                f"SELECT * FROM {table}"
+                                f" WHERE {col} IN ({placeholders})",
+                                ids,
+                            ).fetchall()
+                        ]
+                    if cur_rows:
+                        metadata_current.setdefault(table, []).extend(cur_rows)
+            if current_sources or metadata_current:
+                pre = create_capsule(
+                    vault_key,
+                    anomaly_type=row["anomaly_type"],
+                    action="pre_restore",
+                    entity_id=row["entity_id"],
+                    entity_name=row.get("entity_name") or "",
+                    origin="restore",
+                    path_sources=current_sources,
+                    metadata=metadata_current or None,
                 )
+                pre_id = pre["id"]
 
-        from pwm import recovery_state
+            token = uuid.uuid4().hex[:8]
+            staged_paths: list[Path] = []
+            created_dirs: list[Path] = []
+            swaps: list[tuple[Path, Path | None]] = []
+            try:
+                planned = _stage_restore(
+                    unpacked, manifest, token, staged_paths, created_dirs
+                )
+                _swap_restore(planned, token, swaps)
+            except Exception:
+                for path in staged_paths:
+                    _unlink_target(path)
+                _undo_swaps(swaps, created_dirs)
+                raise
 
-        pre_id: str | None = None
-        current_sources = _current_sources_for(manifest)
-        metadata_current: dict[str, list[dict[str, Any]]] = {}
-        for desc in manifest.get("restore", []):
-            if desc.get("kind") != "metadata":
-                continue
-            for table, rows in (desc.get("tables") or {}).items():
-                ids = [r.get("id") or r.get("app_id") for r in rows]
-                ids = [i for i in ids if i]
-                if not ids:
-                    continue
-                col = "id" if table == "personas" else "app_id" if table == "sites" else None
-                if col is None:
-                    continue
+            try:
                 with get_connection() as conn:
-                    placeholders = ",".join("?" * len(ids))
-                    cur_rows = [
-                        dict(r) for r in conn.execute(
-                            f"SELECT * FROM {table} WHERE {col} IN ({placeholders})",
-                            ids,
-                        ).fetchall()
-                    ]
-                if cur_rows:
-                    metadata_current.setdefault(table, []).extend(cur_rows)
-        if current_sources or metadata_current:
-            pre = create_capsule(
-                vault_key,
-                anomaly_type=row["anomaly_type"],
-                action="pre_restore",
-                entity_id=row["entity_id"],
-                entity_name=row.get("entity_name") or "",
-                origin="restore",
-                path_sources=current_sources,
-                metadata=metadata_current or None,
-            )
-            pre_id = pre["id"]
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        metadata_result = _apply_metadata(
+                            _metadata_tables(manifest), conn
+                        )
+                        conn.execute(
+                            "UPDATE quarantine_index SET restored_at = ?"
+                            " WHERE id = ?",
+                            (_now(), capsule_id),
+                        )
+                        if metadata_result["restored"]:
+                            _mark_reconcile_pending(conn)
+                        conn.execute("COMMIT")
+                    except Exception:
+                        conn.execute("ROLLBACK")
+                        raise
+            except Exception:
+                for path in staged_paths:
+                    _unlink_target(path)
+                _undo_swaps(swaps, created_dirs)
+                raise
 
-        metadata_result = {"restored": 0, "skipped": 0}
-        for desc in manifest.get("restore", []):
-            if desc.get("kind") == "metadata":
-                res = _restore_metadata(desc.get("tables") or {})
-                metadata_result["restored"] += res["restored"]
-                metadata_result["skipped"] += res["skipped"]
-        _restore_paths(unpacked, manifest)
+            for _, backup in swaps:
+                if backup is not None:
+                    try:
+                        _unlink_target(backup)
+                    except OSError as e:
+                        log.warning(
+                            "Quarantine restore left temporary backup %s: %s",
+                            backup, e,
+                        )
+            if metadata_result["restored"]:
+                try:
+                    from pwm import merge
 
-        with get_connection() as conn:
-            conn.execute(
-                "UPDATE quarantine_index SET restored_at = ? WHERE id = ?",
-                (_now(), capsule_id),
-            )
-        if row.get("origin") == "auto":
-            recovery_state.suppress_auto(
-                str(row["anomaly_type"]), str(row["entity_id"])
-            )
-        return {
-            "status": "restored",
-            "id": capsule_id,
-            "pre_restore_capsule": pre_id,
-            **metadata_result,
-        }
+                    merge.publish_config()
+                except Exception as e:  # noqa: BLE001 — restore não falha por config
+                    log.warning("Quarantine restore could not publish config: %s", e)
+            if row.get("origin") == "auto":
+                recovery_state.suppress_auto(
+                    str(row["anomaly_type"]), str(row["entity_id"])
+                )
+            return {
+                "status": "restored",
+                "id": capsule_id,
+                "pre_restore_capsule": pre_id,
+                **metadata_result,
+            }
     finally:
         shutil.rmtree(unpacked.parent, ignore_errors=True)
+
+
+REWRAP_BACKUP_SUFFIX = ".rewrap.bak"
+
+
+def _rewrap_backup_path(key_path: Path) -> Path:
+    return key_path.with_name(key_path.name + REWRAP_BACKUP_SUFFIX)
+
+
+def _sidecar_matches_key(key_path: Path, wrap_key: bytes) -> bool:
+    try:
+        header = json.loads(key_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    capsule_id = str(header.get("capsule_id") or "")
+    wraps = header.get("wraps") or {}
+    try:
+        _unwrap_key(wraps.get("meta") or {}, wrap_key, capsule_id.encode())
+    except CapsuleCorrupt:
+        return False
+    return True
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_bytes(data)
+        os.chmod(tmp, 0o600)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def rewrap_all(old_key: bytes, new_key: bytes) -> int:
     """Re-embrulha as DEKs de todas as cápsulas para a chave nova.
 
-    Atômico em duas fases: prepara/valida todos os sidecars temporários e só
-    então substitui; em falha restaura os bytes antigos já trocados.
+    Prepara todos os sidecars e mantém um backup `.rewrap.bak` de cada um até
+    `commit_rewrap()`; em falha restaura os bytes antigos já trocados. Sidecars
+    que já estão na chave nova são pulados (retomada idempotente).
     """
     if old_key == new_key:
         return 0
@@ -1001,7 +1169,8 @@ def rewrap_all(old_key: bytes, new_key: bytes) -> int:
     old_meta = meta.derive_meta_key(old_key)
     new_meta = meta.derive_meta_key(new_key)
     new_backup = derive_backup_key(new_key)
-    staged: list[tuple[Path, Path, bytes, dict[str, Any]]] = []
+    staged: list[tuple[Path, Path, bytes, Path | None]] = []
+    created_backups: list[Path] = []
     try:
         for key_path in sorted(qdir.glob(f"*{KEY_SUFFIX}")):
             if key_path.name.startswith("."):
@@ -1014,6 +1183,8 @@ def rewrap_all(old_key: bytes, new_key: bytes) -> int:
             capsule_id = str(header.get("capsule_id") or "")
             aad = capsule_id.encode()
             wraps = header.get("wraps") or {}
+            if _sidecar_matches_key(key_path, new_meta):
+                continue
             dek = _unwrap_key(wraps.get("meta") or {}, old_meta, aad)
             header["wraps"] = {
                 "meta": _wrap_key(dek, new_meta, aad),
@@ -1021,15 +1192,23 @@ def rewrap_all(old_key: bytes, new_key: bytes) -> int:
             }
             _unwrap_key(header["wraps"]["meta"], new_meta, aad)
             _unwrap_key(header["wraps"]["master"], new_backup, aad)
+            backup = _rewrap_backup_path(key_path)
+            created_backup: Path | None = None
+            if not backup.exists():
+                _write_private(backup, raw)
+                created_backup = backup
+                created_backups.append(backup)
             tmp = key_path.with_name(key_path.name + ".rewrap.tmp")
             tmp.write_text(
                 json.dumps(header, ensure_ascii=False, indent=2), encoding="utf-8"
             )
             os.chmod(tmp, 0o600)
-            staged.append((key_path, tmp, raw, header))
+            staged.append((key_path, tmp, raw, created_backup))
     except Exception:
         for _, tmp, _, _ in staged:
             tmp.unlink(missing_ok=True)
+        for backup in created_backups:
+            backup.unlink(missing_ok=True)
         raise
 
     replaced: list[tuple[Path, bytes]] = []
@@ -1043,6 +1222,63 @@ def rewrap_all(old_key: bytes, new_key: bytes) -> int:
             os.chmod(key_path, 0o600)
         for _, tmp, _, _ in staged:
             tmp.unlink(missing_ok=True)
+        for backup in created_backups:
+            backup.unlink(missing_ok=True)
         raise
     return len(staged)
+
+
+def commit_rewrap() -> int:
+    """Remove os backups de rewrap depois que a troca foi confirmada."""
+    qdir = quarantine_dir()
+    if not qdir.is_dir():
+        return 0
+    removed = 0
+    for backup in sorted(qdir.glob(f"*{KEY_SUFFIX}{REWRAP_BACKUP_SUFFIX}")):
+        if backup.name.startswith("."):
+            continue
+        backup.unlink(missing_ok=True)
+        removed += 1
+    for pattern in ("*.rewrap.tmp", "*.rewrap.bak.tmp"):
+        for tmp in sorted(qdir.glob(pattern)):
+            tmp.unlink(missing_ok=True)
+    return removed
+
+
+def recover_rewrap(current_key: bytes) -> int:
+    """Reconcile sidecars after a crash/failure in `rewrap_all`.
+
+    For each pending `.rewrap.bak`: keep/commit the new wrap when it already
+    opens with `current_key`; otherwise restore the backed-up old wrap. Called
+    on unlock and at the start of a password switch.
+    """
+    from pwm import meta
+
+    qdir = quarantine_dir()
+    if not qdir.is_dir():
+        return 0
+    current_meta = meta.derive_meta_key(current_key)
+    changed = 0
+    for backup in sorted(qdir.glob(f"*{KEY_SUFFIX}{REWRAP_BACKUP_SUFFIX}")):
+        if backup.name.startswith("."):
+            continue
+        key_path = qdir / backup.name[: -len(REWRAP_BACKUP_SUFFIX)]
+        if key_path.exists() and _sidecar_matches_key(key_path, current_meta):
+            backup.unlink(missing_ok=True)
+            changed += 1
+            continue
+        if not backup.exists():
+            continue
+        raw = backup.read_bytes()
+        _write_private(key_path, raw)
+        if not _sidecar_matches_key(key_path, current_meta):
+            raise CapsuleCorrupt(
+                f"Capsule key {key_path.name} does not match current vault key"
+            )
+        backup.unlink(missing_ok=True)
+        changed += 1
+    for pattern in ("*.rewrap.tmp", "*.rewrap.bak.tmp"):
+        for tmp in sorted(qdir.glob(pattern)):
+            tmp.unlink(missing_ok=True)
+    return changed
 
